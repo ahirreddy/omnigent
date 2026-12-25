@@ -15,9 +15,7 @@ final class PatchPairView: NativeLayoutView {
 
   override init(frame: CGRect) {
     super.init(frame: frame)
-    addSubview(left)
-    addSubview(right)
-    addSubview(divider)
+    addSubviews([left, right, divider])
   }
 
   func show(
@@ -26,11 +24,11 @@ final class PatchPairView: NativeLayoutView {
   ) {
     self.rightToLeft = rightToLeft
     left.show(
-      .side(leftCell), highlight: highlight?.side == .old ? highlight?.range : nil,
-      scheme: scheme, rightToLeft: rightToLeft)
+      .side(leftCell), highlight: highlight?.side == .old ? highlight?.range : nil, scheme: scheme,
+      rightToLeft: rightToLeft)
     right.show(
-      .side(rightCell), highlight: highlight?.side == .new ? highlight?.range : nil,
-      scheme: scheme, rightToLeft: rightToLeft)
+      .side(rightCell), highlight: highlight?.side == .new ? highlight?.range : nil, scheme: scheme,
+      rightToLeft: rightToLeft)
     requestLayout()
   }
 
@@ -59,7 +57,6 @@ final class PatchLineView: NativeLayoutView {
   var measuredSourceWidth: CGFloat {
     max(0, codeWidth - 4) + (line?.missingNewline == true ? 16 : 0)
   }
-
   var naturalWidth: CGFloat { (line?.codeOffset ?? 0) + measuredSourceWidth + 20 }
 
   override init(frame: CGRect) {
@@ -81,22 +78,27 @@ final class PatchLineView: NativeLayoutView {
       width: max(0, bounds.width - line.codeOffset), height: height)
   }
 
+  private func endMarkRect(in rect: CGRect, line: PatchLineFace) -> CGRect {
+    let start = line.codeOffset + codeWidth + 4
+    return CGRect(
+      x: rightToLeft ? rect.width - start - 10 : start, y: floor(rect.midY - 5), width: 10,
+      height: 10)
+  }
+
   func show(
     _ line: PatchLineFace, highlight: Range<Int>?, scheme: InterfaceScheme, rightToLeft: Bool
   ) {
-    let codeFont = CodeTypography.shared.nativeFont(size: 12)
-    let gutter = CodeTypography.shared.nativeFont(size: 11)
+    let (codeFont, gutter) = (
+      CodeTypography.shared.nativeFont(size: 12), CodeTypography.shared.nativeFont(size: 11)
+    )
     guard
       self.line != line || self.highlight != highlight || self.scheme != scheme
         || self.rightToLeft != rightToLeft || bodyFont != codeFont || gutterFont != gutter
     else { return }
     let lineChanged = self.line != line
-    self.line = line
-    self.scheme = scheme
-    self.highlight = highlight
-    self.rightToLeft = rightToLeft
-    bodyFont = codeFont
-    gutterFont = gutter
+    (self.line, self.scheme, self.highlight, self.rightToLeft, bodyFont, gutterFont) = (
+      line, scheme, highlight, rightToLeft, codeFont, gutter
+    )
     gutterBackground = WorkspaceTheme.gutterBackground(scheme)
     background = WorkspaceTheme.lineBackground(line.kind, scheme)
     let attributed = line.attributedSource(highlight: highlight, font: codeFont, scheme: scheme)
@@ -162,12 +164,7 @@ final class PatchLineView: NativeLayoutView {
       reviewButton?.place(in: reviewRect)
       guard let line, bodyFont != nil else { return }
       code.place(in: codeFrame)
-      if line.missingNewline {
-        let start = line.codeOffset + codeWidth + 4
-        endMark?.place(
-          x: rightToLeft ? rect.width - start - 10 : start, y: floor(rect.midY - 5), width: 10,
-          height: 10)
-      }
+      if line.missingNewline { endMark?.place(in: endMarkRect(in: rect, line: line)) }
     }
 
     @objc private func chooseLine() {
@@ -206,12 +203,22 @@ final class PatchLineView: NativeLayoutView {
     func updateReview(_ next: PatchLineReview?) {
       currentReview = next
       if let next {
-        let button = reviewButton ?? makeReviewButton()
+        let button =
+          reviewButton
+          ?? {
+            let created = UIButton(type: .custom)
+            created.addAction(
+              UIAction { [weak self] _ in self?.currentReview?.choose() },
+              for: .primaryActionTriggered)
+            addSubview(created)
+            reviewButton = created
+            return created
+          }()
         button.accessibilityLabel = next.label
         button.accessibilityHint = "Comment on this line"
         button.backgroundColor = next.selected ? tintColor.withAlphaComponent(0.18) : .clear
-      } else if let button = reviewButton {
-        button.removeFromSuperview()
+      } else {
+        reviewButton?.removeFromSuperview()
         reviewButton = nil
       }
       requestLayout()
@@ -252,28 +259,13 @@ final class PatchLineView: NativeLayoutView {
       accessibilityElements = elements
     }
 
-    private func makeReviewButton() -> UIButton {
-      let button = UIButton(type: .custom)
-      button.addAction(
-        UIAction { [weak self] _ in self?.currentReview?.choose() }, for: .primaryActionTriggered)
-      addSubview(button)
-      reviewButton = button
-      return button
-    }
-
     override func draw(_ rect: CGRect) {
       guard let line, let font = bodyFont else { return }
       gutterBackground.setFill()
       UIRectFill(line.gutterRect(in: bounds, rightToLeft: rightToLeft))
       line.drawGutter(in: bounds, rightToLeft: rightToLeft, body: font, gutter: gutterFont)
       if editor == nil { source.draw(in: codeFrame) }
-      if line.missingNewline {
-        let start = line.codeOffset + codeWidth + 4
-        Self.endMark?.draw(
-          in: CGRect(
-            x: rightToLeft ? bounds.width - start - 10 : start, y: floor(bounds.midY - 5),
-            width: 10, height: 10))
-      }
+      if line.missingNewline { Self.endMark?.draw(in: endMarkRect(in: bounds, line: line)) }
     }
 
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
@@ -304,6 +296,10 @@ final class PatchLineView: NativeLayoutView {
     }
 
     private final class SourceElement: UIAccessibilityElement {
+      override var accessibilityTraits: UIAccessibilityTraits {
+        get { .staticText }
+        set {}
+      }
       override func accessibilityActivate() -> Bool {
         guard let row = accessibilityContainer as? PatchLineView else { return false }
         let editor = row.beginSelection()
@@ -311,11 +307,6 @@ final class PatchLineView: NativeLayoutView {
         editor.selectAll(nil)
         unsafe UIAccessibility.post(notification: .layoutChanged, argument: editor)
         return true
-      }
-
-      override var accessibilityTraits: UIAccessibilityTraits {
-        get { .staticText }
-        set {}
       }
     }
   #endif
@@ -326,7 +317,6 @@ private struct PatchBodyState {
     let layoutChanged: Bool
     let styleChanged: Bool
     let previousCurrent: Int?
-    let splitSwitched: Bool
     let diffChanged: Bool
     let navigated: Bool
     let fontChanged: Bool
@@ -343,38 +333,31 @@ private struct PatchBodyState {
   private(set) var rightToLeft = false
   private(set) var font: NativeFont?
   private(set) var sourceWidth: CGFloat = 0
-
   var rows: [PatchRow] { projection.rows }
   var headers: [Int: Int] { projection.headers }
 
   mutating func update(_ body: FileDiffBody, scheme: InterfaceScheme, rightToLeft: Bool) -> Update {
     let nextFont = CodeTypography.shared.nativeFont(size: 12)
     let diffChanged = diff != body.diff
-    let splitSwitched = !diffChanged && split != body.split
     let layoutChanged = diffChanged || split != body.split
     let nextCompact = DiffGutter.isCompact(body.width)
-    let fontChanged = font != nextFont
-    let directionChanged = self.rightToLeft != rightToLeft
+    let (fontChanged, directionChanged) = (font != nextFont, self.rightToLeft != rightToLeft)
     let styleChanged =
       self.scheme != scheme || directionChanged || compact != nextCompact || fontChanged
-    let previousCurrent = current
-    let navigated = navigation != body.navigation
-    current = body.current
-    navigation = body.navigation
-    self.scheme = scheme
-    self.rightToLeft = rightToLeft
-    compact = nextCompact
+    let (previousCurrent, navigated) = (current, navigation != body.navigation)
+    (current, navigation, self.scheme, self.rightToLeft, compact) = (
+      body.current, body.navigation, scheme, rightToLeft, nextCompact
+    )
     if layoutChanged {
-      diff = body.diff
-      split = body.split
+      (diff, split) = (body.diff, body.split)
       projection = FileDiffRows(body.diff, split: split)
     }
     if !split, layoutChanged || fontChanged { sourceWidth = projection.widestLine(font: nextFont) }
     font = nextFont
     return Update(
       layoutChanged: layoutChanged, styleChanged: styleChanged, previousCurrent: previousCurrent,
-      splitSwitched: splitSwitched, diffChanged: diffChanged, navigated: navigated,
-      fontChanged: fontChanged, directionChanged: directionChanged)
+      diffChanged: diffChanged, navigated: navigated, fontChanged: fontChanged,
+      directionChanged: directionChanged)
   }
 
   func documentWidth(viewport: CGFloat) -> CGFloat {
@@ -385,6 +368,27 @@ private struct PatchBodyState {
 }
 
 #if os(macOS)
+  typealias PlatformFileDiffScroll = MacFileDiffScroll
+
+  final class DiffPatchTable: NSTableView {
+    var navigate: ((NSEvent) -> Bool)?
+    var allowDescendantControls = false
+
+    override func keyDown(with event: NSEvent) {
+      if navigate?(event) != true { super.keyDown(with: event) }
+    }
+
+    override func validateProposedFirstResponder(_ responder: NSResponder, for event: NSEvent?)
+      -> Bool
+    {
+      let allows =
+        allowDescendantControls
+        ? (responder as? NSControl)?.isDescendant(of: self) == true
+        : (responder as? NSTextField)?.isSelectable == true
+      return allows || super.validateProposedFirstResponder(responder, for: event)
+    }
+  }
+
   extension NSScrollView {
     func configureDiffTable(
       _ table: NSTableView, column: NSTableColumn, automaticHeights: Bool,
@@ -411,6 +415,13 @@ private struct PatchBodyState {
       documentView = table
     }
 
+    func reuseDiffCell<Cell: NSView>(_ table: NSTableView, id: String, make: () -> Cell) -> Cell {
+      let identifier = NSUserInterfaceItemIdentifier(id)
+      let cell = table.makeView(withIdentifier: identifier, owner: nil) as? Cell ?? make()
+      cell.identifier = identifier
+      return cell
+    }
+
     func diffViewportWidth(for width: CGFloat) -> CGFloat {
       max(1, width - (scrollerStyle == .legacy ? verticalScroller?.frame.width ?? 0 : 0))
     }
@@ -426,8 +437,8 @@ private struct PatchBodyState {
       let point = CGPoint(x: resetX ? 0 : clip.minX, y: targetY)
       let origin = contentView.constrainBoundsRect(CGRect(origin: point, size: clip.size)).origin
       if animated && origin != clip.origin {
-        NSAnimationContext.runAnimationGroup { context in
-          context.duration = 0.15
+        NSAnimationContext.runAnimationGroup {
+          $0.duration = 0.15
           contentView.animator().setBoundsOrigin(origin)
         }
       } else {
@@ -438,10 +449,8 @@ private struct PatchBodyState {
   }
 
   final class MacFileDiffScroll: NSScrollView, NSTableViewDataSource, NSTableViewDelegate {
-    private let table = PatchTable()
-    var navigate: ((NSEvent) -> Bool)? {
-      didSet { table.navigate = navigate }
-    }
+    private let table = DiffPatchTable()
+    var navigate: ((NSEvent) -> Bool)? { didSet { table.navigate = navigate } }
     private let column = NSTableColumn(identifier: .init("patch"))
     private var state = PatchBodyState()
 
@@ -450,12 +459,9 @@ private struct PatchBodyState {
       configureDiffTable(
         table, column: column, automaticHeights: false, dataSource: self, delegate: self)
     }
-
     @available(*, unavailable) required init?(coder: NSCoder) { nil }
 
-    func show(
-      _ body: FileDiffBody, scheme: InterfaceScheme, rightToLeft: Bool, animated: Bool
-    ) {
+    func show(_ body: FileDiffBody, scheme: InterfaceScheme, rightToLeft: Bool, animated: Bool) {
       let top = state.diff == body.diff && state.split != body.split ? currentAnchor() : nil
       let update = state.update(body, scheme: scheme, rightToLeft: rightToLeft)
       hasHorizontalScroller = !state.split
@@ -491,7 +497,7 @@ private struct PatchBodyState {
     }
 
     func numberOfRows(in tableView: NSTableView) -> Int { state.rows.count }
-
+    func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool { false }
     func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
       if state.rows.indices.contains(row), case .header = state.rows[row] {
         return max(22, WorkspaceTheme.lineHeight)
@@ -499,66 +505,35 @@ private struct PatchBodyState {
       return WorkspaceTheme.lineHeight
     }
 
-    func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool { false }
-
     func tableView(_ tableView: NSTableView, viewFor column: NSTableColumn?, row: Int) -> NSView? {
       guard state.rows.indices.contains(row) else { return nil }
       switch state.rows[row] {
       case .header(let index, let title):
-        let identifier = NSUserInterfaceItemIdentifier("hunk")
-        let cell =
-          table.makeView(withIdentifier: identifier, owner: nil) as? PatchHeaderView
-          ?? PatchHeaderView(frame: .zero)
-        cell.identifier = identifier
+        let cell = reuseDiffCell(table, id: "hunk") { PatchHeaderView(frame: .zero) }
         cell.show(
           title, current: state.current == index, scheme: state.scheme,
           rightToLeft: state.rightToLeft)
         return cell
       case .line(let line):
-        let identifier = NSUserInterfaceItemIdentifier("source")
-        let cell =
-          table.makeView(withIdentifier: identifier, owner: nil) as? PatchLineView
-          ?? PatchLineView(frame: .zero)
-        cell.identifier = identifier
+        let cell = reuseDiffCell(table, id: "source") { PatchLineView(frame: .zero) }
         cell.show(
           .unified(line, compact: state.compact), highlight: nil, scheme: state.scheme,
           rightToLeft: state.rightToLeft)
         return cell
       case .pair(let left, let right):
-        let identifier = NSUserInterfaceItemIdentifier("pair")
-        let cell =
-          table.makeView(withIdentifier: identifier, owner: nil) as? PatchPairView
-          ?? PatchPairView(frame: .zero)
-        cell.identifier = identifier
+        let cell = reuseDiffCell(table, id: "pair") { PatchPairView(frame: .zero) }
         cell.show(left, right, scheme: state.scheme, rightToLeft: state.rightToLeft)
         return cell
       }
     }
   }
 
-  private final class PatchTable: NSTableView {
-    var navigate: ((NSEvent) -> Bool)?
-
-    override func keyDown(with event: NSEvent) {
-      if navigate?(event) != true { super.keyDown(with: event) }
-    }
-
-    override func validateProposedFirstResponder(_ responder: NSResponder, for event: NSEvent?)
-      -> Bool
-    {
-      if let text = responder as? NSTextField, text.isSelectable { return true }
-      return super.validateProposedFirstResponder(responder, for: event)
-    }
-  }
-
   private final class PatchReviewButton: NSButton {
     var review: PatchLineReview?
     private var pressedAnchor: DiffLineAnchor?
-
     override func mouseDown(with event: NSEvent) {
       pressedAnchor = isEnabled ? review?.anchor : nil
     }
-
     override func mouseUp(with event: NSEvent) {
       defer { pressedAnchor = nil }
       guard isEnabled, let review, pressedAnchor == review.anchor,
@@ -578,9 +553,55 @@ private struct PatchBodyState {
     }
   }
 #else
+  typealias PlatformFileDiffScroll = MobileFileDiffCollection
+
+  extension UICollectionView {
+    func configureDiffCollection(
+      geometry: MobileSourceLayout, dataSource: any UICollectionViewDataSource,
+      delegate: (any UICollectionViewDelegate)? = nil, id: String? = nil
+    ) {
+      geometry.inset = 0
+      backgroundColor = .clear
+      contentInsetAdjustmentBehavior = .never
+      allowsSelection = false
+      allowsFocus = false
+      (self.dataSource, self.delegate) = (dataSource, delegate)
+      register(MobileDiffCodeCell.self, forCellWithReuseIdentifier: "line")
+      register(MobileDiffCodeCell.self, forCellWithReuseIdentifier: "pair")
+      register(MobileDiffHunkCell.self, forCellWithReuseIdentifier: "hunk")
+      configureAccessibility(id: id, label: String(localized: "File changes"))
+    }
+
+    func setDiffRowEdges(_ geometry: MobileSourceLayout, heights: [CGFloat]) {
+      var edges: [CGFloat] = [0]
+      edges.reserveCapacity(heights.count + 1)
+      var bottom: CGFloat = 0
+      for height in heights {
+        bottom += height
+        edges.append(bottom)
+      }
+      geometry.rowEdges = edges
+      geometry.invalidateLayout()
+    }
+
+    func refreshVisibleDiffCells(_ update: (UICollectionViewCell, IndexPath) -> Void) {
+      for index in indexPathsForVisibleItems {
+        if let cell = cellForItem(at: index) { update(cell, index) }
+      }
+    }
+
+    func scrollDiff(top: CGFloat, resetLeading: Bool, rightToLeft: Bool, animated: Bool = false) {
+      layoutIfNeeded()
+      let leading = rightToLeft ? max(0, contentSize.width - bounds.width) : 0
+      let origin = CGPoint(
+        x: resetLeading ? leading : contentOffset.x,
+        y: min(max(0, top), max(0, contentSize.height - bounds.height)))
+      if contentOffset != origin { setContentOffset(origin, animated: animated) }
+    }
+  }
+
   final class MobilePatchSelection {
     weak var active: PatchLineView?
-
     func focus(_ row: PatchLineView) {
       if active !== row { active?.endSelection() }
       active = row
@@ -595,16 +616,7 @@ private struct PatchBodyState {
 
     init() {
       super.init(frame: .zero, collectionViewLayout: geometry)
-      geometry.inset = 0
-      backgroundColor = .clear
-      contentInsetAdjustmentBehavior = .never
-      allowsSelection = false
-      allowsFocus = false
-      dataSource = self
-      register(MobileDiffCodeCell.self, forCellWithReuseIdentifier: "line")
-      register(MobileDiffCodeCell.self, forCellWithReuseIdentifier: "pair")
-      register(MobileDiffHunkCell.self, forCellWithReuseIdentifier: "hunk")
-      configureAccessibility(id: "workspace.diff.body", label: String(localized: "File changes"))
+      configureDiffCollection(geometry: geometry, dataSource: self, id: "workspace.diff.body")
     }
     required init?(coder: NSCoder) { nil }
 
@@ -612,20 +624,34 @@ private struct PatchBodyState {
       guard body.width > 0 else { return }
       let anchor = state.diff == body.diff && state.split != body.split ? topAnchor() : nil
       let update = state.update(body, scheme: scheme, rightToLeft: rightToLeft)
-      if update.layoutChanged || update.fontChanged { updateHeights() }
+      if update.layoutChanged || update.fontChanged {
+        let line = WorkspaceTheme.lineHeight
+        setDiffRowEdges(
+          geometry,
+          heights: state.rows.map { if case .header = $0 { max(22, line) } else { line } })
+      }
       let idealWidth = state.documentWidth(viewport: body.width)
       if geometry.documentWidth != idealWidth || update.layoutChanged {
         geometry.documentWidth = idealWidth
         geometry.invalidateLayout()
       }
-      updateVisibleRows(
-        reshaped: update.layoutChanged, styled: update.styleChanged,
-        previous: update.previousCurrent)
+      if update.layoutChanged {
+        reloadData()
+      } else if update.styleChanged {
+        refreshVisibleDiffCells(configure)
+      } else if update.previousCurrent != state.current {
+        for hunk in [update.previousCurrent, state.current].compactMap({ $0 }) {
+          if let row = state.headers[hunk] {
+            let index = IndexPath(item: row, section: 0)
+            if let cell = cellForItem(at: index) { configure(cell, at: index) }
+          }
+        }
+      }
       if update.navigated, let current = state.current, let index = state.headers[current] {
         pendingOrigin = nil
-        layoutIfNeeded()
-        let top = min(geometry.rowEdges[index], max(0, contentSize.height - bounds.height))
-        setContentOffset(CGPoint(x: contentOffset.x, y: top), animated: animated)
+        scrollDiff(
+          top: geometry.rowEdges[index], resetLeading: false, rightToLeft: false, animated: animated
+        )
       } else if update.layoutChanged || update.directionChanged {
         let top =
           anchor.flatMap { anchor in
@@ -636,35 +662,6 @@ private struct PatchBodyState {
         pendingOrigin = (body.width, top)
         setNeedsLayout()
       }
-    }
-
-    private func updateVisibleRows(reshaped: Bool, styled: Bool, previous: Int?) {
-      if reshaped {
-        reloadData()
-      } else if styled {
-        for index in indexPathsForVisibleItems {
-          if let cell = cellForItem(at: index) { configure(cell, at: index) }
-        }
-      } else if previous != state.current {
-        for hunk in [previous, state.current].compactMap({ $0 }) {
-          guard let row = state.headers[hunk] else { continue }
-          let index = IndexPath(item: row, section: 0)
-          if let cell = cellForItem(at: index) { configure(cell, at: index) }
-        }
-      }
-    }
-
-    private func updateHeights() {
-      let line = WorkspaceTheme.lineHeight
-      var edges: [CGFloat] = [0]
-      edges.reserveCapacity(state.rows.count + 1)
-      var bottom: CGFloat = 0
-      for row in state.rows {
-        if case .header = row { bottom += max(22, line) } else { bottom += line }
-        edges.append(bottom)
-      }
-      geometry.rowEdges = edges
-      geometry.invalidateLayout()
     }
 
     private func topAnchor() -> (line: PatchRow.Anchor, offset: CGFloat)? {
@@ -679,26 +676,23 @@ private struct PatchBodyState {
       super.layoutSubviews()
       guard let pendingOrigin, abs(pendingOrigin.width - bounds.width) < 1 else { return }
       self.pendingOrigin = nil
-      let top = min(max(0, pendingOrigin.top), max(0, contentSize.height - bounds.height))
-      let leading = state.rightToLeft && !state.split ? max(0, contentSize.width - bounds.width) : 0
-      setContentOffset(CGPoint(x: leading, y: top), animated: false)
+      scrollDiff(
+        top: pendingOrigin.top, resetLeading: true, rightToLeft: state.rightToLeft && !state.split)
     }
 
     func collectionView(_ collectionView: UICollectionView, numberOfItemsInSection section: Int)
       -> Int
-    {
-      state.rows.count
-    }
+    { state.rows.count }
 
     func collectionView(_ collectionView: UICollectionView, cellForItemAt index: IndexPath)
       -> UICollectionViewCell
     {
-      let identifier: String
-      switch state.rows[index.item] {
-      case .header: identifier = "hunk"
-      case .pair: identifier = "pair"
-      case .line: identifier = "line"
-      }
+      let identifier =
+        switch state.rows[index.item] {
+        case .header: "hunk"
+        case .pair: "pair"
+        case .line: "line"
+        }
       let cell = dequeueReusableCell(withReuseIdentifier: identifier, for: index)
       configure(cell, at: index)
       return cell
@@ -757,8 +751,7 @@ private struct PatchBodyState {
           return created
         }()
       host.isHidden = false
-      host.left.selection = selection
-      host.right.selection = selection
+      (host.left.selection, host.right.selection) = (selection, selection)
       host.left.updateReview(leftReview)
       host.right.updateReview(rightReview)
       host.show(left, right, scheme: scheme, rightToLeft: rtl, highlight: highlight)
@@ -781,13 +774,11 @@ private struct PatchBodyState {
 
   final class MobileDiffHunkCell: UICollectionViewCell {
     let header = PatchHeaderView(frame: .zero)
-
     override init(frame: CGRect) {
       super.init(frame: frame)
       contentView.addSubview(header)
     }
     required init?(coder: NSCoder) { nil }
-
     override func layoutSubviews() {
       super.layoutSubviews()
       header.place(in: contentView.bounds)

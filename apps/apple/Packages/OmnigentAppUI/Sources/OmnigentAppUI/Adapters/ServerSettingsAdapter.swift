@@ -19,9 +19,7 @@ enum ServerSettingsAdapter {
         offersAdminView: $0.adminView, adminViewOn: $0.adminViewOn)
     }
     let archived = store.archived.value ?? []
-    state.archivedInfo = Dictionary(
-      archived.map { ($0.id, archivedInfo($0, userID: info?.userId)) },
-      uniquingKeysWith: { first, _ in first })
+    state.archivedInfo = archived.keyed(by: \.id) { archivedInfo($0, userID: info?.userId) }
     state.archivedProjects =
       store.archiveProjects.choices.value?.map(archiveChoice)
       ?? archivedProjects(archived, projects: projects)
@@ -100,10 +98,9 @@ enum ServerSettingsAdapter {
   static func archivedProjects(
     _ sessions: [OmnigentCoreFFI.SessionSummary], projects: [OmnigentCoreFFI.ProjectSummary]
   ) -> [SettingChoice] {
-    let names = Dictionary(
-      projects.compactMap { project in project.id.map { ($0, project.name) } },
-      uniquingKeysWith: { first, _ in first })
-    var seen = Set<String>()
+    let names = projects.compactMap { project in project.id.map { ($0, project.name) } }
+      .keyed(by: \.0, value: \.1)
+    var seen: Set<String> = []
     return sessions.compactMap { session -> SettingChoice? in
       guard let key = projectKey(session),
         let title = session.projectId.flatMap({ names[$0] }) ?? session.projectLabel,
@@ -135,16 +132,13 @@ enum ServerSettingsAdapter {
 }
 extension ServerSettingsStore {
   func setPolicyEnabled(_ policyID: String?, _ enabled: Bool) async {
-    guard let policyID else { return }
-    await setPolicyEnabled(policyID, enabled)
+    if let policyID { await setPolicyEnabled(policyID, enabled) }
   }
   func deletePolicy(_ policyID: String?) async {
-    guard let policyID else { return }
-    await deletePolicy(policyID)
+    if let policyID { await deletePolicy(policyID) }
   }
 }
 
-// MARK: - Auth Adapters
 nonisolated extension SignInPhase {
   init(_ phase: ConnectionPhase, method: SignInOption?) {
     switch phase {
@@ -175,12 +169,8 @@ nonisolated extension SignInError {
     case .HttpStatus(let status, _): category = .httpStatus(status: status)
     case .Decode: category = .decode
     case .Auth(_, let authFailure, _, let detail):
-      category = .auth
-      failure = authFailure
-      serverReason = detail
-    case .Oidc(_, let authFailure, _):
-      category = .oidc
-      failure = authFailure
+      (category, failure, serverReason) = (.auth, authFailure, detail)
+    case .Oidc(_, let authFailure, _): (category, failure) = (.oidc, authFailure)
     case .SecureStore: category = .secureStore
     default: category = .other
     }
@@ -189,7 +179,6 @@ nonisolated extension SignInError {
   }
 }
 
-// MARK: - Project Board & Project Settings
 enum ProjectBoardAdapter {
   struct Board {
     var columns: [ProjectBoardColumn]
@@ -308,8 +297,7 @@ enum ProjectSettingsAdapter {
   ) -> [ProjectSettingsChoice] {
     guard let catalog else { return [] }
     let reports = catalog.hosts.first { $0.hostId == hostID && $0.isAvailable }?.configuredHarnesses
-    let readiness = Dictionary(
-      (reports ?? []).map { ($0.harness, $0.readiness) }, uniquingKeysWith: { first, _ in first })
+    let readiness = (reports ?? []).keyed(by: \.harness, value: \.readiness)
     let agents = PickerVisibilityAdapter.shown(
       catalog.agents.filter(\.supportsCreation), selectedID: selectedID)
     return agents.compactMap { agent in

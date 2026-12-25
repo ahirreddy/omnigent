@@ -5,7 +5,6 @@ import OmnigentServices
 extension HostConfig {
   /// This build's policy.
   public static var app: HostConfig { app(databricks: nil) }
-
   /// This build's policy, with the Databricks OAuth client read from the bundle.
   public static func app(databricks: DatabricksOAuthSettings?) -> HostConfig {
     #if DEBUG
@@ -13,20 +12,15 @@ extension HostConfig {
     #else
       let policy = UrlPolicy.release
     #endif
-    // Sessions seen before open without network from this device's saved copy.
-    let cache = MessageCacheDirectory.prepared()?.path(percentEncoded: false)
-    // Schedules the server makes for the user (Omni Advisor's) follow this device's zone.
-    let timezone = TimeZone.current.identifier
     #if os(macOS)
-      return HostConfig(
-        urlPolicy: policy, oidcRedirect: .loopback(path: "/oauth/callback"),
-        databricks: databricks, cacheDirectory: cache, timezone: timezone)
+      let redirect: OidcRedirect = .loopback(path: "/oauth/callback")
     #else
-      return HostConfig(
-        urlPolicy: policy,
-        oidcRedirect: .privateScheme(redirectUri: "ai.omnigent.ios:/oauth/callback"),
-        databricks: databricks, cacheDirectory: cache, timezone: timezone)
+      let redirect: OidcRedirect = .privateScheme(redirectUri: "ai.omnigent.ios:/oauth/callback")
     #endif
+    return HostConfig(
+      urlPolicy: policy, oidcRedirect: redirect, databricks: databricks,
+      cacheDirectory: MessageCacheDirectory.prepared()?.path(percentEncoded: false),
+      timezone: TimeZone.current.identifier)
   }
 }
 

@@ -10,7 +10,6 @@ import OmnigentPlatform
   import UIKit
 #endif
 
-/// Cross-session delivery row in the transcript or nested inside an expanded tool group.
 final class TranscriptSentMessageCell: TranscriptNativeCellView, TranscriptGroupCard,
   TranscriptFlashRow
 {
@@ -20,7 +19,7 @@ final class TranscriptSentMessageCell: TranscriptNativeCellView, TranscriptGroup
   private let disclosures: TranscriptDisclosures
   private let grouped: Bool
   private var entry: ToolEntry?
-  private var clock: Task<Void, Never>?
+  private let clock = TranscriptSecondClock()
   private var message: OutboundSessionMessage?
   private var recipientName: String?
   private var canOpen = false
@@ -45,13 +44,11 @@ final class TranscriptSentMessageCell: TranscriptNativeCellView, TranscriptGroup
   init(
     style: TranscriptNativeTextStyle, disclosures: TranscriptDisclosures, grouped: Bool = false
   ) {
-    self.style = style
-    self.disclosures = disclosures
-    self.grouped = grouped
+    (self.style, self.disclosures, self.grouped) = (style, disclosures, grouped)
     super.init(frame: .zero)
     configureAccessibility(role: .group)
     outline.configureAccessibility(isElement: false)
-    outline.setUserInteractionEnabled(false)
+    outline.setInteractionEnabled(false)
     outline.setSurface(
       background: .clear, border: .separator, borderWidth: 1, cornerRadius: Theme.Radius.medium)
     addSubview(outline)
@@ -62,10 +59,7 @@ final class TranscriptSentMessageCell: TranscriptNativeCellView, TranscriptGroup
     }
     header.toggleBody = { [weak self] in self?.toggle() }
   }
-
-  @available(*, unavailable)
   required init?(coder: NSCoder) { nil }
-
   func show(_ row: TranscriptTableRow, version: Int, width: CGFloat) {
     let next = TranscriptTableShown(id: row.id, version: version, width: width)
     if shown?.id == row.id, shown?.version == version, let entry, let message {
@@ -74,16 +68,12 @@ final class TranscriptSentMessageCell: TranscriptNativeCellView, TranscriptGroup
       show(member, as: next)
     }
   }
-
   func show(_ member: TranscriptToolMember, as next: TranscriptTableShown) {
     guard case .outbound(let entry, let message) = member else { return }
     let expanded = disclosures.madeChoice(member.disclosureKey) ?? false
     guard shown != next || memberExpanded != expanded || styleSerial != style.serial else { return }
     let newRecipient = self.message?.recipient != message.recipient
-    self.entry = entry
-    self.message = message
-    shown = next
-    styleSerial = style.serial
+    (self.entry, self.message, shown, styleSerial) = (entry, message, next, style.serial)
     memberExpanded = expanded
     if newRecipient { observeDestination(redraw: false) }
     identify("outbound-session-message-\(entry.id)")
@@ -93,7 +83,6 @@ final class TranscriptSentMessageCell: TranscriptNativeCellView, TranscriptGroup
     updateClock()
     if !grouped { showFlash(style.environment.values?.transcriptFocus?.flashedRowID) }
   }
-
   private func observeDestination(redraw: Bool) {
     guard let message else { return }
     watch += 1
@@ -117,7 +106,6 @@ final class TranscriptSentMessageCell: TranscriptNativeCellView, TranscriptGroup
       resized()
     }
   }
-
   private func toggle() {
     guard let entry else { return }
     memberExpanded.toggle()
@@ -125,13 +113,11 @@ final class TranscriptSentMessageCell: TranscriptNativeCellView, TranscriptGroup
     render()
     notifySize()
   }
-
   private func updateHeader() {
     guard let message else { return }
     header.show(
       message, name: recipientName, canOpen: canOpen, expanded: memberExpanded, style: style)
   }
-
   private func render() {
     guard let shown, let entry, let message else { return }
     updateHeader()
@@ -148,38 +134,25 @@ final class TranscriptSentMessageCell: TranscriptNativeCellView, TranscriptGroup
     }
     place()
   }
-
   private var horizontalInset: CGFloat { message?.status == .sent ? Theme.Spacing.medium : 0 }
-
   private func updateDuration() {
     let duration = entry.flatMap { entry in
       message?.showsDuration(for: entry) == true ? entry.executionTime(at: Date()) : nil
     }
     header.setDuration(duration)
   }
-
   override func attachmentChanged() { updateClock() }
-
   private func updateClock() {
-    guard isAttachedToWindow, let entry, entry.isRunning, entry.result?.createdAt == nil,
-      let start = entry.call?.createdAt, start.timeIntervalSince1970 > 0,
-      message?.showsDuration(for: entry) == true
-    else {
-      clock?.cancel()
-      clock = nil
-      return
-    }
-    guard clock == nil else { return }
-    clock = Task { [weak self] in
-      while !Task.isCancelled {
-        do { try await Task.sleep(for: .seconds(1)) } catch { return }
-        guard let self else { return }
-        updateDuration()
-        resized()
-      }
+    let running =
+      isAttachedToWindow && entry?.isRunning == true && entry?.result?.createdAt == nil
+      && (entry?.call?.createdAt?.timeIntervalSince1970 ?? 0) > 0
+      && entry.map { message?.showsDuration(for: $0) == true } == true
+    clock.update(running: running) { [weak self] in
+      guard let self else { return }
+      self.updateDuration()
+      self.resized()
     }
   }
-
   private func place() {
     guard let shown else { return }
     let metrics = style.toolCardMetrics(width: shown.width, grouped: grouped)
@@ -197,13 +170,11 @@ final class TranscriptSentMessageCell: TranscriptNativeCellView, TranscriptGroup
     outline.frame = CGRect(x: metrics.columnX, y: 0, width: metrics.columnWidth, height: height)
     idealHeight = height + (grouped ? 0 : Theme.Spacing.row)
   }
-
   private func resized() {
     let previous = idealHeight
     place()
     if idealHeight != previous { notifySize() }
   }
-
   private func notifySize() {
     memberSizeChanged?()
     notifyRowSizeChanged()
@@ -215,7 +186,6 @@ private struct TranscriptSentDetails: TranscriptTablePieceContent {
   let message: OutboundSessionMessage
   let width: CGFloat
   let environment: TranscriptTableEnvironment
-
   func makeView(reusing previous: NativeView?) -> NativeView {
     let context = environment.values ?? NativeViewContext()
     let stack = NativeStack(spacing: Theme.Spacing.small)
@@ -235,20 +205,17 @@ private struct TranscriptSentDetails: TranscriptTablePieceContent {
       rich?.removeFromSuperview()
       rich = nil
     }
-
     fileprivate func placeExpandedDetails(at origin: CGPoint, width: CGFloat) -> CGFloat {
       let height = bodyView?.fit(width: width) ?? rich?.idealHeight ?? 0
       let details: NSView? = bodyView ?? (rich as NSView?)
       details?.frame = CGRect(origin: origin, size: CGSize(width: width, height: height))
       return height
     }
-
     fileprivate func clearBody() {
       bodyView?.close()
       bodyView?.removeFromSuperview()
       bodyView = nil
     }
-
     fileprivate func showExpandedDetails(_ root: TranscriptSentDetails) {
       if let split = MacSentMessageBody.split(for: root.message.body, style: style) {
         rich?.sizeChanged = nil
@@ -280,19 +247,15 @@ private struct TranscriptSentDetails: TranscriptTablePieceContent {
     fileprivate static func makeRecipientButton() -> NSButton {
       let button = NSButton()
       button.isBordered = false
-      button.cell?.lineBreakMode = .byTruncatingTail
+      button.setLineBreakMode(.byTruncatingTail)
       return button
     }
-
     fileprivate static func makeToggleButton() -> NSButton {
       let button = NSButton()
       button.isBordered = false
-      button.cell?.lineBreakMode = .byTruncatingTail
+      button.setLineBreakMode(.byTruncatingTail)
       return button
     }
-
-    fileprivate func configureHeaderAccessibility() {}
-
     fileprivate func configureRecipient(
       title: String, font: NSFont, link: NSColor, canOpen: Bool, name: String?
     ) {
@@ -308,9 +271,7 @@ private struct TranscriptSentDetails: TranscriptTablePieceContent {
     fileprivate func showExpandedDetails(_ root: TranscriptSentDetails) {
       rich.show(root, in: self) { [weak self] in self?.resized() }
     }
-
     fileprivate func closeExpandedDetails() { rich.close() }
-
     fileprivate func placeExpandedDetails(at origin: CGPoint, width: CGFloat) -> CGFloat {
       rich.place(at: origin, width: width)
       return rich.height
@@ -320,14 +281,10 @@ private struct TranscriptSentDetails: TranscriptTablePieceContent {
   extension TranscriptSentHeader {
     fileprivate static func makeRecipientButton() -> UIButton {
       let button = UIButton(type: .system)
-      button.titleLabel?.lineBreakMode = .byTruncatingTail
+      button.setLineBreakMode(.byTruncatingTail)
       return button
     }
-
     fileprivate static func makeToggleButton() -> UIButton { UIButton(type: .custom) }
-
-    fileprivate func configureHeaderAccessibility() { accessibilityElements = [recipient, toggle] }
-
     fileprivate func configureRecipient(
       title: String, font: UIFont, link: UIColor, canOpen: Bool, name _: String?
     ) {
@@ -339,9 +296,6 @@ private struct TranscriptSentDetails: TranscriptTablePieceContent {
   }
 #endif
 
-// MARK: - TranscriptSentHeader
-
-/// Delivery destination link and independent message disclosure header.
 final class TranscriptSentHeader: TranscriptFlippedView {
   private(set) var duration: NativeLabel?
   private let verb = NativeLabel("", secondary: true, lines: 1)
@@ -354,7 +308,6 @@ final class TranscriptSentHeader: TranscriptFlippedView {
   var toggleBody: (() -> Void)?
   private var rtl = false
   private var status: OutboundSessionMessage.Status = .sent
-
   override init(frame: CGRect) {
     super.init(frame: frame)
     for view in [icon, verb, recipient, preview, chevron, toggle] as [NativeView] {
@@ -364,15 +317,11 @@ final class TranscriptSentHeader: TranscriptFlippedView {
     for label in [verb, preview] { label.configureAccessibility(isElement: false) }
     recipient.setPrimaryAction(target: self, action: #selector(open))
     toggle.setPrimaryAction(target: self, action: #selector(disclose))
-    configureHeaderAccessibility()
+    setAccessibleElements([recipient, toggle])
   }
-
-  @available(*, unavailable)
   required init?(coder: NSCoder) { nil }
-
   @objc private func open() { openRecipient?() }
   @objc private func disclose() { toggleBody?() }
-
   func show(
     _ message: OutboundSessionMessage, name: String?, canOpen: Bool, expanded: Bool,
     style: TranscriptNativeTextStyle
@@ -397,7 +346,6 @@ final class TranscriptSentHeader: TranscriptFlippedView {
     toggle.configureAccessibility(label: action, value: detail)
     configureRecipient(title: title, font: font, link: link, canOpen: canOpen, name: name)
   }
-
   private func configureCaptions(in values: NativeViewContext) -> NativeFont {
     let font = values.font(.caption1)
     verb.maximumNumberOfLines = status == .sent ? 1 : 0
@@ -407,7 +355,6 @@ final class TranscriptSentHeader: TranscriptFlippedView {
     duration?.font = .monospacedDigit(size: font.pointSize)
     return font
   }
-
   func setDuration(_ text: String?) {
     guard let text else {
       duration?.removeFromSuperview()
@@ -416,15 +363,15 @@ final class TranscriptSentHeader: TranscriptFlippedView {
     }
     let label = duration ?? NativeLabel("", secondary: true, lines: 1)
     if duration == nil {
-      let size = preview.font?.pointSize ?? NativeFont.preferredFont(forTextStyle: .caption1).pointSize
+      let size =
+        preview.font?.pointSize ?? NativeFont.preferredFont(forTextStyle: .caption1).pointSize
       label.font = .monospacedDigit(size: size)
       label.configureAccessibility(isElement: false)
-      insertSubview(label, below: toggle)
+      insert(label, below: toggle)
       duration = label
     }
     label.value = text
   }
-
   func fit(width: CGFloat) -> CGFloat {
     let gap = Theme.Spacing.tiny
     let height = ceil(
@@ -451,8 +398,7 @@ final class TranscriptSentHeader: TranscriptFlippedView {
     }
     func nextLine() {
       top += lineHeight + gap
-      edge = 0
-      lineHeight = height
+      (edge, lineHeight) = (0, height)
     }
     if stacked { lineHeight = max(height, verb.height(for: width - iconWidth - gap)) }
     place(icon, iconWidth, gap: gap)
@@ -462,7 +408,6 @@ final class TranscriptSentHeader: TranscriptFlippedView {
     let nameRoom = stacked ? width : max(available / 2, available - previewWidth - timeWidth)
     place(recipient, min(nameWidth, nameRoom), gap: Theme.Spacing.small)
     if stacked { nextLine() }
-
     let start = edge
     let noteRoom = max(0, width - edge - arrowWidth - timeWidth - gap)
     if stacked && status == .unconfirmed { lineHeight = max(height, preview.height(for: noteRoom)) }
@@ -475,17 +420,13 @@ final class TranscriptSentHeader: TranscriptFlippedView {
   }
 }
 
-// MARK: - MacSentMessageBody
-
 #if os(macOS)
-  /// Selectable Markdown inside a message to another session or a side question.
   final class MacSentMessageBody: TranscriptFlippedView {
     private var warning: NSTextField?
     private var runs: [TranscriptTableTextRun] = []
     private var gaps: [CGFloat] = []
     private var pendingResize = false
     var sizeChanged: (() -> Void)?
-
     static func split(for source: String, style: TranscriptTableTextStyle) -> MessageTextSplit? {
       guard style.isEnabled, style.usesNativeTableGrid, let values = style.environment.values,
         values.markdownOutputRendering == .rich
@@ -500,7 +441,6 @@ final class TranscriptSentHeader: TranscriptFlippedView {
       }
       return split
     }
-
     func show(
       _ source: String, error: String? = nil, rowID: String? = nil, pieces: [MessageTextPiece],
       style: TranscriptTableTextStyle, width: CGFloat
@@ -518,7 +458,6 @@ final class TranscriptSentHeader: TranscriptFlippedView {
         warning?.removeFromSuperview()
         warning = nil
       }
-
       var next: [TranscriptTableTextRun] = []
       for (index, piece) in pieces.enumerated() {
         let old = index < runs.count ? runs[index] : nil
@@ -554,7 +493,6 @@ final class TranscriptSentHeader: TranscriptFlippedView {
       runs = next
       gaps = pieces.map(\.gapAbove)
     }
-
     func fit(width: CGFloat) -> CGFloat {
       var top: CGFloat = 0
       if let warning {
@@ -571,7 +509,6 @@ final class TranscriptSentHeader: TranscriptFlippedView {
       }
       return ceil(top)
     }
-
     override func invalidateIntrinsicContentSize() {
       guard sizeChanged != nil, !pendingResize else { return }
       pendingResize = true
@@ -582,7 +519,6 @@ final class TranscriptSentHeader: TranscriptFlippedView {
         }
       }
     }
-
     func close() {
       sizeChanged = nil
       for run in runs {

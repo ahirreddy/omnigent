@@ -1,23 +1,4 @@
 //! Live conversation reducer: folds history pages and stream events into presentable state.
-//!
-//! The reducer is a pure, deterministic state machine ported from `NativeLab`'s
-//! `LiveConversationReducer`, `SessionEventState`, `ConversationActivity` and
-//! `LiveEventPresentation`, adjusted to the current server contract
-//! (`client-core/docs/wire-contract.md`).
-//!
-//! - [`LiveReducer`] holds a [`ConversationSnapshot`]: rows (messages, in-flight text keyed by
-//!   `message_id` and chunk `index`, reasoning summaries, tool calls and outputs, errors and
-//!   lifecycle receipts), decisions, the session header and sparse [`SessionEventState`].
-//! - [`LiveReducer::apply`] folds one decoded [`ServerStreamEvent`];
-//!   [`LiveReducer::apply_value`] decodes the SSE `data:` JSON first (aliases, scope and the
-//!   flat/nested item shapes). [`LiveReducer::reconcile`] merges an authoritative history read.
-//! - Every call returns a [`ChangeSet`] of [`RowOp`]s keyed by stable row id, plus wholesale
-//!   header, decision and section replacements, so a host store can patch in place.
-//! - [`project_item`] is the single item presentation used for both history and live commits.
-//!   Activity titles such as `Using <model>` and `Terminal output` come from it.
-//!
-//! History-vs-live reconciliation across hydrations and reconnects lives in
-//! [`crate::reconcile`].
 
 mod activity;
 mod children;
@@ -42,6 +23,7 @@ pub(crate) mod tests;
 use omnigent_protocol::{DecodeError, FromWire, ServerStreamEvent};
 use serde_json::{Map, Value};
 
+use crate::macros::pub_enums;
 use crate::realtime::StreamEvent;
 
 pub use activity::{ProjectionError, drop_handback_results, interrupted_reply, project_item};
@@ -57,23 +39,18 @@ pub use state::{
     TurnStatus, WorkspaceFileAccess,
 };
 
-/// Why an event could not be applied. The reducer state is unchanged.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum ReducerError {
-    /// The event payload does not decode (a known type with a broken shape).
-    #[error("could not decode stream event: {0}")]
-    Decode(#[from] DecodeError),
-    /// A committed item cannot be shown.
-    #[error("could not present committed item: {0}")]
-    Projection(#[from] ProjectionError),
+pub_enums! {
+    /// Why an event could not be applied. The reducer state is unchanged.
+    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+    pub enum ReducerError {
+        #[error("could not decode stream event: {0}")] Decode(#[from] DecodeError) => "The event payload does not decode (a known type with a broken shape).",
+        #[error("could not present committed item: {0}")] Projection(#[from] ProjectionError) => "A committed item cannot be shown.",
+    }
 }
 
-/// `NativeLab` accepted `response.TaskStatus.<STATUS>` aliases for the response lifecycle.
 const TASK_STATUS_ALIAS: &str = ".TaskStatus.";
 
-/// The canonical type of a wire event type: `response.TaskStatus.COMPLETED` becomes
-/// `response.completed` and the retired `response.started` becomes `response.in_progress`
-/// (wire-contract divergence D3).
+/// The canonical type of a wire event type: `response.TaskStatus.COMPLETED` becomes `response.completed` and the retired `response.started` becomes `response.in_progress` (wire-contract divergence D3).
 #[must_use]
 pub fn canonical_event_type(event_type: &str) -> String {
     if event_type.contains(TASK_STATUS_ALIAS) {
@@ -90,8 +67,6 @@ fn string<'a>(fields: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
     fields.get(key).and_then(Value::as_str)
 }
 
-/// Fills what older payloads leave implicit on a committed item: a message without a role is the
-/// assistant's, and an item without a response id belongs to the event's `response_id`.
 fn complete_item(fields: &mut Map<String, Value>) {
     let event_response = string(fields, "response_id").map(str::to_owned);
     let Some(Value::Object(item)) = fields.get_mut("item") else {
@@ -121,14 +96,8 @@ fn complete_item(fields: &mut Map<String, Value>) {
 }
 
 /// Decodes one stream event payload (the SSE `data:` JSON) for the conversation `session_id`.
-///
-/// Returns `Ok(None)` for an event scoped to another conversation (`conversation_id` or
-/// `session_id` naming a different session): it must not touch this conversation.
-///
 /// # Errors
-///
-/// The payload is not an object, has no `type`, or is a known type with a broken shape (for
-/// example a negative `context_tokens` or a fractional chunk `index`).
+/// The payload is not an object, has no `type`, or is a known type with a broken shape (for example a negative `context_tokens` or a fractional chunk `index`).
 pub fn decode_event(
     value: Value,
     session_id: &str,
@@ -160,10 +129,8 @@ pub fn decode_event(
 
 impl LiveReducer {
     /// Decodes and applies one stream event payload (the SSE `data:` JSON).
-    ///
     /// # Errors
-    ///
-    /// As [`decode_event`] and [`LiveReducer::apply`]. The state is unchanged on error.
+    /// As [`decode_event`] and [`LiveReducer::apply`].
     pub fn apply_value(&mut self, value: Value) -> Result<Outcome, ReducerError> {
         let Some(event) = decode_event(value, self.snapshot().id())? else {
             return Ok(Outcome::default());
@@ -172,9 +139,7 @@ impl LiveReducer {
     }
 
     /// Decodes and applies one event from the session stream machine.
-    ///
     /// # Errors
-    ///
     /// As [`LiveReducer::apply_value`].
     pub fn apply_stream_event(&mut self, event: &StreamEvent) -> Result<Outcome, ReducerError> {
         self.apply_value(Value::Object(event.data.clone()))

@@ -11,28 +11,22 @@ public import OmnigentPlatform
 nonisolated public struct CustomAgentRow: Identifiable, Hashable, Sendable {
   /// Agent id.
   public let id: String
-  /// Name.
+  /// Display name.
   public let name: String
-  /// Description.
+  /// Optional description.
   public let description: String?
   /// Harness label.
   public let harness: String
-  /// Created.
+  /// Creation timestamp.
   public let created: Date?
-  /// Last edited.
+  /// Last edited timestamp.
   public let edited: Date?
-
   /// Creates a row.
   public init(
-    id: String, name: String, description: String?, harness: String, created: Date?,
-    edited: Date?
+    id: String, name: String, description: String?, harness: String, created: Date?, edited: Date?
   ) {
-    self.id = id
-    self.name = name
-    self.description = description
-    self.harness = harness
-    self.created = created
-    self.edited = edited
+    (self.id, self.name, self.description) = (id, name, description)
+    (self.harness, self.created, self.edited) = (harness, created, edited)
   }
 }
 
@@ -40,124 +34,108 @@ nonisolated public struct CustomAgentRow: Identifiable, Hashable, Sendable {
 nonisolated public struct CustomAgentMCPServer: Identifiable, Hashable, Sendable {
   /// Tool name.
   public let id: String
-  /// `stdio · npx -y …` or `http · https://…`.
+  /// Transport and command/URL summary.
   public let summary: String
-  /// Can be changed or removed here.
+  /// Whether the server can be edited or removed here.
   public let isEditable: Bool
-  /// What the editor starts from.
+  /// Initial editor payload.
   public var edit: MCPServerEdit?
-
   /// Creates a server.
   public init(id: String, summary: String, isEditable: Bool, edit: MCPServerEdit? = nil) {
-    self.id = id
-    self.summary = summary
-    self.isEditable = isEditable
-    self.edit = edit
+    (self.id, self.summary, self.isEditable, self.edit) = (id, summary, isEditable, edit)
   }
 }
 
-/// The editable configuration of one of the caller's agents.
+/// Editable configuration of one of the caller's agents.
 nonisolated public struct CustomAgentConfigForm: Hashable, Sendable {
   /// Agent id.
   public var id: String
-  /// Name (not editable).
+  /// Agent name (read-only).
   public var name: String
-  /// Description.
+  /// Agent description.
   public var description: String
-  /// Instructions.
+  /// System instructions.
   public var instructions: String
-  /// Model.
+  /// Model identifier.
   public var model: String
   /// Harness id.
   public var harness: String
-  /// MCP servers.
+  /// Configured MCP servers.
   public var mcpServers: [CustomAgentMCPServer]
-  /// Servers marked for removal.
+  /// MCP servers marked for removal.
   public var removedMCPServers: Set<String> = []
-  /// Added servers and changes to editable ones, by name.
+  /// Added or edited MCP servers keyed by name.
   public var mcpEdits: [String: MCPServerEdit] = [:]
-
   /// Creates the form.
   public init(
     id: String, name: String, description: String, instructions: String, model: String,
     harness: String, mcpServers: [CustomAgentMCPServer]
   ) {
-    self.id = id
-    self.name = name
-    self.description = description
-    self.instructions = instructions
-    self.model = model
-    self.harness = harness
-    self.mcpServers = mcpServers
+    (self.id, self.name, self.description, self.instructions) = (
+      id, name, description, instructions
+    )
+    (self.model, self.harness, self.mcpServers) = (model, harness, mcpServers)
   }
 }
 
-/// Settings > Custom agents.
+/// State for Settings > Custom agents.
 public struct CustomAgentsSettingsState: Equatable, Sendable {
-  /// The server's agents (read-only here).
+  /// Read-only server agents.
   public var serverAgents: [CustomAgentRow]
-  /// The caller's own agents.
+  /// Caller's personal agents.
   public var myAgents: [CustomAgentRow]
-  /// Still loading.
+  /// Whether lists are still loading.
   public var isLoading: Bool
-  /// The agent being edited: loading (`nil` form) or loaded.
+  /// Active agent editor form, if open.
   public var editing: CustomAgentConfigForm?
-  /// The editor is loading its configuration.
+  /// Whether the editor configuration is loading.
   public var isLoadingConfig: Bool
-  /// Harnesses an agent can run on.
+  /// Available harnesses for agents.
   public var harnesses: [AgentHarnessOption]
-  /// A save or removal is in flight.
+  /// Whether a save or removal is in flight.
   public var isSaving: Bool
-  /// Why loading or the last change failed.
+  /// Load or save error message.
   public var errorMessage: String?
-  /// Sessions still use the agent being removed: the server's explanation.
+  /// Server explanation when sessions still use an agent being removed.
   public var inUseMessage: String?
-
   /// Creates the state.
   public init(
-    serverAgents: [CustomAgentRow] = [], myAgents: [CustomAgentRow] = [],
-    isLoading: Bool = false, editing: CustomAgentConfigForm? = nil,
-    isLoadingConfig: Bool = false, harnesses: [AgentHarnessOption] = [],
-    isSaving: Bool = false, errorMessage: String? = nil, inUseMessage: String? = nil
+    serverAgents: [CustomAgentRow] = [], myAgents: [CustomAgentRow] = [], isLoading: Bool = false,
+    editing: CustomAgentConfigForm? = nil, isLoadingConfig: Bool = false,
+    harnesses: [AgentHarnessOption] = [], isSaving: Bool = false, errorMessage: String? = nil,
+    inUseMessage: String? = nil
   ) {
-    self.serverAgents = serverAgents
-    self.myAgents = myAgents
-    self.isLoading = isLoading
-    self.editing = editing
-    self.isLoadingConfig = isLoadingConfig
-    self.harnesses = harnesses
-    self.isSaving = isSaving
-    self.errorMessage = errorMessage
-    self.inUseMessage = inUseMessage
+    (self.serverAgents, self.myAgents, self.isLoading, self.editing, self.isLoadingConfig) = (
+      serverAgents, myAgents, isLoading, editing, isLoadingConfig
+    )
+    (self.harnesses, self.isSaving, self.errorMessage, self.inUseMessage) = (
+      harnesses, isSaving, errorMessage, inUseMessage
+    )
   }
 }
 
-/// What Settings > Custom agents can do.
+/// Actions for Settings > Custom agents.
 public struct CustomAgentsSettingsActions {
   /// Opens the create sheet.
   public var create: @MainActor () -> Void
-  /// Opens one of the caller's agents for editing, or `nil` when unsupported.
+  /// Opens an agent for editing, or `nil` when unsupported.
   public var edit: (@MainActor (CustomAgentRow) -> Void)?
-  /// Saves the editor.
+  /// Saves the editor form.
   public var save: @MainActor (CustomAgentConfigForm) -> Void
   /// Removes an agent; `force` removes one sessions still use.
   public var remove: @MainActor (String, Bool) -> Void
   /// Closes the editor.
   public var closeEditor: @MainActor () -> Void
-
   /// Creates the actions.
   public init(
-    create: @escaping @MainActor () -> Void,
-    edit: (@MainActor (CustomAgentRow) -> Void)?,
+    create: @escaping @MainActor () -> Void, edit: (@MainActor (CustomAgentRow) -> Void)?,
     save: @escaping @MainActor (CustomAgentConfigForm) -> Void,
     remove: @escaping @MainActor (String, Bool) -> Void,
     closeEditor: @escaping @MainActor () -> Void
   ) {
-    self.create = create
-    self.edit = edit
-    self.save = save
-    self.remove = remove
-    self.closeEditor = closeEditor
+    (self.create, self.edit, self.save, self.remove, self.closeEditor) = (
+      create, edit, save, remove, closeEditor
+    )
   }
 }
 
@@ -165,21 +143,18 @@ public struct CustomAgentsSettingsActions {
 public struct CustomAgentsSettingsSection: SettingsContent {
   private let state: CustomAgentsSettingsState
   private let actions: CustomAgentsSettingsActions
-
   /// Pairs the server's custom agents with the actions available to this user.
   public init(state: CustomAgentsSettingsState, actions: CustomAgentsSettingsActions) {
-    self.state = state
-    self.actions = actions
+    (self.state, self.actions) = (state, actions)
   }
-
   /// Builds the agent list and its editing controls.
   public func makeView(in context: NativeViewContext = .init()) -> NativeView {
-    ContentFormHost(self) { input in
-      let draft = AgentSettingsDraft(input: input, context: context)
+    hostForm { input in
+      let draft = AgentSettingsDraft(input: input, ctx: context)
       return ObservedContent(
-        reading: { draft.screen },
-        render: { screen in
-          switch screen {
+        { draft.screen },
+        {
+          switch $0 {
           case .list: draft.list()
           case .loading: draft.editor(nil)
           case .editing(let form): draft.editor(.local(form))
@@ -187,11 +162,8 @@ public struct CustomAgentsSettingsSection: SettingsContent {
         })
     }
   }
-
   /// Applies server changes while keeping the current agent draft.
-  public func update(_ view: NativeView, in context: NativeViewContext) {
-    (view as? ContentFormHost<Self>)?.input.value = self
-  }
+  public func update(_ view: NativeView, in context: NativeViewContext) { refreshForm(view) }
 
   private enum Screen: Equatable {
     case list
@@ -201,50 +173,37 @@ public struct CustomAgentsSettingsSection: SettingsContent {
 
   private struct AgentSettingsDraft {
     let input: NativeValue<CustomAgentsSettingsSection>
-    let context: NativeViewContext
+    let ctx: NativeViewContext
     private let search = NativeValue.local("")
     private let pendingRemoval = NativeValue<String?>.local(nil)
-
-    init(input: NativeValue<CustomAgentsSettingsSection>, context: NativeViewContext) {
-      self.input = input
-      self.context = context
-    }
-
     private var state: CustomAgentsSettingsState { input.value.state }
     private var actions: CustomAgentsSettingsActions { input.value.actions }
     var screen: Screen {
-      if let editing = state.editing { return .editing(editing) }
-      return state.isLoadingConfig ? .loading : .list
+      state.editing.map(Screen.editing) ?? (state.isLoadingConfig ? .loading : .list)
     }
 
     func list() -> NativeView {
-      let field = SearchField("Search agents", text: search, identifier: "custom-agent-search")
-      let section = settingsGroup(in: context, rows: [field.makeView(in: context)])
-      let rows = ObservedContent { agentLists() }
-      let column = NativeStack(
-        spacing: 16, insets: ContentInsets(16), views: [section, messages(), rows])
-      return NativeScrollPane(content: column)
+      let section = ctx.group([
+        SearchField("Search agents", text: search, identifier: "custom-agent-search")
+          .makeView(in: ctx)
+      ])
+      return ctx.scrollPage([section, messages(), ObservedContent { agentLists() }])
     }
 
     private func agentLists() -> NativeView {
-      let create = ContentAction("Create", symbol: "plus", in: context) { actions.create() }
-        .named("custom-agent-create")
-      var rows: [NativeView] = [
-        context.settingsActions([create], leading: context.formHeading("Yours"))
-      ]
+      let create = ctx.actionButton(
+        "Create", symbol: "plus", id: "custom-agent-create", action: actions.create)
+      var rows: [NativeView] = [ctx.bar([create], leading: ctx.formHeading("Yours"))]
       if state.isLoading && state.myAgents.isEmpty {
         rows.append(LoadingCaptionView(title: "Loading…"))
       }
       for agent in filter(state.myAgents) {
-        let row = NativeStack(.horizontal, spacing: 10)
-        row.append(label(agent), share: 1)
-        if let edit = actions.edit {
-          row.append(
-            ContentAction("Edit…", in: context) { edit(agent) }
-              .named("custom-agent-edit-\(agent.name)"))
-        }
+        let trailing: [NativeView] =
+          actions.edit.map { edit in
+            [ctx.actionButton("Edit…", id: "custom-agent-edit-\(agent.name)") { edit(agent) }]
+          } ?? []
         rows.append(
-          ContentMenuHost(row) { _ in
+          ContentMenuHost(settingsRow(label(agent), trailing: trailing, spacing: 10)) { _ in
             [
               .action(
                 .init(title: "Delete…", symbol: "trash") { remove(agent.id, name: agent.name) })
@@ -253,36 +212,21 @@ public struct CustomAgentsSettingsSection: SettingsContent {
       }
       if !state.isLoading && state.myAgents.isEmpty {
         rows.append(
-          context.formDetail(
-            "No custom agents yet. Create one to keep it available for new sessions."))
+          ctx.formDetail("No custom agents yet. Create one to keep it available for new sessions."))
       }
       var builtin = filter(state.serverAgents).map(label)
       if !state.isLoading && state.serverAgents.isEmpty {
-        builtin.append(context.formDetail("No server agents."))
+        builtin.append(ctx.formDetail("No server agents."))
       }
-      return NativeStack(
-        spacing: 16,
-        views: [
-          settingsGroup(in: context, rows: rows),
-          settingsGroup("Built-in & Server Agents", in: context, rows: builtin),
-        ])
+      return vStack(16, [ctx.group(rows), ctx.group("Built-in & Server Agents", builtin)])
     }
 
     private func label(_ agent: CustomAgentRow) -> NativeView {
-      let stack = NativeStack(spacing: 2, views: [context.settingsCaption(agent.name)])
+      let stack = vStack(2, [ctx.caption(agent.name)])
       if let description = agent.description, !description.isEmpty {
         stack.append(
-          contentLabel(description, font: context.font(.caption1), color: .secondaryText, lines: 2))
+          contentLabel(description, font: ctx.font(.caption1), color: .secondaryText, lines: 2))
       }
-      stack.append(context.formDetail(detail(agent)))
-      stack.configureAccessibility(
-        id: "custom-agent-\(agent.name)",
-        label: [agent.name, agent.description, detail(agent)].compactMap { $0 }.joined(
-          separator: ", "))
-      return stack
-    }
-
-    private func detail(_ agent: CustomAgentRow) -> String {
       var parts = [agent.harness]
       if let created = agent.created {
         parts.append("Created \(created.formatted(date: .abbreviated, time: .omitted))")
@@ -290,21 +234,25 @@ public struct CustomAgentsSettingsSection: SettingsContent {
       if let edited = agent.edited {
         parts.append("Edited \(edited.formatted(date: .abbreviated, time: .omitted))")
       }
-      return parts.joined(separator: " \u{00B7} ")
+      let summary = parts.joined(separator: " \u{00B7} ")
+      stack.append(ctx.formDetail(summary))
+      stack.configureAccessibility(
+        id: "custom-agent-\(agent.name)",
+        label: [agent.name, agent.description, summary].compactMap { $0 }.joined(separator: ", "))
+      return stack
     }
 
     private func filter(_ agents: [CustomAgentRow]) -> [CustomAgentRow] {
-      let needle = search.value.trimmingCharacters(in: .whitespaces).lowercased()
-      guard !needle.isEmpty else { return agents }
-      return agents.filter {
-        "\($0.name) \($0.description ?? "")".lowercased().contains(needle)
-      }
+      let needle = search.value.trimmedSpaces.lowercased()
+      return needle.isEmpty
+        ? agents
+        : agents.filter { "\($0.name) \($0.description ?? "")".lowercased().contains(needle) }
     }
 
     private func remove(_ id: String, name: String) {
-      context.confirm(
-        "Delete \(name)?", message: "New sessions can no longer use it.",
-        accept: "Delete", destructive: true
+      ctx.confirm(
+        "Delete \(name)?", message: "New sessions can no longer use it.", accept: "Delete",
+        destructive: true
       ) {
         pendingRemoval.value = id
         actions.remove(id, false)
@@ -313,136 +261,74 @@ public struct CustomAgentsSettingsSection: SettingsContent {
 
     private func messages() -> NativeView {
       ObservedContent {
-        let stack = NativeStack(spacing: 8)
+        var views: [NativeView] = []
         if let error = state.errorMessage {
-          stack.append(context.settingsError(error).named("custom-agent-error"))
+          views.append(ctx.errorView(error).named("custom-agent-error"))
         }
         if let inUse = state.inUseMessage, let id = pendingRemoval.value {
-          stack.append(
-            contentCaption(
-              inUse, symbol: "exclamationmark.triangle.fill", in: context, color: .systemOrange))
-          stack.append(ContentAction("Remove Anyway", in: context) { actions.remove(id, true) })
+          views.append(ctx.warningView(inUse, filled: true))
+          views.append(ContentAction("Remove Anyway", in: ctx) { actions.remove(id, true) })
         }
-        return stack
+        return vStack(8, views)
       }
     }
 
     func editor(_ form: NativeValue<CustomAgentConfigForm>?) -> NativeView {
-      let column = NativeStack(spacing: 14, insets: ContentInsets(16))
-      let back = ContentAction("Custom Agents", symbol: "chevron.backward", in: context) {
-        actions.closeEditor()
-      }
-      column.append(back)
-      column.append(messages())
+      let back = ctx.backButton("Custom Agents", action: actions.closeEditor)
       guard let form else {
-        column.append(LoadingCaptionView(title: "Loading…"))
-        return column
+        return vStack(
+          14, insets: ContentInsets(16), [back, messages(), LoadingCaptionView(title: "Loading…")])
       }
       let harness = ObservedContent(
-        reading: { state.harnesses },
-        render: { options in
+        { state.harnesses },
+        { options in
           var choices = options.map(\.id)
           if !choices.contains(form.value.harness) { choices.append(form.value.harness) }
-          return context.settingsChoice(
-            "Harness", identifier: "custom-agent-harness",
-            selection: form.harness, choices: choices
+          return ctx.choiceRow(
+            "Harness", id: "custom-agent-harness", selection: form.harness, choices: choices
           ) { id in options.first { $0.id == id }?.label ?? id }
         })
-      column.append(
-        settingsGroup(
-          form.value.name, in: context,
-          rows: [
-            context.settingsField("Description", text: form.description), harness,
-            context.settingsField("Model", text: form.model),
-          ]))
       let instructions = ContentField(
-        "Instructions", text: form.instructions, lines: 6...20, in: context)
-      column.append(settingsGroup("Instructions", in: context, rows: [instructions]))
-      column.append(AgentMCPSection(form: form, context: context).makeView())
-      let delete = ContentAction("Delete Agent…", in: context) {
+        "Instructions", text: form.instructions, lines: 6...20, in: ctx)
+      let delete = ContentAction("Delete Agent…", in: ctx) {
         remove(form.value.id, name: form.value.name)
       }
-      let save = SettingsSubmit("Save", identifier: "custom-agent-save", in: context) {
-        !state.isSaving && form.value != state.editing
-      } action: {
-        actions.save(form.value)
-      }
-      let busy = NativeValue(get: { state.isSaving }, set: { _ in })
-      column.append(
-        context.settingsActions([context.settingsProgress(busy), save], leading: delete))
-      return NativeScrollPane(content: column)
+      let save = ctx.submitButton(
+        "Save", id: "custom-agent-save",
+        enabled: { !state.isSaving && form.value != state.editing },
+        action: { actions.save(form.value) })
+      return ctx.scrollPage(
+        [
+          back, messages(),
+          ctx.group(
+            form.value.name,
+            [
+              ctx.fieldRow("Description", text: form.description), harness,
+              ctx.fieldRow("Model", text: form.model),
+            ]),
+          ctx.group("Instructions", [instructions]), agentMCPSection(form: form, in: ctx),
+          ctx.bar([ctx.spinner(.readOnly { state.isSaving }), save], leading: delete),
+        ], spacing: 14)
     }
   }
 }
 
-// MARK: - AgentMCPSection
-
-struct AgentMCPSection {
-  let form: NativeValue<CustomAgentConfigForm>
-  let context: NativeViewContext
-
-  private struct Servers: Equatable {
-    let stored: [CustomAgentMCPServer]
-    let removed: Set<String>
-    let added: [MCPServerEdit]
-
-    init(_ form: CustomAgentConfigForm) {
-      stored = form.mcpServers
-      removed = form.removedMCPServers
-      added = form.mcpEdits.values.filter(\.isNew).sorted { $0.name < $1.name }
-    }
+private struct MCPServerSnapshot: Equatable {
+  let stored: [CustomAgentMCPServer]
+  let removed: Set<String>
+  let added: [MCPServerEdit]
+  init(_ form: CustomAgentConfigForm) {
+    (stored, removed) = (form.mcpServers, form.removedMCPServers)
+    added = form.mcpEdits.values.filter(\.isNew).sorted { $0.name < $1.name }
   }
+}
 
-  func makeView() -> NativeView {
-    ObservedContent(
-      reading: { Servers(form.value) },
-      render: { servers in
-        let add = ContentAction("Add", symbol: "plus", in: context) {
-          open(MCPServerEdit(isNew: true))
-        }.named("custom-agent-add-mcp")
-        var rows = [context.settingsActions([add], leading: context.formHeading("MCP Servers"))]
-        if servers.stored.isEmpty, servers.added.isEmpty { rows.append(context.formDetail("None")) }
-        for item in servers.stored {
-          rows.append(stored(item, removed: servers.removed.contains(item.id)))
-        }
-        for edit in servers.added {
-          let amend = ContentAction("Edit…", in: context) { open(edit) }
-          let remove = ContentAction("Remove", in: context) { form.value.mcpEdits[edit.name] = nil }
-          let label = context.settingsCaption(edit.name, detail: "New")
-          rows.append(context.settingsActions([amend, remove], leading: label))
-        }
-        return settingsGroup(in: context, rows: rows)
-      })
-  }
-
-  private func stored(_ item: CustomAgentMCPServer, removed: Bool) -> NativeView {
-    let name = NativeLabel(item.id, font: context.font(.body))
-    if removed {
-      name.attributedText = NSAttributedString(
-        string: item.id, attributes: [.strikethroughStyle: NSUnderlineStyle.single.rawValue])
-      name.describeContent("\(item.id), removed")
-    }
-    let label = NativeStack(spacing: 2, views: [name, context.formDetail(item.summary)])
-    guard item.isEditable else { return label }
-    var buttons: [NativeView] = []
-    if !removed, let edit = item.edit {
-      buttons.append(
-        ContentAction("Edit…", in: context) { open(form.value.mcpEdits[item.id] ?? edit) })
-    }
-    buttons.append(
-      ContentAction(removed ? "Keep" : "Remove", in: context) {
-        if removed {
-          form.value.removedMCPServers.remove(item.id)
-        } else {
-          form.value.removedMCPServers.insert(item.id)
-        }
-      })
-    return context.settingsActions(buttons, leading: label)
-  }
-
-  private func open(_ server: MCPServerEdit) {
+private func agentMCPSection(
+  form: NativeValue<CustomAgentConfigForm>, in ctx: NativeViewContext
+) -> NativeView {
+  func open(_ server: MCPServerEdit) {
     let title = server.isNew ? "Add MCP Server" : "Edit \(server.name)"
-    context.presentSheet(title, size: CGSize(width: 460, height: 460), showsDone: false) { sheet in
+    ctx.presentSheet(title, size: CGSize(width: 460, height: 460), showsDone: false) { sheet in
       let taken = Set(form.value.mcpServers.map(\.id))
         .union(form.value.mcpEdits.keys).subtracting([server.originalName])
       return MCPServerEditorSheet(
@@ -457,81 +343,108 @@ struct AgentMCPSection {
       ).makeView(in: sheet)
     }
   }
+  return ObservedContent(
+    { MCPServerSnapshot(form.value) },
+    { servers in
+      let add = ctx.actionButton("Add", symbol: "plus", id: "custom-agent-add-mcp") {
+        open(MCPServerEdit(isNew: true))
+      }
+      var rows = [ctx.bar([add], leading: ctx.formHeading("MCP Servers"))]
+      if servers.stored.isEmpty, servers.added.isEmpty { rows.append(ctx.formDetail("None")) }
+      for item in servers.stored {
+        let removed = servers.removed.contains(item.id)
+        let name = NativeLabel(item.id, font: ctx.font(.body))
+        if removed {
+          name.attributedText = NSAttributedString(
+            string: item.id, attributes: [.strikethroughStyle: NSUnderlineStyle.single.rawValue])
+          name.describeContent("\(item.id), removed")
+        }
+        let label = vStack(2, [name, ctx.formDetail(item.summary)])
+        guard item.isEditable else {
+          rows.append(label)
+          continue
+        }
+        var buttons: [NativeView] = []
+        if !removed, let edit = item.edit {
+          buttons.append(
+            ContentAction("Edit…", in: ctx) { open(form.value.mcpEdits[item.id] ?? edit) })
+        }
+        buttons.append(
+          ContentAction(removed ? "Keep" : "Remove", in: ctx) {
+            form.value.removedMCPServers.toggle(item.id)
+          })
+        rows.append(ctx.bar(buttons, leading: label))
+      }
+      for edit in servers.added {
+        rows.append(
+          ctx.bar(
+            [
+              ContentAction("Edit…", in: ctx) { open(edit) },
+              ContentAction("Remove", in: ctx) { form.value.mcpEdits[edit.name] = nil },
+            ], leading: ctx.caption(edit.name, detail: "New")))
+      }
+      return ctx.group(rows)
+    })
 }
-
-// MARK: - MCPServerEditorSheet
 
 /// A stored header or environment variable in the MCP server editor.
 nonisolated public struct MCPCredentialEdit: Identifiable, Hashable, Sendable {
-  /// What to do with it.
+  /// Pending action for a stored credential.
   public enum Action: Hashable, Sendable {
-    /// Keep the stored value.
     case keep
-    /// Store `value`.
     case replace
-    /// Remove it.
     case remove
   }
-
-  /// Stable within the editor.
+  /// Stable row identifier within the editor.
   public let id = UUID()
-  /// Name.
+  /// Header or variable name.
   public var name: String
-  /// The new value, for `replace`.
+  /// Replacement value when ``action`` is ``Action/replace``.
   public var value: String
-  /// What to do.
+  /// Selected edit action.
   public var action: Action
-  /// The server already stores it.
+  /// Whether the server already stores this credential.
   public var existing: Bool
-
   /// Creates a credential row.
   public init(name: String, value: String = "", action: Action = .keep, existing: Bool) {
-    self.name = name
-    self.value = value
-    self.action = action
-    self.existing = existing
+    (self.name, self.value, self.action, self.existing) = (name, value, action, existing)
   }
 }
 
-/// An MCP server being added to or changed in an agent (the web's `MCPDraft`).
+/// An MCP server being added to or changed in an agent.
 nonisolated public struct MCPServerEdit: Identifiable, Hashable, Sendable {
   /// Tool name.
   public var name: String
-  /// The name it was stored or last saved under; empty for one never saved.
+  /// Stored or last saved name; empty for a new server.
   public var originalName: String
-  /// Not yet on the server.
+  /// Whether this server is not yet on the server.
   public var isNew: Bool
-  /// `http` or `stdio`.
+  /// Transport kind (`http` or `stdio`).
   public var transport: String
-  /// Description.
+  /// Optional description.
   public var description: String
-  /// Endpoint, for `http`.
+  /// Endpoint URL for `http`.
   public var url: String
-  /// Executable, for `stdio`.
+  /// Executable command for `stdio`.
   public var command: String
-  /// Arguments, space separated, for `stdio`.
+  /// Space-separated arguments for `stdio`.
   public var arguments: String
   /// Headers (`http`) or environment variables (`stdio`).
   public var credentials: [MCPCredentialEdit]
-
-  /// The editor's identity: the stored name, or the typed one for a new server.
+  /// Editor identity: stored name, or typed name for a new server.
   public var id: String { originalName.isEmpty ? "new:\(name)" : originalName }
-
   /// Creates an edit.
   public init(
     name: String = "", originalName: String = "", isNew: Bool, transport: String = "http",
     description: String = "", url: String = "", command: String = "", arguments: String = "",
     credentials: [MCPCredentialEdit] = []
   ) {
-    self.name = name
-    self.originalName = originalName
-    self.isNew = isNew
-    self.transport = transport
-    self.description = description
-    self.url = url
-    self.command = command
-    self.arguments = arguments
-    self.credentials = credentials
+    (self.name, self.originalName, self.isNew, self.transport, self.description) = (
+      name, originalName, isNew, transport, description
+    )
+    (self.url, self.command, self.arguments, self.credentials) = (
+      url, command, arguments, credentials
+    )
   }
 }
 
@@ -541,162 +454,140 @@ struct MCPServerEditorSheet: SettingsContent {
   let save: @MainActor (MCPServerEdit) -> Void
   let cancel: @MainActor () -> Void
 
-  func makeView(in context: NativeViewContext) -> NativeView {
+  func makeView(in ctx: NativeViewContext) -> NativeView {
     let edit = NativeValue.local(server)
-    let sheet = NativeStack(spacing: 12, insets: ContentInsets(16))
-    sheet.append(context.formHeading(server.isNew ? "Add MCP Server" : "Edit \(server.name)"))
-    let error = ObservedContent {
-      Self.problem(in: edit.value, taken: taken).map(context.settingsError)
-    }
-    let content = NativeStack(
-      spacing: 16,
-      views: [
-        serverSection(edit, in: context), credentials(edit, in: context), error,
-      ])
-    sheet.append(NativeScrollPane(content: content), share: 1)
-    let close = context.settingsCancel(action: cancel)
-    let done = SettingsSubmit("Done", identifier: "mcp-server-done", primary: true, in: context) {
-      Self.problem(in: edit.value, taken: taken) == nil
-    } action: {
-      save(Self.finished(edit.value))
-    }
-    sheet.append(context.settingsActions([close, done]))
-    return sheet
+    let error = ObservedContent { Self.problem(in: edit.value, taken: taken).map(ctx.errorView) }
+    let done = ctx.submitButton(
+      "Done", id: "mcp-server-done", primary: true,
+      enabled: { Self.problem(in: edit.value, taken: taken) == nil },
+      action: { save(Self.finished(edit.value)) })
+    return ctx.sheetLayout(
+      heading: ctx.formHeading(server.isNew ? "Add MCP Server" : "Edit \(server.name)"),
+      body: vStack(16, [serverSection(edit, in: ctx), credentials(edit, in: ctx), error]),
+      footer: ctx.bar([ctx.cancelButton(action: cancel), done]))
   }
 
-  private func serverSection(_ edit: NativeValue<MCPServerEdit>, in context: NativeViewContext)
+  private func serverSection(_ edit: NativeValue<MCPServerEdit>, in ctx: NativeViewContext)
     -> NativeView
   {
-    let values = context.setting(\.isEnabled, context.isEnabled && server.isNew)
-    let form = SettingsColumn(in: values)
-    let transport = form.choice(
-      "Transport", identifier: "mcp-server-transport",
-      selection: edit.transport, choices: ["http", "stdio"]
-    ) { $0 == "http" ? "HTTP" : "Command" }
-    let address = ObservedContent(
-      reading: { edit.value.transport },
-      render: { transport in
-        if transport == "http" {
-          return context.settingsField(
-            "URL", placeholder: "https://example.com/mcp", text: edit.url)
-        }
-        return NativeStack(
-          spacing: 10,
-          views: [
-            context.settingsField("Command", placeholder: "npx", text: edit.command),
-            context.settingsField(
-              "Arguments", placeholder: "-y @scope/server", text: edit.arguments),
-          ])
-      })
-    form.stack.append(
-      settingsGroup(
-        in: context,
-        rows: [
-          values.settingsField("Name", placeholder: "docs", text: edit.name), transport, address,
-          context.settingsField("Description", text: edit.description),
-        ]))
-    form.apply(values)
-    return form
+    let values = ctx.setting(\.isEnabled, ctx.isEnabled && server.isNew)
+    return settingsForm(in: values) { col in
+      let transport = col.choice(
+        "Transport", identifier: "mcp-server-transport", selection: edit.transport,
+        choices: ["http", "stdio"]
+      ) { $0 == "http" ? "HTTP" : "Command" }
+      let address = ObservedContent(
+        { edit.value.transport },
+        {
+          $0 == "http"
+            ? ctx.fieldRow("URL", placeholder: "https://example.com/mcp", text: edit.url)
+            : vStack(
+              10,
+              [
+                ctx.fieldRow("Command", placeholder: "npx", text: edit.command),
+                ctx.fieldRow("Arguments", placeholder: "-y @scope/server", text: edit.arguments),
+              ])
+        })
+      return [
+        ctx.group([
+          values.fieldRow("Name", placeholder: "docs", text: edit.name), transport, address,
+          ctx.fieldRow("Description", text: edit.description),
+        ])
+      ]
+    }
   }
 
-  private func credentials(_ edit: NativeValue<MCPServerEdit>, in context: NativeViewContext)
+  private func credentials(_ edit: NativeValue<MCPServerEdit>, in ctx: NativeViewContext)
     -> NativeView
   {
     let title = ObservedContent(
-      reading: { edit.value.transport },
-      render: { transport in
-        context.formHeading(transport == "http" ? "Headers" : "Environment")
-      })
-    let add = ContentAction("Add", symbol: "plus", in: context) {
+      { edit.value.transport }, { ctx.formHeading($0 == "http" ? "Headers" : "Environment") })
+    let add = ctx.actionButton("Add", symbol: "plus", id: "mcp-credential-add") {
       edit.value.credentials.append(MCPCredentialEdit(name: "", action: .replace, existing: false))
-    }.named("mcp-credential-add")
+    }
     let fields = ObservedContent(
-      reading: { edit.value.credentials.map(\.id) },
-      render: { ids in
+      { edit.value.credentials.map(\.id) },
+      { ids in
         guard !ids.isEmpty else { return nil }
-        let rows = ids.map { id -> NativeView in
-          let credential = NativeValue<MCPCredentialEdit>(
-            get: {
-              edit.value.credentials.first { $0.id == id }
-                ?? MCPCredentialEdit(name: "", existing: false)
-            },
-            set: { next in
-              guard let index = edit.value.credentials.firstIndex(where: { $0.id == id }) else {
-                return
-              }
-              edit.value.credentials[index] = next
-            })
-          return credentialRow(credential, in: context) {
-            edit.value.credentials.removeAll { $0.id == id }
-          }
-        }
-        return settingsGroup(in: context, rows: rows)
+        return ctx.group(
+          ids.map { id in
+            let credential = NativeValue<MCPCredentialEdit>(
+              {
+                edit.value.credentials.first { $0.id == id }
+                  ?? MCPCredentialEdit(name: "", existing: false)
+              },
+              { next in
+                if let idx = edit.value.credentials.firstIndex(where: { $0.id == id }) {
+                  edit.value.credentials[idx] = next
+                }
+              })
+            return credentialRow(credential, in: ctx) {
+              edit.value.credentials.removeAll { $0.id == id }
+            }
+          })
       })
-    return NativeStack(
-      spacing: 8,
-      views: [
-        context.settingsActions([add], leading: title), fields,
-        context.formDetail(
-          "Stored values are never shown. Keep them, replace them or remove them."),
+    return vStack(
+      8,
+      [
+        ctx.bar([add], leading: title), fields,
+        ctx.formDetail("Stored values are never shown. Keep them, replace them or remove them."),
       ])
   }
 
   private func credentialRow(
-    _ credential: NativeValue<MCPCredentialEdit>,
-    in context: NativeViewContext, remove: @escaping @MainActor () -> Void
+    _ credential: NativeValue<MCPCredentialEdit>, in ctx: NativeViewContext,
+    remove: @escaping @MainActor () -> Void
   ) -> NativeView {
-    let row = NativeStack(.horizontal, spacing: 8)
     let existing = credential.value.existing
-    let name = ContentField("Name", text: credential.name, in: context)
-    name.setEditable(context.isEnabled && !existing)
+    let name = ContentField("Name", text: credential.name, in: ctx)
+    name.setEditable(ctx.isEnabled && !existing)
+    let value = ObservedContent(
+      { credential.value.action },
+      {
+        $0 == .replace || !existing
+          ? ContentField("Value", text: credential.field(\.value), secure: true, in: ctx)
+          : ctx.formDetail($0 == .remove ? "Removed" : "Stored")
+      })
+    let menu = NativeMenuButton()
+    menu.show("Change", symbol: platformValue(mac: "", ios: "chevron.down"))
+    menu.isEnabled = ctx.isEnabled
+    menu.items = {
+      (existing ? [NativeMenuItem(title: "Keep") { credential.value.action = .keep }] : []) + [
+        NativeMenuItem(title: "Replace") { credential.value.action = .replace },
+        NativeMenuItem(title: "Remove") {
+          if existing { credential.value.action = .remove } else { remove() }
+        },
+      ]
+    }
+    let row = NativeStack(.horizontal, spacing: 8)
     row.append(name, share: 1)
-    let field = ObservedContent(
-      reading: { credential.value.action },
-      render: { action in
-        if action == .replace || !existing {
-          return ContentField("Value", text: credential.field(\.value), secure: true, in: context)
-        }
-        return context.formDetail(action == .remove ? "Removed" : "Stored")
-      })
-    row.append(field, share: 1)
-    row.append(
-      context.settingsMenu("Change") {
-        var options: [NativeMenuItem] = []
-        if existing {
-          options.append(NativeMenuItem(title: "Keep") { credential.value.action = .keep })
-        }
-        options.append(NativeMenuItem(title: "Replace") { credential.value.action = .replace })
-        options.append(
-          NativeMenuItem(title: "Remove") {
-            if existing { credential.value.action = .remove } else { remove() }
-          })
-        return options
-      })
+    row.append(value, share: 1)
+    row.append(menu)
     return row
   }
 
   static func finished(_ edit: MCPServerEdit) -> MCPServerEdit {
     var saved = edit
-    saved.name = saved.name.trimmingCharacters(in: .whitespaces)
-    saved.url = saved.url.trimmingCharacters(in: .whitespaces)
-    saved.command = saved.command.trimmingCharacters(in: .whitespaces)
+    (saved.name, saved.url, saved.command) = (
+      saved.name.trimmedSpaces, saved.url.trimmedSpaces, saved.command.trimmedSpaces
+    )
     if saved.isNew { saved.originalName = saved.name }
     return saved
   }
 
   static func problem(in edit: MCPServerEdit, taken: Set<String>) -> String? {
-    let name = edit.name.trimmingCharacters(in: .whitespaces)
+    let name = edit.name.trimmedSpaces
     if name.isEmpty { return "Name the server." }
     if taken.contains(name) { return "Another MCP server has this name." }
     if edit.transport == "http" {
-      let url = URLComponents(string: edit.url.trimmingCharacters(in: .whitespaces))
+      let url = URLComponents(string: edit.url.trimmedSpaces)
       guard let scheme = url?.scheme?.lowercased(), ["http", "https"].contains(scheme),
         url?.host?.isEmpty == false
       else { return "Use an HTTP or HTTPS URL." }
-    } else if edit.command.trimmingCharacters(in: .whitespaces).isEmpty {
+    } else if edit.command.trimmedSpaces.isEmpty {
       return "Enter the command."
     }
-    if edit.credentials.contains(where: { $0.name.trimmingCharacters(in: .whitespaces).isEmpty }) {
+    if edit.credentials.contains(where: { $0.name.trimmedSpaces.isEmpty }) {
       return "Name each \(edit.transport == "http" ? "header" : "variable")."
     }
     return nil

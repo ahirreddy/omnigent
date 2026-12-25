@@ -1,11 +1,7 @@
 //! Which files play as video or show as a PDF, and a recording's chapters.
-//!
-//! As the web decides it: `isVideoFile` and `allowedVideoType` (`web/src/lib/video.ts`,
-//! `videoFetch.ts`), `isPdfFile` (`web/src/shell/codeViewerHelpers.ts`) and
-//! `parseVideoChapters` (`web/src/lib/videoChapters.ts`). The server's `content_type` wins over
-//! the name, except a missing or `application/octet-stream` type for video.
 
-/// Video types the player accepts.
+use crate::macros::{pub_enums, pub_structs};
+
 const VIDEO_TYPES: [&str; 5] = [
     "video/mp4",
     "video/webm",
@@ -14,7 +10,6 @@ const VIDEO_TYPES: [&str; 5] = [
     "video/x-m4v",
 ];
 
-/// The video type each recognized extension stands for.
 const VIDEO_TYPE_BY_EXTENSION: [(&str, &str); 5] = [
     ("mp4", "video/mp4"),
     ("m4v", "video/x-m4v"),
@@ -24,22 +19,19 @@ const VIDEO_TYPE_BY_EXTENSION: [(&str, &str); 5] = [
 ];
 
 const OCTET_STREAM: &str = "application/octet-stream";
-/// TypeScript's extension (`.ts`) maps to MPEG transport streams; such a file is not video here.
 const TRANSPORT_STREAM: &str = "video/mp2t";
 
-/// A 3D model format the viewer reads (web `ModelFormat`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-pub enum ModelFormat {
-    /// Stereolithography, binary or text.
-    Stl,
-    /// 3D Manufacturing Format.
-    ThreeMf,
-    /// Wavefront OBJ text.
-    Obj,
+pub_enums! {
+    /// A 3D model format the viewer reads (web `ModelFormat`).
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+    #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+    pub enum ModelFormat {
+        Stl => "Stereolithography, binary or text.",
+        ThreeMf => "3D Manufacturing Format.",
+        Obj => "Wavefront OBJ text.",
+    }
 }
 
-/// The model format each type servers report for these files stands for.
 const MODEL_TYPES: [(&str, ModelFormat); 6] = [
     ("model/stl", ModelFormat::Stl),
     ("application/sla", ModelFormat::Stl),
@@ -52,8 +44,7 @@ const MODEL_TYPES: [(&str, ModelFormat); 6] = [
     ("model/obj", ModelFormat::Obj),
 ];
 
-/// The 3D model format `path` previews as (web `getModelFormat`): a recognized type wins, else
-/// a `.stl`, `.3mf` or `.obj` name, since servers often send these as octet streams or text.
+/// The 3D model format `path` previews as (web `getModelFormat`): a recognized type wins, else a `.stl`, `.3mf` or `.obj` name, since servers often send these as octet streams or text.
 #[must_use]
 pub fn model_format(path: &str, content_type: Option<&str>) -> Option<ModelFormat> {
     if let Some(kind) = media_type(content_type)
@@ -69,21 +60,18 @@ pub fn model_format(path: &str, content_type: Option<&str>) -> Option<ModelForma
     }
 }
 
-/// A content type's media type, lower-cased, without parameters; `None` when blank.
 fn media_type(content_type: Option<&str>) -> Option<String> {
     let essence = content_type?.split(';').next()?.trim().to_ascii_lowercase();
     (!essence.is_empty()).then_some(essence)
 }
 
-/// The lower-cased extension of `name`'s last segment.
 fn extension(name: &str) -> Option<String> {
     let base = name.rsplit('/').next().unwrap_or(name);
     base.rsplit_once('.')
         .map(|(_, extension)| extension.to_ascii_lowercase())
 }
 
-/// Whether `path` plays as a video (web `isVideoFile`): a `video/` type other than MPEG transport
-/// streams, or with no useful type, a `.mp4`, `.webm`, `.mov`, `.m4v` or `.ogv` name.
+/// Whether `path` plays as a video (web `isVideoFile`): a `video/` type other than MPEG transport streams, or with no useful type, a `.mp4`, `.webm`, `.mov`, `.m4v` or `.ogv` name.
 #[must_use]
 pub fn is_video_file(path: &str, content_type: Option<&str>) -> bool {
     if let Some(kind) = media_type(content_type)
@@ -101,9 +89,6 @@ pub fn is_video_file(path: &str, content_type: Option<&str>) -> bool {
 }
 
 /// The type a downloaded video plays as (web `allowedVideoType`), or `None` when not accepted.
-///
-/// A missing or `application/octet-stream` type falls back to the extension of the path's last
-/// segment, read literally (a `?` or `#` is part of a file name).
 #[must_use]
 pub fn allowed_video_type(content_type: Option<&str>, path: &str) -> Option<&'static str> {
     if let Some(kind) = media_type(content_type)
@@ -118,8 +103,7 @@ pub fn allowed_video_type(content_type: Option<&str>, path: &str) -> Option<&'st
         .map(|(_, kind)| kind)
 }
 
-/// Whether `path` shows as a PDF (web `isPdfFile`): exactly `application/pdf` when the server
-/// gave a type, else a `.pdf` name.
+/// Whether `path` shows as a PDF (web `isPdfFile`): exactly `application/pdf` when the server gave a type, else a `.pdf` name.
 #[must_use]
 pub fn is_pdf_file(path: &str, content_type: Option<&str>) -> bool {
     // Without a type: the text after the last dot, or the whole path without one.
@@ -135,26 +119,21 @@ pub fn is_pdf_file(path: &str, content_type: Option<&str>) -> bool {
 
 /// What follows a recording's path to name its chapters file (`demo.mp4.chapters.vtt`).
 pub const CHAPTERS_SUFFIX: &str = ".chapters.vtt";
-/// A chapters file larger than this is ignored, as the web ignores it.
 const MAX_CHAPTERS_BYTES: usize = 65_536;
-/// More cues than this and none are shown.
 const MAX_CHAPTERS: usize = 200;
-/// A chapter title longer than this, in UTF-16 code units, is skipped.
 const MAX_CHAPTER_TITLE: usize = 500;
 
-/// One chapter of a recording: where it starts and ends, in seconds, and its title.
-#[derive(Debug, Clone, PartialEq)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-pub struct VideoChapter {
-    /// Start, in seconds.
-    pub time: f64,
-    /// End, in seconds.
-    pub end: f64,
-    /// The cue's text, trimmed.
-    pub title: String,
+pub_structs! {
+    /// One chapter of a recording: where it starts and ends, in seconds, and its title.
+    #[derive(Debug, Clone, PartialEq)]
+    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+    pub struct VideoChapter {
+        pub time: f64 => "Start, in seconds.",
+        pub end: f64 => "End, in seconds.",
+        pub title: String => "The cue's text, trimmed.",
+    }
 }
 
-/// `[hh:]mm:ss.ttt` in seconds, as `WebVTT` writes times.
 fn timestamp(text: &str) -> Option<f64> {
     let (clock, millis) = text.split_once('.')?;
     let parts: Vec<&str> = clock.split(':').collect();
@@ -179,7 +158,6 @@ fn timestamp(text: &str) -> Option<f64> {
         .then_some(hours.mul_add(3600.0, minutes.mul_add(60.0, seconds + millis / 1000.0)))
 }
 
-/// A cue's `start --> end [settings]` line.
 fn timing(line: &str) -> Option<(f64, f64)> {
     let (start, rest) = line.split_once("-->")?;
     let end = rest.split_whitespace().next()?;
@@ -187,9 +165,6 @@ fn timing(line: &str) -> Option<(f64, f64)> {
 }
 
 /// The chapters a recording's `WebVTT` file lists, by start (web `parseVideoChapters`).
-///
-/// Each cue's trimmed text, without blank or overlong titles or repeats (`readChapterCues`).
-/// Nothing for a file that is not `WebVTT`, is over 64 KiB, or has over 200 cues.
 #[must_use]
 #[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn parse_video_chapters(text: &str) -> Vec<VideoChapter> {

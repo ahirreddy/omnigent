@@ -1,6 +1,4 @@
 //! Omnigent wire models shared by the native and web clients.
-//!
-//! Pure data and decoding: no I/O and no async runtime, so it builds for `wasm32-unknown-unknown`.
 
 #![cfg_attr(not(feature = "uniffi"), forbid(unsafe_code))]
 #![cfg_attr(

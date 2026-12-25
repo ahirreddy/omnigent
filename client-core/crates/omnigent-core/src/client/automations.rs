@@ -1,11 +1,12 @@
-//! The caller's automations (scheduled tasks): `/v1/scheduled-tasks` lists, creates, edits,
-//! pauses, runs and deletes them. Servers advertise them with `automations_enabled` in
-//! `/v1/info`.
+//! The caller's automations (scheduled tasks): `/v1/scheduled-tasks` lists, creates, edits, pauses, runs and deletes them.
 
 use serde_json::{Map, Value, json};
 
-use super::json::{as_object, opt_array, opt_bool, opt_object, opt_str, opt_u64, req_str};
-use super::requests::validate_identifier;
+use super::json::{
+    as_object, nested_str, opt_array, opt_bool, opt_bool_or, opt_f64, opt_object, opt_str,
+    opt_str_non_empty, opt_str_trimmed, opt_strings, opt_u64, req_array, req_str, req_u64,
+};
+use super::requests::{bad_request, malformed, validate_identifier};
 use super::{ClientCore, SessionError};
 use crate::automation_triggers::is_trigger_prompt;
 use crate::http::HttpTransport;
@@ -26,7 +27,7 @@ const UI_FEATURE_NAMES: [&str; 11] = [
     "import_review",
 ];
 
-/// Advertised defaults for native device-local UI preferences. Missing flags stay unavailable.
+/// Advertised defaults for native device-local UI preferences.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct UiFeatureDefaults([Option<bool>; UI_FEATURE_NAMES.len()]);
 
@@ -44,7 +45,7 @@ impl UiFeatureDefaults {
     }
 }
 
-/// The top-level pages `GET /v1/info` advertises. Missing fields mean unsupported.
+/// The top-level pages `GET /v1/info` advertises.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 #[allow(
     clippy::struct_excessive_bools,
@@ -63,8 +64,7 @@ pub struct ServerPages {
     pub archive_worktree_cleanup: bool,
     /// Sessions can be shared: `single_user` is not `true` and `sharing_mode` is not `off`.
     pub sharing: bool,
-    /// A multi-user server whose admin turned sharing off (`sharing_mode` `off`): Share stays
-    /// visible but disabled, with the reason.
+    /// A multi-user server whose admin turned sharing off (`sharing_mode` `off`): Share stays visible but disabled, with the reason.
     pub sharing_disabled: bool,
     /// The server offers Gadgets.
     pub gadgets: bool,
@@ -80,8 +80,7 @@ pub struct ServerPages {
     pub automation_projects: bool,
     /// `managed_sandboxes_enabled`: an automation can run in a new sandbox each time.
     pub managed_sandboxes: bool,
-    /// Jira, Slack and GitHub trigger templates: session modes plus the
-    /// `session_orchestration` feature, since a trigger's session starts the others.
+    /// Jira, Slack and GitHub trigger templates: session modes plus the `session_orchestration` feature, since a trigger's session starts the others.
     pub automation_triggers: bool,
     /// `sibling_sessions`: the caller can add nested agents to a session family.
     pub sibling_sessions: bool,
@@ -97,8 +96,7 @@ pub struct ServerPages {
     pub automation_inbox: bool,
     /// `proactive_agent_available`: Omni Advisor can post suggestions to the caller's Inbox.
     pub advisor: bool,
-    /// `public_sharing_enabled`: a session can be opened to anyone with the link. Only an
-    /// explicit `false` turns it off, as on the web.
+    /// `public_sharing_enabled`: a session can be opened to anyone with the link.
     pub public_sharing: bool,
     /// `sharing_mode` is `read_only` or `restricted_read_only`: grants are Read only.
     pub sharing_read_only: bool,
@@ -110,16 +108,13 @@ pub struct ServerPages {
     pub project_repository_creation: bool,
     /// The `project_kanban` feature: a project opens its sessions board.
     pub project_kanban: bool,
-    /// The `session_overview` feature: a cost chip opens the session's overview, and agents
-    /// show their costs.
+    /// The `session_overview` feature: a cost chip opens the session's overview, and agents show their costs.
     pub session_overview: bool,
     /// The `import_review` feature: desktop onboarding reviews what a new host carries over.
     pub import_review: bool,
-    /// The `floating_composer` feature: the Mac's system-wide shortcut opens a floating New
-    /// Agent panel.
+    /// The `floating_composer` feature: the Mac's system-wide shortcut opens a floating New Agent panel.
     pub floating_composer: bool,
-    /// The `splittable_terminal_view_ui` feature: a session's Terminal view splits into shell
-    /// panes.
+    /// The `splittable_terminal_view_ui` feature: a session's Terminal view splits into shell panes.
     pub splittable_terminal_view: bool,
     /// `scheduled_task_subhour`: hosts and continued sessions run schedules under an hour.
     pub automation_subhour: bool,
@@ -127,11 +122,9 @@ pub struct ServerPages {
     pub automation_subhour_new_sandbox: bool,
     /// `scheduled_task_trigger_headers`: runs drop a trigger prompt's header before dispatch.
     pub automation_trigger_headers: bool,
-    /// `automation_trigger_poll_minutes`: how often a trigger checks its service (10 when
-    /// the server doesn't say).
+    /// `automation_trigger_poll_minutes`: how often a trigger checks its service (10 when the server doesn't say).
     pub automation_trigger_poll_minutes: u32,
-    /// `session_message_max_chars`: the longest message the server delivers; 0 on older
-    /// servers, which deliver 8,000 characters.
+    /// `session_message_max_chars`: the longest message the server delivers; 0 on older servers, which deliver 8,000 characters.
     pub session_message_max_chars: u32,
     /// `scheduled_task_mcp_services` and an MCP registry: runs can start with MCP services.
     pub automation_mcp_services: bool,
@@ -143,8 +136,7 @@ pub struct ServerPages {
     pub automation_shared_with_me: bool,
     /// `scheduled_task_clone`: an automation can be copied under a new id.
     pub automation_clone: bool,
-    /// `scheduled_task_default_timezone`: agent-created automations take the zone the apps
-    /// record for the caller.
+    /// `scheduled_task_default_timezone`: agent-created automations take the zone the apps record for the caller.
     pub automation_default_timezone: bool,
     /// `scheduled_task_run_pull_requests`: the PRs each run created or worked on.
     pub automation_run_pull_requests: bool,
@@ -156,11 +148,9 @@ pub struct ServerPages {
     pub session_create_permission_modes: bool,
     /// The `workflows` feature and `workflows`: saved workflows, their pages and Run a workflow.
     pub workflows: bool,
-    /// `workflow_sharing` on a multi-user server with workflows: a workflow can be shared, and
-    /// the Workflows page lists those shared with the caller.
+    /// `workflow_sharing` on a multi-user server with workflows: a workflow can be shared, and the Workflows page lists those shared with the caller.
     pub workflow_sharing: bool,
-    /// `session_create_workflow_id` with workflows on: a trigger's workers can start as runs of
-    /// the saved workflow their instructions run.
+    /// `session_create_workflow_id` with workflows on: a trigger's workers can start as runs of the saved workflow their instructions run.
     pub session_create_workflow_id: bool,
     /// Schedules accept a saved workflow and its run details as structured fields.
     pub scheduled_task_workflow_id: bool,
@@ -183,27 +173,21 @@ impl ServerPages {
     /// Decodes the page fields of a `/v1/info` body.
     ///
     /// # Errors
-    ///
     /// A description of the first field with the wrong shape.
     pub fn from_value(value: &Value) -> Result<Self, String> {
         let object = as_object(value, "/v1/info")?;
         let features = opt_object(object, "features")?;
-        let feature = |name: &str| {
-            features.map_or(Ok(false), |features| {
-                opt_bool(features, name).map(|flag| flag.unwrap_or(false))
-            })
-        };
-        let session_modes = opt_bool(object, "scheduled_task_session_modes")?.unwrap_or(false);
-        let single_user = opt_bool(object, "single_user")?.unwrap_or(false);
-        let sharing_mode = opt_str(object, "sharing_mode")?;
-        let sharing_off = sharing_mode.as_deref() == Some("off");
-        let sharing_restricted = sharing_mode.as_deref() == Some("restricted_read_only");
-        let flag = |name: &str| opt_bool(object, name).map(|flag| flag.unwrap_or(false));
+        let feature = |name: &str| features.map_or(Ok(false), |map| opt_bool_or(map, name, false));
+        let flag = |name: &str| opt_bool_or(object, name, false);
         let count = |name: &str| {
             opt_u64(object, name)
                 .map(|value| value.map(|value| u32::try_from(value).unwrap_or(u32::MAX)))
         };
-        let mcp_registry = has_connection(object, "mcp")?;
+        let session_modes = flag("scheduled_task_session_modes")?;
+        let single_user = flag("single_user")?;
+        let sharing_mode = opt_str(object, "sharing_mode")?;
+        let sharing_off = sharing_mode.as_deref() == Some("off");
+        let sharing_restricted = sharing_mode.as_deref() == Some("restricted_read_only");
         let gadgets = feature("gadgets")?;
         let workflows = feature("workflows")? && flag("workflows")?;
         Ok(Self {
@@ -218,7 +202,8 @@ impl ServerPages {
             automation_trigger_poll_minutes: count("automation_trigger_poll_minutes")?
                 .unwrap_or(10),
             session_message_max_chars: count("session_message_max_chars")?.unwrap_or(0),
-            automation_mcp_services: flag("scheduled_task_mcp_services")? && mcp_registry,
+            automation_mcp_services: flag("scheduled_task_mcp_services")?
+                && has_connection(object, "mcp")?,
             automation_source_sessions: flag("scheduled_task_source_sessions")?,
             automation_sharing: flag("scheduled_task_sharing")? && !single_user,
             automation_shared_with_me: flag("scheduled_task_shared_with_me")? && !single_user,
@@ -228,15 +213,14 @@ impl ServerPages {
             automation_harness_settings: flag("scheduled_task_harness_settings")?,
             automation_approval_skipping_modes: flag("scheduled_task_approval_skipping_modes")?,
             session_create_permission_modes: flag("session_create_permission_modes")?,
-            automations: opt_bool(object, "automations_enabled")?.unwrap_or(false),
+            automations: flag("automations_enabled")?,
             automation_session_modes: session_modes,
             usage: feature("usage_page")?,
             automations_v2: feature("automations_v2")?,
-            automation_projects: opt_bool(object, "scheduled_task_projects")?.unwrap_or(false),
-            managed_sandboxes: opt_bool(object, "managed_sandboxes_enabled")?.unwrap_or(false),
+            automation_projects: flag("scheduled_task_projects")?,
+            managed_sandboxes: flag("managed_sandboxes_enabled")?,
             automation_triggers: session_modes && feature("session_orchestration")?,
-            archive_worktree_cleanup: opt_bool(object, "archive_worktree_cleanup")?
-                .unwrap_or(false),
+            archive_worktree_cleanup: flag("archive_worktree_cleanup")?,
             sharing: !single_user && !sharing_off,
             sharing_disabled: !single_user && sharing_off,
             gadgets,
@@ -247,10 +231,10 @@ impl ServerPages {
             sibling_sessions: sibling_sessions_enabled(object),
             session_nest_moves: flag("session_nest_moves")?,
             sibling_destinations: SiblingDestinations::from_info(object),
-            inbox_items: opt_bool(object, "inbox_items_available")?.unwrap_or(false),
-            inbox_mark_all_read: opt_bool(object, "inbox_mark_all_read")?.unwrap_or(false),
-            automation_inbox: opt_bool(object, "scheduled_task_inbox")?.unwrap_or(false),
-            advisor: opt_bool(object, "proactive_agent_available")?.unwrap_or(false),
+            inbox_items: flag("inbox_items_available")?,
+            inbox_mark_all_read: flag("inbox_mark_all_read")?,
+            automation_inbox: flag("scheduled_task_inbox")?,
+            advisor: flag("proactive_agent_available")?,
             public_sharing: opt_bool(object, "public_sharing_enabled")? != Some(false),
             sharing_read_only: sharing_restricted || sharing_mode.as_deref() == Some("read_only"),
             sharing_restricted,
@@ -353,8 +337,7 @@ pub struct Automation {
     /// The project every run's session is filed into.
     #[cfg_attr(feature = "uniffi", uniffi(default))]
     pub project_id: Option<String>,
-    /// It continues one session whose prompt a trigger template rendered: it runs when new
-    /// items match, so it shows no schedule, next run or Run now.
+    /// It continues one session whose prompt a trigger template rendered: it runs when new items match, so it shows no schedule, next run or Run now.
     #[cfg_attr(feature = "uniffi", uniffi(default))]
     pub is_trigger: bool,
     /// The MCP services every run's session starts with.
@@ -372,8 +355,7 @@ pub struct Automation {
     /// Whose it is, for a shared one: the owner's name, else their id.
     #[cfg_attr(feature = "uniffi", uniffi(default))]
     pub owner_name: String,
-    /// The server can keep grants for it; `false` for a legacy one (`shareable`, absent on older
-    /// servers, which can share every automation).
+    /// The server can keep grants for it; `false` for a legacy one (`shareable`, absent on older servers, which can share every automation).
     #[cfg_attr(feature = "uniffi", uniffi(default = true))]
     pub shareable: bool,
 }
@@ -386,8 +368,7 @@ impl Automation {
     }
 }
 
-/// What the editor saves. On create, `None` fields are left out (the server's defaults); on edit,
-/// only what differs from the saved automation is sent.
+/// What the editor saves.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 #[allow(
@@ -399,14 +380,14 @@ pub struct AutomationDraft {
     pub name: String,
     /// Prompt.
     pub prompt: String,
-    /// A structured association change on a supporting server. Otherwise send the prompt.
+    /// A structured association change on a supporting server.
     #[cfg_attr(feature = "uniffi", uniffi(default))]
     pub workflow: Option<AutomationWorkflowChange>,
     /// The RFC 5545 rule.
     pub rrule: String,
     /// The agent.
     pub agent_id: String,
-    /// IANA zone, e.g. the device's.
+    /// IANA zone, e.g.
     pub timezone: String,
     /// Continue one session across runs; `None` on servers without session modes.
     pub continues_session: Option<bool>,
@@ -425,8 +406,7 @@ pub struct AutomationDraft {
     /// The project to file sessions into; `None` for none.
     #[cfg_attr(feature = "uniffi", uniffi(default))]
     pub project_id: Option<String>,
-    /// Whether the agent takes the model, effort and permission overrides (Claude Code). When
-    /// it does not, they are left out and the server keeps or clears them.
+    /// Whether the agent takes the model, effort and permission overrides (Claude Code).
     #[cfg_attr(feature = "uniffi", uniffi(default))]
     pub sends_overrides: bool,
     /// The model; `None` is the agent's.
@@ -543,7 +523,7 @@ pub struct AutomationRun {
     pub session_cost: Option<String>,
     /// Its session waits on an approval or a question.
     pub needs_approval: bool,
-    /// The server's description of the failure, e.g. a sandbox provider's recovery steps.
+    /// The server's description of the failure, e.g.
     pub error_detail: Option<String>,
     /// It succeeded but its session is still working.
     pub session_running: bool,
@@ -658,8 +638,7 @@ pub fn run_pull_requests_summary(pull_requests: &[RunPullRequest]) -> String {
 
 /// Why Share shows disabled on a server whose admin turned sharing off (web `SHARING_OFF_REASON`).
 pub const SHARING_OFF_REASON: &str = "Sharing has been disabled for this Omnigent server.";
-/// Why Share shows disabled on an automation the server can't keep grants for, where the server
-/// can clone it; the server says the same when it refuses one.
+/// Why Share shows disabled on an automation the server can't keep grants for, where the server can clone it; the server says the same when it refuses one.
 pub const LEGACY_AUTOMATION_SHARE_REASON: &str =
     "This is a legacy automation. Clone it, then share the copy.";
 /// The same reason on a server that can't clone automations.
@@ -667,9 +646,6 @@ pub const LEGACY_AUTOMATION_RECREATE_REASON: &str =
     "This is a legacy automation. Recreate it to share it.";
 
 /// Why an automation's offered Share shows disabled, or `None` while it works.
-///
-/// Sharing off wins over a legacy automation, which the server's `can_clone` lets the user copy
-/// and share instead (web `automationShareDisabledReason`).
 #[must_use]
 pub const fn automation_share_disabled_reason(
     sharing_disabled: bool,
@@ -700,8 +676,7 @@ pub fn automation_clone_message(clone: &Automation) -> &'static str {
     }
 }
 
-/// The note when a clone fails, with the server's reason when it refused (web
-/// `cloneFailedMessage`).
+/// The note when a clone fails, with the server's reason when it refused (web `cloneFailedMessage`).
 #[must_use]
 pub fn automation_clone_failure(error: &SessionError) -> String {
     match error {
@@ -729,7 +704,6 @@ pub fn format_cost_usd(cost: f64) -> String {
 /// The cost limit typed into the editor: `Ok(None)` when blank, or the problem.
 ///
 /// # Errors
-///
 /// The web's message for text that isn't a number greater than zero.
 pub fn parse_cost_limit(text: &str) -> Result<Option<f64>, String> {
     let text = text.trim();
@@ -767,9 +741,6 @@ pub enum AutomationSort {
 }
 
 /// `automations` matching `filter` and `search` (name, case-insensitive), in `sort` order.
-///
-/// By next run: active first with the soonest next run on top (unknown next runs after), then
-/// paused by name. By name: alphabetical ignoring case, whatever the state.
 #[must_use]
 #[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn arrange_automations(
@@ -817,21 +788,9 @@ pub fn arrange_automations(
     matches
 }
 
-fn opt_number(object: &Map<String, Value>, key: &str) -> Result<Option<f64>, String> {
-    match object.get(key) {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::Number(number)) => number
-            .as_f64()
-            .map(Some)
-            .ok_or_else(|| format!("`{key}` is not a number")),
-        Some(_) => Err(format!("`{key}` is not a number")),
-    }
-}
-
 fn opt_i64(object: &Map<String, Value>, key: &str) -> Result<Option<i64>, String> {
     match object.get(key) {
         None | Some(Value::Null) => Ok(None),
-        // Fractional seconds are truncated.
         Some(Value::Number(number)) => number
             .to_string()
             .split('.')
@@ -845,7 +804,6 @@ fn opt_i64(object: &Map<String, Value>, key: &str) -> Result<Option<i64>, String
 
 fn automation_from(value: &Value) -> Result<Automation, String> {
     let object = as_object(value, "an automation")?;
-    // The server hides a trigger's polling cadence when it owns scheduling.
     let rrule = match object.get("rrule") {
         Some(Value::Null) => String::new(),
         _ => req_str(object, "rrule")?,
@@ -865,30 +823,16 @@ fn automation_from(value: &Value) -> Result<Automation, String> {
     };
     let prompt = opt_str(object, "prompt")?.unwrap_or_default();
     let continues_session = opt_str(object, "session_mode")?.as_deref() == Some("continue");
-    let mcp_services = opt_array(object, "mcp_services")?
-        .map(|services| {
-            services
-                .iter()
-                .map(|service| {
-                    service
-                        .as_str()
-                        .map(str::to_owned)
-                        .ok_or_else(|| "`mcp_services` holds a non-string".to_owned())
-                })
-                .collect::<Result<Vec<_>, _>>()
-        })
-        .transpose()?
-        .unwrap_or_default();
-    let owner_name = opt_str(object, "owner_display_name")?
-        .filter(|name| !name.is_empty())
-        .or(opt_str(object, "owner_user_id")?.filter(|id| !id.is_empty()))
+    let mcp_services = opt_strings(object, "mcp_services")?;
+    let owner_name = opt_str_non_empty(object, "owner_display_name")?
+        .or(opt_str_non_empty(object, "owner_user_id")?)
         .unwrap_or_else(|| "another user".to_owned());
     let timezone = opt_str(object, "timezone")?.unwrap_or_else(|| "UTC".to_owned());
     Ok(Automation {
         id: req_str(object, "id")?,
         name: req_str(object, "name")?,
         is_trigger: continues_session && is_trigger_prompt(&prompt),
-        workflow_id: opt_str(object, "workflow_id")?.filter(|id| !id.is_empty()),
+        workflow_id: opt_str_non_empty(object, "workflow_id")?,
         workflow_details: opt_str(object, "workflow_details")?,
         prompt,
         schedule_text: describe_schedule_in(&rrule, Some(&timezone)),
@@ -897,11 +841,11 @@ fn automation_from(value: &Value) -> Result<Automation, String> {
         timezone,
         continues_session,
         mcp_services,
-        max_cost_usd: opt_number(object, "max_cost_usd")?.map(|cost| cost.to_string()),
+        max_cost_usd: opt_f64(object, "max_cost_usd")?.map(|cost| cost.to_string()),
         source_session_id: opt_str(object, "source_session_id")?,
         shared_with_me: opt_str(object, "viewer_role")?.as_deref() == Some("viewer"),
         owner_name,
-        shareable: opt_bool(object, "shareable")?.unwrap_or(true),
+        shareable: opt_bool_or(object, "shareable", true)?,
         state,
         next_run_at,
         last_run_at: opt_i64(object, "last_run_at")?,
@@ -922,14 +866,6 @@ fn automation_from(value: &Value) -> Result<Automation, String> {
 
 const MANAGED_SANDBOX: &str = "managed_sandbox";
 
-fn rejected(message: &str) -> SessionError {
-    SessionError::Rejected {
-        status: 400,
-        message: message.to_owned(),
-    }
-}
-
-/// The trimmed text, or `None` when blank.
 fn filled(value: Option<&String>) -> Option<&str> {
     value
         .map(|text| text.trim())
@@ -940,11 +876,8 @@ const fn session_mode(continues: bool) -> &'static str {
     if continues { "continue" } else { "new" }
 }
 
-/// The request body for `draft`: a create when `saved` is `None`, else the edit of `saved`,
-/// carrying only what changed beyond the always-sent name, prompt, rule and zone.
 fn draft_body(draft: &AutomationDraft, saved: Option<&Automation>) -> Result<Value, SessionError> {
     let name = draft.name.trim();
-    // A session copy carries the work, so its prompt only adds instructions.
     let from_session = draft.source_session_id.is_some()
         || saved.is_some_and(|saved| saved.source_session_id.is_some());
     let runs_workflow = matches!(&draft.workflow, Some(AutomationWorkflowChange::Run { id, .. }) if !id.trim().is_empty());
@@ -952,18 +885,18 @@ fn draft_body(draft: &AutomationDraft, saved: Option<&Automation>) -> Result<Val
         || (draft.prompt.trim().is_empty() && !from_session && !runs_workflow)
         || draft.agent_id.is_empty()
     {
-        return Err(rejected(
+        return Err(bad_request(
             "Give the automation a name, a prompt and an agent.",
         ));
     }
-    let max_cost = parse_cost_limit(&draft.max_cost_usd).map_err(|message| rejected(&message))?;
+    let max_cost = parse_cost_limit(&draft.max_cost_usd).map_err(bad_request)?;
     let host = filled(draft.host_id.as_ref()).filter(|_| !draft.runs_in_sandbox);
     let workspace = filled(draft.workspace.as_ref()).filter(|_| !draft.runs_in_sandbox);
     if workspace.is_some() && host.is_none() {
-        return Err(rejected("Pick a host before pinning a workspace."));
+        return Err(bad_request("Pick a host before pinning a workspace."));
     }
     if saved.is_none() && host.is_none() && !draft.runs_in_sandbox {
-        return Err(rejected("Pick the host this automation runs on."));
+        return Err(bad_request("Pick the host this automation runs on."));
     }
     let mut body = Map::new();
     body.insert("name".into(), json!(name));
@@ -1013,8 +946,6 @@ fn draft_body(draft: &AutomationDraft, saved: Option<&Automation>) -> Result<Val
     Ok(Value::Object(body))
 }
 
-/// A workflow selection lets the server write its prompt. Editing only metadata leaves the
-/// association untouched even if the workflow has since been renamed or removed.
 fn write_workflow_or_prompt(
     draft: &AutomationDraft,
     saved: Option<&Automation>,
@@ -1023,7 +954,7 @@ fn write_workflow_or_prompt(
     match &draft.workflow {
         Some(AutomationWorkflowChange::Run { id, details }) => {
             if id.trim().is_empty() {
-                return Err(rejected("Pick a saved workflow."));
+                return Err(bad_request("Pick a saved workflow."));
             }
             let details = details.trim();
             if saved.is_none_or(|task| {
@@ -1164,7 +1095,7 @@ fn run_from(value: &Value) -> Result<AutomationRun, String> {
         duration: fired_at
             .zip(finished_at)
             .and_then(|(fired, finished)| format_run_duration(fired, finished)),
-        session_cost: opt_number(object, "session_cost_usd")?
+        session_cost: opt_f64(object, "session_cost_usd")?
             .map(|cost| format!("Session cost {}", format_cost_usd(cost))),
         needs_approval: approvals > 0 && session_id.is_some(),
         session_running: status == AutomationRunStatus::Succeeded
@@ -1179,8 +1110,7 @@ fn run_from(value: &Value) -> Result<AutomationRun, String> {
     })
 }
 
-/// A run's length as the history shows it: `3s`, `1m 42s`, `2h 5m`; `None` when it ended
-/// before it started. Under a second rounds up to `1s`.
+/// A run's length as the history shows it: `3s`, `1m 42s`, `2h 5m`; `None` when it ended before it started.
 #[must_use]
 pub fn format_run_duration(fired_at: i64, finished_at: i64) -> Option<String> {
     let seconds = finished_at
@@ -1197,8 +1127,7 @@ pub fn format_run_duration(fired_at: i64, finished_at: i64) -> Option<String> {
     })
 }
 
-/// Where a run stopped and why, from its `error_code` (`web/src/lib/scheduleText.ts`). An
-/// unknown code still gets a reason worded from the status.
+/// Where a run stopped and why, from its `error_code` (`web/src/lib/scheduleText.ts`).
 #[must_use]
 pub fn describe_run_failure(
     error_code: Option<&str>,
@@ -1282,10 +1211,8 @@ pub struct AutomationGrant {
     pub display_name: String,
 }
 
-/// The only level an automation or a saved workflow can be shared at: read.
 const LEVEL_READ: u8 = 1;
 
-/// The most grant pages read from one automation or workflow.
 const MAX_GRANT_PAGES: usize = 10;
 
 fn grant_from(value: &Value) -> Result<AutomationGrant, String> {
@@ -1299,13 +1226,10 @@ fn grant_from(value: &Value) -> Result<AutomationGrant, String> {
     })
 }
 
-/// The web's page of shared automations.
 const SHARED_PAGE_SIZE: u32 = 50;
 
-/// Runs read per page of PRs: the server's most.
 const RUN_PULL_REQUEST_PAGE_SIZE: u32 = 50;
 
-/// Pages of PRs read: as many runs as the history shows.
 const RUN_PULL_REQUEST_PAGES: usize = 2;
 
 fn run_pull_request_from(value: &Value) -> Result<RunPullRequest, String> {
@@ -1314,23 +1238,18 @@ fn run_pull_request_from(value: &Value) -> Result<RunPullRequest, String> {
     let status = match open.as_deref() {
         Some("MERGED") => RunPullRequestStatus::Merged,
         Some("CLOSED") => RunPullRequestStatus::Closed,
-        Some("OPEN") if opt_bool(object, "is_draft")?.unwrap_or(false) => {
-            RunPullRequestStatus::Draft
-        }
+        Some("OPEN") if opt_bool_or(object, "is_draft", false)? => RunPullRequestStatus::Draft,
         Some("OPEN") => RunPullRequestStatus::Open,
         _ => RunPullRequestStatus::Unknown,
     };
-    let prefix = opt_object(object, "provider_display")?
-        .map(|display| opt_str(display, "number_prefix"))
-        .transpose()?
-        .flatten()
-        .unwrap_or_else(|| "#".to_owned());
-    let number = opt_u64(object, "number")?.ok_or("`number` is missing")?;
+    let prefix =
+        nested_str(object, "provider_display", "number_prefix")?.unwrap_or_else(|| "#".to_owned());
+    let number = req_u64(object, "number")?;
     Ok(RunPullRequest {
         url: req_str(object, "url")?,
         repository: opt_str(object, "repository")?.unwrap_or_default(),
         number: format!("{prefix}{number}"),
-        title: opt_str(object, "title")?.filter(|title| !title.trim().is_empty()),
+        title: opt_str_trimmed(object, "title")?,
         status,
         created_by_run: opt_str(object, "relationship")?.as_deref() == Some("created"),
     })
@@ -1348,22 +1267,11 @@ fn run_pull_requests_from(value: &Value) -> Result<RunPullRequests, String> {
     })
 }
 
-fn malformed(path: &str) -> impl Fn(String) -> SessionError + '_ {
-    move |detail| SessionError::MalformedResponse {
-        detail: format!("{path}: {detail}"),
-    }
-}
-
 impl<T: HttpTransport> ClientCore<T> {
     /// Which top-level pages the server offers (`GET /v1/info`).
     ///
     /// # Errors
-    ///
     /// The read errors; [`SessionError::MalformedResponse`].
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     pub async fn server_pages(&self) -> Result<ServerPages, SessionError> {
         self.server_pages_and_branding()
             .await
@@ -1373,12 +1281,7 @@ impl<T: HttpTransport> ClientCore<T> {
     /// [`Self::server_pages`] with the operator's branding from the same `/v1/info` read.
     ///
     /// # Errors
-    ///
     /// The read errors; [`SessionError::MalformedResponse`].
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     pub async fn server_pages_and_branding(
         &self,
     ) -> Result<(ServerPages, Option<crate::branding::Branding>), SessionError> {
@@ -1387,13 +1290,12 @@ impl<T: HttpTransport> ClientCore<T> {
             state.server_pages_reads = state.server_pages_reads.wrapping_add(1);
             (state.epoch, state.server_pages_reads)
         };
-        let path = "/v1/info";
         let result = self
             .server_info(super::requests::InfoReadMode::Refresh)
             .await;
         self.dispatch();
         let info = result?;
-        let pages = ServerPages::from_value(&info).map_err(malformed(path))?;
+        let pages = ServerPages::from_value(&info).map_err(malformed("/v1/info"))?;
         let mut state = super::lock(&self.state);
         if state.epoch != epoch {
             return Err(SessionError::NotConnected);
@@ -1409,287 +1311,156 @@ impl<T: HttpTransport> ClientCore<T> {
     /// The caller's automations (`GET /v1/scheduled-tasks`), in the server's order.
     ///
     /// # Errors
-    ///
     /// The read errors; [`SessionError::MalformedResponse`].
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     pub async fn automations(&self) -> Result<Vec<Automation>, SessionError> {
-        let path = "/v1/scheduled-tasks";
-        let result = self.get_json(path, &[]).await;
-        self.dispatch();
-        result?
-            .get("scheduled_tasks")
-            .and_then(Value::as_array)
-            .ok_or_else(|| malformed(path)("no `scheduled_tasks` list".to_owned()))?
-            .iter()
-            .map(automation_from)
-            .collect::<Result<_, _>>()
-            .map_err(malformed(path))
+        self.get_list(
+            "/v1/scheduled-tasks",
+            &[],
+            "scheduled_tasks",
+            automation_from,
+        )
+        .await
     }
 
     /// Creates an automation (`POST /v1/scheduled-tasks`).
     ///
     /// # Errors
-    ///
-    /// `Rejected` for a draft without a name, prompt, agent or host (unless it runs in a
-    /// sandbox), or with a folder but no host (no request is made), or one the server refuses (a
-    /// bad rule, an unknown agent); the write errors.
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
+    /// `Rejected` for a draft without a name, prompt, agent or host (unless it runs in a sandbox), or with a folder but no host (no request is made), or one the server refuses (a bad rule, an unknown agent); the write errors.
     pub async fn create_automation(
         &self,
         draft: &AutomationDraft,
     ) -> Result<Automation, SessionError> {
-        let path = "/v1/scheduled-tasks";
-        let result = match draft_body(draft, None) {
-            Ok(body) => self.write_json("POST", path, &body).await,
-            Err(error) => Err(error),
-        };
-        self.dispatch();
-        automation_from(&result?).map_err(malformed(path))
+        let body = draft_body(draft, None)?;
+        self.write_decoded("POST", "/v1/scheduled-tasks", &body, automation_from)
+            .await
     }
 
     /// Saves the edits of `saved` (`PATCH /v1/scheduled-tasks/{id}`), sending only what changed.
     ///
     /// # Errors
-    ///
-    /// As [`Self::create_automation`] (an unpinned automation may stay unpinned), plus
-    /// `InvalidIdentifier`.
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
+    /// As [`Self::create_automation`] (an unpinned automation may stay unpinned), plus `InvalidIdentifier`.
     pub async fn update_automation(
         &self,
         saved: &Automation,
         draft: &AutomationDraft,
     ) -> Result<Automation, SessionError> {
-        let result = self
-            .patch_automation(&saved.id, draft_body(draft, Some(saved)))
-            .await;
-        self.dispatch();
-        result
+        let body = draft_body(draft, Some(saved))?;
+        self.patch_automation(&saved.id, &body).await
     }
 
     /// An automation's runs, newest first (`GET /v1/scheduled-tasks/{id}/runs`).
     ///
     /// # Errors
-    ///
     /// `InvalidIdentifier`; the read errors; [`SessionError::MalformedResponse`].
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     pub async fn automation_runs(&self, id: &str) -> Result<Vec<AutomationRun>, SessionError> {
-        let result = match validate_identifier(id) {
-            Ok(()) => {
-                let path = format!("/v1/scheduled-tasks/{id}/runs");
-                self.get_json(&path, &[]).await.map(|value| (path, value))
-            }
-            Err(error) => Err(error),
-        };
-        self.dispatch();
-        let (path, value) = result?;
-        value
-            .get("runs")
-            .and_then(Value::as_array)
-            .ok_or_else(|| malformed(&path)("no `runs` list".to_owned()))?
-            .iter()
-            .map(run_from)
-            .collect::<Result<_, _>>()
-            .map_err(malformed(&path))
+        validate_identifier(id)?;
+        let path = format!("/v1/scheduled-tasks/{id}/runs");
+        self.get_list(&path, &[], "runs", run_from).await
     }
 
     /// Pauses or resumes an automation.
     ///
     /// # Errors
-    ///
     /// `InvalidIdentifier`; the write errors.
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     pub async fn set_automation_paused(
         &self,
         id: &str,
         paused: bool,
     ) -> Result<Automation, SessionError> {
         let body = json!({"state": if paused { "paused" } else { "active" }});
-        let result = self.patch_automation(id, Ok(body)).await;
-        self.dispatch();
-        result
+        self.patch_automation(id, &body).await
     }
 
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
-    async fn patch_automation(
-        &self,
-        id: &str,
-        body: Result<Value, SessionError>,
-    ) -> Result<Automation, SessionError> {
+    async fn patch_automation(&self, id: &str, body: &Value) -> Result<Automation, SessionError> {
         validate_identifier(id)?;
         let path = format!("/v1/scheduled-tasks/{id}");
-        let value = self.write_json("PATCH", &path, &body?).await?;
-        automation_from(&value).map_err(malformed(&path))
+        self.write_decoded("PATCH", &path, body, automation_from)
+            .await
     }
 
     /// Starts a run now (`POST /v1/scheduled-tasks/{id}/run`); the session appears in the list.
     ///
     /// # Errors
-    ///
     /// `InvalidIdentifier`; `Rejected` (409) while a run is starting; the write errors.
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     pub async fn run_automation(&self, id: &str) -> Result<(), SessionError> {
         self.start_automation_run(id).await.map(|_| ())
     }
 
-    /// Starts a run now and returns its id (`run_id`), which the history then highlights;
-    /// `None` from servers that don't say.
+    /// Starts a run now and returns its id (`run_id`), which the history then highlights; `None` from servers that don't say.
     ///
     /// # Errors
-    ///
     /// As [`Self::run_automation`].
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     pub async fn start_automation_run(&self, id: &str) -> Result<Option<String>, SessionError> {
-        let result = async {
-            validate_identifier(id)?;
-            let path = format!("/v1/scheduled-tasks/{id}/run");
-            let response = self.write(self.prepare("POST", &path, &[], None)?).await?;
-            // An empty or unreadable acknowledgement still started the run.
-            Ok(serde_json::from_slice::<Value>(&response.body)
-                .ok()
-                .and_then(|body| {
-                    body.get("run_id")
-                        .and_then(Value::as_str)
-                        .map(str::to_owned)
-                })
-                .filter(|run| !run.is_empty()))
-        }
-        .await;
+        validate_identifier(id)?;
+        let path = format!("/v1/scheduled-tasks/{id}/run");
+        let response = self.write(self.prepare("POST", &path, &[], None)?).await;
         self.dispatch();
-        result
+        let response = response?;
+        Ok(serde_json::from_slice::<Value>(&response.body)
+            .ok()
+            .and_then(|body| {
+                body.get("run_id")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+            })
+            .filter(|run| !run.is_empty()))
     }
 
     /// Deletes an automation; sessions it started stay.
     ///
     /// # Errors
-    ///
     /// `InvalidIdentifier`; the write errors.
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     pub async fn delete_automation(&self, id: &str) -> Result<(), SessionError> {
-        let result = self.automation_write("DELETE", id, "").await;
-        self.dispatch();
-        result
+        validate_identifier(id)?;
+        self.write_empty("DELETE", &format!("/v1/scheduled-tasks/{id}"), None)
+            .await
     }
 
-    /// Copies `automation` under a new id, named "<name> (copy)", with its settings and schedule
-    /// and none of its runs (`POST /v1/scheduled-tasks/{id}/clone`, where `automation_clone`).
-    /// The copy is paused when the original is. The original's host routes the request.
+    /// Copies `automation` under a new id, named "<name> (copy)", with its settings and schedule and none of its runs (`POST /v1/scheduled-tasks/{id}/clone`, where `automation_clone`).
     ///
     /// # Errors
-    ///
-    /// `InvalidIdentifier`; `Rejected` when the caller doesn't own it or it is a reminder; the
-    /// write errors; [`SessionError::MalformedResponse`].
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
+    /// `InvalidIdentifier`; `Rejected` when the caller doesn't own it or it is a reminder; the write errors; [`SessionError::MalformedResponse`].
     pub async fn clone_automation(
         &self,
         automation: &Automation,
     ) -> Result<Automation, SessionError> {
-        let result = async {
-            validate_identifier(&automation.id)?;
-            let path = format!("/v1/scheduled-tasks/{}/clone", automation.id);
-            let body = filled(automation.host_id.as_ref())
-                .map_or_else(|| json!({}), |host| json!({"host_id": host}));
-            let value = self.write_json("POST", &path, &body).await?;
-            automation_from(&value).map_err(malformed(&path))
-        }
-        .await;
-        self.dispatch();
-        result
-    }
-
-    /// Records `timezone` (IANA) as the zone the caller's agent-created automations run in
-    /// (`PUT /v1/scheduled-tasks/default-timezone`, where `automation_default_timezone`).
-    ///
-    /// # Errors
-    ///
-    /// `Rejected` for an empty zone (no request is made) or a zone the server refuses; the write
-    /// errors (501 where the store keeps no preference).
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
-    pub async fn report_automation_timezone(&self, timezone: &str) -> Result<(), SessionError> {
-        let result = async {
-            let zone = timezone.trim();
-            if zone.is_empty() {
-                return Err(SessionError::Rejected {
-                    status: 400,
-                    message: "This device reports no time zone.".to_owned(),
-                });
-            }
-            let body = json!({"timezone": zone});
-            self.write(self.prepare(
-                "PUT",
-                "/v1/scheduled-tasks/default-timezone",
-                &[],
-                Some(&body),
-            )?)
+        validate_identifier(&automation.id)?;
+        let path = format!("/v1/scheduled-tasks/{}/clone", automation.id);
+        let body = filled(automation.host_id.as_ref())
+            .map_or_else(|| json!({}), |host| json!({"host_id": host}));
+        self.write_decoded("POST", &path, &body, automation_from)
             .await
-            .map(|_| ())
-        }
-        .await;
-        self.dispatch();
-        result
     }
 
-    /// Deletes the automation that runs from a session about to be deleted (the web's
-    /// `useDeleteSourceAutomations`); one already gone counts as deleted.
+    /// Records `timezone` (IANA) as the zone the caller's agent-created automations run in (`PUT /v1/scheduled-tasks/default-timezone`, where `automation_default_timezone`).
     ///
     /// # Errors
+    /// `Rejected` for an empty zone (no request is made) or a zone the server refuses; the write errors (501 where the store keeps no preference).
+    pub async fn report_automation_timezone(&self, timezone: &str) -> Result<(), SessionError> {
+        let zone = timezone.trim();
+        if zone.is_empty() {
+            return Err(bad_request("This device reports no time zone."));
+        }
+        let body = json!({"timezone": zone});
+        self.write_empty("PUT", "/v1/scheduled-tasks/default-timezone", Some(&body))
+            .await
+    }
+
+    /// Deletes the automation that runs from a session about to be deleted (the web's `useDeleteSourceAutomations`); one already gone counts as deleted.
     ///
+    /// # Errors
     /// `InvalidIdentifier`; the write errors other than 404, which keep the session.
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     pub async fn delete_source_automation(&self, id: &str) -> Result<(), SessionError> {
-        let result = match self.automation_write("DELETE", id, "").await {
+        match self.delete_automation(id).await {
             Err(SessionError::Rejected { status: 404, .. }) => Ok(()),
             other => other,
-        };
-        self.dispatch();
-        result
+        }
     }
 
-    /// One page of the automations other users shared with the caller
-    /// (`GET /v1/scheduled-tasks/shared`), after `after`'s cursor.
+    /// One page of the automations other users shared with the caller (`GET /v1/scheduled-tasks/shared`), after `after`'s cursor.
     ///
     /// # Errors
-    ///
     /// The read errors; [`SessionError::MalformedResponse`].
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     pub async fn shared_automations(
         &self,
         after: Option<&str>,
@@ -1699,17 +1470,17 @@ impl<T: HttpTransport> ClientCore<T> {
         if let Some(after) = after {
             query.push(("after", after.to_owned()));
         }
-        let result = self.get_json(path, &query).await;
-        self.dispatch();
-        let value = result?;
-        let decode = || -> Result<SharedAutomationsPage, String> {
-            let object = as_object(&value, path)?;
+        self.get_decoded(path, &query, |value| {
+            let object = as_object(value, path)?;
             let automations = opt_array(object, "scheduled_tasks")?
-                .map(|rows| rows.iter().map(automation_from).collect::<Result<Vec<_>, _>>())
+                .map(|rows| {
+                    rows.iter()
+                        .map(automation_from)
+                        .collect::<Result<Vec<_>, _>>()
+                })
                 .transpose()?
                 .unwrap_or_default()
                 .into_iter()
-                // The list holds other users' automations, whatever an older row says.
                 .map(|automation| Automation {
                     shared_with_me: true,
                     ..automation
@@ -1719,152 +1490,92 @@ impl<T: HttpTransport> ClientCore<T> {
                 automations,
                 next_cursor: opt_str(object, "next_cursor")?,
             })
-        };
-        decode().map_err(malformed(path))
+        })
+        .await
     }
 
-    /// The PRs the newest runs of `id` created or worked on
-    /// (`GET /v1/scheduled-tasks/{id}/run-pull-requests`), two pages of 50 runs at most.
+    /// The PRs the newest runs of `id` created or worked on (`GET /v1/scheduled-tasks/{id}/run-pull-requests`), two pages of 50 runs at most.
     ///
     /// # Errors
-    ///
     /// `InvalidIdentifier`; the read errors; [`SessionError::MalformedResponse`].
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     pub async fn automation_run_pull_requests(
         &self,
         id: &str,
     ) -> Result<Vec<RunPullRequests>, SessionError> {
-        let result = async {
+        dispatched!(self, {
             validate_identifier(id)?;
             let path = format!("/v1/scheduled-tasks/{id}/run-pull-requests");
-            let mut runs = Vec::new();
-            let mut after: Option<String> = None;
-            for _ in 0..RUN_PULL_REQUEST_PAGES {
-                let mut query = vec![("limit", RUN_PULL_REQUEST_PAGE_SIZE.to_string())];
-                if let Some(cursor) = &after {
-                    query.push(("after", cursor.clone()));
-                }
-                let value = self.get_json(&path, &query).await?;
-                let object = as_object(&value, &path).map_err(malformed(&path))?;
-                for row in opt_array(object, "runs")
-                    .map_err(malformed(&path))?
+            let query = [("limit", RUN_PULL_REQUEST_PAGE_SIZE.to_string())];
+            let err = malformed(&path);
+            self.collect_pages(&path, &query, RUN_PULL_REQUEST_PAGES, |value, after| {
+                let object = as_object(value, &path).map_err(&err)?;
+                let rows = opt_array(object, "runs")
+                    .map_err(&err)?
                     .into_iter()
                     .flatten()
-                {
-                    runs.push(run_pull_requests_from(row).map_err(malformed(&path))?);
-                }
-                match opt_str(object, "next_cursor").map_err(malformed(&path))? {
-                    Some(cursor) if after.as_deref() != Some(cursor.as_str()) => {
-                        after = Some(cursor);
-                    }
-                    _ => break,
-                }
-            }
-            Ok(runs)
-        }
-        .await;
-        self.dispatch();
-        result
+                    .map(run_pull_requests_from)
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(&err)?;
+                let next = opt_str(object, "next_cursor")
+                    .map_err(&err)?
+                    .filter(|cursor| after != Some(cursor.as_str()));
+                Ok((rows, next))
+            })
+            .await
+        })
     }
 
-    /// Everyone automation `id` is shared with (`GET /v1/scheduled-tasks/{id}/permissions`),
-    /// following `next_cursor`; only its owner may list them. The owner isn't listed.
+    /// Everyone automation `id` is shared with (`GET /v1/scheduled-tasks/{id}/permissions`), following `next_cursor`; only its owner may list them.
     ///
     /// # Errors
-    ///
-    /// `InvalidIdentifier`; the read errors; [`SessionError::MalformedResponse`] and
-    /// [`SessionError::InvalidPagination`].
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
+    /// `InvalidIdentifier`; the read errors; [`SessionError::MalformedResponse`] and [`SessionError::InvalidPagination`].
     pub async fn automation_grants(&self, id: &str) -> Result<Vec<AutomationGrant>, SessionError> {
-        let result = async {
-            validate_identifier(id)?;
-            self.read_grants(&format!("/v1/scheduled-tasks/{id}/permissions"))
-                .await
-        }
-        .await;
+        validate_identifier(id)?;
+        let result = self
+            .read_grants(&format!("/v1/scheduled-tasks/{id}/permissions"))
+            .await;
         self.dispatch();
         result
     }
 
-    /// The read-access grants at `path`, a resource's `permissions`, following `next_cursor`.
-    /// The owner's own grant isn't listed.
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     pub(super) async fn read_grants(
         &self,
         path: &str,
     ) -> Result<Vec<AutomationGrant>, SessionError> {
-        let mut grants = Vec::new();
-        let mut cursors = std::collections::BTreeSet::new();
-        let mut after: Option<String> = None;
-        for _ in 0..MAX_GRANT_PAGES {
-            let query: Vec<(&str, String)> = after
-                .iter()
-                .map(|cursor| ("after", cursor.clone()))
-                .collect();
-            let value = self.get_json(path, &query).await?;
-            let object = as_object(&value, path).map_err(malformed(path))?;
-            for row in opt_array(object, "permissions")
-                .map_err(malformed(path))?
-                .ok_or_else(|| malformed(path)("`permissions` is missing".into()))?
-            {
+        let err = malformed(path);
+        self.collect_pages(path, &[], MAX_GRANT_PAGES, |value, _| {
+            let object = as_object(value, path).map_err(&err)?;
+            let mut grants = Vec::new();
+            for row in req_array(object, "permissions").map_err(&err)? {
                 let level = as_object(row, "permission")
                     .and_then(|grant| opt_u64(grant, "level"))
-                    .map_err(malformed(path))?;
-                // The owner's own grant can't be changed here.
-                if level.is_some_and(|level| level >= 4) {
-                    continue;
+                    .map_err(&err)?;
+                if level.is_none_or(|level| level < 4) {
+                    grants.push(grant_from(row).map_err(&err)?);
                 }
-                grants.push(grant_from(row).map_err(malformed(path))?);
             }
-            match opt_str(object, "next_cursor").map_err(malformed(path))? {
-                None => return Ok(grants),
-                Some(cursor) if cursors.insert(cursor.clone()) => after = Some(cursor),
-                Some(_) => return Err(SessionError::InvalidPagination),
-            }
-        }
-        Ok(grants)
+            Ok((grants, opt_str(object, "next_cursor").map_err(&err)?))
+        })
+        .await
     }
 
-    /// Shares automation `id` with `user_id` at read access, as the web's dialog does; its
-    /// runs' sessions follow. Never retried.
+    /// Shares automation `id` with `user_id` at read access, as the web's dialog does; its runs' sessions follow.
     ///
     /// # Errors
-    ///
-    /// `InvalidIdentifier` before any request, and the write errors: `Rejected` with the
-    /// server's reason (the owner, the public, a sharing policy), `Forbidden`.
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
+    /// `InvalidIdentifier` before any request, and the write errors: `Rejected` with the server's reason (the owner, the public, a sharing policy), `Forbidden`.
     pub async fn grant_automation_access(
         &self,
         id: &str,
         user_id: &str,
     ) -> Result<(), SessionError> {
-        let result = async {
-            validate_identifier(id)?;
-            self.grant_read_access(&format!("/v1/scheduled-tasks/{id}/permissions"), user_id)
-                .await
-        }
-        .await;
+        validate_identifier(id)?;
+        let result = self
+            .grant_read_access(&format!("/v1/scheduled-tasks/{id}/permissions"), user_id)
+            .await;
         self.dispatch();
         result
     }
 
-    /// Grants `user_id` read access at `path`, a resource's `permissions`. Never retried.
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     pub(super) async fn grant_read_access(
         &self,
         path: &str,
@@ -1872,38 +1583,26 @@ impl<T: HttpTransport> ClientCore<T> {
     ) -> Result<(), SessionError> {
         let user_id = super::share::grantee_id(user_id)?;
         let body = json!({"user_id": user_id, "level": LEVEL_READ});
-        self.write_json("PUT", path, &body).await.map(|_| ())
+        self.write_json("PUT", path, &body).await.map(drop)
     }
 
-    /// Stops sharing automation `id` with `user_id`. Never retried.
+    /// Stops sharing automation `id` with `user_id`.
     ///
     /// # Errors
-    ///
     /// `InvalidIdentifier` before any request, and the write errors.
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     pub async fn revoke_automation_access(
         &self,
         id: &str,
         user_id: &str,
     ) -> Result<(), SessionError> {
-        let result = async {
-            validate_identifier(id)?;
-            self.revoke_access(&format!("/v1/scheduled-tasks/{id}/permissions"), user_id)
-                .await
-        }
-        .await;
+        validate_identifier(id)?;
+        let result = self
+            .revoke_access(&format!("/v1/scheduled-tasks/{id}/permissions"), user_id)
+            .await;
         self.dispatch();
         result
     }
 
-    /// Removes `user_id`'s grant at `path`, a resource's `permissions`. Never retried.
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     pub(super) async fn revoke_access(
         &self,
         path: &str,
@@ -1913,50 +1612,25 @@ impl<T: HttpTransport> ClientCore<T> {
         let path = format!("{path}/{user_id}");
         self.write(self.prepare("DELETE", &path, &[], None)?)
             .await
-            .map(|_| ())
+            .map(drop)
     }
 
-    /// The hosts that deliver long session messages (`long_session_messages_supported` in
-    /// `GET /v1/hosts`), so a trigger polling there gets the full budget.
+    /// The hosts that deliver long session messages (`long_session_messages_supported` in `GET /v1/hosts`), so a trigger polling there gets the full budget.
     ///
     /// # Errors
-    ///
     /// The read errors; [`SessionError::MalformedResponse`].
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     pub async fn long_message_hosts(&self) -> Result<Vec<String>, SessionError> {
-        let path = "/v1/hosts";
         let result = self.host_rows().await;
         self.dispatch();
+        let bad = malformed("/v1/hosts");
         let mut hosts = Vec::new();
         for row in &result? {
-            let object = as_object(row, "host").map_err(malformed(path))?;
-            if opt_bool(object, "long_session_messages_supported")
-                .map_err(malformed(path))?
-                .unwrap_or(false)
-            {
-                hosts.push(req_str(object, "host_id").map_err(malformed(path))?);
+            let object = as_object(row, "host").map_err(&bad)?;
+            if opt_bool_or(object, "long_session_messages_supported", false).map_err(&bad)? {
+                hosts.push(req_str(object, "host_id").map_err(&bad)?);
             }
         }
         Ok(hosts)
-    }
-
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
-    async fn automation_write(
-        &self,
-        method: &str,
-        id: &str,
-        suffix: &str,
-    ) -> Result<(), SessionError> {
-        validate_identifier(id)?;
-        let path = format!("/v1/scheduled-tasks/{id}{suffix}");
-        self.write(self.prepare(method, &path, &[], None)?).await?;
-        Ok(())
     }
 }
 

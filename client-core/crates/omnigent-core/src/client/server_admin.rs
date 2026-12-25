@@ -1,28 +1,23 @@
 //! Server settings for the native Settings window, over the web `SettingsPage`'s routes.
-//!
-//! What the server lets the caller manage (`/v1/info`, `/v1/me`), members (`/auth/users`),
-//! default policies, sharing, the MCP registry, provider connections, password change and local
-//! session import.
-
-use std::collections::BTreeSet;
 
 use serde_json::{Map, Value, json};
 
-use super::json::{as_object, opt_array, opt_bool, opt_str, opt_u64, req_str};
-use super::requests::validate_identifier;
+use super::json::{
+    as_object, opt_array, opt_bool_or, opt_str, opt_str_non_empty, opt_strings, opt_u64, req_str,
+};
+use super::requests::{
+    bad_request, decode_list_field, invalid_identifier, malformed, uncertain, validate_identifier,
+};
 use super::{ClientCore, SessionError};
 use crate::creation::CreationHost;
 use crate::http::HttpTransport;
 
-/// The `enabled_connections` entry that turns on the MCP registry rather than a provider.
 const MCP_CONNECTION: &str = "mcp";
-/// Providers whose connection status and disconnect this client handles.
 const KNOWN_PROVIDERS: [&str; 2] = ["github", "databricks"];
 /// The shortest password the server accepts.
 pub const MIN_PASSWORD_CHARS: usize = 8;
 
-/// What the server offers and the caller may manage, from `/v1/info` and `/v1/me`. Missing
-/// fields mean unsupported.
+/// What the server offers and the caller may manage, from `/v1/info` and `/v1/me`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[allow(
     clippy::struct_excessive_bools,
@@ -43,24 +38,19 @@ pub struct ServerSettingsInfo {
     pub connections: Vec<String>,
     /// Archiving can remove a session's git worktree (`archive_worktree_cleanup`).
     pub archive_worktree_cleanup: bool,
-    /// Sign-in has a session to end (accounts or SSO; `login_url` is set), so Settings shows
-    /// the caller's identity and Sign out.
+    /// Sign-in has a session to end (accounts or SSO; `login_url` is set), so Settings shows the caller's identity and Sign out.
     pub has_login_session: bool,
     /// Settings shows Custom agents: `agent_install` (the web's `customAgentsSettingsEnabled`).
     pub custom_agents: bool,
-    /// Agents can be listed and read (`agent_detail`); without it the pane says the server
-    /// needs an update.
+    /// Agents can be listed and read (`agent_detail`); without it the pane says the server needs an update.
     pub agent_detail: bool,
     /// An agent's configuration can be edited (`agent_config_edit`).
     pub agent_config_edit: bool,
-    /// The caller can save guidance for automatic session titles
-    /// (`session_title_instructions`).
+    /// The caller can save guidance for automatic session titles (`session_title_instructions`).
     pub session_title_instructions: bool,
-    /// Sessions can have nested agents (`sibling_sessions`), so Admin › General says where
-    /// they may start.
+    /// Sessions can have nested agents (`sibling_sessions`), so Admin › General says where they may start.
     pub nested_agents: bool,
-    /// Omni Advisor is offered (`proactive_agent_available`): the caller's switch, and for
-    /// admins its workspace switch, prompt and Run now.
+    /// Omni Advisor is offered (`proactive_agent_available`): the caller's switch, and for admins its workspace switch, prompt and Run now.
     pub advisor: bool,
     /// `/v1/info.admin_view`: an admin can turn the admin view off for their normal access.
     pub admin_view_supported: bool,
@@ -71,9 +61,7 @@ pub struct ServerSettingsInfo {
 }
 
 impl ServerSettingsInfo {
-    /// Whether Settings offers the Admin view switch, as the web's: to admins where the server
-    /// supports it, and always while it is off so it can be turned back on; not on a single-user
-    /// server or in a workspace.
+    /// Whether Settings offers the Admin view switch, as the web's: to admins where the server supports it, and always while it is off so it can be turned back on; not on a single-user server or in a workspace.
     #[must_use]
     pub const fn offers_admin_view(&self) -> bool {
         self.admin_view_supported
@@ -86,32 +74,31 @@ impl ServerSettingsInfo {
     /// Decodes `/v1/info` and `/v1/me` bodies.
     ///
     /// # Errors
-    ///
     /// A description of the first field with the wrong shape.
     pub fn from_values(info: &Value, me: &Value) -> Result<Self, String> {
         let info = as_object(info, "/v1/info")?;
         let me = as_object(me, "/v1/me")?;
-        let enabled: Vec<String> = string_list(info, "enabled_connections")?;
+        let enabled: Vec<String> = opt_strings(info, "enabled_connections")?;
+        let flag = |obj: &Map<String, Value>, key: &str| opt_bool_or(obj, key, false);
         Ok(Self {
             user_id: req_str(me, "user_id")?,
-            is_admin: opt_bool(me, "is_admin")?.unwrap_or(false),
-            single_user: opt_bool(info, "single_user")?.unwrap_or(false),
-            accounts_enabled: opt_bool(info, "accounts_enabled")?.unwrap_or(false),
+            is_admin: flag(me, "is_admin")?,
+            single_user: flag(info, "single_user")?,
+            accounts_enabled: flag(info, "accounts_enabled")?,
             mcp_registry: enabled.iter().any(|name| name == MCP_CONNECTION),
             connections: enabled
                 .into_iter()
                 .filter(|name| KNOWN_PROVIDERS.contains(&name.as_str()))
                 .collect(),
-            archive_worktree_cleanup: opt_bool(info, "archive_worktree_cleanup")?.unwrap_or(false),
-            has_login_session: opt_str(info, "login_url")?.is_some_and(|url| !url.is_empty()),
-            custom_agents: opt_bool(info, "agent_install")?.unwrap_or(false),
-            agent_detail: opt_bool(info, "agent_detail")?.unwrap_or(false),
-            agent_config_edit: opt_bool(info, "agent_config_edit")?.unwrap_or(false),
-            session_title_instructions: opt_bool(info, "session_title_instructions")?
-                .unwrap_or(false),
+            archive_worktree_cleanup: flag(info, "archive_worktree_cleanup")?,
+            has_login_session: opt_str_non_empty(info, "login_url")?.is_some(),
+            custom_agents: flag(info, "agent_install")?,
+            agent_detail: flag(info, "agent_detail")?,
+            agent_config_edit: flag(info, "agent_config_edit")?,
+            session_title_instructions: flag(info, "session_title_instructions")?,
             nested_agents: crate::session_families::sibling_sessions_enabled(info),
-            advisor: opt_bool(info, "proactive_agent_available")?.unwrap_or(false),
-            admin_view_supported: opt_bool(info, "admin_view")?.unwrap_or(false),
+            advisor: flag(info, "proactive_agent_available")?,
+            admin_view_supported: flag(info, "admin_view")?,
             admin_view_off: false,
             workspace_hosted: false,
         })
@@ -192,8 +179,7 @@ pub struct SharingSettings {
     pub default_public_sessions_editable: bool,
     /// Defaults.
     pub default_public_sessions_options: Vec<String>,
-    /// Where a nested agent may start: `current_host`, `current_host_or_new_sandbox` or
-    /// `any_host` (Admin › General); `None` on a server that predates the setting.
+    /// Where a nested agent may start: `current_host`, `current_host_or_new_sandbox` or `any_host` (Admin › General); `None` on a server that predates the setting.
     #[cfg_attr(feature = "uniffi", uniffi(default))]
     pub nested_agent_destinations: Option<String>,
     /// The destinations can be changed here.
@@ -344,24 +330,6 @@ pub struct ImportResult {
     pub failures: Vec<String>,
 }
 
-fn string_list(object: &Map<String, Value>, key: &str) -> Result<Vec<String>, String> {
-    opt_array(object, key)?
-        .map(|values| {
-            values
-                .iter()
-                .map(|value| {
-                    value
-                        .as_str()
-                        .map(str::to_owned)
-                        .ok_or_else(|| format!("`{key}` holds a non-string"))
-                })
-                .collect()
-        })
-        .transpose()
-        .map(Option::unwrap_or_default)
-}
-
-/// `object[key]` as whole Unix seconds; some stores report fractional seconds.
 #[allow(
     clippy::as_conversions,
     clippy::cast_possible_truncation,
@@ -381,20 +349,20 @@ fn member_from(value: &Value) -> Result<Member, String> {
     let object = as_object(value, "user")?;
     Ok(Member {
         id: req_str(object, "id")?,
-        is_admin: opt_bool(object, "is_admin")?.unwrap_or(false),
+        is_admin: opt_bool_or(object, "is_admin", false)?,
         created_at: opt_seconds(object, "created_at")?,
         last_login_at: opt_seconds(object, "last_login_at")?,
-        has_password: opt_bool(object, "has_password")?.unwrap_or(false),
+        has_password: opt_bool_or(object, "has_password", false)?,
     })
 }
 
 pub(super) fn policy_from(value: &Value) -> Result<DefaultPolicy, String> {
     let object = as_object(value, "policy")?;
     Ok(DefaultPolicy {
-        id: opt_str(object, "id")?.filter(|id| !id.is_empty()),
+        id: opt_str_non_empty(object, "id")?,
         name: req_str(object, "name")?,
         handler: opt_str(object, "handler")?.unwrap_or_default(),
-        enabled: opt_bool(object, "enabled")?.unwrap_or(false),
+        enabled: opt_bool_or(object, "enabled", false)?,
         from_config: opt_str(object, "source")?.as_deref() == Some("config"),
     })
 }
@@ -402,31 +370,25 @@ pub(super) fn policy_from(value: &Value) -> Result<DefaultPolicy, String> {
 /// Decodes a `/v1/sharing` body.
 ///
 /// # Errors
-///
 /// A description of the first field with the wrong shape.
 pub fn sharing_from(value: &Value) -> Result<SharingSettings, String> {
     let object = as_object(value, "/v1/sharing")?;
+    let flag = |key: &str| opt_bool_or(object, key, false);
     Ok(SharingSettings {
         mode: req_str(object, "sharing_mode")?,
-        mode_editable: opt_bool(object, "editable")?.unwrap_or(false),
-        mode_options: string_list(object, "options")?,
-        public_sharing: opt_bool(object, "public_sharing_enabled")?.unwrap_or(false),
-        public_sharing_editable: opt_bool(object, "public_sharing_editable")?.unwrap_or(false),
+        mode_editable: flag("editable")?,
+        mode_options: opt_strings(object, "options")?,
+        public_sharing: flag("public_sharing_enabled")?,
+        public_sharing_editable: flag("public_sharing_editable")?,
         public_max_level: opt_str(object, "public_sharing_max_level")?,
-        public_max_level_editable: opt_bool(object, "public_sharing_max_level_editable")?
-            .unwrap_or(false),
-        public_max_level_options: string_list(object, "public_sharing_max_level_options")?,
+        public_max_level_editable: flag("public_sharing_max_level_editable")?,
+        public_max_level_options: opt_strings(object, "public_sharing_max_level_options")?,
         default_public_sessions: opt_str(object, "default_public_sessions")?,
-        default_public_sessions_editable: opt_bool(object, "default_public_sessions_editable")?
-            .unwrap_or(false),
-        default_public_sessions_options: string_list(object, "default_public_sessions_options")?,
+        default_public_sessions_editable: flag("default_public_sessions_editable")?,
+        default_public_sessions_options: opt_strings(object, "default_public_sessions_options")?,
         nested_agent_destinations: opt_str(object, "sibling_session_destinations")?,
-        nested_agent_destinations_editable: opt_bool(
-            object,
-            "sibling_session_destinations_editable",
-        )?
-        .unwrap_or(false),
-        nested_agent_destinations_options: string_list(
+        nested_agent_destinations_editable: flag("sibling_session_destinations_editable")?,
+        nested_agent_destinations_options: opt_strings(
             object,
             "sibling_session_destinations_options",
         )?,
@@ -438,16 +400,16 @@ fn mcp_service_from(value: &Value) -> Result<McpService, String> {
     Ok(McpService {
         id: req_str(object, "id")?,
         title: opt_str(object, "title")?.unwrap_or_default(),
-        description: opt_str(object, "description")?.filter(|text| !text.is_empty()),
+        description: opt_str_non_empty(object, "description")?,
         auth: opt_str(object, "auth")?.unwrap_or_else(|| "none".to_owned()),
-        connected: opt_bool(object, "connected")?.unwrap_or(false),
-        tools: string_list(object, "tools")?,
+        connected: opt_bool_or(object, "connected", false)?,
+        tools: opt_strings(object, "tools")?,
     })
 }
 
 fn connection_from(provider: &str, value: &Value) -> Result<ProviderConnection, String> {
     let object = as_object(value, "connection status")?;
-    let connected = opt_bool(object, "connected")?.unwrap_or(false);
+    let connected = opt_bool_or(object, "connected", false)?;
     let account = match provider {
         "github" => opt_str(object, "login")?,
         _ => match (
@@ -468,7 +430,6 @@ fn connection_from(provider: &str, value: &Value) -> Result<ProviderConnection, 
 /// Decodes a `/v1/imports/local` body.
 ///
 /// # Errors
-///
 /// A description of the first field with the wrong shape.
 pub fn import_result_from(value: &Value) -> Result<ImportResult, String> {
     let object = as_object(value, "/v1/imports/local")?;
@@ -495,8 +456,6 @@ pub fn import_result_from(value: &Value) -> Result<ImportResult, String> {
     })
 }
 
-/// A user id (a username or email) as one path segment: never a dot segment, and nothing the
-/// request URL would read as a separator or escape.
 fn user_segment(user_id: &str) -> Result<&str, SessionError> {
     let plain = !user_id.is_empty()
         && user_id != "."
@@ -509,26 +468,22 @@ fn user_segment(user_id: &str) -> Result<&str, SessionError> {
     if plain {
         Ok(user_id)
     } else {
-        Err(SessionError::InvalidIdentifier {
-            value: user_id.to_owned(),
-        })
+        Err(invalid_identifier(user_id))
     }
 }
 
-/// A harness session id for an exact import, trimmed: 1 to [`MAX_IMPORT_SESSION_ID_CHARS`]
-/// characters, within one harness's namespace (never `all`).
 fn import_session_id<'a>(session_id: &'a str, source: &str) -> Result<&'a str, SessionError> {
     let trimmed = session_id.trim();
     if trimmed.is_empty() {
-        return Err(invalid_input("Enter a session ID."));
+        return Err(bad_request("Enter a session ID."));
     }
     if trimmed.chars().count() > MAX_IMPORT_SESSION_ID_CHARS {
-        return Err(invalid_input(&format!(
+        return Err(bad_request(format!(
             "A session ID has at most {MAX_IMPORT_SESSION_ID_CHARS} characters."
         )));
     }
     if source == "all" {
-        return Err(invalid_input("Choose the harness the session belongs to."));
+        return Err(bad_request("Choose the harness the session belongs to."));
     }
     Ok(trimmed)
 }
@@ -537,22 +492,7 @@ fn validate_provider(provider: &str) -> Result<(), SessionError> {
     if KNOWN_PROVIDERS.contains(&provider) {
         Ok(())
     } else {
-        Err(SessionError::InvalidIdentifier {
-            value: provider.to_owned(),
-        })
-    }
-}
-
-fn malformed(path: &str) -> impl FnOnce(String) -> SessionError + '_ {
-    move |detail| SessionError::MalformedResponse {
-        detail: format!("{path}: {detail}"),
-    }
-}
-
-fn invalid_input(message: &str) -> SessionError {
-    SessionError::Rejected {
-        status: 400,
-        message: message.to_owned(),
+        Err(invalid_identifier(provider))
     }
 }
 
@@ -560,14 +500,9 @@ impl<T: HttpTransport> ClientCore<T> {
     /// What the server offers and the caller may manage (`GET /v1/info`, `GET /v1/me`).
     ///
     /// # Errors
-    ///
     /// The read errors; [`SessionError::MalformedResponse`].
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     pub async fn server_settings_info(&self) -> Result<ServerSettingsInfo, SessionError> {
-        let result = async {
+        dispatched!(self, {
             let info = self
                 .server_info(super::requests::InfoReadMode::Refresh)
                 .await?;
@@ -581,304 +516,168 @@ impl<T: HttpTransport> ClientCore<T> {
                     endpoint.databricks_org_id().is_some() || endpoint.routes_by_host();
             }
             Ok(settings)
-        }
-        .await;
-        self.dispatch();
-        result
+        })
     }
 
     /// Every account (`GET /auth/users`, admins only).
     ///
     /// # Errors
-    ///
     /// `Forbidden` for a non-admin; the read errors; [`SessionError::MalformedResponse`].
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     pub async fn members(&self) -> Result<Vec<Member>, SessionError> {
-        let result = self.get_json("/auth/users", &[]).await;
-        self.dispatch();
-        let value = result?;
-        let object = as_object(&value, "/auth/users").map_err(malformed("/auth/users"))?;
-        opt_array(object, "users")
-            .map_err(malformed("/auth/users"))?
-            .ok_or_else(|| malformed("/auth/users")("`users` is missing".into()))?
-            .iter()
-            .map(member_from)
-            .collect::<Result<_, _>>()
-            .map_err(malformed("/auth/users"))
+        self.get_list("/auth/users", &[], "users", member_from)
+            .await
     }
 
-    /// Removes an account (`DELETE /auth/users/{id}`); the server refuses the caller's own and
-    /// the last admin.
+    /// Removes an account (`DELETE /auth/users/{id}`); the server refuses the caller's own and the last admin.
     ///
     /// # Errors
-    ///
-    /// `InvalidIdentifier` before any request; `Rejected` with the server's reason; the write
-    /// errors.
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
+    /// `InvalidIdentifier` before any request; `Rejected` with the server's reason; the write errors.
     pub async fn remove_member(&self, user_id: &str) -> Result<(), SessionError> {
-        let result = async {
-            let path = format!("/auth/users/{}", user_segment(user_id)?);
-            self.write(self.prepare("DELETE", &path, &[], None)?)
-                .await
-                .map(drop)
-        }
-        .await;
-        self.dispatch();
-        result
+        let path = format!("/auth/users/{}", user_segment(user_id)?);
+        self.write_empty("DELETE", &path, None).await
     }
 
-    /// Resets an account's password and returns the new one, shown once
-    /// (`POST /auth/users/{id}/reset`).
+    /// Resets an account's password and returns the new one, shown once (`POST /auth/users/{id}/reset`).
     ///
     /// # Errors
-    ///
-    /// `InvalidIdentifier` before any request; the write errors; `DeliveryUncertain` when the
-    /// acknowledgement has no password.
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
+    /// `InvalidIdentifier` before any request; the write errors; `DeliveryUncertain` when the acknowledgement has no password.
     pub async fn reset_member_password(&self, user_id: &str) -> Result<String, SessionError> {
-        let result = async {
-            let path = format!("/auth/users/{}/reset", user_segment(user_id)?);
-            let reply = self.write_json("POST", &path, &json!({})).await?;
-            reply
-                .get("new_password")
-                .and_then(Value::as_str)
-                .map(str::to_owned)
-                .ok_or_else(|| SessionError::DeliveryUncertain {
-                    detail: format!("{path} returned no password"),
-                })
-        }
-        .await;
+        let path = format!("/auth/users/{}/reset", user_segment(user_id)?);
+        let reply = self.write_json("POST", &path, &json!({})).await;
         self.dispatch();
-        result
+        reply?
+            .get("new_password")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .ok_or_else(|| uncertain(format!("{path} returned no password")))
     }
 
-    /// Changes the caller's own password (`POST /auth/users/me/password`). The server signs out
-    /// the account's other sessions.
+    /// Changes the caller's own password (`POST /auth/users/me/password`).
     ///
     /// # Errors
-    ///
-    /// `Rejected` (400) before any request for an empty current password or a new one shorter
-    /// than [`MIN_PASSWORD_CHARS`]; `Unauthorized` for a wrong current password; the write
-    /// errors.
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
+    /// `Rejected` (400) before any request for an empty current password or a new one shorter than [`MIN_PASSWORD_CHARS`]; `Unauthorized` for a wrong current password; the write errors.
     pub async fn change_password(&self, current: &str, new: &str) -> Result<(), SessionError> {
         if current.is_empty() {
-            return Err(invalid_input("Enter your current password."));
+            return Err(bad_request("Enter your current password."));
         }
         if new.chars().count() < MIN_PASSWORD_CHARS {
-            return Err(invalid_input(&format!(
+            return Err(bad_request(format!(
                 "Use at least {MIN_PASSWORD_CHARS} characters."
             )));
         }
         let body = json!({"old_password": current, "new_password": new});
-        let result = async {
-            self.write(self.prepare("POST", "/auth/users/me/password", &[], Some(&body))?)
-                .await
-                .map(drop)
-        }
-        .await;
-        self.dispatch();
-        result
+        self.write_empty("POST", "/auth/users/me/password", Some(&body))
+            .await
     }
 
     /// Server-wide default policies (`GET /v1/policies`).
     ///
     /// # Errors
-    ///
     /// The read errors; [`SessionError::MalformedResponse`].
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     pub async fn default_policies(&self) -> Result<Vec<DefaultPolicy>, SessionError> {
-        let result = self.get_json("/v1/policies", &[]).await;
-        self.dispatch();
-        list_data(&result?, "/v1/policies")?
-            .iter()
-            .map(policy_from)
-            .collect::<Result<_, _>>()
-            .map_err(malformed("/v1/policies"))
+        self.get_list("/v1/policies", &[], "data", policy_from)
+            .await
     }
 
     /// Turns a default policy on or off (`PATCH /v1/policies/{id}`).
     ///
     /// # Errors
-    ///
-    /// `InvalidIdentifier` before any request; the write errors; `DeliveryUncertain` for an
-    /// unreadable acknowledgement.
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
+    /// `InvalidIdentifier` before any request; the write errors; `DeliveryUncertain` for an unreadable acknowledgement.
     pub async fn set_default_policy_enabled(
         &self,
         policy_id: &str,
         enabled: bool,
     ) -> Result<DefaultPolicy, SessionError> {
-        let result = async {
-            validate_identifier(policy_id)?;
-            let path = format!("/v1/policies/{policy_id}");
-            let reply = self
-                .write_json("PATCH", &path, &json!({"enabled": enabled}))
-                .await?;
-            policy_from(&reply).map_err(|detail| SessionError::DeliveryUncertain {
-                detail: format!("unreadable {path} acknowledgement: {detail}"),
-            })
-        }
-        .await;
-        self.dispatch();
-        result
+        validate_identifier(policy_id)?;
+        let path = format!("/v1/policies/{policy_id}");
+        self.write_acked("PATCH", &path, &json!({"enabled": enabled}), policy_from)
+            .await
     }
 
     /// Deletes a default policy (`DELETE /v1/policies/{id}`).
     ///
     /// # Errors
-    ///
     /// `InvalidIdentifier` before any request; the write errors.
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     pub async fn delete_default_policy(&self, policy_id: &str) -> Result<(), SessionError> {
-        let result = async {
-            validate_identifier(policy_id)?;
-            let path = format!("/v1/policies/{policy_id}");
-            self.write(self.prepare("DELETE", &path, &[], None)?)
-                .await
-                .map(drop)
-        }
-        .await;
-        self.dispatch();
-        result
+        validate_identifier(policy_id)?;
+        self.write_empty("DELETE", &format!("/v1/policies/{policy_id}"), None)
+            .await
     }
 
     /// Server-wide sharing (`GET /v1/sharing`, admins only).
     ///
     /// # Errors
-    ///
     /// `Forbidden` for a non-admin; the read errors; [`SessionError::MalformedResponse`].
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     pub async fn sharing_settings(&self) -> Result<SharingSettings, SessionError> {
-        let result = self.get_json("/v1/sharing", &[]).await;
-        self.dispatch();
-        sharing_from(&result?).map_err(malformed("/v1/sharing"))
+        self.get_decoded("/v1/sharing", &[], sharing_from).await
     }
 
     /// Changes sharing (`PUT /v1/sharing`) and returns the new settings.
     ///
     /// # Errors
-    ///
-    /// `Rejected` (400) before any request for an empty update; `Forbidden` for a setting the
-    /// deployment manages; the write errors; `DeliveryUncertain` for an unreadable
-    /// acknowledgement.
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
+    /// `Rejected` (400) before any request for an empty update; `Forbidden` for a setting the deployment manages; the write errors; `DeliveryUncertain` for an unreadable acknowledgement.
     pub async fn update_sharing(
         &self,
         update: &SharingUpdate,
     ) -> Result<SharingSettings, SessionError> {
         let mut body = Map::new();
-        if let Some(mode) = &update.mode {
-            body.insert("sharing_mode".into(), json!(mode));
-        }
-        if let Some(public) = update.public_sharing {
-            body.insert("public_sharing".into(), json!(public));
-        }
-        if let Some(level) = &update.public_max_level {
-            body.insert("public_sharing_max_level".into(), json!(level));
-        }
-        if let Some(default) = &update.default_public_sessions {
-            body.insert("default_public_sessions".into(), json!(default));
-        }
-        if let Some(destinations) = &update.nested_agent_destinations {
-            body.insert("sibling_session_destinations".into(), json!(destinations));
-        }
+        super::json::put_opt(
+            &mut body,
+            "sharing_mode",
+            update.mode.as_ref().map(|v| json!(v)),
+        );
+        super::json::put_opt(
+            &mut body,
+            "public_sharing",
+            update.public_sharing.map(|v| json!(v)),
+        );
+        super::json::put_opt(
+            &mut body,
+            "public_sharing_max_level",
+            update.public_max_level.as_ref().map(|v| json!(v)),
+        );
+        super::json::put_opt(
+            &mut body,
+            "default_public_sessions",
+            update.default_public_sessions.as_ref().map(|v| json!(v)),
+        );
+        super::json::put_opt(
+            &mut body,
+            "sibling_session_destinations",
+            update.nested_agent_destinations.as_ref().map(|v| json!(v)),
+        );
         if body.is_empty() {
-            return Err(invalid_input("No sharing settings to update."));
+            return Err(bad_request("No sharing settings to update."));
         }
-        let result = self
-            .write_json("PUT", "/v1/sharing", &Value::Object(body))
-            .await;
-        self.dispatch();
-        sharing_from(&result?).map_err(|detail| SessionError::DeliveryUncertain {
-            detail: format!("unreadable /v1/sharing acknowledgement: {detail}"),
-        })
+        self.write_acked("PUT", "/v1/sharing", &Value::Object(body), sharing_from)
+            .await
     }
 
     /// Every MCP registry service the caller may use, following pages.
     ///
     /// # Errors
-    ///
-    /// The read errors; [`SessionError::MalformedResponse`]; `InvalidPagination` for a cursor
-    /// that repeats.
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
+    /// The read errors; [`SessionError::MalformedResponse`]; `InvalidPagination` for a cursor that repeats.
     pub async fn mcp_services(&self) -> Result<Vec<McpService>, SessionError> {
-        let result = self.mcp_service_pages().await;
-        self.dispatch();
-        result
-    }
-
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
-    async fn mcp_service_pages(&self) -> Result<Vec<McpService>, SessionError> {
-        const PATH: &str = "/v1/mcp-registry/services";
-        let mut services = Vec::new();
-        let mut after: Option<String> = None;
-        let mut cursors = BTreeSet::new();
-        loop {
-            let mut query = vec![("limit", "100".to_owned())];
-            if let Some(cursor) = &after {
-                query.push(("after", cursor.clone()));
-            }
-            let page = self.get_json(PATH, &query).await?;
-            for row in list_data(&page, PATH)? {
-                services.push(mcp_service_from(row).map_err(malformed(PATH))?);
-            }
-            let next = page.get("next_cursor").and_then(Value::as_str);
-            match next {
-                Some(cursor) if !cursor.is_empty() => {
-                    if !cursors.insert(cursor.to_owned()) {
-                        return Err(SessionError::InvalidPagination);
-                    }
-                    after = Some(cursor.to_owned());
-                }
-                _ => return Ok(services),
-            }
-        }
+        dispatched!(self, {
+            const PATH: &str = "/v1/mcp-registry/services";
+            let query = [("limit", "100".to_owned())];
+            self.collect_pages(PATH, &query, usize::MAX, |page, _| {
+                let rows = decode_list_field(page, PATH, "data", mcp_service_from)?;
+                let next = page
+                    .get("next_cursor")
+                    .and_then(Value::as_str)
+                    .filter(|cursor| !cursor.is_empty())
+                    .map(str::to_owned);
+                Ok((rows, next))
+            })
+            .await
+        })
     }
 
     /// Connects an MCP service with a personal bearer token.
     ///
     /// # Errors
-    ///
-    /// `InvalidIdentifier` or `Rejected` (400, an empty or spaced token) before any request; the
-    /// write errors.
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
+    /// `InvalidIdentifier` or `Rejected` (400, an empty or spaced token) before any request; the write errors.
     pub async fn connect_mcp_service(
         &self,
         service_id: &str,
@@ -886,145 +685,82 @@ impl<T: HttpTransport> ClientCore<T> {
     ) -> Result<(), SessionError> {
         let token = token.trim();
         if token.is_empty() || token.chars().any(char::is_whitespace) {
-            return Err(invalid_input("Paste a token without spaces."));
+            return Err(bad_request("Paste a token without spaces."));
         }
-        let result = async {
-            validate_identifier(service_id)?;
-            let path = format!("/v1/mcp-registry/services/{service_id}/connection");
-            self.write_json("PUT", &path, &json!({"token": token}))
-                .await
-                .map(drop)
-        }
-        .await;
-        self.dispatch();
-        result
+        validate_identifier(service_id)?;
+        let path = format!("/v1/mcp-registry/services/{service_id}/connection");
+        self.write_json_empty("PUT", &path, &json!({"token": token}))
+            .await
     }
 
     /// Disconnects the caller's own account from an MCP service.
     ///
     /// # Errors
-    ///
     /// `InvalidIdentifier` before any request; the write errors.
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     pub async fn disconnect_mcp_service(&self, service_id: &str) -> Result<(), SessionError> {
-        let result = async {
-            validate_identifier(service_id)?;
-            let path = format!("/v1/mcp-registry/services/{service_id}/connection");
-            self.write(self.prepare("DELETE", &path, &[], None)?)
-                .await
-                .map(drop)
-        }
-        .await;
-        self.dispatch();
-        result
+        validate_identifier(service_id)?;
+        self.write_empty(
+            "DELETE",
+            &format!("/v1/mcp-registry/services/{service_id}/connection"),
+            None,
+        )
+        .await
     }
 
     /// Lists an MCP service's tools over the caller's account, to check the connection.
     ///
     /// # Errors
-    ///
-    /// `InvalidIdentifier` before any request; `Rejected` with the server's reason; the write
-    /// errors.
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
+    /// `InvalidIdentifier` before any request; `Rejected` with the server's reason; the write errors.
     pub async fn test_mcp_service(&self, service_id: &str) -> Result<Vec<String>, SessionError> {
-        let result = async {
-            validate_identifier(service_id)?;
-            let path = format!("/v1/mcp-registry/services/{service_id}/test");
-            let reply = self.write_json("POST", &path, &json!({})).await?;
-            let object = as_object(&reply, &path).map_err(malformed(&path))?;
-            string_list(object, "tools").map_err(malformed(&path))
-        }
-        .await;
-        self.dispatch();
-        result
+        validate_identifier(service_id)?;
+        let path = format!("/v1/mcp-registry/services/{service_id}/test");
+        self.write_decoded("POST", &path, &json!({}), |reply| {
+            opt_strings(as_object(reply, &path)?, "tools")
+        })
+        .await
     }
 
     /// The caller's account connection to `provider` (`github` or `databricks`).
     ///
     /// # Errors
-    ///
-    /// `InvalidIdentifier` for another provider; the read errors;
-    /// [`SessionError::MalformedResponse`].
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
+    /// `InvalidIdentifier` for another provider; the read errors; [`SessionError::MalformedResponse`].
     pub async fn provider_connection(
         &self,
         provider: &str,
     ) -> Result<ProviderConnection, SessionError> {
-        let result = async {
-            validate_provider(provider)?;
-            let path = format!("/v1/connections/{provider}/status");
-            let value = self.get_json(&path, &[]).await?;
-            connection_from(provider, &value).map_err(malformed(&path))
-        }
-        .await;
-        self.dispatch();
-        result
+        validate_provider(provider)?;
+        let path = format!("/v1/connections/{provider}/status");
+        self.get_decoded(&path, &[], |value| connection_from(provider, value))
+            .await
     }
 
     /// Removes the caller's account connection to `provider`.
     ///
     /// # Errors
-    ///
     /// `InvalidIdentifier` for another provider; the write errors.
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     pub async fn disconnect_provider(&self, provider: &str) -> Result<(), SessionError> {
-        let result = async {
-            validate_provider(provider)?;
-            let path = format!("/v1/connections/{provider}/disconnect");
-            self.write_json("POST", &path, &json!({})).await.map(drop)
-        }
-        .await;
-        self.dispatch();
-        result
+        validate_provider(provider)?;
+        let path = format!("/v1/connections/{provider}/disconnect");
+        self.write_json_empty("POST", &path, &json!({})).await
     }
 
     /// Online hosts that can read their local sessions for import, by name.
     ///
     /// # Errors
-    ///
     /// The read errors; [`SessionError::MalformedResponse`].
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     pub async fn import_hosts(&self) -> Result<Vec<CreationHost>, SessionError> {
-        let result = self.host_rows().await;
+        let result = self.decoded_hosts(CreationHost::from_value).await;
         self.dispatch();
-        let mut hosts = result?
-            .iter()
-            .map(CreationHost::from_value)
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(malformed("/v1/hosts"))?;
+        let mut hosts = result?;
         hosts.retain(|host| host.status == "online" && host.sandbox_provider.is_none());
         hosts.sort_by(|left, right| left.name.cmp(&right.name));
         Ok(hosts)
     }
 
-    /// Imports up to `limit` recent local sessions of `source` (an [`IMPORT_SOURCES`] id) from
-    /// `host_id`, or with `session_id` that one harness session; sessions imported before are
-    /// skipped.
+    /// Imports up to `limit` recent local sessions of `source` (an [`IMPORT_SOURCES`] id) from `host_id`, or with `session_id` that one harness session; sessions imported before are skipped.
     ///
     /// # Errors
-    ///
-    /// `InvalidIdentifier`, `InvalidPageLimit` outside 1 to [`MAX_IMPORT_LIMIT`], or `Rejected`
-    /// (400) for a blank or overlong session id or one without a specific harness, before any
-    /// request; the write errors; `DeliveryUncertain` for an unreadable tally.
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
+    /// `InvalidIdentifier`, `InvalidPageLimit` outside 1 to [`MAX_IMPORT_LIMIT`], or `Rejected` (400) for a blank or overlong session id or one without a specific harness, before any request; the write errors; `DeliveryUncertain` for an unreadable tally.
     pub async fn import_local_sessions(
         &self,
         host_id: &str,
@@ -1032,39 +768,25 @@ impl<T: HttpTransport> ClientCore<T> {
         limit: u32,
         session_id: Option<&str>,
     ) -> Result<ImportResult, SessionError> {
-        let result = async {
-            validate_identifier(host_id)?;
-            if !IMPORT_SOURCES.iter().any(|known| known.id == source) {
-                return Err(SessionError::InvalidIdentifier {
-                    value: source.to_owned(),
-                });
-            }
-            if !(1..=MAX_IMPORT_LIMIT).contains(&limit) {
-                return Err(SessionError::InvalidPageLimit { limit });
-            }
-            let body = match session_id {
-                Some(session_id) => json!({
-                    "host_id": host_id, "source": source, "limit": limit,
-                    "session_id": import_session_id(session_id, source)?,
-                }),
-                None => json!({"host_id": host_id, "source": source, "limit": limit}),
-            };
-            let reply = self.write_json("POST", "/v1/imports/local", &body).await?;
-            import_result_from(&reply).map_err(|detail| SessionError::DeliveryUncertain {
-                detail: format!("unreadable /v1/imports/local tally: {detail}"),
-            })
+        validate_identifier(host_id)?;
+        if !IMPORT_SOURCES.iter().any(|known| known.id == source) {
+            return Err(invalid_identifier(source));
         }
-        .await;
+        if !(1..=MAX_IMPORT_LIMIT).contains(&limit) {
+            return Err(SessionError::InvalidPageLimit { limit });
+        }
+        let body = match session_id {
+            Some(session_id) => json!({
+                "host_id": host_id, "source": source, "limit": limit,
+                "session_id": import_session_id(session_id, source)?,
+            }),
+            None => json!({"host_id": host_id, "source": source, "limit": limit}),
+        };
+        let result = self.write_json("POST", "/v1/imports/local", &body).await;
         self.dispatch();
-        result
+        import_result_from(&result?)
+            .map_err(|detail| uncertain(format!("unreadable /v1/imports/local tally: {detail}")))
     }
-}
-
-fn list_data<'a>(value: &'a Value, path: &str) -> Result<&'a Vec<Value>, SessionError> {
-    let object = as_object(value, path).map_err(malformed(path))?;
-    opt_array(object, "data")
-        .map_err(malformed(path))?
-        .ok_or_else(|| malformed(path)("`data` is missing".into()))
 }
 
 #[cfg(test)]

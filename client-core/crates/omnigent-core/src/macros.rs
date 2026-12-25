@@ -1,0 +1,104 @@
+//! Crate-internal macros for compact documented struct and enum declarations.
+
+/// Declares one or more public structs with inline field documentation.
+macro_rules! pub_structs {
+    ($( $(#[$m:meta])* pub struct $n:ident { $( $(#[$fm:meta])* $v:vis $f:ident : $t:ty $(=> $d:literal)? ),* $(,)? } )+) => {
+        $($(#[$m])* pub struct $n { $($(#[doc = $d])? $(#[$fm])* $v $f: $t,)* })+
+    };
+}
+
+/// Declares one public enum with inline variant and field documentation.
+macro_rules! pub_enum {
+    (@v $(#[$m:meta])* pub enum $n:ident { $($a:tt)* }) => { $(#[$m])* pub enum $n { $($a)* } };
+    (@v $(#[$m:meta])* pub enum $n:ident { $($a:tt)* } $(#[$vm:meta])* $v:ident { $( $(#[$fm:meta])* $f:ident : $t:ty $(=> $fd:literal)? ),* $(,)? } => $d:literal, $($r:tt)*) => {
+        $crate::macros::pub_enum! { @v $(#[$m])* pub enum $n { $($a)* #[doc = $d] $(#[$vm])* $v { $($(#[doc = $fd])? $(#[$fm])* $f: $t,)* }, } $($r)* }
+    };
+    (@v $(#[$m:meta])* pub enum $n:ident { $($a:tt)* } $(#[$vm:meta])* $v:ident ( $( $(#[$fm:meta])* $t:ty ),+ $(,)? ) => $d:literal, $($r:tt)*) => {
+        $crate::macros::pub_enum! { @v $(#[$m])* pub enum $n { $($a)* #[doc = $d] $(#[$vm])* $v($($(#[$fm])* $t),+), } $($r)* }
+    };
+    (@v $(#[$m:meta])* pub enum $n:ident { $($a:tt)* } $(#[$vm:meta])* $v:ident => $d:literal, $($r:tt)*) => {
+        $crate::macros::pub_enum! { @v $(#[$m])* pub enum $n { $($a)* #[doc = $d] $(#[$vm])* $v, } $($r)* }
+    };
+    ($(#[$m:meta])* pub enum $n:ident { $($body:tt)* }) => {
+        $crate::macros::pub_enum! { @v $(#[$m])* pub enum $n {} $($body)* }
+    };
+}
+
+/// Declares one or more public enums with inline variant and field documentation.
+macro_rules! pub_enums {
+    ($( $(#[$m:meta])* pub enum $n:ident { $($body:tt)* } )+) => {
+        $($crate::macros::pub_enum! { $(#[$m])* pub enum $n { $($body)* } })+
+    };
+}
+
+/// Generates string-lookup methods (`const fn`, optional `ALL`, optional `from_*`, optional `Display`) from a single variant table.
+macro_rules! enum_table {
+    (@emit $n:ident [$($all:tt)*] [$($to:tt)*] [$($from:tt)*] [$($disp:tt)*] { $($v:ident => $s:literal),+ $(,)? }) => {
+        $crate::macros::enum_table!(@all $n [$($v),+] $($all)*);
+        $crate::macros::enum_table!(@to1 $n [$($v => $s),+] $($to)*);
+        $crate::macros::enum_table!(@from $n [$($v => $s),+] $($from)*);
+        $crate::macros::enum_table!(@display $n [$($to)*] $($disp)*);
+    };
+    (@emit $n:ident [$($all:tt)*] [$($to:tt)*] [$($from:tt)*] [$($disp:tt)*] { $($v:ident => ($s1:literal, $s2:expr)),+ $(,)? }) => {
+        $crate::macros::enum_table!(@all $n [$($v),+] $($all)*);
+        $crate::macros::enum_table!(@to2 $n [$($v => ($s1, $s2)),+] $($to)*);
+        $crate::macros::enum_table!(@from $n [$($v => $s1),+] $($from)*);
+        $crate::macros::enum_table!(@display $n [$($to)*] $($disp)*);
+    };
+    (@all $n:ident [$($v:ident),+]) => {};
+    (@all $n:ident [$($v:ident),+] $(#[$m:meta])* $vis:vis const ALL: [Self; $k:expr];) => {
+        impl $n { $(#[$m])* $vis const ALL: [Self; $k] = [$(Self::$v),+]; }
+    };
+    (@to1 $n:ident [$($v:ident => $s:literal),+] $(#[$tm:meta])* $tv:vis const fn $to:ident;) => {
+        impl $n { $(#[$tm])* $tv const fn $to(self) -> &'static str { match self { $(Self::$v => $s,)+ } } }
+    };
+    (@to2 $n:ident [$($v:ident => ($s1:literal, $s2:expr)),+] $(#[$tm:meta])* $tv:vis const fn $to:ident;) => {
+        impl $n { $(#[$tm])* $tv const fn $to(self) -> &'static str { match self { $(Self::$v => $s2,)+ } } }
+    };
+    (@to2 $n:ident [$($v:ident => ($s1:literal, $s2:expr)),+] $(#[$t1m:meta])* $t1v:vis const fn $t1:ident; $(#[$t2m:meta])* $t2v:vis const fn $t2:ident;) => {
+        impl $n {
+            $(#[$t1m])* $t1v const fn $t1(self) -> &'static str { match self { $(Self::$v => $s1,)+ } }
+            $(#[$t2m])* $t2v const fn $t2(self) -> &'static str { match self { $(Self::$v => $s2,)+ } }
+        }
+    };
+    (@from $n:ident [$($v:ident => $s:literal),+]) => {};
+    (@from $n:ident [$($v:ident => $s:literal),+] $(#[$m:meta])* $vis:vis fn $f:ident;) => {
+        impl $n {
+            $(#[$m])*
+            $vis fn $f(value: &str) -> Option<Self> {
+                match value { $($s => Some(Self::$v),)+ _ => None }
+            }
+        }
+    };
+    (@display $n:ident [$($to:tt)*]) => {};
+    (@display $n:ident [$(#[$t1m:meta])* $t1v:vis const fn $t1:ident; $($rest:tt)*] impl $disp:ident;) => {
+        impl ::std::fmt::Display for $n {
+            fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+                f.write_str(self.$t1())
+            }
+        }
+    };
+    (@parse $n:ident [$($all:tt)*] [$($to:tt)*] [$($from:tt)*] [$($disp:tt)*] $(#[$m:meta])* $v:vis const ALL: [Self; $k:expr]; $($rest:tt)*) => {
+        $crate::macros::enum_table!(@parse $n [$(#[$m])* $v const ALL: [Self; $k];] [$($to)*] [$($from)*] [$($disp)*] $($rest)*);
+    };
+    (@parse $n:ident [$($all:tt)*] [$($to:tt)*] [$($from:tt)*] [$($disp:tt)*] $(#[$m:meta])* $v:vis const fn $f:ident; $($rest:tt)*) => {
+        $crate::macros::enum_table!(@parse $n [$($all)*] [$($to)* $(#[$m])* $v const fn $f;] [$($from)*] [$($disp)*] $($rest)*);
+    };
+    (@parse $n:ident [$($all:tt)*] [$($to:tt)*] [$($from:tt)*] [$($disp:tt)*] $(#[$m:meta])* $v:vis fn $f:ident; $($rest:tt)*) => {
+        $crate::macros::enum_table!(@parse $n [$($all)*] [$($to)*] [$(#[$m])* $v fn $f;] [$($disp)*] $($rest)*);
+    };
+    (@parse $n:ident [$($all:tt)*] [$($to:tt)*] [$($from:tt)*] [$($disp:tt)*] impl $d:ident; $($rest:tt)*) => {
+        $crate::macros::enum_table!(@parse $n [$($all)*] [$($to)*] [$($from)*] [impl $d;] $($rest)*);
+    };
+    (@parse $n:ident [$($all:tt)*] [$($to:tt)*] [$($from:tt)*] [$($disp:tt)*] { $($body:tt)* }) => {
+        $crate::macros::enum_table!(@emit $n [$($all)*] [$($to)*] [$($from)*] [$($disp)*] { $($body)* });
+    };
+    (impl $n:ident; $($rest:tt)*) => {
+        $crate::macros::enum_table!(@parse $n [] [] [] [] $($rest)*);
+    };
+}
+
+pub(crate) use enum_table;
+pub(crate) use pub_enum;
+pub(crate) use pub_enums;
+pub(crate) use pub_structs;

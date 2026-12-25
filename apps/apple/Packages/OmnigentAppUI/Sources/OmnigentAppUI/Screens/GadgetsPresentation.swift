@@ -6,6 +6,12 @@ import OmnigentStores
 import OmnigentUIComponents
 import WebKit
 
+#if os(macOS)
+  import AppKit
+#else
+  import UIKit
+#endif
+
 final class GadgetsPresentation {
   private let connection: ConnectionStore
   private let revision = NativeValue.local(0)
@@ -14,34 +20,24 @@ final class GadgetsPresentation {
   private var sheet: NativeSheet?
   private weak var current: GadgetLibrary?
   private var enabledAccount: String?
-
   init(connection: ConnectionStore) { self.connection = connection }
-
   private var account: String? {
-    guard connection.pages?.offered?.gadgets == true else { return nil }
-    return connection.connectedServer.map { $0.baseUrl + "\n" + $0.userId }
+    connection.pages?.offered?.gadgets == true ? connection.accountKey : nil
   }
-
   func update(in context: inout NativeViewContext) {
     let viewer = account
     if enabledAccount != viewer { stop() }
-    enabledAccount = viewer
-    self.context = context
+    (enabledAccount, self.context) = (viewer, context)
     context.openGadgets = viewer.map(opener)
     if let offered = connection.pages?.offered {
       current?.configure(
         shared: offered.gadgetSharedList, fromOpened: offered.gadgetSharedFromOpened)
     }
   }
-
   func stop() {
-    enabledAccount = nil
-    current = nil
     sheet?.dismiss()
-    sheet = nil
-    websiteData = nil
+    (enabledAccount, current, sheet, websiteData) = (nil, nil, nil, nil)
   }
-
   private func opener(_ viewer: String) -> OpenGadgetsAction {
     OpenGadgetsAction(
       account: viewer, revision: revision.value,
@@ -55,11 +51,9 @@ final class GadgetsPresentation {
         return try await Self.pinnedGadgets(core)
       })
   }
-
   private func refresh(_ viewer: String) {
     if account == viewer, enabledAccount == viewer { revision.value += 1 }
   }
-
   private func present(_ viewer: String, sessionID: String?, gadgetID: String?) {
     guard viewer == enabledAccount, viewer == account, sheet == nil,
       let offered = connection.pages?.offered, let server = connection.connectedServer,
@@ -75,8 +69,7 @@ final class GadgetsPresentation {
       "Gadgets", size: .init(width: 860, height: 620),
       onDismiss: { [weak self] in
         guard let self, self.websiteData === data else { return }
-        sheet = nil
-        current = nil
+        (sheet, current) = (nil, nil)
         refresh(viewer)
       },
       content: { local in
@@ -85,13 +78,11 @@ final class GadgetsPresentation {
         return view
       })
   }
-
   private struct RepeatedPage: LocalizedError {
     var errorDescription: String? {
       String(localized: "The server returned a repeated page of pinned gadgets.")
     }
   }
-
   static func pinnedGadgets(_ core: ClientCore) async throws -> [GadgetPin] {
     var pins: [GadgetPin] = []
     var cursor: String?
@@ -120,13 +111,12 @@ final class GadgetLibrary: NativeSlot {
     var sharedAvailable = false
     var sharedFromOpened = false
   }
-
   private let source: Source
   private let context: NativeViewContext
-  private let sections = NativeSlot(frame: .zero)
-  private let directory = NativeSlot(frame: .zero)
+  private let sections = NativeSlot(content: nil)
+  private let directory = NativeSlot(content: nil)
   private let table = GadgetDirectoryTable()
-  private let footer = NativeSlot(frame: .zero)
+  private let footer = NativeSlot(content: nil)
   private var shared = false
   private var fromOpened = false
   private var choice: GadgetDirectory
@@ -136,10 +126,8 @@ final class GadgetLibrary: NativeSlot {
   private var seen: Set<String> = []
   private var error: String?
   private var load: Task<Void, Never>?
-
   init(_ source: Source, in context: NativeViewContext) {
-    self.source = source
-    self.context = context
+    (self.source, self.context) = (source, context)
     choice = source.sessionID.map { .session(id: $0) } ?? .owned
     super.init(frame: .zero)
     table.open = { [weak self] in self?.open($0) }
@@ -155,12 +143,10 @@ final class GadgetLibrary: NativeSlot {
       if !attached { stop() } else if page == nil, !loaded { read() }
     }
   }
-
   func configure(shared: Bool, fromOpened: Bool) {
     let rebuild = sections.content == nil || self.shared != shared
     guard rebuild || self.fromOpened != fromOpened else { return }
-    self.shared = shared
-    self.fromOpened = fromOpened
+    (self.shared, self.fromOpened) = (shared, fromOpened)
     if !shared && choice == .shared { select(.owned) }
     if rebuild {
       var entries: [(String, GadgetDirectory)] = []
@@ -180,7 +166,6 @@ final class GadgetLibrary: NativeSlot {
     }
     updateFooter()
   }
-
   private func makeDirectory() -> NativeView {
     let controls = NativeStack(.horizontal, spacing: 8, alignment: .center)
     controls.append(sections, share: 1)
@@ -211,23 +196,18 @@ final class GadgetLibrary: NativeSlot {
     body.append(footer)
     return body
   }
-
   private func select(_ directory: GadgetDirectory) {
     guard choice != directory else { return }
     choice = directory
     reset()
   }
-
   private func reset() {
     stop()
-    loaded = false
-    error = nil
-    cursor = nil
+    (loaded, error, cursor) = (false, nil, nil)
     seen.removeAll()
     table.clear()
     read()
   }
-
   private func open(_ id: String) {
     if case .session(let session) = choice {
       navigate(
@@ -237,7 +217,6 @@ final class GadgetLibrary: NativeSlot {
       navigate(to: source.server.appending(components: "gadget", id))
     }
   }
-
   private func navigate(to url: URL) {
     stop()
     page = url
@@ -245,21 +224,18 @@ final class GadgetLibrary: NativeSlot {
     body.append(
       ContentAction("Back to Gadgets", symbol: "chevron.backward", in: context) { [weak self] in
         guard let self else { return }
-        page = nil
-        content = directory
+        (page, content) = (nil, directory)
         reset()
       })
     body.append(GadgetWebView(url: url, websiteData: source.websiteData, in: context), share: 1)
     content = body
   }
-
   private var emptyMessage: String {
     guard choice == .shared else { return "No gadgets in this list." }
     return fromOpened
       ? "Nothing yet. Gadgets shared with you show up here after you open their link."
       : "Nothing yet. Gadgets people share with you or your groups show up here."
   }
-
   private func updateFooter() {
     if load != nil || !loaded && error == nil {
       footer.content = LoadingCaptionView(title: "Loading gadgets…")
@@ -273,12 +249,10 @@ final class GadgetLibrary: NativeSlot {
       footer.content = nil
     }
   }
-
   private func stop() {
     load?.cancel()
     load = nil
   }
-
   private func read() {
     guard contentIsAttached, load == nil, page == nil else { return }
     load = Task { [weak self, core = source.core, choice, cursor] in
@@ -296,9 +270,7 @@ final class GadgetLibrary: NativeSlot {
           return
         }
         table.append(result.entries)
-        self.cursor = result.nextCursor
-        loaded = true
-        error = nil
+        (self.cursor, loaded, error) = (result.nextCursor, true, nil)
       } catch {
         if !Task.isCancelled { self?.error = error.localizedDescription }
       }
@@ -310,12 +282,10 @@ final class GadgetLibrary: NativeSlot {
 private final class GadgetWebView: NativeSlot, WKNavigationDelegate {
   private let web: WKWebView
   private let url: URL
-  private let error = NativeSlot(frame: .zero)
+  private let error = NativeSlot(content: nil)
   private let context: NativeViewContext
-
   init(url: URL, websiteData: WKWebsiteDataStore, in context: NativeViewContext) {
-    self.url = url
-    self.context = context
+    (self.url, self.context) = (url, context)
     let configuration = WKWebViewConfiguration()
     configuration.websiteDataStore = websiteData
     web = WKWebView(frame: .zero, configuration: configuration)
@@ -329,28 +299,22 @@ private final class GadgetWebView: NativeSlot, WKNavigationDelegate {
       if attached { start() } else { web.stopLoading() }
     }
   }
-
   private func start() {
     error.content = nil
     web.load(URLRequest(url: url))
   }
-
   private func show(_ failure: any Error) {
     guard contentIsAttached, (failure as NSError).code != NSURLErrorCancelled else { return }
     error.content = gadgetErrorView(
       failure.localizedDescription, color: .secondaryText, in: context
     ) { [weak self] in self?.start() }
   }
-
   func webView(
     _ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation?,
     withError error: any Error
   ) { show(error) }
-
   func webView(_ webView: WKWebView, didFail navigation: WKNavigation?, withError error: any Error)
-  {
-    show(error)
-  }
+  { show(error) }
 }
 
 private func gadgetErrorView(
@@ -365,16 +329,12 @@ private func gadgetErrorView(
     ])
 }
 
-// MARK: - Directory Table
-
 final class GadgetDirectoryTable: NativeSlot {
   var open: ((String) -> Void)?
   private var entriesByID: [String: GadgetEntry] = [:]
   private var order: [String] = []
   var isEmpty: Bool { order.isEmpty }
-
   private let list = NativeListView<Int, String>(style: .plain)
-
   override init(frame: CGRect) {
     super.init(frame: frame)
     if AppPlatform.isMac {
@@ -400,13 +360,11 @@ final class GadgetDirectoryTable: NativeSlot {
     list.tableView.identify("gadget-directory")
     content = list
   }
-
   func clear() {
     order.removeAll()
     entriesByID.removeAll()
     list.apply(rows: [])
   }
-
   func append(_ entries: [GadgetEntry]) {
     for entry in entries where entriesByID[entry.id] == nil {
       entriesByID[entry.id] = entry
@@ -416,7 +374,7 @@ final class GadgetDirectoryTable: NativeSlot {
   }
 }
 
-private final class GadgetCell: NativeLayoutView {
+private final class GadgetCell: NativeSlot {
   private let name = NativeLabel("", font: .preferredFont(forTextStyle: .body), lines: 1)
   private let detail = NativeLabel(
     "", font: .preferredFont(forTextStyle: .caption1), secondary: true, lines: 1)
@@ -424,21 +382,16 @@ private final class GadgetCell: NativeLayoutView {
     "Read only", font: .preferredFont(forTextStyle: .caption1), secondary: true, lines: 1)
   private let line = NativeStack(
     .horizontal, spacing: 10, insets: .init(horizontal: 8, vertical: 4))
-
   override init(frame: CGRect) {
     super.init(frame: frame)
-    let labels = NativeStack(spacing: 2, views: [name, detail])
-    line.append(labels, share: 1)
+    line.append(NativeStack(spacing: 2, views: [name, detail]), share: 1)
     line.append(permission)
-    addSubview(line)
+    content = line
     configureAccessibility(role: .button)
   }
-
   func show(_ row: GadgetEntry) {
-    name.value = row.name
-    detail.isHidden = row.sharedSubtitle == nil
-    detail.value = row.sharedSubtitle ?? ""
-    permission.isHidden = row.writeData != false
+    (name.value, detail.value) = (row.name, row.sharedSubtitle ?? "")
+    (detail.isHidden, permission.isHidden) = (row.sharedSubtitle == nil, row.writeData != false)
     setToolTip(row.name)
     line.requestLayout()
   }

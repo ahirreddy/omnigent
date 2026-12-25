@@ -8,28 +8,24 @@ public import OmnigentPlatform
   public import UIKit
 #endif
 
-// What a decision card offers and how it reads in one line. Shared by the full card, the
-// compact row, the dock and the iPhone sheet, so every surface offers the same actions.
-
-/// An approval variant that changes standing permissions. Each one is confirmed first.
 struct PermissionChoice: Hashable {
   let response: DecisionResponse
-  /// Names the scope and duration exactly ("for this session", "always").
   let label: String
   let systemImage: String
-  /// The label with a long command prefix cut to one line, for a Mac menu item; `nil` when it
-  /// is the label. The full rule stays its accessibility label and is in the confirmation.
   var shortLabel: String?
 
-  /// The widening choices `card` advertises, in the web's order. A plan review offers the modes
-  /// it may switch to; a directory scope replaces the mode and "don't ask again" choices, as on
-  /// the web. The request's own suggestions come after the choices they do not duplicate.
+  var menuTitle: String {
+    #if os(macOS)
+      shortLabel ?? label
+    #else
+      label
+    #endif
+  }
+
   static func choices(for card: DecisionCard) -> [Self] {
     let permissions = card.permissions
     if permissions.plan != nil {
       if !permissions.planModes.isEmpty { return permissions.planModes.compactMap(planChoice) }
-      // The server switches a plan approved with `allow_all_edits` to auto mode, so both flags
-      // mean the same thing here; offer one.
       let response: DecisionResponse? =
         permissions.allowAllEdits
         ? .approveAllEdits : (permissions.allowAutoMode ? .approveAutoMode : nil)
@@ -40,11 +36,9 @@ struct PermissionChoice: Hashable {
         ]
       } ?? []
     }
-    return scopeChoices(permissions) + commandChoices(permissions)
-      + suggestionChoices(permissions)
+    return scopeChoices(permissions) + commandChoices(permissions) + suggestionChoices(permissions)
   }
 
-  /// Session modes, "don't ask again" and the directory scope.
   private static func scopeChoices(_ permissions: PermissionOptions) -> [Self] {
     let directories = permissions.permissionDirectories
     if !directories.isEmpty {
@@ -77,308 +71,7 @@ struct PermissionChoice: Hashable {
     }
     return choices
   }
-}
 
-/// Where one user action goes: straight to the server, or through the "Change approval
-/// behavior?" confirmation first.
-enum DecisionRoute: Hashable {
-  /// Send as is.
-  case send(DecisionResponse)
-  /// Ask first; the response widens standing permissions.
-  case confirm(DecisionResponse)
-
-  init(_ response: DecisionResponse) {
-    self = response.changesStandingPermissions ? .confirm(response) : .send(response)
-  }
-}
-
-/// The actions a card offers, by kind. Whether they are enabled is the card's phase and access.
-struct DecisionAvailability: Hashable {
-  /// The primary button's title; `nil` when the card is not an approval.
-  var approveTitle: String?
-  /// Reject (decline) is offered.
-  var canReject = false
-  /// The reject button's title.
-  var rejectTitle = "Reject"
-  /// Where a verdict the agent's terminal must confirm stands, when it is on its way.
-  var deliveryStatus: String?
-  /// "Tell the agent instead" is offered: the reply rides on a decline.
-  var canTellAgent = false
-  /// "More approval options…", each confirmed first.
-  var widening: [PermissionChoice] = []
-  /// A choice card's answers.
-  var options: [String] = []
-  /// A form card's fields; empty for other kinds.
-  var fields: [FormField] = []
-  /// Cancel (dismiss without answering) is offered.
-  var canDismiss = false
-  /// The page an unsupported card can hand off to.
-  var externalURL: String?
-
-  init(_ card: DecisionCard) {
-    switch card.kind {
-    case .approval:
-      if let delivery = card.permissions.nativeDelivery, delivery.state != .ready {
-        offerRedelivery(delivery)
-        return
-      }
-      approveTitle = card.permissions.plan == nil ? "Approve" : "Approve plan"
-      canReject = true
-      canTellAgent = card.acceptsFeedback
-      widening = PermissionChoice.choices(for: card)
-    case .choice(_, let options):
-      self.options = options
-      canDismiss = true
-    case .form(let fields):
-      self.fields = fields
-      canDismiss = true
-    case .externalPage(let url):
-      externalURL = url
-    case .unsupported(_, let externalURL):
-      self.externalURL = externalURL
-    }
-  }
-
-  /// A verdict with the agent's terminal: while it is sent nothing more can be, and one the
-  /// terminal never confirmed may only be sent again as it was (the core refuses any other).
-  private mutating func offerRedelivery(_ delivery: NativeDelivery) {
-    guard delivery.state == .unconfirmed else {
-      deliveryStatus = "This request stays pending until the agent confirms your decision."
-      return
-    }
-    deliveryStatus =
-      "The agent hasn\u{2019}t confirmed your decision. The previous attempt may still be pending."
-    switch delivery.verdict {
-    case .accept:
-      approveTitle = "Retry sending approval"
-    case .decline:
-      canReject = true
-      rejectTitle = "Retry sending rejection"
-    case .cancel, nil:
-      break
-    }
-  }
-
-  /// The reply to send for "Tell the agent instead", or `nil` when there is nothing to send or
-  /// the card cannot carry it.
-  static func feedbackResponse(for card: DecisionCard, text: String) -> DecisionResponse? {
-    guard card.acceptsFeedback, case .approval = card.kind else { return nil }
-    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-    return trimmed.isEmpty ? nil : .declineWithFeedback(feedback: trimmed)
-  }
-}
-
-/// A card in one line: "Run `cargo test -p omnigent-core auth`", "Edit 3 files", the question.
-struct DecisionSummary: Hashable {
-  /// Plain text before the code part.
-  var lead: String
-  /// A command or file name, shown monospaced.
-  var code: String?
-  /// What the full card shows beyond the summary, when short enough for one more line.
-  var secondary: String?
-  /// The compact row can answer the card: its payload is fully visible there.
-  var answersInline: Bool
-
-  /// The whole line as plain text, for VoiceOver and tests.
-  var plain: String { [lead, code].compactMap(\.self).joined(separator: " ") }
-
-  func subtitle(context: String?, phase: DecisionPhase) -> String? {
-    if case .failed(let message) = phase { return message }
-    let parts = [secondary, context].compactMap(\.self).filter { !$0.isEmpty }
-    return parts.isEmpty ? nil : parts.joined(separator: " \u{00B7} ")
-  }
-
-  /// Longest command or detail the compact row shows in full.
-  static let inlineLimit = 100
-  /// Most and longest choice answers the compact row shows as buttons.
-  static let inlineOptions = (count: 3, length: 28)
-
-  init(lead: String, code: String? = nil, secondary: String? = nil, answersInline: Bool = false) {
-    self.lead = lead
-    self.code = code
-    self.secondary = secondary
-    self.answersInline = answersInline
-  }
-
-  init(_ card: DecisionCard) {
-    let paragraphs = Self.paragraphs(card.detail)
-    let lede = paragraphs.first.map(Self.plainText)
-    if card.permissions.plan != nil {
-      self.init(lead: "Review the plan")
-      return
-    }
-    switch card.kind {
-    case .approval:
-      self = Self.approval(card, paragraphs: paragraphs, lede: lede)
-      // A verdict with the agent's terminal is answered, if at all, on the full card.
-      if let delivery = card.permissions.nativeDelivery, delivery.state != .ready {
-        answersInline = false
-      }
-    case .choice(_, let options):
-      // A question with one short line of context ("Choose one focus.") shows it as the second
-      // line, so the row still holds the whole request.
-      let context = paragraphs.count == 2 ? paragraphs[1] : nil
-      let shown = context.map { !$0.contains("\n") && $0.count <= Self.inlineLimit } ?? true
-      let fits =
-        paragraphs.count <= 2 && shown && options.count <= Self.inlineOptions.count
-        && options.allSatisfy { $0.count <= Self.inlineOptions.length }
-      self.init(
-        lead: lede ?? "Choose an option", secondary: shown ? context.map(Self.plainText) : nil,
-        answersInline: fits)
-    case .form:
-      self.init(lead: Self.isGeneric(card.title) ? (lede ?? "Questions") : card.title)
-    case .externalPage, .unsupported:
-      self.init(lead: lede ?? card.title)
-    }
-  }
-
-  private static func approval(_ card: DecisionCard, paragraphs: [String], lede: String?) -> Self {
-    let permissions = card.permissions
-    if let command = permissions.command {
-      let line = command.command
-      return Self(
-        lead: "Run", code: line, secondary: command.cwd.map { "in \($0)" },
-        answersInline: !line.contains("\n") && line.count <= inlineLimit)
-    }
-    let files = permissions.files
-    if files.count == 1, let file = files.first {
-      return Self(
-        lead: "Edit", code: DecisionPath(file.path).name, secondary: counts(file),
-        answersInline: true)
-    }
-    if files.count > 1 { return Self(lead: "Edit \(files.count) files") }
-    if let action = permissions.antigravity?.actionDescription {
-      return Self(lead: action, answersInline: action.count <= inlineLimit)
-    }
-    let short = paragraphs.count <= 1 && (lede?.count ?? 0) <= inlineLimit
-    // A named request ("Apply the sample design?") keeps its name; a one-paragraph detail still
-    // shows in full as the second line.
-    if !isGeneric(card.title) {
-      return Self(lead: card.title, secondary: lede, answersInline: short)
-    }
-    return Self(lead: lede ?? "Approval requested", answersInline: short)
-  }
-
-  /// "+12 −3" for a file change, when counts are known. Zero counts are left out: a new file
-  /// reads "+11", not "+11 −0".
-  static func counts(_ file: DecisionFileChange) -> String? {
-    let parts = [file.shownAdded.map { "+\($0)" }, file.shownRemoved.map { "\u{2212}\($0)" }]
-      .compactMap(\.self)
-    return parts.isEmpty ? nil : parts.joined(separator: " ")
-  }
-
-  /// The core's default titles, which say nothing about the request.
-  static func isGeneric(_ title: String) -> Bool {
-    ["Approval requested", "Response requested", "Review the plan", ""].contains(title)
-  }
-
-  /// The detail's paragraphs, blank ones dropped.
-  static func paragraphs(_ text: String) -> [String] {
-    text.components(separatedBy: "\n\n")
-      .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-      .filter { !$0.isEmpty }
-  }
-
-  /// Inline Markdown emphasis and code marks removed, for a one-line summary.
-  static func plainText(_ markdown: String) -> String {
-    var text = markdown
-    for mark in ["**", "__", "`"] { text = text.replacingOccurrences(of: mark, with: "") }
-    return text.replacingOccurrences(of: "\n", with: " ")
-  }
-}
-
-extension NativeViewContext {
-  /// Prepended to every identifier inside a decision card, so the same card shown in two places
-  /// (inline in the transcript and pinned in the dock) has distinct identifiers in each.
-  var decisionIDPrefix: String {
-    get { self[DecisionIDPrefixOption.self] }
-    set { self[DecisionIDPrefixOption.self] = newValue }
-  }
-
-  private enum DecisionIDPrefixOption: NativeContextKey {
-    static let defaultValue: String = ""
-  }
-  /// The one card whose Approve answers Command-Return. Set by the dock (or a host showing a
-  /// single focused request) so the shortcut never applies to two buttons at once.
-  var decisionShortcutCardID: String? {
-    get { self[DecisionShortcutCardIDOption.self] }
-    set { self[DecisionShortcutCardIDOption.self] = newValue }
-  }
-
-  private enum DecisionShortcutCardIDOption: NativeContextKey {
-    static let defaultValue: String? = nil
-  }
-  /// The shortcut card's Approve takes Command-Return here; `false` keeps only its emphasis
-  /// (the request is answered on another surface, or the draft owns Command-Return).
-  var decisionShortcutIsLive: Bool {
-    get { self[DecisionShortcutIsLiveOption.self] }
-    set { self[DecisionShortcutIsLiveOption.self] = newValue }
-  }
-
-  private enum DecisionShortcutIsLiveOption: NativeContextKey {
-    static let defaultValue: Bool = true
-  }
-  /// The dock opens expanded (the playground uses it to show both states).
-  var decisionDockStartsExpanded: Bool {
-    get { self[DecisionDockStartsExpandedOption.self] }
-    set { self[DecisionDockStartsExpandedOption.self] = newValue }
-  }
-
-  private enum DecisionDockStartsExpandedOption: NativeContextKey {
-    static let defaultValue: Bool = false
-  }
-}
-
-extension NativeViewContext {
-  /// Lets the Approve button of `cardID` answer Command-Return and show the shortcut hint.
-  public func decisionApproveShortcut(_ cardID: String?, isLive: Bool = true) -> NativeViewContext {
-    setting(\.decisionShortcutCardID, cardID).setting(\.decisionShortcutIsLive, isLive)
-  }
-}
-
-/// Code in a decision payload: 13 pt monospaced on a phone, where the body-sized face clips a
-/// diff after about 25 characters; the theme's code face elsewhere.
-enum DecisionCode {
-  static func font(_ width: LayoutWidth) -> NativeFont {
-    #if os(iOS)
-      if width == .compact { return .monospaced(size: 13) }
-    #endif
-    return Theme.codeFont
-  }
-}
-
-/// How much a card carries, for offering the full-screen review on a phone.
-enum DecisionPayloadSize {
-  /// Lines of tool input or diff the inline card shows before folding.
-  static let compactLines = 6
-
-  /// A plan, more than three files, a long or multi-line command, or a tool input longer than
-  /// the inline card shows.
-  static func isLarge(_ card: DecisionCard) -> Bool {
-    let permissions = card.permissions
-    if permissions.plan != nil || permissions.files.count > 3 { return true }
-    if let command = permissions.command?.command {
-      return command.contains("\n") || command.count > 120
-    }
-    guard case .approval = card.kind, let input = card.toolInput ?? previewText(card) else {
-      return false
-    }
-    if let diff = ToolInputPreview.diff(in: input) { return diff.lines.count > compactLines }
-    return ToolInputPreview.unescaped(input).components(separatedBy: "\n").count > compactLines
-      || input.count > 400
-  }
-
-  private static func previewText(_ card: DecisionCard) -> String? {
-    let rest = DecisionSummary.paragraphs(card.detail).dropFirst()
-    return rest.isEmpty ? nil : rest.joined(separator: "\n\n")
-  }
-}
-
-// The widening choices a request's own permission updates add: the updates it suggests, and
-// the modes approving its plan may switch to.
-
-extension PermissionChoice {
-  /// Approving the plan into `mode`. The plain approval already keeps asking before edits.
   static func planChoice(_ mode: PermissionMode) -> Self? {
     switch mode {
     case .auto:
@@ -395,12 +88,10 @@ extension PermissionChoice {
         response: .approvePlanMode(mode: mode),
         label: "Approve and bypass permissions for this session",
         systemImage: "exclamationmark.shield")
-    case .default, .plan, .dontAsk:
-      nil
+    case .default, .plan, .dontAsk: nil
     }
   }
 
-  /// The request's suggested updates, applied together, each named.
   static func suggestionChoices(_ permissions: PermissionOptions) -> [Self] {
     let suggestions = permissions.suggestions
     guard !suggestions.isEmpty else { return [] }
@@ -415,29 +106,12 @@ extension PermissionChoice {
         systemImage: suggestions.contains(where: \.persists) ? "infinity" : "checkmark.seal")
     ]
   }
-}
 
-/// Codex command policy and Codex or Antigravity persistence, and how a long command prefix reads
-/// in a menu.
-extension PermissionChoice {
-  /// What a menu item shows: one line on the Mac; the whole rule on iPhone and iPad, whose menus
-  /// wrap and have no tooltip (as the web's touch layout).
-  var menuTitle: String {
-    #if os(macOS)
-      shortLabel ?? label
-    #else
-      label
-    #endif
-  }
-
-  /// A command prefix kept to one short line: whitespace runs (a heredoc's newlines included)
-  /// become one space, and past `limit` characters it ends in an ellipsis.
   static func oneLinePrefix(_ prefix: String, limit: Int = 40) -> String {
     let line = prefix.split(whereSeparator: \.isWhitespace).joined(separator: " ")
     return line.count > limit ? String(line.prefix(limit - 1)) + "\u{2026}" : line
   }
 
-  /// Codex command policy and Codex or Antigravity persistence.
   static func commandChoices(_ permissions: PermissionOptions) -> [Self] {
     var choices: [Self] = []
     if let policy = permissions.execPolicyAmendment, !policy.isEmpty {
@@ -473,11 +147,252 @@ extension PermissionChoice {
   }
 }
 
-/// The web's title for a question card: a workflow question names its task; otherwise the
-/// asking harness. An MCP server's form keeps the plain title, since the server asks, not the
-/// agent.
+enum DecisionRoute: Hashable {
+  case send(DecisionResponse)
+  case confirm(DecisionResponse)
+
+  init(_ response: DecisionResponse) {
+    self = response.changesStandingPermissions ? .confirm(response) : .send(response)
+  }
+}
+
+struct DecisionAvailability: Hashable {
+  var approveTitle: String?
+  var canReject = false
+  var rejectTitle = "Reject"
+  var deliveryStatus: String?
+  var canTellAgent = false
+  var widening: [PermissionChoice] = []
+  var options: [String] = []
+  var fields: [FormField] = []
+  var canDismiss = false
+  var externalURL: String?
+
+  init(_ card: DecisionCard) {
+    switch card.kind {
+    case .approval:
+      if let delivery = card.permissions.nativeDelivery, delivery.state != .ready {
+        offerRedelivery(delivery)
+        return
+      }
+      approveTitle = card.permissions.plan == nil ? "Approve" : "Approve plan"
+      canReject = true
+      canTellAgent = card.acceptsFeedback
+      widening = PermissionChoice.choices(for: card)
+    case .choice(_, let options):
+      self.options = options
+      canDismiss = true
+    case .form(let fields):
+      self.fields = fields
+      canDismiss = true
+    case .externalPage(let url):
+      externalURL = url
+    case .unsupported(_, let externalURL):
+      self.externalURL = externalURL
+    }
+  }
+
+  private mutating func offerRedelivery(_ delivery: NativeDelivery) {
+    guard delivery.state == .unconfirmed else {
+      deliveryStatus = "This request stays pending until the agent confirms your decision."
+      return
+    }
+    deliveryStatus =
+      "The agent hasn\u{2019}t confirmed your decision. The previous attempt may still be pending."
+    switch delivery.verdict {
+    case .accept: approveTitle = "Retry sending approval"
+    case .decline:
+      canReject = true
+      rejectTitle = "Retry sending rejection"
+    case .cancel, nil: break
+    }
+  }
+
+  static func feedbackResponse(for card: DecisionCard, text: String) -> DecisionResponse? {
+    guard card.acceptsFeedback, case .approval = card.kind else { return nil }
+    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    return trimmed.isEmpty ? nil : .declineWithFeedback(feedback: trimmed)
+  }
+}
+
+struct DecisionSummary: Hashable {
+  var lead: String
+  var code: String?
+  var secondary: String?
+  var answersInline: Bool
+
+  static let inlineLimit = 100
+  static let inlineOptions = (count: 3, length: 28)
+
+  var plain: String { [lead, code].compactMap(\.self).joined(separator: " ") }
+
+  func subtitle(context: String?, phase: DecisionPhase) -> String? {
+    if case .failed(let message) = phase { return message }
+    let parts = [secondary, context].compactMap(\.self).filter { !$0.isEmpty }
+    return parts.isEmpty ? nil : parts.joined(separator: " \u{00B7} ")
+  }
+
+  init(lead: String, code: String? = nil, secondary: String? = nil, answersInline: Bool = false) {
+    self.lead = lead
+    self.code = code
+    self.secondary = secondary
+    self.answersInline = answersInline
+  }
+
+  init(_ card: DecisionCard) {
+    let paragraphs = Self.paragraphs(card.detail)
+    let lede = paragraphs.first.map(Self.plainText)
+    if card.permissions.plan != nil {
+      self.init(lead: "Review the plan")
+      return
+    }
+    switch card.kind {
+    case .approval:
+      self = Self.approval(card, paragraphs: paragraphs, lede: lede)
+      if let delivery = card.permissions.nativeDelivery, delivery.state != .ready {
+        answersInline = false
+      }
+    case .choice(_, let options):
+      let context = paragraphs.count == 2 ? paragraphs[1] : nil
+      let shown = context.map { !$0.contains("\n") && $0.count <= Self.inlineLimit } ?? true
+      let fits =
+        paragraphs.count <= 2 && shown && options.count <= Self.inlineOptions.count
+        && options.allSatisfy { $0.count <= Self.inlineOptions.length }
+      self.init(
+        lead: lede ?? "Choose an option", secondary: shown ? context.map(Self.plainText) : nil,
+        answersInline: fits)
+    case .form:
+      self.init(lead: Self.isGeneric(card.title) ? (lede ?? "Questions") : card.title)
+    case .externalPage, .unsupported:
+      self.init(lead: lede ?? card.title)
+    }
+  }
+
+  private static func approval(_ card: DecisionCard, paragraphs: [String], lede: String?) -> Self {
+    let permissions = card.permissions
+    if let command = permissions.command {
+      let line = command.command
+      return Self(
+        lead: "Run", code: line, secondary: command.cwd.map { "in \($0)" },
+        answersInline: !line.contains("\n") && line.count <= inlineLimit)
+    }
+    let files = permissions.files
+    if files.count == 1, let file = files.first {
+      return Self(
+        lead: "Edit", code: DecisionPath(file.path).name, secondary: counts(file),
+        answersInline: true)
+    }
+    if files.count > 1 { return Self(lead: "Edit \(files.count) files") }
+    if let action = permissions.antigravity?.actionDescription {
+      return Self(lead: action, answersInline: action.count <= inlineLimit)
+    }
+    let short = paragraphs.count <= 1 && (lede?.count ?? 0) <= inlineLimit
+    if !isGeneric(card.title) {
+      return Self(lead: card.title, secondary: lede, answersInline: short)
+    }
+    return Self(lead: lede ?? "Approval requested", answersInline: short)
+  }
+
+  static func counts(_ file: DecisionFileChange) -> String? {
+    let parts = [file.shownAdded.map { "+\($0)" }, file.shownRemoved.map { "\u{2212}\($0)" }]
+      .compactMap(\.self)
+    return parts.isEmpty ? nil : parts.joined(separator: " ")
+  }
+
+  static func isGeneric(_ title: String) -> Bool {
+    ["Approval requested", "Response requested", "Review the plan", ""].contains(title)
+  }
+
+  static func paragraphs(_ text: String) -> [String] {
+    text.components(separatedBy: "\n\n")
+      .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+      .filter { !$0.isEmpty }
+  }
+
+  static func plainText(_ markdown: String) -> String {
+    var text = markdown
+    for mark in ["**", "__", "`"] { text = text.replacingOccurrences(of: mark, with: "") }
+    return text.replacingOccurrences(of: "\n", with: " ")
+  }
+}
+
+extension NativeViewContext {
+  var decisionIDPrefix: String {
+    get { self[DecisionIDPrefixOption.self] }
+    set { self[DecisionIDPrefixOption.self] = newValue }
+  }
+  private enum DecisionIDPrefixOption: NativeContextKey { static let defaultValue = "" }
+
+  var decisionShortcutCardID: String? {
+    get { self[DecisionShortcutCardIDOption.self] }
+    set { self[DecisionShortcutCardIDOption.self] = newValue }
+  }
+  private enum DecisionShortcutCardIDOption: NativeContextKey {
+    static let defaultValue: String? = nil
+  }
+
+  var decisionShortcutIsLive: Bool {
+    get { self[DecisionShortcutIsLiveOption.self] }
+    set { self[DecisionShortcutIsLiveOption.self] = newValue }
+  }
+  private enum DecisionShortcutIsLiveOption: NativeContextKey { static let defaultValue = true }
+
+  var decisionDockStartsExpanded: Bool {
+    get { self[DecisionDockStartsExpandedOption.self] }
+    set { self[DecisionDockStartsExpandedOption.self] = newValue }
+  }
+  private enum DecisionDockStartsExpandedOption: NativeContextKey {
+    static let defaultValue = false
+  }
+
+  /// Assigns the Command-Return approve shortcut and highlight to `cardID`.
+  public func decisionApproveShortcut(_ cardID: String?, isLive: Bool = true) -> NativeViewContext {
+    setting(\.decisionShortcutCardID, cardID).setting(\.decisionShortcutIsLive, isLive)
+  }
+
+  /// Opens the pending request's browser tab in the current app.
+  public var openDecisionBrowser: DecisionBrowserAction? {
+    get { self[OpenDecisionBrowserOption.self] }
+    set { self[OpenDecisionBrowserOption.self] = newValue }
+  }
+  private enum OpenDecisionBrowserOption: NativeContextKey {
+    static let defaultValue: DecisionBrowserAction? = nil
+  }
+}
+
+enum DecisionCode {
+  static func font(_ width: LayoutWidth) -> NativeFont {
+    #if os(iOS)
+      if width == .compact { return .monospaced(size: 13) }
+    #endif
+    return Theme.codeFont
+  }
+}
+
+enum DecisionPayloadSize {
+  static let compactLines = 6
+
+  static func isLarge(_ card: DecisionCard) -> Bool {
+    let permissions = card.permissions
+    if permissions.plan != nil || permissions.files.count > 3 { return true }
+    if let command = permissions.command?.command {
+      return command.contains("\n") || command.count > 120
+    }
+    guard case .approval = card.kind, let input = card.toolInput ?? previewText(card) else {
+      return false
+    }
+    if let diff = ToolInputPreview.diff(in: input) { return diff.lines.count > compactLines }
+    return ToolInputPreview.unescaped(input).components(separatedBy: "\n").count > compactLines
+      || input.count > 400
+  }
+
+  private static func previewText(_ card: DecisionCard) -> String? {
+    let rest = DecisionSummary.paragraphs(card.detail).dropFirst()
+    return rest.isEmpty ? nil : rest.joined(separator: "\n\n")
+  }
+}
+
 enum DecisionQuestionTitle {
-  /// Harness prefixes of a question's policy or phase, and the web's title for each.
   private static let harnessTitles: [(prefix: String, title: String)] = [
     ("agy_", "Antigravity needs your input"), ("codex_", "Codex needs input"),
     ("cursor_", "Cursor has questions"), ("pi_", "Pi needs your input"),
@@ -485,7 +400,6 @@ enum DecisionQuestionTitle {
     ("claude_", "Claude has questions"),
   ]
 
-  /// The web's title for any card: its kind's, or the question's.
   static func cardTitle(for card: DecisionCard) -> String {
     if card.permissions.plan != nil { return "Plan review" }
     if card.permissions.command != nil { return "Command approval" }
@@ -497,8 +411,6 @@ enum DecisionQuestionTitle {
     }
   }
 
-  /// Whether `card`'s form holds an agent's or a workflow's questions rather than an MCP
-  /// server's fields.
   static func asksQuestions(_ card: DecisionCard) -> Bool {
     let phase = card.phase ?? ""
     let names = [card.policyName ?? "", phase]
@@ -507,14 +419,13 @@ enum DecisionQuestionTitle {
     return harnessTitles.contains { entry in names.contains { $0.hasPrefix(entry.prefix) } }
   }
 
-  /// The title for `card`, a question or form.
   static func title(for card: DecisionCard) -> String {
     let phase = card.phase ?? ""
     if phase == "workflow_request_input", let message = card.message { return message }
     if phase.hasSuffix("_mcp_elicitation") { return "Questions" }
     let names = [card.policyName ?? "", phase]
-    return harnessTitles.first { entry in names.contains { $0.hasPrefix(entry.prefix) } }?
-      .title ?? "Questions"
+    return harnessTitles.first { entry in names.contains { $0.hasPrefix(entry.prefix) } }?.title
+      ?? "Questions"
   }
 }
 
@@ -538,30 +449,19 @@ struct DecisionRequesterLine {
   }
 }
 
-/// The current conversation can open a typed handoff request in its own tab.
+/// Opens a browser handoff request by elicitation identifier.
 public struct DecisionBrowserAction: Sendable {
   let open: @MainActor @Sendable (String) -> Void
 
-  /// Opens a request by its elicitation id.
+  /// Creates an action opening a request by its elicitation id.
   public init(_ open: @escaping @MainActor @Sendable (String) -> Void) { self.open = open }
-}
-
-extension NativeViewContext {
-  /// Opens the pending request's existing browser tab in the current app.
-  public var openDecisionBrowser: DecisionBrowserAction? {
-    get { self[OpenDecisionBrowserOption.self] }
-    set { self[OpenDecisionBrowserOption.self] = newValue }
-  }
-
-  private enum OpenDecisionBrowserOption: NativeContextKey {
-    static let defaultValue: DecisionBrowserAction? = nil
-  }
 }
 
 struct BrowserHandoffControls {
   let card: DecisionCard
   let canRespond: Bool
   let act: (DecisionResponse) -> Void
+
   func makeView(in context: NativeViewContext) -> NativeView {
     let row = FlowLayout(spacing: Theme.Spacing.small)
     let idPrefix = context.decisionIDPrefix
@@ -581,22 +481,21 @@ struct BrowserHandoffControls {
   }
 }
 
-/// Where an approval link's request stands, as the web's `/approve/<session>/<request>` page.
+/// Lifecycle state for a standalone approval link sheet.
 nonisolated public enum ApprovalLinkState: Hashable, Sendable {
-  /// Being read.
+  /// Fetching the elicitation.
   case loading
-  /// Waiting for an answer, with where the answer stands.
+  /// Awaiting a decision response.
   case pending(DecisionCard, DecisionPhase)
-  /// No longer waiting: answered, timed out, cancelled, or unknown.
+  /// Already answered, timed out, cancelled, or unknown.
   case resolved
-  /// Answered here: approved, or rejected.
+  /// Submitted locally with the chosen verdict.
   case submitted(approved: Bool)
-  /// The request could not be read, with why.
+  /// Failed to load with an error message.
   case failed(String)
 }
 
-/// One approval request opened from a link, answered on its own: the web's approve page drawn
-/// as a sheet around the chat's own approval card.
+/// Sheet presenting a single approval request opened from an approval link.
 public struct ApprovalLinkView {
   let state: ApprovalLinkState
   let respond: @MainActor (DecisionResponse) -> Void
@@ -614,20 +513,20 @@ public struct ApprovalLinkView {
     self.done = done
   }
 
-  /// The sheet: buttons along the bottom on the Mac, in the navigation bar on iPhone and iPad.
+  /// Builds the sheet with platform-appropriate action bar placement.
   public func makeView(in context: NativeViewContext) -> NativeView {
     let stack = NativeStack(spacing: Theme.Spacing.large, insets: .init(Theme.Spacing.large))
     let row = NativeStack(.horizontal, spacing: Theme.Spacing.small)
     if let openSession {
       row.append(
-        ContentAction("Open Session", in: context, action: openSession).named(
-          "approval-link-open-session"))
+        ContentAction("Open Session", in: context, action: openSession)
+          .named("approval-link-open-session"))
     }
     row.appendSpace()
     let close = ContentAction("Done", in: context, action: done).named("approval-link-done")
+    close.setKeyEquivalent("\u{1b}")
     row.append(close)
     #if os(macOS)
-      close.keyEquivalent = "\u{1B}"
       stack.append(content(in: context), share: 1)
       stack.append(row)
     #else
@@ -641,8 +540,9 @@ public struct ApprovalLinkView {
     switch state {
     case .loading: return LoadingCaptionView(title: "Loading elicitation…")
     case .pending(let card, let phase):
-      let decision = DecisionCardView(card: card, phase: phase, respond: { respond($0) })
-      return NativeScrollPane(content: decision.makeView(in: context))
+      return NativeScrollPane(
+        content: DecisionCardView(card: card, phase: phase, respond: { respond($0) }).makeView(
+          in: context))
     case .resolved:
       return NativeStack(
         spacing: Theme.Spacing.small,
@@ -657,8 +557,7 @@ public struct ApprovalLinkView {
         approved ? "Approved" : "Rejected",
         symbol: approved ? "checkmark.circle.fill" : "xmark.circle.fill", in: context,
         color: (approved ? Theme.success : Theme.failure).resolve(in: context)
-      )
-      .named("approval-link-submitted")
+      ).named("approval-link-submitted")
     case .failed(let message):
       return NativeStack(
         spacing: Theme.Spacing.small,

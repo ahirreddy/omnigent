@@ -22,33 +22,23 @@ pub use omnigent_core::workspace_file_link::WorkspaceFileLink;
 use crate::client::{ClientCore, Inner};
 use crate::engine::lock;
 use crate::errors::CoreError;
-use crate::macros::{export_fns, ffi_records, map_struct, map_vec, session_methods, struct_from};
+use crate::macros::{
+    export_fns, export_impl, ffi_enums, ffi_records, map_struct, map_vec, session_methods,
+    struct_from,
+};
 use crate::runtime::Sessions;
 
 const MAX_LZO_PAGE_BYTES: usize = 64 * 1024 * 1024;
 
-/// The kind of a workspace failure.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
-#[allow(missing_docs, reason = "variants mirror WorkspaceError categories")]
-pub enum WorkspaceErrorKind {
-    NotConnected,
-    InvalidInput,
-    NotFound,
-    NotChanged,
-    Unavailable,
-    Forbidden,
-    RunnerOffline,
-    SearchDisabled,
-    SearchFailed,
-    Server,
-}
-
-/// Outcome of saving an edited workspace file.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
-#[allow(missing_docs, reason = "variants mirror core FileSave outcomes")]
-pub enum WorkspaceSave {
-    Saved { created: bool },
-    Conflict { latest: Option<String> },
+ffi_enums! {
+    /// The kind of a workspace failure.
+    [Clone, Copy, PartialEq, Eq, Hash]
+    pub enum WorkspaceErrorKind {
+        NotConnected, InvalidInput, NotFound, NotChanged, Unavailable, Forbidden,
+        RunnerOffline, SearchDisabled, SearchFailed, Server,
+    }
+    /// Outcome of saving an edited workspace file.
+    pub enum WorkspaceSave { Saved { created: bool }, Conflict { latest: Option<String> } }
 }
 
 ffi_records! {
@@ -293,61 +283,32 @@ fn decompress_hadoop_blocks(mut input: &[u8], mut output: &mut [u8]) -> Option<(
 
 export_fns! {
     /// Parses edited UTF-8 delimited text into a table preview.
-    fn workspace_data_table(text: String, path: String) -> Option<WorkspaceDataTable> => {
-        let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
-        core::parse_data_table(text, &path, "utf-8").map(|table| data_table(&table))
-    };
+    fn workspace_data_table(text: String, path: String) -> Option<WorkspaceDataTable> =>
+        core::parse_data_table(text.strip_prefix('\u{feff}').unwrap_or(&text), &path, "utf-8").map(|t| data_table(&t));
     /// Builds a data table preview from workbook or Parquet records.
     fn workspace_data_table_from_records(
-        records: Vec<Vec<String>>,
-        total_rows: u64,
-        total_columns: u64,
-        description: String,
-        text_cut: bool,
+        records: Vec<Vec<String>>, total_rows: u64, total_columns: u64, description: String, text_cut: bool,
     ) -> Option<WorkspaceDataTable> => {
-        let count = |count: u64| usize::try_from(count).unwrap_or(usize::MAX);
-        core::table_from_records(
-            records,
-            count(total_rows),
-            count(total_columns),
-            &description,
-            text_cut,
-        )
-        .map(|table| data_table(&table))
+        let count = |n: u64| usize::try_from(n).unwrap_or(usize::MAX);
+        core::table_from_records(records, count(total_rows), count(total_columns), &description, text_cut).map(|t| data_table(&t))
     };
     /// Returns the normalized form of an environment-relative path.
-    fn normalize_workspace_path(path: String) -> Result<String, CoreError>
-        => parse(&path).map(|path| path.as_str().to_owned());
+    fn normalize_workspace_path(path: String) -> Result<String, CoreError> => parse(&path).map(|p| p.as_str().to_owned());
     /// Resolves `path` under an environment `root`.
-    fn absolute_location(root: String, path: String) -> Result<String, CoreError>
-        => Ok(core::absolute_location(&root, &parse(&path)?));
+    fn absolute_location(root: String, path: String) -> Result<String, CoreError> => Ok(core::absolute_location(&root, &parse(&path)?));
     /// Returns the MIME type a downloaded video plays as, if supported.
     fn workspace_video_type(content_type: Option<String>, path: String) -> Option<String>
         => core::allowed_video_type(content_type.as_deref(), &path).map(str::to_owned);
     /// Returns whether `path` plays as a video.
-    fn is_workspace_video(path: String, content_type: Option<String>) -> bool
-        => core::is_video_file(&path, content_type.as_deref());
+    fn is_workspace_video(path: String, content_type: Option<String>) -> bool => core::is_video_file(&path, content_type.as_deref());
     /// Returns the chapters sidecar path for a video recording.
     fn video_chapters_path(path: String) -> String => format!("{path}{}", core::CHAPTERS_SUFFIX);
     /// Parses unified-diff text into per-file diffs.
-    fn parse_unified_diff(patch: String) -> Result<Vec<FileDiff>, CoreError> => {
-        core::parse_unified(&patch)
-            .map(map_vec)
-            .map_err(|error| CoreError::Decode { message: error.to_string() })
-    };
+    fn parse_unified_diff(patch: String) -> Result<Vec<FileDiff>, CoreError>
+        => core::parse_unified(&patch).map(map_vec).map_err(|e| CoreError::Decode { message: e.to_string() });
     /// Computes the diff between `before` and `after` texts.
-    fn diff_workspace_texts(
-        old_path: Option<String>,
-        new_path: Option<String>,
-        before: Option<String>,
-        after: Option<String>,
-    ) -> FileDiff => core::diff_texts(
-        old_path.as_deref(),
-        new_path.as_deref(),
-        before.as_deref(),
-        after.as_deref(),
-        &core::DiffOptions::default(),
-    ).into();
+    fn diff_workspace_texts(old_path: Option<String>, new_path: Option<String>, before: Option<String>, after: Option<String>) -> FileDiff
+        => core::diff_texts(old_path.as_deref(), new_path.as_deref(), before.as_deref(), after.as_deref(), &core::DiffOptions::default()).into();
     /// Decodes a raw LZO1X or Hadoop-framed LZO Parquet page.
     fn workspace_decompress_lzo(bytes: Vec<u8>, decoded_size: u64) -> Option<Vec<u8>> => {
         let size = usize::try_from(decoded_size).ok()?;
@@ -390,169 +351,68 @@ impl WorkspaceBrowseLocation {
     }
 }
 
-#[uniffi::export]
-impl WorkspaceBrowseLocation {
+export_impl!(WorkspaceBrowseLocation {
     /// Returns the normalized path to display.
-    pub fn display_path(&self) -> String {
-        self.path.to_string()
-    }
-
+    fn display_path() -> String => |this| this.path.to_string();
     /// Reads one directory page in tree order.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`CoreError::Workspace`].
-    pub async fn list(
-        &self,
-        after: Option<String>,
-        limit: Option<u32>,
-    ) -> Result<WorkspaceDirectoryPage, CoreError> {
-        let mut query = core::DirectoryQuery::first_page(self.path.clone());
+    async fn list(after: Option<String>, limit: Option<u32>) -> Result<WorkspaceDirectoryPage, CoreError> => |this| {
+        let mut query = core::DirectoryQuery::first_page(this.path.clone());
         query.after = after;
-        if let Some(limit) = limit {
-            query.limit = limit;
-        }
-        let mut page = self
-            .sessions()?
-            .list_workspace_directory(&self.session_id, &self.environment_id, query)
-            .await
-            .map_err(workspace_error)?;
+        if let Some(limit) = limit { query.limit = limit; }
+        let mut page = this.sessions()?.list_workspace_directory(&this.session_id, &this.environment_id, query).await.map_err(workspace_error)?;
         core::sort_for_tree(&mut page.entries);
         Ok(page)
-    }
-
+    };
     /// Reads the file and its preview.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`CoreError::Workspace`].
-    pub async fn file(&self) -> Result<WorkspaceFile, CoreError> {
-        let sessions = self.sessions()?;
-        let path = self.file_path()?;
-        if let Some(shown) = FilePreview::before_reading(&path) {
+    async fn file() -> Result<WorkspaceFile, CoreError> => |this| {
+        let (sessions, path) = (this.sessions()?, this.file_path()?);
+        if let Some(preview) = FilePreview::before_reading(&path) {
             return Ok(WorkspaceFile {
-                path: path.as_str().to_owned(),
-                content_type: None,
-                byte_count: 0,
-                truncated: false,
-                preview: shown,
-                data_table: None,
+                path: path.as_str().to_owned(), content_type: None, byte_count: 0,
+                truncated: false, preview, data_table: None,
             });
         }
-        let content = sessions
-            .read_workspace_file(&self.session_id, &self.environment_id, path)
-            .await
-            .map_err(workspace_error)?;
+        let c = sessions.read_workspace_file(&this.session_id, &this.environment_id, path).await.map_err(workspace_error)?;
         Ok(WorkspaceFile {
-            data_table: core::file_data_table(&content).as_ref().map(data_table),
-            preview: content.preview(&core::PreviewLimits::default()),
-            path: content.path.as_str().to_owned(),
-            content_type: content.content_type,
-            byte_count: content.byte_count,
-            truncated: content.truncated,
+            data_table: core::file_data_table(&c).as_ref().map(data_table),
+            preview: c.preview(&core::PreviewLimits::default()),
+            path: c.path.as_str().to_owned(), content_type: c.content_type,
+            byte_count: c.byte_count, truncated: c.truncated,
         })
-    }
-
+    };
     /// Reads the file's content as raw bytes.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`CoreError::Workspace`].
-    pub async fn bytes(&self) -> Result<WorkspaceFileBytes, CoreError> {
-        let content = self
-            .sessions()?
-            .read_workspace_file(&self.session_id, &self.environment_id, self.file_path()?)
-            .await
-            .map_err(workspace_error)?;
+    async fn bytes() -> Result<WorkspaceFileBytes, CoreError> => |this| {
+        let c = this.sessions()?.read_workspace_file(&this.session_id, &this.environment_id, this.file_path()?).await.map_err(workspace_error)?;
         Ok(WorkspaceFileBytes {
-            path: content.path.as_str().to_owned(),
-            content_type: content.content_type,
-            truncated: content.truncated,
-            bytes: match content.body {
+            path: c.path.as_str().to_owned(), content_type: c.content_type, truncated: c.truncated,
+            bytes: match c.body {
                 core::FileBody::Text(text) => text.into_bytes(),
                 core::FileBody::Binary(bytes) => bytes,
             },
         })
-    }
-
+    };
     /// Downloads the whole file or a byte range without the read cap.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`CoreError::Workspace`].
-    pub async fn download(
-        &self,
-        offset: Option<u64>,
-        length: Option<u64>,
-    ) -> Result<WorkspaceFileDownload, CoreError> {
+    async fn download(offset: Option<u64>, length: Option<u64>) -> Result<WorkspaceFileDownload, CoreError> => |this| {
         let range = match (offset, length) {
             (Some(offset), Some(length)) => Some(core::ByteRange { offset, length }),
             (None, None) => None,
-            _ => {
-                return Err(workspace_error(core::WorkspaceError::InvalidQuery {
-                    reason: "A range needs both its offset and its length.".to_owned(),
-                }));
-            }
+            _ => return Err(workspace_error(core::WorkspaceError::InvalidQuery {
+                reason: "A range needs both its offset and its length.".to_owned(),
+            })),
         };
-        self.sessions()?
-            .download_workspace_file(
-                &self.session_id,
-                &self.environment_id,
-                self.file_path()?,
-                range,
-            )
-            .await
-            .map_err(workspace_error)
-    }
-
+        this.sessions()?.download_workspace_file(&this.session_id, &this.environment_id, this.file_path()?, range).await.map_err(workspace_error)
+    };
     /// Saves `content` to this file, checking for conflicts against `base` when provided.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`CoreError::Workspace`].
-    pub async fn save(
-        &self,
-        content: String,
-        base: Option<String>,
-    ) -> Result<WorkspaceSave, CoreError> {
-        self.sessions()?
-            .save_workspace_file(
-                &self.session_id,
-                &self.environment_id,
-                self.file_path()?,
-                content,
-                base.as_deref(),
-            )
-            .await
-            .map(Into::into)
-            .map_err(workspace_error)
-    }
-
+    async fn save(content: String, base: Option<String>) -> Result<WorkspaceSave, CoreError> => |this|
+        this.sessions()?.save_workspace_file(&this.session_id, &this.environment_id, this.file_path()?, content, base.as_deref()).await.map(Into::into).map_err(workspace_error);
     /// Searches for file paths matching `query` under this location.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`CoreError::Workspace`].
-    pub async fn search(
-        &self,
-        query: String,
-        include: Vec<String>,
-        exclude: Vec<String>,
-        limit: Option<u32>,
-    ) -> Result<WorkspacePathSearchResult, CoreError> {
+    async fn search(query: String, include: Vec<String>, exclude: Vec<String>, limit: Option<u32>) -> Result<WorkspacePathSearchResult, CoreError> => |this| {
         let mut search = core::PathSearchQuery::new(query);
-        search.under = self.path.clone();
-        search.include = include;
-        search.exclude = exclude;
-        if let Some(limit) = limit {
-            search.limit = limit;
-        }
-        self.sessions()?
-            .search_workspace_paths(&self.session_id, &self.environment_id, search)
-            .await
-            .map_err(workspace_error)
-    }
-}
+        (search.under, search.include, search.exclude) = (this.path.clone(), include, exclude);
+        if let Some(limit) = limit { search.limit = limit; }
+        this.sessions()?.search_workspace_paths(&this.session_id, &this.environment_id, search).await.map_err(workspace_error)
+    };
+});
 
 /// Comparison snapshot bound to a session and host commits.
 #[derive(Debug, uniffi::Object)]
@@ -560,23 +420,14 @@ pub struct WorkspaceComparisonListing {
     snapshot: ComparisonSnapshot,
 }
 
-#[uniffi::export]
-impl WorkspaceComparisonListing {
+export_impl!(WorkspaceComparisonListing {
     /// Returns changed files and diff totals.
-    pub fn changed_files(&self) -> WorkspaceChanges {
-        changes(&self.snapshot.changes)
-    }
-
+    fn changed_files() -> WorkspaceChanges => |this| changes(&this.snapshot.changes);
     /// Returns the human-readable comparison heading.
-    pub fn comparison_title(&self) -> String {
-        self.snapshot.title.clone()
-    }
-
+    fn comparison_title() -> String => |this| this.snapshot.title.clone();
     /// Returns whether the head is the live working copy.
-    pub const fn working_copy_head(&self) -> bool {
-        self.snapshot.working_copy
-    }
-}
+    const fn working_copy_head() -> bool => |this| this.snapshot.working_copy;
+});
 
 impl ClientCore {
     fn browse_location(
@@ -620,20 +471,14 @@ session_methods! {
     ) -> Vec<WorkspaceRevisionSuggestion> => err(comparison_error);
 }
 
-#[uniffi::export]
-impl ClientCore {
+session_methods! {
     /// Creates a browse handle for a relative or host-absolute path.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`CoreError::Workspace`].
-    pub fn workspace_browse_location(
-        &self,
+    fn workspace_browse_location(
         session_id: String,
         environment_id: String,
         path: String,
         allow_host: bool,
-    ) -> Result<Arc<WorkspaceBrowseLocation>, CoreError> {
+    ) -> Result<Arc<WorkspaceBrowseLocation>> => raw |this| {
         let selected = if path.starts_with('/') {
             if !allow_host {
                 return Err(CoreError::Workspace {
@@ -647,15 +492,8 @@ impl ClientCore {
             core::WorkspacePath::parse(&path)
         }
         .map_err(path_error)?;
-        Ok(Arc::new(self.browse_location(
-            session_id,
-            environment_id,
-            selected,
-        )))
-    }
-}
-
-session_methods! {
+        Ok(Arc::new(this.browse_location(session_id, environment_id, selected)))
+    };
     /// Reads one directory page in tree order.
     async fn list_workspace_directory(session_id: String, environment_id: String, path: String, after: Option<String>, limit: Option<u32>) -> WorkspaceDirectoryPage => raw |this|
         this.browse_location(session_id, environment_id, parse(&path)?).list(after, limit).await;

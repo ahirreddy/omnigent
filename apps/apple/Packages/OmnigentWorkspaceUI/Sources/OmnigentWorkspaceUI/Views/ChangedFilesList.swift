@@ -20,16 +20,13 @@ public struct ChangedFilesList: WorkspaceScreen {
     model: ChangesModel, source: any WorkspaceDataSource, actions: WorkspaceActions,
     sandbox: WorkspaceListSandbox = .available, onOpen: @escaping (ChangedFile) -> Void
   ) {
-    self.model = model
-    self.source = source
-    self.actions = actions
-    self.sandbox = sandbox
-    self.onOpen = onOpen
+    (self.model, self.source, self.actions, self.sandbox, self.onOpen) = (
+      model, source, actions, sandbox, onOpen
+    )
   }
 
   /// Creates the native changed-files list.
   public func makeView() -> NativeView { makeBoundView(ChangedFilesPane(frame: .zero)) }
-
   /// Updates an existing changed-files list in place.
   public func update(_ view: NativeView, context: NativeViewContext?) {
     updateBoundView(view, as: ChangedFilesPane.self, context: context) { $0.show(self) }
@@ -43,15 +40,15 @@ private final class ChangedFilesPane: WorkspaceSurface {
   private let summary = ChangeSummary(frame: .zero)
   private let more = WorkspaceNotice(frame: .zero)
   private let load = WorkspaceListLoader()
+  private let table = ChangedFilesTable(frame: .zero)
+  private let divider = NativeRule()
+  private let summaryDivider = NativeRule()
   private var visible = false
   private var choosing = false
   private var hasFallback = false
   private var hasMore = false
   private weak var listed: ChangesModel?
   private var selection: String?
-  private let table = ChangedFilesTable(frame: .zero)
-  private let divider = NativeRule()
-  private let summaryDivider = NativeRule()
 
   override init(frame: CGRect) {
     super.init(frame: frame)
@@ -107,36 +104,30 @@ private final class ChangedFilesPane: WorkspaceSurface {
     }
     listed = nil
     display(status, when: true)
-    summary.removeFromSuperview()
-    summaryDivider.removeFromSuperview()
-    more.removeFromSuperview()
-    table.removeFromSuperview()
+    for child in [summary, summaryDivider, more, table] as [NativeView] {
+      child.removeFromSuperview()
+    }
   }
 
   private func show(_ list: ChangesList, settings: ChangedFilesList) {
     let model = settings.model
     let changed = listed === model && selection != model.selection
-    listed = model
-    selection = model.selection
+    (listed, selection, hasMore) = (model, model.selection, list.hasMore)
     status.removeFromSuperview()
     display(summary, when: true)
     summary.show(list.totals, context: context)
     display(summaryDivider, when: true)
-    hasMore = list.hasMore
     if list.hasMore {
-      let note =
+      more.show(
         model.snapshot == nil
-        ? "The server listed the first \(list.files.count)."
-        : "Some file names could not be displayed."
-      more.show(note, symbol: "ellipsis")
+          ? "The server listed the first \(list.files.count)."
+          : "Some file names could not be displayed.", symbol: "ellipsis")
     }
     display(more, when: list.hasMore)
     display(table, when: true)
     table.update(
-      .init(
-        files: list.files, selection: selection, select: { model.selection = $0 },
-        move: model.moveSelection(by:), source: settings.source, actions: settings.actions),
-      minimumHeight: 44)
+      files: list.files, selection: selection, select: { model.selection = $0 },
+      move: model.moveSelection(by:), source: settings.source, actions: settings.actions)
     if visible, changed, let file = list.files.first(where: { $0.path == selection }) {
       settings.onOpen(file)
     }
@@ -161,19 +152,9 @@ private final class ChangedFilesPane: WorkspaceSurface {
     place(summary, summary.height(for: width))
     place(summaryDivider, 1)
     let foot: CGFloat = hasMore ? more.height(for: width) : 0
-    let remaining = max(0, bounds.height - top - foot)
-    place(table, remaining)
+    place(table, max(0, bounds.height - top - foot))
     if hasMore { place(more, foot) }
   }
-}
-
-struct ChangedFilesContent {
-  let files: [ChangedFile]
-  let selection: String?
-  let select: (String?) -> Void
-  let move: (Int) -> Void
-  let source: any WorkspaceDataSource
-  let actions: WorkspaceActions
 }
 
 final class ChangedFilesTable: NativeLayoutView {
@@ -186,20 +167,31 @@ final class ChangedFilesTable: NativeLayoutView {
   private var move: ((Int) -> Void)?
   private var source: (any WorkspaceDataSource)?
   private var actions = WorkspaceActions.none
+  private var minimumHeight: CGFloat = 44
+  private var rowHeights: (base: CGFloat, nested: CGFloat) = (26, 34)
 
   override init(frame: CGRect) {
     super.init(frame: frame)
     addSubview(list)
-    configureList()
-  }
-
-  private func configureList() {
     list.selectionMode = .single(allowsEmpty: true)
-    list.allowsInnerControlFocus = true
-    list.preserveScrollAnchor = true
+    (list.allowsInnerControlFocus, list.preserveScrollAnchor) = (true, true)
+    list.showsSeparators = platformValue(mac: false, touch: true)
+    list.activationPolicy = platformValue(mac: .none, touch: .singleClick)
+    list.disableTouchEstimates(sectionHeaderHeight: 0)
     list.reuseID = { _ in "changed-file" }
     list.tableView.configureAccessibility(
       id: "workspace.changes.list", label: String(localized: "Changed files"))
+    rowHeights = changedFileRowHeights(minimum: minimumHeight)
+    let estimate: CGFloat = platformValue(mac: 30, touch: 44)
+    list.rowHeight = .measured(estimated: estimate) { [weak self] row, _ in
+      guard let self, files.indices.contains(row) else { return estimate }
+      return files[row].path.contains("/") ? rowHeights.nested : rowHeights.base
+    }
+    onAppearanceChange { [weak self] in
+      guard let self else { return }
+      rowHeights = changedFileRowHeights(minimum: minimumHeight)
+      list.invalidateRowHeights()
+    }
     list.contextMenu = { [weak self] row in
       guard let self, files.indices.contains(row), let source else { return [] }
       return PathMenu(file: files[row], source: source, actions: actions).listActions
@@ -210,153 +202,88 @@ final class ChangedFilesTable: NativeLayoutView {
         return
       }
       cell.show(files[row], download: actions.download, isSelected: state.isSelected)
-      cell.pathMenu = { [weak self] file in self?.pathMenu(for: file) }
-      cell.press = { [weak self] in self?.activateTouchRow(row) ?? false }
+      cell.pathMenu = { [weak self] file in
+        self?.source.map { PathMenu(file: file, source: $0, actions: self?.actions ?? .none) }
+      }
+      cell.press = { [weak self] in
+        platformValue(mac: false, touch: self?.activateTouchRow(row) ?? false)
+      }
     }
     list.onSelectionChanged = { [weak self] selected in
       guard let self, !updating else { return }
-      let path = selected.first.flatMap { files.indices.contains($0) ? files[$0].path : nil }
-      select?(path)
+      select?(selected.first.flatMap { files.indices.contains($0) ? files[$0].path : nil })
+    }
+    list.onActivate = { [weak self] row, _ in
+      guard let self, !updating else { return }
+      _ = activateTouchRow(row)
     }
     list.onKeyDown = { [weak self] key in
       switch key {
-      case .up:
-        self?.move?(-1)
-        return true
-      case .down:
-        self?.move?(1)
-        return true
+      case .up: self?.move?(-1)
+      case .down: self?.move?(1)
       default: return false
       }
+      return true
     }
-    configurePlatformList()
   }
 
-  func update(_ next: ChangedFilesContent, minimumHeight: CGFloat = 44) {
+  private func activateTouchRow(_ row: Int) -> Bool {
+    guard files.indices.contains(row) else { return false }
+    list.requestFocus()
+    list.setSelection([row])
+    select?(files[row].path)
+    return true
+  }
+
+  func update(
+    files nextFiles: [ChangedFile], selection: String?, select: @escaping (String?) -> Void,
+    move: @escaping (Int) -> Void, source: any WorkspaceDataSource, actions: WorkspaceActions,
+    minimumHeight: CGFloat = 44
+  ) {
     updating = true
     defer { updating = false }
     let old = files
-    let moved = !hasUpdated || currentSelection != next.selection
-    let changed = old != next.files
-    hasUpdated = true
-    currentSelection = next.selection
-    select = next.select
-    move = next.move
-    source = next.source
-    actions = next.actions
-    updateMinimumHeight(minimumHeight)
-
+    let moved = !hasUpdated || currentSelection != selection
+    let changed = old != nextFiles
+    (hasUpdated, currentSelection, self.select, self.move, self.source, self.actions) = (
+      true, selection, select, move, source, actions
+    )
+    if self.minimumHeight != minimumHeight {
+      self.minimumHeight = minimumHeight
+      rowHeights = changedFileRowHeights(minimum: minimumHeight)
+    }
     let heightsChanged =
-      changed && old.count == next.files.count
-      && !zip(old, next.files).allSatisfy {
+      changed && old.count == nextFiles.count
+      && !zip(old, nextFiles).allSatisfy {
         $0.path == $1.path || $0.path.contains("/") == $1.path.contains("/")
       }
-
-    files = next.files
-    let sections = files.isEmpty ? [] : [NativeListSection(id: 0, rows: Array(files.indices))]
-    list.apply(sections: sections)
+    files = nextFiles
+    list.apply(
+      sections: files.isEmpty ? [] : [NativeListSection(id: 0, rows: Array(files.indices))])
     if heightsChanged { list.invalidateRowHeights() }
-
-    let targetRow = next.selection.flatMap { path in files.firstIndex { $0.path == path } }
-    list.setSelection(targetRow.map { [$0] } ?? [])
-    if moved, let targetRow { list.reveal(targetRow, position: .nearest) }
+    list.syncSelection(
+      selection.flatMap { path in files.firstIndex { $0.path == path } }, moved: moved)
   }
-
-  override func arrange(in rect: CGRect) { list.place(in: rect) }
-
-  private func pathMenu(for file: ChangedFile) -> PathMenu? {
-    guard let source else { return nil }
-    return PathMenu(file: file, source: source, actions: actions)
-  }
-
-  #if os(macOS)
-    private func configurePlatformList() {
-      list.rowHeight = .measured(estimated: 30) { [weak self] row, _ in
-        guard let self, files.indices.contains(row) else { return 30 }
-        return files[row].path.contains("/") ? 34 : 26
-      }
-    }
-    private func updateMinimumHeight(_ height: CGFloat) {}
-    private func activateTouchRow(_ row: Int) -> Bool { false }
-  #else
-    private var minimumHeight: CGFloat = 44
-    private var baseRowHeight: CGFloat = 44
-    private var nestedRowHeight: CGFloat = 60
-
-    private func configurePlatformList() {
-      list.showsSeparators = true
-      list.activationPolicy = .singleClick
-      list.tableView.estimatedRowHeight = 0
-      list.tableView.sectionHeaderHeight = 0
-      list.tableView.sectionFooterHeight = 0
-      list.rowHeight = .measured(estimated: 44) { [weak self] row, _ in
-        guard let self, files.indices.contains(row) else { return 44 }
-        return files[row].path.contains("/") ? nestedRowHeight : baseRowHeight
-      }
-      list.onActivate = { [weak self] row, _ in
-        guard let self, !updating else { return }
-        _ = activateTouchRow(row)
-      }
-      onAppearanceChange { [weak self] in
-        self?.updateTouchHeights()
-        self?.list.invalidateRowHeights()
-      }
-      updateTouchHeights()
-    }
-
-    private func updateMinimumHeight(_ height: CGFloat) {
-      guard minimumHeight != height else { return }
-      minimumHeight = height
-      updateTouchHeights()
-    }
-
-    private func activateTouchRow(_ row: Int) -> Bool {
-      guard files.indices.contains(row) else { return false }
-      list.requestFocus()
-      list.setSelection([row])
-      select?(files[row].path)
-      return true
-    }
-
-    private func updateTouchHeights() {
-      let nameHeight = UIFont.preferredFont(
-        forTextStyle: .caption1, compatibleWith: traitCollection
-      ).lineHeight
-      let smallHeight = UIFontMetrics(forTextStyle: .caption2)
-        .scaledFont(for: .systemFont(ofSize: 10), compatibleWith: traitCollection).lineHeight
-      let badgeHeight = max(16, ceil(smallHeight) + 3)
-      let scale = max(1, traitCollection.displayScale)
-      func rowHeight(_ textHeight: CGFloat) -> CGFloat {
-        max(minimumHeight, ceil((max(badgeHeight, textHeight) + 34) * scale) / scale)
-      }
-      baseRowHeight = rowHeight(nameHeight)
-      nestedRowHeight = rowHeight(nameHeight + smallHeight)
-    }
-  #endif
 }
 
-final class ChangeSummary: WorkspaceSurface {
+final class ChangeSummary: WorkspaceMeasuredSurface {
   private let title = WorkspaceLabel(style: .small, secondary: true, lines: 1)
-  private let badges = ["plus.square", "pencil.line", "minus.square"].map { symbol in
-    let image = WorkspaceSymbol()
-    image.show(symbol: symbol)
-    return (image, WorkspaceLabel(style: .caption, secondary: true, lines: 1))
+  private let badges = ["plus.square", "pencil.line", "minus.square"].map {
+    (NativeIcon(symbol: $0), WorkspaceLabel(style: .caption, secondary: true, lines: 1))
   }
   private let added = WorkspaceLabel(style: .caption, lines: 1)
   private let removed = WorkspaceLabel(style: .caption, lines: 1)
 
   override init(frame: CGRect) {
     super.init(frame: frame)
-    added.textColor = .systemGreen
-    removed.textColor = .systemRed
-    for label in [title, added, removed] { addSubview(label) }
+    (added.textColor, removed.textColor) = (.systemGreen, .systemRed)
+    addSubviews([title, added, removed])
     title.font = platformValue(
       mac: .systemFont(ofSize: 12, weight: .semibold),
       touch: .preferredFont(forTextStyle: .subheadline))
     let countFont = platformValue(
       mac: NativeFont.monospaced(size: 11), touch: WorkspaceTextStyle.caption.font)
-    added.font = countFont
-    removed.font = countFont
+    (added.font, removed.font) = (countFont, countFont)
   }
 
   func show(_ totals: ChangeTotals, context: NativeViewContext) {
@@ -364,57 +291,48 @@ final class ChangeSummary: WorkspaceSurface {
     title.value = "\(totals.files) changed"
     let counts = [totals.created, totals.modified, totals.deleted]
     let names = ["created", "modified", "deleted"]
-    for (index, pair) in badges.enumerated() {
+    for (index, (icon, label)) in badges.enumerated() {
       let value = counts[index]
-      let (icon, label) = pair
       label.value = value == 0 ? "" : String(value)
       label.identify(nil, label: "\(value) \(names[index])")
       display(icon, when: value > 0)
       display(label, when: value > 0)
     }
-    added.value = "+\(totals.linesAdded)"
-    removed.value = "-\(totals.linesRemoved)"
+    (added.value, removed.value) = ("+\(totals.linesAdded)", "-\(totals.linesRemoved)")
   }
 
-  func height(for width: CGFloat) -> CGFloat { arrange(width, placing: false) }
+  func height(for width: CGFloat) -> CGFloat { measure(width, place: false).height }
 
-  override func placeContents() { _ = arrange(bounds.width, placing: true) }
-
-  private func arrange(_ width: CGFloat, placing: Bool) -> CGFloat {
+  override func measure(_ width: CGFloat, place: Bool) -> CGSize {
     let height = max(16, ceil(title.intrinsicContentSize.height))
     let end = width - 10
-    var leading: CGFloat = 10
-    var top: CGFloat = 6
+    var (leading, top): (CGFloat, CGFloat) = (10, 6)
     func fit(_ size: CGFloat) {
-      if leading > 10, leading + size > end {
-        top += height + 4
-        leading = 10
-      }
+      if leading > 10, leading + size > end { (top, leading) = (top + height + 4, 10) }
     }
-    func place(_ child: NativeView, _ span: CGFloat) {
-      if placing {
+    func put(_ child: NativeView, _ span: CGFloat) {
+      if place {
         position(child, leading: leading, top: top, width: min(end - leading, span), height: height)
       }
       leading += span
     }
-    place(title, title.lineWidth)
+    put(title, title.lineWidth)
     leading += 10
     for (icon, label) in badges where !label.value.isEmpty {
       let size = label.lineWidth
       fit(18 + size)
-      place(icon, 14)
+      put(icon, 14)
       leading += 4
-      place(label, size)
+      put(label, size)
       leading += 10
     }
-    let plus = added.lineWidth
-    let minus = removed.lineWidth
+    let (plus, minus) = (added.lineWidth, removed.lineWidth)
     fit(plus + minus + 4)
     leading = max(leading, end - plus - minus - 4)
-    place(added, plus)
+    put(added, plus)
     leading += 4
-    place(removed, minus)
-    return top + height + 6
+    put(removed, minus)
+    return CGSize(width: width, height: top + height + 6)
   }
 }
 
@@ -444,14 +362,11 @@ final class ChangedFileRowView: WorkspaceInteractiveRow {
       guard let self, let file else { return [] }
       return pathMenu?(file)?.menuItems ?? []
     }
-    for field in [badge, name, folder, counts] {
-      field.configureAccessibility(isElement: false)
-      addSubview(field)
-    }
+    for field in [badge, name, folder, counts] { field.configureAccessibility(isElement: false) }
+    addSubviews([badge, name, folder, counts, downloadButton])
     downloadButton.invoke = { [weak self] in
       if let file = self?.file, file.status != .deleted { self?.download?(file.path) }
     }
-    addSubview(downloadButton)
     configureAccessibility(role: .group, isElement: true)
   }
 
@@ -498,37 +413,29 @@ final class ChangedFileRowView: WorkspaceInteractiveRow {
   }
 
   override func arrange(in rect: CGRect) {
-    let rtl = isLayoutRightToLeft
     let start: CGFloat = 8
-    let end = rect.width - start
     let badgeSide = max(16, ceil(badge.font?.lineHeight ?? 13) + 3)
     let nameStart = start + badgeSide + 8
-    func place(_ view: NativeView, leading: CGFloat, y: CGFloat, width: CGFloat, height: CGFloat) {
-      view.place(
-        x: rtl ? rect.width - leading - width : leading, y: floor(y), width: max(0, width),
-        height: height)
-    }
-    place(
-      badge, leading: start, y: (rect.height - badgeSide) / 2, width: badgeSide, height: badgeSide)
-    var trailing = end
+    placeCentered(badge, leading: start, width: badgeSide, height: badgeSide, in: rect)
+    var trailing = rect.width - start
     if !downloadButton.isHidden {
       trailing -= 20
-      place(downloadButton, leading: trailing, y: (rect.height - 20) / 2, width: 20, height: 20)
+      placeCentered(downloadButton, leading: trailing, width: 20, height: 20, in: rect)
       trailing -= 4
     }
     let countWidth = min(counts.lineWidth, max(0, trailing - nameStart))
     let countHeight = max(16, ceil(counts.font?.lineHeight ?? 16))
-    place(
-      counts, leading: trailing - countWidth, y: (rect.height - countHeight) / 2, width: countWidth,
-      height: countHeight)
+    placeCentered(
+      counts, leading: trailing - countWidth, width: countWidth, height: countHeight, in: rect)
     let textWidth = max(0, trailing - countWidth - 4 - nameStart)
     let nameHeight = max(16, ceil(name.font?.lineHeight ?? 16))
     let folderHeight = folder.isHidden ? 0 : max(12, ceil(folder.font?.lineHeight ?? 12))
-    let totalText = nameHeight + folderHeight
-    let top = (rect.height - totalText) / 2
-    place(name, leading: nameStart, y: top, width: textWidth, height: nameHeight)
+    let top = (rect.height - nameHeight - folderHeight) / 2
+    placeLeading(name, leading: nameStart, top: top, width: textWidth, height: nameHeight, in: rect)
     if !folder.isHidden {
-      place(folder, leading: nameStart, y: top + nameHeight, width: textWidth, height: folderHeight)
+      placeLeading(
+        folder, leading: nameStart, top: top + nameHeight, width: textWidth, height: folderHeight,
+        in: rect)
     }
   }
 }

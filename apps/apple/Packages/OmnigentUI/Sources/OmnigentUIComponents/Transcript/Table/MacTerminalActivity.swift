@@ -4,15 +4,14 @@
   import OmnigentCoreFFI
   import OmnigentPlatform
 
-  /// A read-only transcript of a recorded command. TextKit output is created only while open.
-  final class MacTerminalActivity: NSView, MacActivityDisclosure {
+  final class MacTerminalActivity: TranscriptFlippedView, MacActivityDisclosure {
     private let style: TranscriptTableTextStyle
     private let disclosures: TranscriptDisclosures
-    private let icon = NSImageView()
-    private let title = NSTextField(labelWithString: "")
-    private let chevron = NSImageView()
-    let toggle = TranscriptMessageActionButton()
-    private var spinner: NSProgressIndicator?
+    private let icon = NativeIcon(symbol: "apple.terminal", tintColor: .systemGreen)
+    private let title = NativeLabel("", lines: 1)
+    private let chevron = NativeIcon(tintColor: .tertiaryLabel)
+    let toggle = TranscriptOverlayToggle.makeOverlayToggle()
+    private var spinner: NativeSpinner?
     private var detail: Output?
     private var row: Row?
     private var expanded = false
@@ -20,33 +19,18 @@
     private var width: CGFloat = 0
     private(set) var height: CGFloat = 0
     var changed: (() -> Void)?
-    override var isFlipped: Bool { true }
-
     init(style: TranscriptTableTextStyle, disclosures: TranscriptDisclosures) {
-      self.style = style
-      self.disclosures = disclosures
+      (self.style, self.disclosures) = (style, disclosures)
       super.init(frame: .zero)
-      setAccessibilityElement(true)
-      icon.image = NSImage(systemSymbolName: "apple.terminal", accessibilityDescription: nil)
-      icon.contentTintColor = .systemGreen
+      configureAccessibility(isElement: true)
       chevron.image = TranscriptTableFoldButton.chevronImage
-      chevron.contentTintColor = .tertiaryLabelColor
       chevron.wantsLayer = true
-      title.lineBreakMode = .byTruncatingTail
-      for view in [icon, title, chevron] as [NSView] {
-        view.setAccessibilityElement(false)
-        addSubview(view)
-      }
-      toggle.title = ""
-      toggle.isBordered = false
-      toggle.target = self
-      toggle.action = #selector(disclose)
+      title.configureAccessibility(isElement: false)
+      for view in [icon, title, chevron] as [NSView] { addSubview(view) }
+      toggle.setPrimaryAction(target: self, action: #selector(disclose))
       addSubview(toggle)
     }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
-
+    required init?(coder: NSCoder) { nil }
     func show(_ row: Row, width: CGFloat) {
       guard let activity = row.activity, let values = style.environment.values else { return }
       let key = "terminal-\(row.id)"
@@ -64,7 +48,6 @@
       expanded = !toggle.isHidden && open
       render(activity, values: values)
     }
-
     private func configureHeader(_ activity: Activity, row: Row, values: NativeViewContext) {
       let input = activity.detail("input")
       let hasOutput =
@@ -74,49 +57,39 @@
         let command = NSMutableAttributedString(
           string: "$",
           attributes: [
-            .font: NativeFont.monospacedSystemFont(ofSize: Theme.codeFont.pointSize, weight: .bold),
+            .font: NativeFont.monospaced(size: font.pointSize, weight: .bold),
             .foregroundColor: NSColor.systemGreen,
           ])
         command.append(NSAttributedString(string: " " + input, attributes: [.font: font]))
-        title.attributedStringValue = command
+        title.attributedText = command
       } else {
-        title.attributedStringValue = NSAttributedString(
+        title.attributedText = NSAttributedString(
           string: hasOutput ? "Terminal output" : "Terminal (no output)",
-          attributes: [.font: font, .foregroundColor: NSColor.secondaryLabelColor])
+          attributes: [.font: font, .foregroundColor: NSColor.secondaryLabel])
       }
-      title.alignment = values.layoutDirection == .rightToLeft ? .right : .left
+      title.align(values.layoutDirection == .rightToLeft ? .right : .left)
       toggle.isEnabled = hasOutput && values.isEnabled
       toggle.isHidden = !hasOutput
       toggle.hoverColor = style.palette?.hover
-      toggle.setAccessibilityIdentifier(hasOutput ? "terminal-toggle-\(row.id)" : "")
-      toggle.setAccessibilityLabel(input.map { "Terminal command \($0)" } ?? "Terminal output")
+      toggle.configureAccessibility(
+        id: hasOutput ? "terminal-toggle-\(row.id)" : "",
+        label: input.map { "Terminal command \($0)" } ?? "Terminal output")
       chevron.isHidden = !hasOutput
-      setAccessibilityIdentifier("terminal-\(row.id)")
-      setAccessibilityRole(hasOutput ? .group : .staticText)
-      setAccessibilityLabel(hasOutput ? nil : title.stringValue)
+      configureAccessibility(id: "terminal-\(row.id)", role: hasOutput ? .group : .staticText)
+      setAccessibilityLabelOptional(hasOutput ? nil : title.value)
       updateSpinner()
     }
-
     private func updateMenu(_ activity: Activity, values: NativeViewContext) {
-      let menu = NSMenu()
-      menu.autoenablesItems = false
-      for (key, label) in [("input", "Copy Command"), ("stdout", "Copy Output")] {
-        guard let text = activity.detail(key) else { continue }
-        let item = menu.addItem(
-          withTitle: label, action: #selector(copyPart(_:)), keyEquivalent: "")
-        item.target = self
-        item.representedObject = text
-        item.isEnabled = values.isEnabled
-        item.image = NSImage(systemSymbolName: "doc.on.doc", accessibilityDescription: nil)
+      let entries = [("input", "Copy Command"), ("stdout", "Copy Output")].compactMap {
+        key, label -> NativeMenuItem? in
+        guard let text = activity.detail(key) else { return nil }
+        return NativeMenuItem(
+          title: label, symbol: "doc.on.doc", isEnabled: values.isEnabled
+        ) { Pasteboard.copy(text) }
       }
-      self.menu = menu.items.isEmpty ? nil : menu
-      toggle.menu = self.menu
+      menu = entries.isEmpty ? nil : NativeMenu.makeNSMenu(entries)
+      toggle.menu = menu
     }
-
-    @objc private func copyPart(_ item: NSMenuItem) {
-      if let text = item.representedObject as? String { Pasteboard.copy(text) }
-    }
-
     @objc private func disclose() {
       guard toggle.isEnabled, let row, let activity = row.activity,
         let values = style.environment.values
@@ -126,41 +99,27 @@
       render(activity, values: values)
       changed?()
     }
-
-    override func viewDidMoveToWindow() {
-      super.viewDidMoveToWindow()
-      updateSpinner()
-    }
-
     private func updateSpinner() {
       guard row?.isStreaming == true else {
-        spinner?.stopAnimation(nil)
-        spinner?.removeFromSuperview()
-        spinner = nil
+        spinner?.isSpinning = false
+        detachView(&spinner)
         return
       }
       if spinner == nil {
-        let progress = NSProgressIndicator()
-        progress.style = .spinning
-        progress.controlSize = .small
-        progress.setAccessibilityElement(false)
-        addSubview(progress, positioned: .below, relativeTo: toggle)
+        let progress = NativeSpinner(size: .small, spinning: true)
+        progress.configureAccessibility(isElement: false)
+        insert(progress, below: toggle)
         spinner = progress
       }
-      if unsafe window != nil { spinner?.startAnimation(nil) } else { spinner?.stopAnimation(nil) }
+      spinner?.isSpinning = true
     }
-
     private func render(_ activity: Activity, values: NativeViewContext) {
       let rtl = values.layoutDirection == .rightToLeft
-      toggle.setAccessibilityValue(expanded ? "Expanded" : "Collapsed")
+      toggle.configureAccessibility(value: expanded ? "Expanded" : "Collapsed")
       chevron.frameCenterRotation = expanded ? -90 : (rtl ? 180 : 0)
       height = placeHeader(rtl: rtl)
       if expanded, let palette = style.palette {
-        let output = detail ?? Output()
-        if detail == nil {
-          detail = output
-          addSubview(output)
-        }
+        let output = mount(&detail) { Output() }
         let inset = min(Theme.Spacing.medium, width / 4)
         let available = width - 2 * inset
         let size = output.show(
@@ -170,14 +129,9 @@
       } else {
         removeOutput()
       }
-      needsDisplay = true
+      setNeedsRedraw()
     }
-
-    private func removeOutput() {
-      detail?.removeFromSuperview()
-      detail = nil
-    }
-
+    private func removeOutput() { detachView(&detail) }
     private func placeHeader(rtl: Bool) -> CGFloat {
       let inset = min(Theme.Spacing.medium, width / 10)
       let gap = min(Theme.Spacing.small, width / 12)
@@ -185,9 +139,9 @@
       let labelHeight = ceil(title.intrinsicContentSize.height)
       let height = max(side, labelHeight, spinner?.intrinsicContentSize.height ?? 0) + 14
       func place(_ view: NSView, start: CGFloat, length: CGFloat, tall: CGFloat) {
-        view.frame = CGRect(
-          x: rtl ? width - start - length : start, y: floor((height - tall) / 2),
-          width: length, height: tall)
+        view.frame = CGRect.rtl(
+          leading: start, top: floor((height - tall) / 2), width: length, height: tall,
+          in: width, rtl: rtl)
       }
       place(icon, start: inset, length: side, tall: side)
       var trailing = width - inset
@@ -202,32 +156,24 @@
       toggle.frame = CGRect(x: 0, y: 0, width: width, height: height)
       return height
     }
-
     override func draw(_ dirtyRect: NSRect) {
       let radius = Theme.Radius.medium
       let path = NSBezierPath(
         roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: radius, yRadius: radius)
-      NSColor.labelColor.withAlphaComponent(0.04).setFill()
+      NSColor.primaryLabel.withAlphaComponent(0.04).setFill()
       path.fill()
-      NSColor.separatorColor.withAlphaComponent(0.5).setStroke()
+      NSColor.separator.withAlphaComponent(0.5).setStroke()
       path.stroke()
     }
-  }
 
-  extension MacTerminalActivity {
-    private final class Output: NSView {
+    private final class Output: TranscriptFlippedView {
       private let note = MacRecordedActivityNote()
       private var streams: [String: Stream] = [:]
-      override var isFlipped: Bool { true }
-
       override init(frame: CGRect) {
         super.init(frame: frame)
         addSubview(note)
       }
-
-      @available(*, unavailable)
-      required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
-
+      required init?(coder: NSCoder) { nil }
       func show(
         _ activity: Activity, width: CGFloat, values: NativeViewContext,
         palette: MessageTextPalette, menu: NSMenu?
@@ -242,7 +188,7 @@
           let stream = streams[key] ?? Stream(palette: palette)
           if streams[key] == nil {
             streams[key] = stream
-            addSubview(stream, positioned: .below, relativeTo: note)
+            insert(stream, below: note)
           }
           stream.menu = menu
           let height = stream.show(text, font: font, error: key == "stderr", width: width)
@@ -253,18 +199,15 @@
           String(localized: "Recorded output. Nothing runs on this device.", locale: values.locale),
           font: .caption2, width: width, values: values)
         note.frame = CGRect(x: 0, y: top, width: width, height: noteHeight)
-        setAccessibilityChildrenInNavigationOrder(
-          ["stdout", "stderr"].compactMap { streams[$0] as NSView? } + [note])
+        setAccessibleElements(["stdout", "stderr"].compactMap { streams[$0] as NSView? } + [note])
         return note.frame.maxY
       }
     }
 
-    /// Each output scrolls horizontally while vertical navigation stays with the transcript.
     private final class Stream: InnerScrollView {
       private let text = MessageTextKitView(usingTextLayoutManager: true)
       private var size: MessageTextSize?
       private var font: NSFont?
-
       init(palette: MessageTextPalette) {
         super.init(frame: .zero)
         drawsBackground = false
@@ -281,10 +224,7 @@
         }
         documentView = text
       }
-
-      @available(*, unavailable)
-      required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
-
+      required init?(coder: NSCoder) { nil }
       func show(_ source: String, font: NSFont, error: Bool, width: CGFloat) -> CGFloat {
         guard let manager = text.textLayoutManager else { return 0 }
         if text.string != source || self.font != font {
@@ -292,7 +232,7 @@
           let value = NSAttributedString(
             string: source,
             attributes: [
-              .font: font, .foregroundColor: error ? NSColor.systemRed : NSColor.labelColor,
+              .font: font, .foregroundColor: error ? NSColor.systemRed : NSColor.primaryLabel,
             ])
           text.textContentStorage?.textStorage?.setAttributedString(value)
           if NSMaxRange(selection) <= value.length { text.setSelectedRange(selection) }

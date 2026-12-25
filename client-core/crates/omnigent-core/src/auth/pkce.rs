@@ -1,7 +1,4 @@
 //! PKCE (RFC 7636) and form-encoding helpers shared by every native OAuth flow.
-//!
-//! Port of `web/ios/Omnigent/OAuthSupport.swift`. Randomness comes from the host's
-//! [`EntropySource`], so the core stays deterministic under test and builds for wasm32.
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -9,8 +6,7 @@ use sha2::{Digest as _, Sha256};
 
 use super::{EntropyError, EntropySource, SecretString};
 
-/// Bytes of entropy behind every verifier and state value: 32 bytes is a 43-character
-/// base64url string, the RFC 7636 minimum length.
+/// Bytes of entropy behind every verifier and state value: 32 bytes is a 43-character base64url string, the RFC 7636 minimum length.
 pub const RANDOM_VALUE_BYTES: usize = 32;
 
 /// The only challenge method the server accepts.
@@ -27,9 +23,7 @@ pub struct PkcePair {
 
 impl PkcePair {
     /// A fresh verifier from `entropy` and its S256 challenge.
-    ///
     /// # Errors
-    ///
     /// The host could not supply random bytes.
     pub fn generate(entropy: &dyn EntropySource) -> Result<Self, EntropyError> {
         let verifier = random_value(entropy)?;
@@ -48,9 +42,7 @@ impl PkcePair {
 }
 
 /// [`RANDOM_VALUE_BYTES`] random bytes as unpadded base64url: a verifier or an OAuth `state`.
-///
 /// # Errors
-///
 /// The host failed, or returned a different number of bytes than asked for.
 pub fn random_value(entropy: &dyn EntropySource) -> Result<String, EntropyError> {
     let bytes = entropy.random_bytes(RANDOM_VALUE_BYTES)?;
@@ -75,8 +67,7 @@ pub fn base64url(bytes: &[u8]) -> String {
     URL_SAFE_NO_PAD.encode(bytes)
 }
 
-/// An `application/x-www-form-urlencoded` body that percent-escapes everything except the RFC 3986
-/// unreserved characters (so a space is `%20`, never `+`).
+/// An `application/x-www-form-urlencoded` body that percent-escapes everything except the RFC 3986 unreserved characters (so a space is `%20`, never `+`).
 #[must_use]
 pub fn form_body(fields: &[(&str, &str)]) -> Vec<u8> {
     let mut body = String::new();

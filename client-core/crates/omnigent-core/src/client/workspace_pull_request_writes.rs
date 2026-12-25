@@ -1,8 +1,6 @@
-//! A pull request change goes through the session's selected route and is sent once.
-
 use serde_json::Value;
 
-use super::requests::acknowledgement;
+use super::requests::{acknowledgement, invalid_input, uncertain};
 use super::workspace_connect::SERVICE;
 use super::workspace_pull_requests::{github_path, method_missing};
 use super::{ClientCore, SessionError, lock};
@@ -145,8 +143,6 @@ fn confirmed_attachment(request: &Value, payload: &Value) -> bool {
 }
 
 impl<T: HttpTransport> ClientCore<T> {
-    /// Sends a validated native PR edit through the chosen host route, retaining classic support.
-    #[allow(clippy::future_not_send, reason = "WASM transports are !Send")]
     pub(super) async fn write_pull_request_resource(
         &self,
         path: &str,
@@ -157,8 +153,6 @@ impl<T: HttpTransport> ClientCore<T> {
             .await
     }
 
-    /// Pins the write to the connection that selected its transport.
-    #[allow(clippy::future_not_send, reason = "WASM transports are !Send")]
     pub(super) async fn write_pull_request_resource_at_epoch(
         &self,
         path: &str,
@@ -166,14 +160,10 @@ impl<T: HttpTransport> ClientCore<T> {
         epoch: u64,
     ) -> Result<Value, SessionError> {
         let Some((session, resource)) = github_path(path) else {
-            return Err(SessionError::InvalidInput {
-                reason: "Unknown pull request resource.".to_owned(),
-            });
+            return Err(invalid_input("Unknown pull request resource."));
         };
         let Some(method) = write_method(resource) else {
-            return Err(SessionError::InvalidInput {
-                reason: "Unknown pull request change.".to_owned(),
-            });
+            return Err(invalid_input("Unknown pull request change."));
         };
         let served = self.served_pr_method(session, method).await?;
         if !served
@@ -217,8 +207,6 @@ impl<T: HttpTransport> ClientCore<T> {
             .get("payload")
             .filter(|payload| confirmed(method, &body, payload))
             .cloned()
-            .ok_or_else(|| SessionError::DeliveryUncertain {
-                detail: format!("{method} did not confirm the requested change."),
-            })
+            .ok_or_else(|| uncertain(format!("{method} did not confirm the requested change.")))
     }
 }

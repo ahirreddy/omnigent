@@ -3,6 +3,8 @@
   import OmnigentPlatform
   import UIKit
 
+  typealias PlatformSourceView = MobileSourceList
+
   final class MobileSourceList: UICollectionView, UICollectionViewDataSource,
     UICollectionViewDelegate
   {
@@ -19,18 +21,14 @@
 
     init() {
       super.init(frame: .zero, collectionViewLayout: geometry)
-      dataSource = self
-      delegate = self
-      allowsSelection = false
+      (dataSource, delegate, allowsSelection) = (self, self, false)
       contentInsetAdjustmentBehavior = .never
       register(MobileSourceCell.self, forCellWithReuseIdentifier: "line")
     }
-
     @available(*, unavailable) required init?(coder: NSCoder) { nil }
 
     func show(_ next: SourcePresentation, scheme: InterfaceScheme, locale: Locale = .current) {
-      let old = state
-      let viewer = next.viewer
+      let (old, viewer) = (state, next.viewer)
       let newText = old?.viewer.preview.text != viewer.preview.text
       let typography = newText || old?.font != next.font || old?.gutterFont != next.gutterFont
       let syntax =
@@ -39,10 +37,10 @@
       let annotation =
         newText || old?.viewer.review?.comments != viewer.review?.comments
         || old?.viewer.selectedCommentID != viewer.selectedCommentID
-      let marked = old?.viewer.markedLine != viewer.markedLine
-      let appearance = self.scheme != scheme
-      state = next
-      self.scheme = scheme
+      let (marked, appearance) = (
+        old?.viewer.markedLine != viewer.markedLine, self.scheme != scheme
+      )
+      (state, self.scheme) = (next, scheme)
       if newText { lines = SourceLines(viewer.lines) }
       if syntax {
         highlighter =
@@ -65,28 +63,25 @@
       }
       backgroundColor = scheme == .dark ? UIColor.black.withAlphaComponent(0.15) : .white
       if newText || marked {
-        reveal = viewer.markedLine.flatMap { Int(exactly: $0) }.flatMap { number in
-          number > 0 && number <= lines.text.count ? number - 1 : nil
+        reveal = viewer.markedLine.flatMap(Int.init(exactly:)).flatMap {
+          $0 > 0 && $0 <= lines.text.count ? $0 - 1 : nil
         }
         setNeedsLayout()
       }
     }
-
     private func updateGeometry(_ next: SourcePresentation) {
       let measure = PatchLineMeasure(font: next.font)
       gutter =
-        ceil(next.gutterFont.pointSize * 0.7 * CGFloat(max(2, String(lines.text.count).count)))
-        + 22
+        ceil(next.gutterFont.pointSize * 0.7 * CGFloat(max(2, String(lines.text.count).count))) + 22
       geometry.documentWidth =
         gutter
         + ceil(
-          lines.text.indices.reduce(CGFloat.zero) { width, index in
-            max(width, measure.width(of: String(lines.content(index))))
+          lines.text.indices.reduce(CGFloat.zero) {
+            max($0, measure.width(of: String(lines.content($1))))
           }) + 16
       geometry.rowHeight = max(next.lineHeight, ceil(next.font.lineHeight))
       geometry.invalidateLayout()
     }
-
     override func layoutSubviews() {
       super.layoutSubviews()
       guard let reveal, bounds.height > 0 else { return }
@@ -94,11 +89,9 @@
       scrollToItem(
         at: IndexPath(item: reveal, section: 0), at: .centeredVertically, animated: false)
     }
-
     func collectionView(_ collectionView: UICollectionView, numberOfItemsInSection section: Int)
       -> Int
     { lines.text.count }
-
     func collectionView(_ collectionView: UICollectionView, cellForItemAt path: IndexPath)
       -> UICollectionViewCell
     {
@@ -106,11 +99,9 @@
       if let cell = cell as? MobileSourceCell { configure(cell, index: path.item) }
       return cell
     }
-
     private func configure(_ cell: MobileSourceCell, index: Int) {
       guard let state else { return }
-      let number = UInt64(index + 1)
-      let source = String(lines.content(index))
+      let (number, source) = (UInt64(index + 1), String(lines.content(index)))
       let value = NSMutableAttributedString(
         string: source, attributes: [.font: state.font, .foregroundColor: UIColor.label])
       for span in highlighter?.spans(in: source) ?? []
@@ -128,16 +119,15 @@
         value.addAttributes(
           [
             .link: url,
-            .backgroundColor: UIColor.systemYellow.withAlphaComponent(
-              mark.id == state.viewer.selectedCommentID ? 0.35 : 0.16),
+            .backgroundColor: SourceCommentMark.highlightColor(
+              selected: mark.id == state.viewer.selectedCommentID),
           ], range: range)
       }
       cell.show(
         value, number: number, gutter: gutter, gutterFont: state.gutterFont,
         commentCount: comments[number]?.count ?? 0)
       cell.contentView.backgroundColor =
-        number == state.viewer.markedLine
-        ? WorkspaceTheme.matchBackground(scheme) : .clear
+        number == state.viewer.markedLine ? WorkspaceTheme.matchBackground(scheme) : .clear
       cell.focus = { [weak self] selected in
         self?.selection?.endSelection()
         self?.selection = selected
@@ -145,30 +135,23 @@
       cell.commentMarks = rowMarks
       cell.showComment = { [weak self] id in self?.state?.viewer.showComment(id) }
       cell.openComment = { [weak self] in
-        guard let self, let first = self.comments[number]?.first else { return }
-        self.state?.viewer.showComment(first.id)
+        if let first = self?.comments[number]?.first { self?.state?.viewer.showComment(first.id) }
       }
       cell.reviewActions = { [weak self] in self?.reviewActions(for: number) ?? [] }
     }
-
     func reviewActions(for line: UInt64) -> [UIMenuElement] {
       guard let viewer = state?.viewer else { return [] }
       let items = viewer.reviewMenuItems(for: line, comments: comments[line] ?? [])
       return items.isEmpty ? [] : NativeMenu.makeUIMenu(items).children
     }
-
     func collectionView(
       _ collectionView: UICollectionView,
       contextMenuConfigurationForItemsAt indexPaths: [IndexPath], point: CGPoint
     ) -> UIContextMenuConfiguration? {
       guard let index = indexPaths.first?.item, state?.viewer.review != nil else { return nil }
       let actions = reviewActions(for: UInt64(index + 1))
-      guard !actions.isEmpty else { return nil }
-      return UIContextMenuConfiguration {
-        nil
-      } actionProvider: { _ in
-        UIMenu(children: actions)
-      }
+      return actions.isEmpty
+        ? nil : UIContextMenuConfiguration(actionProvider: { _ in UIMenu(children: actions) })
     }
   }
 
@@ -177,14 +160,13 @@
       in frame: CGRect, source: NSAttributedString, lineBreakMode: NSLineBreakMode = .byClipping
     ) -> UITextView {
       let view = UITextView(frame: frame)
-      view.backgroundColor = .clear
-      view.isEditable = false
-      view.isScrollEnabled = false
-      view.isSelectable = true
-      view.textContainerInset = .zero
-      view.textContainer.lineFragmentPadding = 0
-      view.textContainer.maximumNumberOfLines = 1
-      view.textContainer.lineBreakMode = lineBreakMode
+      (view.backgroundColor, view.isEditable, view.isScrollEnabled, view.isSelectable) = (
+        .clear, false, false, true
+      )
+      (view.textContainerInset, view.textContainer.lineFragmentPadding) = (.zero, 0)
+      (view.textContainer.maximumNumberOfLines, view.textContainer.lineBreakMode) = (
+        1, lineBreakMode
+      )
       view.attributedText = source
       return view
     }
@@ -205,15 +187,12 @@
 
     override init(frame: CGRect) {
       super.init(frame: frame)
-      isAccessibilityElement = false
-      label.textAlignment = .right
-      label.isAccessibilityElement = false
-      source.lineBreakMode = .byClipping
-      source.owner = self
-      contentView.addSubview(label)
-      contentView.addSubview(source)
+      (isAccessibilityElement, label.textAlignment, label.isAccessibilityElement) = (
+        false, .right, false
+      )
+      (source.lineBreakMode, source.owner) = (.byClipping, self)
+      contentView.addSubviews([label, source])
     }
-
     @available(*, unavailable) required init?(coder: NSCoder) { nil }
 
     func show(
@@ -221,10 +200,8 @@
       commentCount: Int
     ) {
       if self.number != number || source.attributedText?.string != value.string { endSelection() }
-      self.number = number
-      self.gutter = gutter
-      label.text = String(number)
-      label.font = gutterFont
+      (self.number, self.gutter) = (number, gutter)
+      (label.text, label.font) = (String(number), gutterFont)
       label.textColor = commentCount == 0 ? .tertiaryLabel : .secondaryLabel
       updateMarker(count: commentCount, number: number)
       if source.attributedText != value {
@@ -235,15 +212,14 @@
           editor.selectedRange = selection
         }
       }
-      source.accessibilityIdentifier = "workspace.code.line.\(number)"
-      source.accessibilityLabel = value.string
+      (source.accessibilityIdentifier, source.accessibilityLabel) = (
+        "workspace.code.line.\(number)", value.string
+      )
       setNeedsLayout()
     }
-
     private func updateMarker(count: Int, number: UInt64) {
       guard count > 0 else {
-        marker?.removeFromSuperview()
-        marker = nil
+        contentView.installChild(&marker, nil)
         return
       }
       let button = marker ?? UIButton(type: .system)
@@ -255,13 +231,11 @@
         button.contentHorizontalAlignment = .left
         button.addAction(
           UIAction { [weak self] _ in self?.openComment?() }, for: .primaryActionTriggered)
-        marker = button
-        contentView.addSubview(button)
+        contentView.installChild(&marker, button)
       }
       button.accessibilityLabel = "\(count) comments on line \(number)"
       button.accessibilityIdentifier = "workspace.code.comment.\(number)"
     }
-
     override func layoutSubviews() {
       super.layoutSubviews()
       let bounds = contentView.bounds
@@ -274,74 +248,61 @@
         x: rtl ? 0 : gutter, y: 0, width: max(0, bounds.width - gutter), height: bounds.height)
       editor?.frame = editorFrame
     }
-
     private var editorFrame: CGRect {
       let height = ceil(source.font.lineHeight)
       return CGRect(
         x: source.frame.minX, y: floor((bounds.height - height) / 2), width: source.frame.width,
         height: height)
     }
-
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
       if event?.type == .touches, editor == nil, source.frame.contains(point) {
         _ = beginSelection()
       }
       return super.hitTest(point, with: event)
     }
-
     fileprivate func beginSelection() -> UITextView {
       if let editor { return editor }
       focus?(self)
       let editor = MobileCodeSelection.editor(
         in: editorFrame, source: source.attributedText ?? NSAttributedString())
-      editor.delegate = self
-      editor.linkTextAttributes = [:]
+      (editor.delegate, editor.linkTextAttributes) = (self, [:])
       editor.accessibilityIdentifier = source.accessibilityIdentifier
-      contentView.addSubview(editor)
       source.isHidden = true
-      self.editor = editor
+      contentView.installChild(&self.editor, editor)
       return editor
     }
-
     func endSelection() {
-      editor?.removeFromSuperview()
-      editor = nil
+      contentView.installChild(&editor, nil)
       source.isHidden = false
     }
-
     func textView(
       _ textView: UITextView, primaryActionFor textItem: UITextItem, defaultAction: UIAction
     ) -> UIAction? {
       guard case .link(let url) = textItem.content else { return defaultAction }
       return linkAction(url, range: textItem.range, in: textView)
     }
-
     func linkAction(_ url: URL, range: NSRange, in sender: UITextView) -> UIAction? {
       guard let id = comment(for: url, range: range, in: sender) else { return nil }
       return UIAction { [weak self, weak sender] _ in
-        guard let self, let sender, comment(for: url, range: range, in: sender) == id else {
-          return
+        if let self, let sender, comment(for: url, range: range, in: sender) == id {
+          showComment?(id)
         }
-        showComment?(id)
       }
     }
-
     private func comment(for url: URL, range: NSRange, in sender: UITextView) -> String? {
-      guard editor === sender, let source = sender.attributedText,
-        range.location >= 0, range.location < source.length, range.length > 0,
+      guard editor === sender, let source = sender.attributedText, range.location >= 0,
+        range.location < source.length, range.length > 0,
         range.length <= source.length - range.location,
         unsafe source.attribute(.link, at: range.location, effectiveRange: nil) as? URL == url
       else { return nil }
       return SourceCommentMark.comment(for: url, in: commentMarks)
     }
-
     func textView(
       _ textView: UITextView, editMenuForTextIn range: NSRange, suggestedActions: [UIMenuElement]
     ) -> UIMenu? { UIMenu(children: suggestedActions + (reviewActions?() ?? [])) }
 
     private final class SourceLabel: UILabel {
       weak var owner: MobileSourceCell?
-
       override func accessibilityActivate() -> Bool {
         guard let editor = owner?.beginSelection() else { return false }
         editor.becomeFirstResponder()
@@ -365,27 +326,24 @@
         height: 2 * inset
           + (rowEdges.last ?? CGFloat(collectionView.numberOfItems(inSection: 0)) * rowHeight))
     }
-
     override func layoutAttributesForElements(in rect: CGRect)
       -> [UICollectionViewLayoutAttributes]
     {
       guard let collectionView, !rect.isNull else { return [] }
       let count = collectionView.numberOfItems(inSection: 0)
-      if !rowEdges.isEmpty {
-        let first = min(count, row(at: rect.minY - inset))
-        let last = min(count, row(at: rect.maxY - inset) + 1)
-        return (first..<max(first, last)).compactMap {
-          layoutAttributesForItem(at: IndexPath(item: $0, section: 0))
+      let (first, last): (Int, Int) =
+        if !rowEdges.isEmpty {
+          (min(count, row(at: rect.minY - inset)), min(count, row(at: rect.maxY - inset) + 1))
+        } else {
+          (
+            Int(min(CGFloat(count), max(0, floor((rect.minY - inset) / rowHeight)))),
+            Int(min(CGFloat(count), max(0, ceil((rect.maxY - inset) / rowHeight))))
+          )
         }
-      }
-      let first = Int(min(CGFloat(count), max(0, floor((rect.minY - inset) / rowHeight))))
-      let last = Int(
-        min(CGFloat(count), max(CGFloat(first), ceil((rect.maxY - inset) / rowHeight))))
-      return (first..<last).compactMap {
+      return (first..<max(first, last)).compactMap {
         layoutAttributesForItem(at: IndexPath(item: $0, section: 0))
       }
     }
-
     override func layoutAttributesForItem(at path: IndexPath) -> UICollectionViewLayoutAttributes? {
       guard rowEdges.isEmpty || rowEdges.indices.contains(path.item + 1) else { return nil }
       let item = UICollectionViewLayoutAttributes(forCellWith: path)
@@ -395,17 +353,7 @@
         x: 0, y: inset + top, width: collectionViewContentSize.width, height: height)
       return item
     }
-
-    func row(at ordinate: CGFloat) -> Int {
-      var lower = 0
-      var upper = rowEdges.count
-      while lower < upper {
-        let middle = lower + (upper - lower) / 2
-        if rowEdges[middle] <= ordinate { lower = middle + 1 } else { upper = middle }
-      }
-      return max(0, lower - 1)
-    }
-
+    func row(at ordinate: CGFloat) -> Int { rowEdges.edgeIndex(for: ordinate) }
     override func shouldInvalidateLayout(forBoundsChange newBounds: CGRect) -> Bool {
       collectionView?.bounds.size != newBounds.size
     }

@@ -3,7 +3,6 @@
   import OmnigentPlatform
   import UIKit
 
-  /// The tap target covering a chat while its temporary sidebar is open.
   struct PhoneSidebarBackdrop: NativeControlConfiguration {
     let layout: PhoneSidebarLayout
     let shown: Bool
@@ -48,10 +47,7 @@
         edge.backgroundColor = UIColor.black.withAlphaComponent(0.12)
         edge.isUserInteractionEnabled = false
         edge.isAccessibilityElement = false
-        edge.layer.shadowColor = UIColor.black.cgColor
-        edge.layer.shadowOpacity = 0.25
-        edge.layer.shadowOffset = .zero
-        edge.layer.shadowRadius = 3
+        edge.setLayerShadow(opacity: 0.25, radius: 3, offset: .zero)
         addSubview(edge)
       }
 
@@ -70,7 +66,6 @@
     }
   }
 
-  /// A single glass row on the cover and in portrait, with a trailing rail on the open display.
   final class PhoneWorkspaceHeader: NativeLayoutView {
     private let surface = ThemeBackdrop(.glass(), in: .init(), radius: 21)
     private let controlsViewport = UIScrollView()
@@ -227,12 +222,7 @@
     case folded, drawer, columns
 
     init(posture: HingePosture, width: CGFloat) {
-      if posture == .closed {
-        self = .folded
-      } else {
-        // A keyboard changes height. Keep the two columns while they both have room.
-        self = width >= 760 ? .columns : .drawer
-      }
+      self = posture == .closed ? .folded : (width >= 760 ? .columns : .drawer)
     }
 
     func sidebarWidth(in width: CGFloat) -> CGFloat {
@@ -256,7 +246,6 @@
     }
   }
 
-  /// Repositions the same detail view for folded, drawer and side-by-side configurations.
   final class WorkspaceColumns: NativeLayoutView {
     let columns: ShellColumns
     let detail = NativeSlot(frame: .zero)

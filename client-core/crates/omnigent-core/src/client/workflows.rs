@@ -1,11 +1,9 @@
-//! Saved workflows over REST (`/v1/workflows…`): the caller's and those shared with them, a
-//! workflow with its steps, its writes, its runs and who it is shared with. Servers advertise
-//! them with `features.workflows` and `workflows` in `/v1/info` ([`super::automations::ServerPages`]).
-
 use serde_json::{Map, Value, json};
 
 use super::automations::AutomationGrant;
-use super::requests::{rejection_message, validate_identifier};
+use super::requests::{
+    invalid_input, malformed, rejection_message, session_path, uncertain_ack, validate_identifier,
+};
 use super::{ClientCore, SessionError};
 use crate::http::HttpTransport;
 use crate::session_journal::{JournalPage, PlanStep};
@@ -16,24 +14,12 @@ use crate::workflows::{
     clone_name, steps_json,
 };
 
-/// The caller's workflows per page, as the web reads them.
 const OWNED_PAGE_SIZE: u32 = 200;
-/// Shared workflows per page.
 const SHARED_PAGE_SIZE: u32 = 100;
-/// Runs per page.
 const RUNS_PAGE_SIZE: u32 = 20;
-/// Automation runs per page of their plans: the server's most.
 const RUN_STEPS_PAGE_SIZE: u32 = 50;
-/// Pages of automation run plans read: as many runs as an automation's history shows.
 const RUN_STEPS_PAGES: usize = 2;
-/// Clone tries "(copy)", "(copy 2)", … up to this many names before giving up.
 const MAX_CLONE_NAMES: u32 = 100;
-
-fn malformed(path: &str) -> impl Fn(String) -> SessionError + '_ {
-    move |detail| SessionError::MalformedResponse {
-        detail: format!("{path}: {detail}"),
-    }
-}
 
 fn workflow_path(id: &str) -> Result<String, SessionError> {
     validate_identifier(id)?;
@@ -41,12 +27,9 @@ fn workflow_path(id: &str) -> Result<String, SessionError> {
 }
 
 fn detail_from(path: &str, value: &Value) -> Result<WorkflowDetail, SessionError> {
-    WorkflowDetail::from_value(value).map_err(|detail| SessionError::DeliveryUncertain {
-        detail: format!("unreadable acknowledgement from {path}: {detail}"),
-    })
+    WorkflowDetail::from_value(value).map_err(uncertain_ack(path))
 }
 
-/// Whether a `422` body is a server from before conditional descriptions refusing their fields.
 fn refuses_expected_description(body: &[u8]) -> bool {
     let Ok(value) = serde_json::from_slice::<Value>(body) else {
         return false;
@@ -72,14 +55,12 @@ fn refuses_expected_description(body: &[u8]) -> bool {
 fn checked_text(value: &str, what: &str, limit: usize) -> Result<String, SessionError> {
     let trimmed = value.trim();
     if trimmed.is_empty() {
-        return Err(SessionError::InvalidInput {
-            reason: format!("Enter the workflow's {what}."),
-        });
+        return Err(invalid_input(format!("Enter the workflow's {what}.")));
     }
     if trimmed.chars().count() > limit {
-        return Err(SessionError::InvalidInput {
-            reason: format!("Keep the workflow's {what} to {limit} characters."),
-        });
+        return Err(invalid_input(format!(
+            "Keep the workflow's {what} to {limit} characters."
+        )));
     }
     Ok(trimmed.to_owned())
 }
@@ -88,46 +69,24 @@ impl<T: HttpTransport> ClientCore<T> {
     /// One page of the caller's workflows by name, drafts included (`GET /v1/workflows`).
     ///
     /// # Errors
-    ///
-    /// The read errors (`404` while the server has workflows off);
-    /// [`SessionError::MalformedResponse`].
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
+    /// The read errors (`404` while the server has workflows off); [`SessionError::MalformedResponse`].
     pub async fn workflows(&self, after: Option<&str>) -> Result<WorkflowPage, SessionError> {
-        let result = self
-            .workflow_page("/v1/workflows", OWNED_PAGE_SIZE, after, false)
-            .await;
-        self.dispatch();
-        result
+        self.workflow_page("/v1/workflows", OWNED_PAGE_SIZE, after, false)
+            .await
     }
 
-    /// One page of the workflows other people shared with the caller, by id
-    /// (`GET /v1/workflows/shared`). A page can be short, even empty, while more follow.
+    /// One page of the workflows other people shared with the caller, by id (`GET /v1/workflows/shared`).
     ///
     /// # Errors
-    ///
     /// The read errors; [`SessionError::MalformedResponse`].
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     pub async fn shared_workflows(
         &self,
         after: Option<&str>,
     ) -> Result<WorkflowPage, SessionError> {
-        let result = self
-            .workflow_page("/v1/workflows/shared", SHARED_PAGE_SIZE, after, true)
-            .await;
-        self.dispatch();
-        result
+        self.workflow_page("/v1/workflows/shared", SHARED_PAGE_SIZE, after, true)
+            .await
     }
 
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     async fn workflow_page(
         &self,
         path: &str,
@@ -139,77 +98,48 @@ impl<T: HttpTransport> ClientCore<T> {
         if let Some(after) = after {
             query.push(("after", after.to_owned()));
         }
-        let value = self.get_json(path, &query).await?;
-        let page = if shared {
-            WorkflowPage::from_shared_value(&value)
-        } else {
-            WorkflowPage::from_owned_value(&value)
-        };
-        page.map_err(malformed(path))
+        self.get_decoded(path, &query, |value| {
+            if shared {
+                WorkflowPage::from_shared_value(value)
+            } else {
+                WorkflowPage::from_owned_value(value)
+            }
+        })
+        .await
     }
 
-    /// A workflow with its steps (`GET /v1/workflows/{id}`), the caller's or one shared with
-    /// them.
+    /// A workflow with its steps (`GET /v1/workflows/{id}`), the caller's or one shared with them.
     ///
     /// # Errors
-    ///
-    /// `InvalidIdentifier`; the read errors, `HttpStatus` `404` for a workflow that is gone or
-    /// not the caller's to read; [`SessionError::MalformedResponse`].
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
+    /// `InvalidIdentifier`; the read errors, `HttpStatus` `404` for a workflow that is gone or not the caller's to read; [`SessionError::MalformedResponse`].
     pub async fn workflow(&self, id: &str) -> Result<WorkflowDetail, SessionError> {
-        let result = async {
-            let path = workflow_path(id)?;
-            let value = self.get_json(&path, &[]).await?;
-            WorkflowDetail::from_value(&value).map_err(malformed(&path))
-        }
-        .await;
-        self.dispatch();
-        result
+        let path = workflow_path(id)?;
+        self.get_decoded(&path, &[], WorkflowDetail::from_value)
+            .await
     }
 
     /// Saves a draft with no steps (`POST /v1/workflows`), before its planning chat starts.
     ///
     /// # Errors
-    ///
-    /// `InvalidInput` for a blank or too long name or description, before any request; the write
-    /// errors (`Rejected` `409` for a name the caller already uses).
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
+    /// `InvalidInput` for a blank or too long name or description, before any request; the write errors (`Rejected` `409` for a name the caller already uses).
     pub async fn create_workflow_draft(
         &self,
         name: &str,
         description: &str,
     ) -> Result<WorkflowDetail, SessionError> {
-        let result = async {
-            let name = checked_text(name, "name", NAME_MAX_CHARS)?;
-            let description = checked_text(description, "description", DESCRIPTION_MAX_CHARS)?;
-            let path = "/v1/workflows";
-            let body = json!({"name": name, "description": description, "steps": []});
-            let value = self.write_json("POST", path, &body).await?;
-            detail_from(path, &value)
-        }
-        .await;
-        self.dispatch();
-        result
+        let name = checked_text(name, "name", NAME_MAX_CHARS)?;
+        let description = checked_text(description, "description", DESCRIPTION_MAX_CHARS)?;
+        let body = json!({"name": name, "description": description, "steps": []});
+        self.write_acked("POST", "/v1/workflows", &body, WorkflowDetail::from_value)
+            .await
     }
 
-    /// Copies a workflow's saved plan into a new one of the caller's, without its planning chat
-    /// or runs, named "Name (copy)" or the next free "(copy N)".
+    /// Copies a workflow's saved plan into a new one of the caller's, without its planning chat or runs, named "Name (copy)" or the next free "(copy N)".
     ///
     /// # Errors
-    ///
     /// The read and write errors; `Rejected` `409` once no free name was found.
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     pub async fn clone_workflow(&self, id: &str) -> Result<WorkflowDetail, SessionError> {
-        let result = async {
+        dispatched!(self, {
             let path = workflow_path(id)?;
             let value = self.get_json(&path, &[]).await?;
             let source = WorkflowDetail::from_value(&value).map_err(malformed(&path))?;
@@ -231,30 +161,20 @@ impl<T: HttpTransport> ClientCore<T> {
                 status: 409,
                 message: "Every copy name is taken. Rename a copy and try again.".to_owned(),
             })
-        }
-        .await;
-        self.dispatch();
-        result
+        })
     }
 
-    /// Applies a reviewed proposal: its steps and, when it has one, the description the user
-    /// chose (`PATCH /v1/workflows/{id}`). The server keeps a description written meanwhile; a
-    /// server too old to check gets the steps alone.
+    /// Applies a reviewed proposal: its steps and, when it has one, the description the user chose (`PATCH /v1/workflows/{id}`).
     ///
     /// # Errors
-    ///
     /// `InvalidIdentifier`; the write errors.
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     pub async fn save_workflow_plan(
         &self,
         id: &str,
         steps: &[PlanStep],
         description: Option<&DescriptionWrite>,
     ) -> Result<WorkflowDetail, SessionError> {
-        let result = async {
+        dispatched!(self, {
             let path = workflow_path(id)?;
             let mut body = Map::new();
             body.insert("steps".to_owned(), steps_json(steps));
@@ -284,131 +204,82 @@ impl<T: HttpTransport> ClientCore<T> {
             }
             let value = super::requests::acknowledgement(&path, &response)?;
             detail_from(&path, &value)
-        }
-        .await;
-        self.dispatch();
-        result
+        })
+    }
+
+    async fn patch_workflow(&self, id: &str, body: &Value) -> Result<WorkflowDetail, SessionError> {
+        self.write_acked(
+            "PATCH",
+            &workflow_path(id)?,
+            body,
+            WorkflowDetail::from_value,
+        )
+        .await
     }
 
     /// Replaces the description with the user's own wording, which clears its source.
     ///
     /// # Errors
-    ///
     /// `InvalidIdentifier` and `InvalidInput` before any request; the write errors.
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     pub async fn save_workflow_description(
         &self,
         id: &str,
         description: &str,
     ) -> Result<WorkflowDetail, SessionError> {
-        let result = async {
-            let path = workflow_path(id)?;
-            let description = checked_text(description, "description", DESCRIPTION_MAX_CHARS)?;
-            let value = self
-                .write_json("PATCH", &path, &json!({"description": description}))
-                .await?;
-            detail_from(&path, &value)
-        }
-        .await;
-        self.dispatch();
-        result
+        let description = checked_text(description, "description", DESCRIPTION_MAX_CHARS)?;
+        self.patch_workflow(id, &json!({"description": description}))
+            .await
     }
 
     /// Keeps `session_id` as the workflow's planning chat, so it reopens on any device.
     ///
     /// # Errors
-    ///
     /// `InvalidIdentifier`; the write errors.
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     pub async fn set_workflow_planning_session(
         &self,
         id: &str,
         session_id: &str,
     ) -> Result<WorkflowDetail, SessionError> {
-        let result = async {
-            let path = workflow_path(id)?;
-            validate_identifier(session_id)?;
-            let value = self
-                .write_json("PATCH", &path, &json!({"planning_session_id": session_id}))
-                .await?;
-            detail_from(&path, &value)
-        }
-        .await;
-        self.dispatch();
-        result
+        validate_identifier(session_id)?;
+        self.patch_workflow(id, &json!({"planning_session_id": session_id}))
+            .await
     }
 
     /// Deletes one of the caller's workflows; its runs' sessions stay.
     ///
     /// # Errors
-    ///
     /// `InvalidIdentifier`; the write errors.
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     pub async fn delete_workflow(&self, id: &str) -> Result<(), SessionError> {
-        let result = async {
-            let path = workflow_path(id)?;
-            self.write(self.prepare("DELETE", &path, &[], None)?)
-                .await
-                .map(|_| ())
-        }
-        .await;
-        self.dispatch();
-        result
+        self.write_empty("DELETE", &workflow_path(id)?, None).await
     }
 
-    /// One page of the sessions that ran a workflow, newest first, before `before`; only
-    /// `session_id`'s runs when given (`GET /v1/workflows/{id}/runs`).
+    /// One page of the sessions that ran a workflow, newest first, before `before`; only `session_id`'s runs when given (`GET /v1/workflows/{id}/runs`).
     ///
     /// # Errors
-    ///
     /// `InvalidIdentifier`; the read errors; [`SessionError::MalformedResponse`].
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     pub async fn workflow_runs(
         &self,
         id: &str,
         before: Option<&str>,
         session_id: Option<&str>,
     ) -> Result<WorkflowRunPage, SessionError> {
-        let result = async {
-            let path = format!("{}/runs", workflow_path(id)?);
-            let mut query = vec![("limit", RUNS_PAGE_SIZE.to_string())];
-            if let Some(before) = before {
-                query.push(("before", before.to_owned()));
-            }
-            if let Some(session_id) = session_id {
-                validate_identifier(session_id)?;
-                query.push(("session_id", session_id.to_owned()));
-            }
-            let value = self.get_json(&path, &query).await?;
-            WorkflowRunPage::from_value(&value).map_err(malformed(&path))
+        let path = format!("{}/runs", workflow_path(id)?);
+        let mut query = vec![("limit", RUNS_PAGE_SIZE.to_string())];
+        if let Some(before) = before {
+            query.push(("before", before.to_owned()));
         }
-        .await;
-        self.dispatch();
-        result
+        if let Some(session_id) = session_id {
+            validate_identifier(session_id)?;
+            query.push(("session_id", session_id.to_owned()));
+        }
+        self.get_decoded(&path, &query, WorkflowRunPage::from_value)
+            .await
     }
 
-    /// The workflow runs below run `run_id` of session `session_id`, after `after`
-    /// (`GET /v1/workflows/{id}/runs/{run_id}/descendant_runs`).
+    /// The workflow runs below run `run_id` of session `session_id`, after `after` (`GET /v1/workflows/{id}/runs/{run_id}/descendant_runs`).
     ///
     /// # Errors
-    ///
     /// `InvalidIdentifier`; the read errors; [`SessionError::MalformedResponse`].
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     pub async fn workflow_run_descendants(
         &self,
         workflow_id: &str,
@@ -416,90 +287,55 @@ impl<T: HttpTransport> ClientCore<T> {
         session_id: &str,
         after: Option<&str>,
     ) -> Result<WorkflowRunPage, SessionError> {
-        let result = async {
-            validate_identifier(run_id)?;
-            validate_identifier(session_id)?;
-            let path = format!(
-                "{}/runs/{run_id}/descendant_runs",
-                workflow_path(workflow_id)?
-            );
-            let mut query = vec![
-                ("session_id", session_id.to_owned()),
-                ("limit", RUNS_PAGE_SIZE.to_string()),
-            ];
-            if let Some(after) = after {
-                query.push(("after", after.to_owned()));
-            }
-            let value = self.get_json(&path, &query).await?;
-            WorkflowRunPage::from_value(&value).map_err(malformed(&path))
+        validate_identifier(run_id)?;
+        validate_identifier(session_id)?;
+        let path = format!(
+            "{}/runs/{run_id}/descendant_runs",
+            workflow_path(workflow_id)?
+        );
+        let mut query = vec![
+            ("session_id", session_id.to_owned()),
+            ("limit", RUNS_PAGE_SIZE.to_string()),
+        ];
+        if let Some(after) = after {
+            query.push(("after", after.to_owned()));
         }
-        .await;
-        self.dispatch();
-        result
+        self.get_decoded(&path, &query, WorkflowRunPage::from_value)
+            .await
     }
 
-    /// The plans the newest runs of automation `id` follow
-    /// (`GET /v1/scheduled-tasks/{id}/run-steps`), two pages of 50 runs at most, as many as its
-    /// history shows. Runs that wrote no plan are left out; a viewer gets none.
+    /// The plans the newest runs of automation `id` follow (`GET /v1/scheduled-tasks/{id}/run-steps`), two pages of 50 runs at most, as many as its history shows.
     ///
     /// # Errors
-    ///
     /// `InvalidIdentifier`; the read errors; [`SessionError::MalformedResponse`].
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     pub async fn automation_run_steps(
         &self,
         id: &str,
     ) -> Result<Vec<AutomationRunSteps>, SessionError> {
-        let result = async {
+        dispatched!(self, {
             validate_identifier(id)?;
             let path = format!("/v1/scheduled-tasks/{id}/run-steps");
-            let mut runs = Vec::new();
-            let mut after: Option<String> = None;
-            for _ in 0..RUN_STEPS_PAGES {
-                let mut query = vec![("limit", RUN_STEPS_PAGE_SIZE.to_string())];
-                if let Some(cursor) = &after {
-                    query.push(("after", cursor.clone()));
-                }
-                let value = self.get_json(&path, &query).await?;
-                let (page, next) = run_steps_page(&value).map_err(malformed(&path))?;
-                runs.extend(page);
-                match next {
-                    Some(cursor) if after.as_deref() != Some(cursor.as_str()) => {
-                        after = Some(cursor);
-                    }
-                    _ => break,
-                }
-            }
-            Ok(runs)
-        }
-        .await;
-        self.dispatch();
-        result
+            let query = [("limit", RUN_STEPS_PAGE_SIZE.to_string())];
+            self.collect_pages(&path, &query, RUN_STEPS_PAGES, |value, after| {
+                let (page, next) = run_steps_page(value).map_err(malformed(&path))?;
+                Ok((page, next.filter(|cursor| after != Some(cursor.as_str()))))
+            })
+            .await
+        })
     }
 
-    /// Where journal entry `entry_id` sits in session `session_id`'s journal: just after the
-    /// entry before it, or first; `None` when the journal doesn't hold it (the server refuses it
-    /// as a cursor).
+    /// Where journal entry `entry_id` sits in session `session_id`'s journal: just after the entry before it, or first; `None` when the journal doesn't hold it (the server refuses it as a cursor).
     ///
     /// # Errors
-    ///
     /// `InvalidIdentifier`; the other read errors; [`SessionError::MalformedResponse`].
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     pub async fn journal_entry_position(
         &self,
         session_id: &str,
         entry_id: &str,
     ) -> Result<Option<i64>, SessionError> {
-        let result = async {
-            validate_identifier(session_id)?;
+        dispatched!(self, {
+            let path = session_path(session_id, "/journal")?;
             validate_identifier(entry_id)?;
-            let path = format!("/v1/sessions/{session_id}/journal");
             let query = [
                 ("order", "desc".to_owned()),
                 ("after", entry_id.to_owned()),
@@ -515,70 +351,42 @@ impl<T: HttpTransport> ClientCore<T> {
                     .first()
                     .map_or(0, |entry| entry.position.saturating_add(1)),
             ))
-        }
-        .await;
-        self.dispatch();
-        result
+        })
     }
 
     /// Everyone a workflow is shared with, at read access; only its owner may list them.
     ///
     /// # Errors
-    ///
     /// `InvalidIdentifier`; the read errors; `MalformedResponse` and `InvalidPagination`.
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     pub async fn workflow_grants(&self, id: &str) -> Result<Vec<AutomationGrant>, SessionError> {
-        let result = async {
-            let path = format!("{}/permissions", workflow_path(id)?);
-            self.read_grants(&path).await
-        }
-        .await;
+        let path = format!("{}/permissions", workflow_path(id)?);
+        let result = self.read_grants(&path).await;
         self.dispatch();
         result
     }
 
-    /// Shares a workflow with `user_id`, who may view, run and copy it. Never retried.
+    /// Shares a workflow with `user_id`, who may view, run and copy it.
     ///
     /// # Errors
-    ///
-    /// `InvalidIdentifier` before any request; the write errors (`Rejected` with the server's
-    /// reason, `Forbidden`).
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
+    /// `InvalidIdentifier` before any request; the write errors (`Rejected` with the server's reason, `Forbidden`).
     pub async fn grant_workflow_access(&self, id: &str, user_id: &str) -> Result<(), SessionError> {
-        let result = async {
-            let path = format!("{}/permissions", workflow_path(id)?);
-            self.grant_read_access(&path, user_id).await
-        }
-        .await;
+        let path = format!("{}/permissions", workflow_path(id)?);
+        let result = self.grant_read_access(&path, user_id).await;
         self.dispatch();
         result
     }
 
-    /// Stops sharing a workflow with `user_id`. Never retried.
+    /// Stops sharing a workflow with `user_id`.
     ///
     /// # Errors
-    ///
     /// `InvalidIdentifier` before any request; the write errors.
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     pub async fn revoke_workflow_access(
         &self,
         id: &str,
         user_id: &str,
     ) -> Result<(), SessionError> {
-        let result = async {
-            let path = format!("{}/permissions", workflow_path(id)?);
-            self.revoke_access(&path, user_id).await
-        }
-        .await;
+        let path = format!("{}/permissions", workflow_path(id)?);
+        let result = self.revoke_access(&path, user_id).await;
         self.dispatch();
         result
     }

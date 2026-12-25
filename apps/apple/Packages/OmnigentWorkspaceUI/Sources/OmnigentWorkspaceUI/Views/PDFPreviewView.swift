@@ -7,30 +7,30 @@ import PDFKit
 import SceneKit
 import SceneKit.ModelIO
 
-struct PDFPreviewView: WorkspaceScreen {
+struct PDFPreviewView: SurfaceScreen {
+  static let minimumScale = 0.5
+  static let maximumScale = 3.0
+  static let scaleStep = 0.25
+  static let truncatedMessage = "PDF is too large to preview (truncated by the server)."
+  static let unreadableMessage = "Unable to render PDF."
+  static let truncatedBanner =
+    "This file is too large to load fully \u{2014} showing a truncated preview. Editing is "
+    + "disabled to avoid overwriting the rest of the file; download it to view or edit the "
+    + "full content."
+
   let data: Data
   let truncated: Bool
   var path = ""
   var review: FileReviewContext?
   var selectedCommentID: NativeValue<String?> = .constant(nil)
   var comment: ((FileTextSpan) -> Void)?
-
-  func makeView() -> NativeView { makeBoundView(PDFPane(frame: .zero)) }
-
-  func update(_ view: NativeView, context: NativeViewContext?) {
-    updateBoundView(view, as: PDFPane.self, context: context) { $0.show(self) }
-  }
-
-  static let minimumScale = 0.5
-  static let maximumScale = 3.0
-  static let scaleStep = 0.25
+  func render(in surface: PDFPane) { surface.show(self) }
 
   fileprivate var marks: [PDFCommentMark] {
     (review?.openComments ?? []).compactMap { comment in
       comment.pdfMark.map {
         PDFCommentMark(
-          commentID: comment.id, mark: $0,
-          isSelected: comment.id == selectedCommentID.value)
+          commentID: comment.id, mark: $0, isSelected: comment.id == selectedCommentID.value)
       }
     }
   }
@@ -38,22 +38,12 @@ struct PDFPreviewView: WorkspaceScreen {
   static func pageCount(_ pages: Int) -> String {
     pages > 0 ? "\(pages) page\(pages == 1 ? "" : "s")" : ""
   }
-
   static func percent(_ scale: Double) -> String { "\(Int((scale * 100).rounded()))%" }
-
   static func zoomedOut(_ scale: Double) -> Double { max(minimumScale, scale - scaleStep) }
-
   static func zoomedIn(_ scale: Double) -> Double { min(maximumScale, scale + scaleStep) }
-
-  static let truncatedMessage = "PDF is too large to preview (truncated by the server)."
-  static let unreadableMessage = "Unable to render PDF."
-  static let truncatedBanner =
-    "This file is too large to load fully \u{2014} showing a truncated preview. Editing is "
-    + "disabled to avoid overwriting the rest of the file; download it to view or edit the "
-    + "full content."
 }
 
-private final class PDFPane: WorkspaceSurface {
+final class PDFPane: WorkspaceSurface {
   private let coordinator = PDFCommentCoordinator()
   private let view = PDFView()
   private let banner = WorkspaceNotice(frame: .zero)
@@ -61,8 +51,7 @@ private final class PDFPane: WorkspaceSurface {
   private let toolbar = WorkspaceControlRow(frame: .zero)
   private let count = WorkspaceLabel(style: .caption, secondary: true, lines: 1)
   private let comment = WorkspaceButton(
-    "Comment", symbol: "text.bubble",
-    id: "workspace.pdf.comment", iconOnly: true)
+    "Comment", symbol: "text.bubble", id: "workspace.pdf.comment", iconOnly: true)
   private let zoom = PreviewZoomButtons()
   private var preview: PDFPreviewView?
   private var selection: FileTextSpan?
@@ -75,9 +64,9 @@ private final class PDFPane: WorkspaceSurface {
     note.align(.center)
     count.identify("workspace.pdf.pages")
     view.identify("workspace.pdf")
-    view.displayMode = .singlePageContinuous
-    view.displayDirection = .vertical
-    view.displaysPageBreaks = true
+    (view.displayMode, view.displayDirection, view.displaysPageBreaks) = (
+      .singlePageContinuous, .vertical, true
+    )
     coordinator.observe(view)
     coordinator.selected = { [weak self] span in
       self?.selection = span
@@ -85,17 +74,14 @@ private final class PDFPane: WorkspaceSurface {
     }
     coordinator.opened = { [weak self] id in self?.preview?.selectedCommentID.value = id }
     comment.invoke = { [weak self] in
-      guard let self, let selection else { return }
-      preview?.comment?(selection)
+      if let self, let selection { preview?.comment?(selection) }
     }
     zoom.reset.invoke = { [weak self] in self?.setScale(1) }
     zoom.increase.invoke = { [weak self] in
-      guard let self else { return }
-      setScale(PDFPreviewView.zoomedIn(scale))
+      if let self { setScale(PDFPreviewView.zoomedIn(scale)) }
     }
     zoom.decrease.invoke = { [weak self] in
-      guard let self else { return }
-      setScale(PDFPreviewView.zoomedOut(scale))
+      if let self { setScale(PDFPreviewView.zoomedOut(scale)) }
     }
     toolbar.trailing = true
   }
@@ -103,9 +89,7 @@ private final class PDFPane: WorkspaceSurface {
   func show(_ next: PDFPreviewView) {
     if preview?.data != next.data || preview?.truncated != next.truncated {
       if let old = view.document { coordinator.draw([], on: old) }
-      selection = nil
-      size = nil
-      scale = 1
+      (selection, size, scale) = (nil, nil, 1)
       view.document = next.truncated ? nil : PDFDocument(data: next.data)
     }
     preview = next
@@ -138,8 +122,7 @@ private final class PDFPane: WorkspaceSurface {
   }
 
   private func setScale(_ next: Double) {
-    scale = next
-    size = nil
+    (scale, size) = (next, nil)
     updateZoom()
     requestLayout()
   }
@@ -157,8 +140,8 @@ private final class PDFPane: WorkspaceSurface {
       banner.place(x: 0, y: 0, width: width, height: height)
       let noteHeight = note.height(for: max(1, width - 48))
       note.place(
-        x: 24, y: max(height, (bounds.height + height - noteHeight) / 2),
-        width: width - 48, height: noteHeight)
+        x: 24, y: max(height, (bounds.height + height - noteHeight) / 2), width: width - 48,
+        height: noteHeight)
       return
     }
     let available = max(1, width - 24)
@@ -192,9 +175,9 @@ final class PreviewZoomButtons {
     reset.rename(PDFPreviewView.percent(scale))
     reset.identify(nil, label: "Reset zoom")
     reset.setToolTip("Reset zoom")
-    reset.isEnabled = enabled && scale != 1
-    decrease.isEnabled = enabled && scale > minimum
-    increase.isEnabled = enabled && scale < maximum
+    (reset.isEnabled, decrease.isEnabled, increase.isEnabled) = (
+      enabled && scale != 1, enabled && scale > minimum, enabled && scale < maximum
+    )
   }
 }
 
@@ -206,6 +189,7 @@ struct PDFCommentMark: Hashable {
 
 @MainActor
 final class PDFCommentCoordinator {
+  private static let markPrefix = "omnigent.comment."
   var selected: (FileTextSpan?) -> Void = { _ in }
   var opened: (String) -> Void = { _ in }
   var path = ""
@@ -218,25 +202,24 @@ final class PDFCommentCoordinator {
 
   func observe(_ view: PDFView) {
     let center = NotificationCenter.default
-    let selectionChanged: @Sendable (Notification) -> Void = { [weak self, weak view] _ in
-      MainActor.assumeIsolated {
-        guard let self, let view else { return }
-        self.selected(Self.span(view.currentSelection, in: view.document, path: self.path))
-      }
-    }
-    let annotationHit: @Sendable (Notification) -> Void = { [weak self] note in
-      let id = (note.userInfo?["PDFAnnotationHit"] as? PDFAnnotation)?.userName
-      MainActor.assumeIsolated {
-        if let id, id.hasPrefix(Self.markPrefix) {
-          self?.opened(String(id.dropFirst(Self.markPrefix.count)))
-        }
-      }
-    }
     observers = [
-      center.addObserver(
-        forName: .PDFViewSelectionChanged, object: view, queue: .main, using: selectionChanged),
-      center.addObserver(
-        forName: .PDFViewAnnotationHit, object: view, queue: .main, using: annotationHit),
+      center.addObserver(forName: .PDFViewSelectionChanged, object: view, queue: .main) {
+        [weak self, weak view] _ in
+        MainActor.assumeIsolated {
+          if let self, let view {
+            self.selected(Self.span(view.currentSelection, in: view.document, path: self.path))
+          }
+        }
+      },
+      center.addObserver(forName: .PDFViewAnnotationHit, object: view, queue: .main) {
+        [weak self] note in
+        let id = (note.userInfo?["PDFAnnotationHit"] as? PDFAnnotation)?.userName
+        MainActor.assumeIsolated {
+          if let id, id.hasPrefix(Self.markPrefix) {
+            self?.opened(String(id.dropFirst(Self.markPrefix.count)))
+          }
+        }
+      },
     ]
   }
 
@@ -252,18 +235,12 @@ final class PDFCommentCoordinator {
       drawn[mark] = mark.mark.rects.map { rect in
         let annotation = PDFAnnotation(
           bounds: Self.pageRect(rect, in: box), forType: .highlight, withProperties: nil)
-        annotation.color = Self.highlight(selected: mark.isSelected)
+        annotation.color = NativeColor.systemYellow.withAlphaComponent(mark.isSelected ? 0.6 : 0.3)
         annotation.userName = Self.markPrefix + mark.commentID
         page.addAnnotation(annotation)
         return annotation
       }
     }
-  }
-
-  private static let markPrefix = "omnigent.comment."
-
-  private static func highlight(selected: Bool) -> NativeColor {
-    NativeColor.systemYellow.withAlphaComponent(selected ? 0.6 : 0.3)
   }
 
   static func pageRect(_ rect: CGRect, in box: CGRect) -> CGRect {
@@ -287,27 +264,20 @@ final class PDFCommentCoordinator {
       !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     else { return nil }
     let box = page.bounds(for: .cropBox)
-    let rects = selection.selectionsByLine().compactMap { line in
-      line.pages.contains(page) ? fraction(line.bounds(for: page), in: box) : nil
+    let rects = selection.selectionsByLine().compactMap {
+      $0.pages.contains(page) ? fraction($0.bounds(for: page), in: box) : nil
     }
     guard !rects.isEmpty else { return nil }
-    let mark = PdfMark(page: document.index(for: page) + 1, rects: rects)
-    return .pdf(text, mark: mark, path: path)
+    return .pdf(text, mark: PdfMark(page: document.index(for: page) + 1, rects: rects), path: path)
   }
 }
 
-struct ModelPreviewView: WorkspaceScreen {
+struct ModelPreviewView: SurfaceScreen {
+  static let truncatedMessage = "3D model is too large to preview (truncated by the server)."
   let format: ModelFormat
   let data: Data
   let truncated: Bool
-
-  func makeView() -> NativeView { makeBoundView(ModelPane(frame: .zero)) }
-
-  func update(_ view: NativeView, context: NativeViewContext?) {
-    updateBoundView(view, as: ModelPane.self, context: context) { $0.show(self) }
-  }
-
-  static let truncatedMessage = "3D model is too large to preview (truncated by the server)."
+  func render(in surface: ModelPane) { surface.show(self) }
 
   static func fileExtension(_ format: ModelFormat) -> String {
     switch format {
@@ -322,17 +292,21 @@ struct ModelPreviewView: WorkspaceScreen {
   }
 
   static func scene(_ data: Data, format: ModelFormat) -> SCNScene? {
-    let url = FileManager.default.temporaryDirectory
-      .appending(path: "omnigent-model-\(UUID().uuidString).\(fileExtension(format))")
+    let url = FileManager.default.temporaryDirectory.appending(
+      path: "omnigent-model-\(UUID().uuidString).\(fileExtension(format))")
     defer { try? FileManager.default.removeItem(at: url) }
     guard (try? data.write(to: url)) != nil else { return nil }
     let asset = MDLAsset(url: url)
-    // Model I/O reads what it cannot parse as an empty asset.
     guard asset.count >= 1 else { return nil }
     asset.loadTextures()
     let scene = SCNScene(mdlAsset: asset)
     if format == .stl {
-      for node in meshes(in: scene) { node.geometry?.materials = [plainMaterial()] }
+      let material = SCNMaterial()
+      material.lightingModel = .physicallyBased
+      (material.metalness.contents, material.roughness.contents, material.diffuse.contents) = (
+        0.1, 0.6, NativeColor.systemGray
+      )
+      for node in meshes(in: scene) { node.geometry?.materials = [material] }
     }
     return scene
   }
@@ -346,18 +320,9 @@ struct ModelPreviewView: WorkspaceScreen {
     }
     return meshes
   }
-
-  private static func plainMaterial() -> SCNMaterial {
-    let material = SCNMaterial()
-    material.lightingModel = .physicallyBased
-    material.metalness.contents = 0.1
-    material.roughness.contents = 0.6
-    material.diffuse.contents = NativeColor.systemGray
-    return material
-  }
 }
 
-private final class ModelPane: WorkspaceSurface {
+final class ModelPane: WorkspaceSurface {
   private let note = WorkspaceLabel(secondary: true)
   private let progress = LoadingCaptionView(title: "Loading 3D model\u{2026}")
   private var sceneView: SCNView?
@@ -369,7 +334,6 @@ private final class ModelPane: WorkspaceSurface {
     note.align(.center)
     note.identify("workspace.model.note")
   }
-
   isolated deinit { pending?.cancel() }
 
   func show(_ model: ModelPreviewView) {
@@ -379,8 +343,7 @@ private final class ModelPane: WorkspaceSurface {
     else { return }
     previous = model
     pending?.cancel()
-    sceneView?.removeFromSuperview()
-    sceneView = nil
+    installChild(&sceneView, nil)
     progress.removeFromSuperview()
     note.removeFromSuperview()
     if model.truncated {
@@ -397,14 +360,12 @@ private final class ModelPane: WorkspaceSurface {
           return
         }
         let view = SCNView()
-        view.scene = scene
-        view.autoenablesDefaultLighting = true
-        view.allowsCameraControl = true
-        view.backgroundColor = .clear
-        view.antialiasingMode = .multisampling4X
+        (view.scene, view.autoenablesDefaultLighting, view.allowsCameraControl) = (
+          scene, true, true
+        )
+        (view.backgroundColor, view.antialiasingMode) = (.clear, .multisampling4X)
         view.identify("workspace.model", label: "3D model")
-        sceneView = view
-        addSubview(view)
+        installChild(&sceneView, view)
         requestLayout()
       }
     }

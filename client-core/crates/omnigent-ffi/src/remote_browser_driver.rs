@@ -18,9 +18,9 @@ use super::{
 };
 use crate::engine::lock;
 use crate::errors::CoreError;
-use crate::host::{MessageSink, SocketEvent, WebSocketHandle, WebSocketTransport};
-use crate::macros::debug_name;
-use crate::runtime::{Host, Sessions, post};
+use crate::host::{SocketEvent, WebSocketHandle, WebSocketTransport};
+use crate::macros::{debug_name, export_impl};
+use crate::runtime::{Host, Sessions, abort_map, post};
 
 const VIDEO_QUEUE_FRAMES: usize = 4;
 
@@ -86,9 +86,7 @@ impl Loop {
                 Msg::Input(input) => self.handle(input),
                 Msg::Shutdown => {
                     self.handle(core::AttachInput::Stop);
-                    for timer in self.timers.values() {
-                        timer.abort();
-                    }
+                    abort_map(&mut self.timers);
                     return;
                 }
             }
@@ -149,10 +147,11 @@ impl Loop {
                 self.video.clear();
             }
             O::ScheduleTimer { token, delay_ms } => {
-                let tx = self.tx.clone();
-                let timer = self.host.after(delay_ms, move || {
-                    post(&tx, Msg::Input(core::AttachInput::TimerFired { token }));
-                });
+                let timer = self.host.post_after(
+                    delay_ms,
+                    &self.tx,
+                    Msg::Input(core::AttachInput::TimerFired { token }),
+                );
                 self.timers.insert(token.id, timer);
             }
             O::CancelTimer { token } => {
@@ -212,25 +211,20 @@ impl Loop {
         }
     }
 
-    fn sink_for(&self, attempt: AttemptId) -> Arc<MessageSink> {
-        let tx = self.tx.clone();
-        MessageSink::new(move |event| {
-            let input = match event {
-                SocketEvent::Opened => core::AttachInput::Opened { attempt },
-                SocketEvent::Message(message) => core::AttachInput::Message { attempt, message },
-                SocketEvent::Ended(end) => core::AttachInput::Ended { attempt, end },
-            };
-            post(&tx, Msg::Input(input));
-        })
-    }
-
     fn connect(&mut self, attempt: AttemptId, options: &core::AttachOptions) {
         let failed = |message: String| core::AttachInput::ConnectFailed {
             attempt,
             error: omnigent_core::http::TransportError::Other { message },
         };
         let session = &self.target.session_id;
-        let sink = self.sink_for(attempt);
+        let on_event = move |event| {
+            Msg::Input(match event {
+                SocketEvent::Opened => core::AttachInput::Opened { attempt },
+                SocketEvent::Message(message) => core::AttachInput::Message { attempt, message },
+                SocketEvent::Ended(end) => core::AttachInput::Ended { attempt, end },
+            })
+        };
+        let on_send_err = move |error| Msg::Input(core::AttachInput::SendFailed { attempt, error });
         let opened = if let Some(sandbox) = &self.target.sandbox {
             let Some(server) = self.sessions.connected_server() else {
                 self.handle(failed(
@@ -238,7 +232,14 @@ impl Loop {
                 ));
                 return;
             };
-            sandbox.open_sandbox_chrome(session.clone(), server.scope.account_id(), sink)
+            self.host.open_socket(
+                &self.tx,
+                on_event,
+                |sink| {
+                    sandbox.open_sandbox_chrome(session.clone(), server.scope.account_id(), sink)
+                },
+                on_send_err,
+            )
         } else {
             let Some(transport) = &self.transport else {
                 self.handle(failed(
@@ -261,25 +262,19 @@ impl Loop {
                     return;
                 }
             };
-            transport.open_socket(request, sink)
+            self.host.open_socket(
+                &self.tx,
+                on_event,
+                |sink| transport.open_socket(request, sink),
+                on_send_err,
+            )
         };
-        let handle = match opened {
-            Ok(handle) => handle,
-            Err(error) => {
-                self.handle(core::AttachInput::ConnectFailed { attempt, error });
-                return;
+        match opened {
+            Ok((handle, outbox)) => {
+                self.sockets.insert(attempt, Socket { handle, outbox });
             }
-        };
-        let tx = self.tx.clone();
-        let outbox = self
-            .host
-            .spawn_socket_writer(Arc::clone(&handle), move |error| {
-                post(
-                    &tx,
-                    Msg::Input(core::AttachInput::SendFailed { attempt, error }),
-                );
-            });
-        self.sockets.insert(attempt, Socket { handle, outbox });
+            Err(error) => self.handle(core::AttachInput::ConnectFailed { attempt, error }),
+        }
     }
 }
 
@@ -462,206 +457,97 @@ impl RemoteBrowserDriver {
     }
 }
 
-#[uniffi::export]
-impl RemoteBrowserDriver {
+export_impl!(RemoteBrowserDriver {
     /// Starts or restarts attaching with a fresh reconnect budget.
-    pub fn start(&self) {
-        self.send(core::AttachInput::Start);
-    }
-
+    fn start() -> () => |this| this.send(core::AttachInput::Start);
     /// Sends a Chrome page action while attached for control.
-    pub fn chrome_tab(&self, action: ChromeBrowserAction) {
-        self.send(core::AttachInput::ChromeTab(action));
-    }
-
+    fn chrome_tab(action: ChromeBrowserAction) -> () => |this| this.send(core::AttachInput::ChromeTab(action));
     /// Detaches and closes the socket.
-    pub fn stop(&self) {
-        self.send(core::AttachInput::Stop);
-    }
-
+    fn stop() -> () => |this| this.send(core::AttachInput::Stop);
     /// Signals foreground visibility to redial immediately or reset reconnect budget.
-    pub fn foreground(&self) {
-        self.send(core::AttachInput::Foreground);
-    }
-
+    fn foreground() -> () => |this| this.send(core::AttachInput::Foreground);
     /// Sets local tab visibility so hidden tabs pause video.
-    pub fn set_visible(&self, visible: bool) {
-        self.send(core::AttachInput::SetVisible { visible });
-    }
-
+    fn set_visible(visible: bool) -> () => |this| this.send(core::AttachInput::SetVisible { visible });
     /// Requests an IDR keyframe for `reason`.
-    pub fn request_keyframe(&self, reason: KeyframeReason) {
-        self.send(core::AttachInput::RequestKeyframe {
-            reason: reason.into(),
-        });
-    }
-
+    fn request_keyframe(reason: KeyframeReason) -> () => |this|
+        this.send(core::AttachInput::RequestKeyframe { reason: reason.into() });
     /// Requests a JPEG still or thumbnail delivered via `on_still`.
-    pub fn request_still(&self, kind: StillKind) {
-        self.send(core::AttachInput::RequestStill { kind: kind.into() });
-    }
-
+    fn request_still(kind: StillKind) -> () => |this|
+        this.send(core::AttachInput::RequestStill { kind: kind.into() });
     /// Sends mouse input while holding control.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`CoreError::RemoteBrowser`] for invalid input.
-    pub fn mouse(&self, input: MouseInput) -> Result<(), CoreError> {
+    fn mouse(input: MouseInput) -> Result<(), CoreError> => |this| {
         let discrete = matches!(input.kind, MouseKind::Down | MouseKind::Up);
         let wheel = input.kind == MouseKind::Wheel;
-        let event = wire::MouseEvent {
-            kind: input.kind.into(),
-            x: input.x,
-            y: input.y,
-            button: input.button.map(Into::into),
-            clicks: discrete.then_some(input.clicks),
-            modifiers: input.modifiers,
-            dx: wheel.then_some(input.dx),
-            dy: wheel.then_some(input.dy),
-        };
-        self.send_validated(event, core::input::validate_mouse, core::AttachInput::Mouse)
-    }
-
-    /// Resolves and sends keyboard input.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`CoreError::RemoteBrowser`] for invalid input.
-    pub fn key(&self, input: KeyInput) -> Result<(), CoreError> {
-        let (code, key) = core::keymap::resolve(
-            input.code.as_deref(),
-            input.mac_key_code,
-            input.hid_usage,
-            &input.key,
-        );
-        let event = wire::KeyEvent {
-            kind: input.kind.into(),
-            code,
-            key,
-            text: input.text,
-            modifiers: input.modifiers,
-            repeat: input.repeat,
-        };
-        self.send_validated(event, core::input::validate_key, core::AttachInput::Key)
-    }
-
-    /// Sends IME composition or commit input.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`CoreError::RemoteBrowser`] for invalid input.
-    pub fn ime(&self, input: ImeInput) -> Result<(), CoreError> {
-        let event = wire::ImeEvent {
-            op: input.op.into(),
-            text: input.text,
-            selection: input.selection,
-            replacement: input.replacement,
-        };
-        self.send_validated(event, core::input::validate_ime, core::AttachInput::Ime)
-    }
-
-    /// Sends a navigation command while holding control.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`CoreError::RemoteBrowser`] for invalid input.
-    pub fn nav(&self, op: NavOp, url: Option<String>) -> Result<(), CoreError> {
-        self.send_validated(
-            wire::NavCommand { op: op.into(), url },
-            core::input::validate_nav,
-            core::AttachInput::Nav,
-        )
-    }
-
-    /// Resizes the remote tab viewport while holding control.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`CoreError::RemoteBrowser`] for out-of-range dimensions.
-    pub fn resize(&self, viewport: RemoteViewport) -> Result<(), CoreError> {
-        self.send_validated(
-            viewport,
-            core::input::validate_viewport,
-            core::AttachInput::Resize,
-        )
-    }
-
-    /// Sets or clears the desired control-scoped viewport.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`CoreError::RemoteBrowser`] for out-of-range dimensions.
-    pub fn set_viewport(&self, request: Option<RemoteViewportRequest>) -> Result<(), CoreError> {
-        let request = request.map(|request| core::ViewportRequest {
-            viewport: request.viewport,
-            mobile: request.mobile.into(),
-        });
-        if let Some(request) = &request {
-            core::input::validate_viewport(&request.viewport)
-                .map_err(|error| invalid_input(&error))?;
-        }
-        self.send(core::AttachInput::SetViewport(request));
-        Ok(())
-    }
-
-    /// Sends a clipboard or editing command on protocol v1.1 hosts.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`CoreError::RemoteBrowser`] for invalid paste payload.
-    pub fn edit(&self, op: RemoteEditOp, text: Option<String>) -> Result<(), CoreError> {
-        self.send_validated(
-            wire::EditCommand {
-                op: op.into(),
-                text,
+        this.send_validated(
+            wire::MouseEvent {
+                kind: input.kind.into(), x: input.x, y: input.y, button: input.button.map(Into::into),
+                clicks: discrete.then_some(input.clicks), modifiers: input.modifiers,
+                dx: wheel.then_some(input.dx), dy: wheel.then_some(input.dy),
             },
-            core::input::validate_edit,
-            core::AttachInput::Edit,
+            core::input::validate_mouse,
+            core::AttachInput::Mouse,
         )
-    }
-
+    };
+    /// Resolves and sends keyboard input.
+    fn key(input: KeyInput) -> Result<(), CoreError> => |this| {
+        let (code, key) = core::keymap::resolve(
+            input.code.as_deref(), input.mac_key_code, input.hid_usage, &input.key,
+        );
+        this.send_validated(
+            wire::KeyEvent {
+                kind: input.kind.into(), code, key, text: input.text,
+                modifiers: input.modifiers, repeat: input.repeat,
+            },
+            core::input::validate_key,
+            core::AttachInput::Key,
+        )
+    };
+    /// Sends IME composition or commit input.
+    fn ime(input: ImeInput) -> Result<(), CoreError> => |this| this.send_validated(
+        wire::ImeEvent { op: input.op.into(), text: input.text, selection: input.selection, replacement: input.replacement },
+        core::input::validate_ime,
+        core::AttachInput::Ime,
+    );
+    /// Sends a navigation command while holding control.
+    fn nav(op: NavOp, url: Option<String>) -> Result<(), CoreError> => |this| this.send_validated(
+        wire::NavCommand { op: op.into(), url }, core::input::validate_nav, core::AttachInput::Nav,
+    );
+    /// Resizes the remote tab viewport while holding control.
+    fn resize(viewport: RemoteViewport) -> Result<(), CoreError> => |this|
+        this.send_validated(viewport, core::input::validate_viewport, core::AttachInput::Resize);
+    /// Sets or clears the desired control-scoped viewport.
+    fn set_viewport(request: Option<RemoteViewportRequest>) -> Result<(), CoreError> => |this| {
+        let request = request.map(|r| core::ViewportRequest { viewport: r.viewport, mobile: r.mobile.into() });
+        if let Some(request) = &request {
+            core::input::validate_viewport(&request.viewport).map_err(|e| invalid_input(&e))?;
+        }
+        this.send(core::AttachInput::SetViewport(request));
+        Ok(())
+    };
+    /// Sends a clipboard or editing command on protocol v1.1 hosts.
+    fn edit(op: RemoteEditOp, text: Option<String>) -> Result<(), CoreError> => |this| this.send_validated(
+        wire::EditCommand { op: op.into(), text }, core::input::validate_edit, core::AttachInput::Edit,
+    );
     /// Sends one touch point on protocol v1.1 hosts.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`CoreError::RemoteBrowser`] for invalid touch parameters.
-    pub fn touch(&self, input: TouchInput) -> Result<(), CoreError> {
-        let event = wire::TouchEvent {
-            kind: input.kind.into(),
-            id: input.id,
-            x: input.x,
-            y: input.y,
-            radius: input.radius,
-            pressure: input.pressure,
-            modifiers: input.modifiers,
-        };
-        self.send_validated(event, core::input::validate_touch, core::AttachInput::Touch)
-    }
-
+    fn touch(input: TouchInput) -> Result<(), CoreError> => |this| this.send_validated(
+        wire::TouchEvent {
+            kind: input.kind.into(), id: input.id, x: input.x, y: input.y,
+            radius: input.radius, pressure: input.pressure, modifiers: input.modifiers,
+        },
+        core::input::validate_touch,
+        core::AttachInput::Touch,
+    );
     /// Requests user control over the remote tab.
-    pub fn take_control(&self) {
-        self.send(core::AttachInput::TakeControl);
-    }
-
+    fn take_control() -> () => |this| this.send(core::AttachInput::TakeControl);
     /// Releases user control back to the agent.
-    pub fn release_control(&self) {
-        self.send(core::AttachInput::ReleaseControl);
-    }
-
+    fn release_control() -> () => |this| this.send(core::AttachInput::ReleaseControl);
     /// Replies to an open JavaScript dialog.
-    pub fn reply_dialog(&self, id: String, accept: bool, text: Option<String>) {
-        self.send(core::AttachInput::DialogReply(wire::DialogReply {
-            id,
-            accept,
-            text,
-        }));
-    }
-
+    fn reply_dialog(id: String, accept: bool, text: Option<String>) -> () => |this|
+        this.send(core::AttachInput::DialogReply(wire::DialogReply { id, accept, text }));
     /// Updates remote stream encoding settings.
-    pub fn update_settings(&self, update: RemoteBrowserSettingsUpdate) {
-        self.send(core::AttachInput::UpdateSettings(update.into()));
-    }
-}
+    fn update_settings(update: RemoteBrowserSettingsUpdate) -> () => |this|
+        this.send(core::AttachInput::UpdateSettings(update.into()));
+});
 
 pub(super) fn spawn(
     host: Host,
@@ -671,13 +557,6 @@ pub(super) fn spawn(
     listener: Arc<dyn RemoteBrowserListener>,
     seed: u64,
 ) -> Arc<RemoteBrowserDriver> {
-    let (tx, rx) = mpsc::unbounded();
-    let (wake, mut woken) = mpsc::unbounded::<()>();
-    let video = Arc::new(VideoPipe {
-        queue: Mutex::new(core::VideoQueue::new(VIDEO_QUEUE_FRAMES)),
-        armed: AtomicBool::new(false),
-        wake,
-    });
     let config = core::AttachConfig {
         client_name: format!("omnigent-native/{}", env!("CARGO_PKG_VERSION")),
         ..core::AttachConfig::default()
@@ -688,72 +567,36 @@ pub(super) fn spawn(
     } else {
         core::RemoteBrowserAttach::new_chrome(config, target.options.clone(), jitter)
     };
-    let pipe = Arc::downgrade(&video);
-    let video_listener = Arc::clone(&listener);
-    host.spawn(async move {
-        while woken.next().await.is_some() {
-            let Some(pipe) = pipe.upgrade() else { return };
-            pipe.armed.store(false, Ordering::Release);
-            while let Some(frame) = pipe.pop() {
-                video_listener.on_video(frame);
-            }
-        }
+    let (tx, rx) = mpsc::unbounded();
+    let (wake, mut woken) = mpsc::unbounded();
+    let video = Arc::new(VideoPipe {
+        queue: Mutex::new(core::VideoQueue::new(VIDEO_QUEUE_FRAMES)),
+        armed: AtomicBool::new(false),
+        wake,
     });
     let attach = Loop {
         machine,
         sessions,
         host: host.clone(),
         transport,
-        listener,
+        listener: Arc::clone(&listener),
         target,
         tx: tx.clone(),
         sockets: HashMap::new(),
         timers: HashMap::new(),
-        video,
+        video: Arc::clone(&video),
         state_dirty: false,
     };
+    let pipe = Arc::downgrade(&video);
+    host.spawn(async move {
+        while woken.next().await.is_some() {
+            let Some(pipe) = pipe.upgrade() else { return };
+            pipe.armed.store(false, Ordering::Release);
+            while let Some(frame) = pipe.pop() {
+                listener.on_video(frame);
+            }
+        }
+    });
     host.spawn(attach.run(rx));
     Arc::new(RemoteBrowserDriver { tx })
-}
-
-#[cfg(test)]
-pub(crate) fn idle_loop(
-    host: Host,
-    sessions: Arc<Sessions>,
-    transport: Option<Arc<dyn WebSocketTransport>>,
-    listener: Arc<dyn RemoteBrowserListener>,
-) -> (Loop, UnboundedReceiver<Msg>) {
-    let (tx, rx) = mpsc::unbounded();
-    let (wake, _woken) = mpsc::unbounded::<()>();
-    let target = Target {
-        sandbox: None,
-        session_id: "conv_a".into(),
-        tab_id: Some("btab_7f3a9c2e".into()),
-        options: core::AttachOptions {
-            mode: wire::AttachMode::Control,
-            slice_key: None,
-        },
-    };
-    let attach = Loop {
-        machine: core::RemoteBrowserAttach::new(
-            core::AttachConfig::default(),
-            target.options.clone(),
-            SplitMix64::new(1),
-        ),
-        sessions,
-        host,
-        transport,
-        listener,
-        target,
-        tx,
-        sockets: HashMap::new(),
-        timers: HashMap::new(),
-        video: Arc::new(VideoPipe {
-            queue: Mutex::new(core::VideoQueue::new(VIDEO_QUEUE_FRAMES)),
-            armed: AtomicBool::new(false),
-            wake,
-        }),
-        state_dirty: false,
-    };
-    (attach, rx)
 }

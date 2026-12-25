@@ -1,8 +1,9 @@
 //! Usage: decoding, date windows, breakdowns and formatting.
 
+use super::super::json::opt_f64;
 use super::super::test_support::{core_ok, json_str, run};
 use super::{
-    ModelCost, day_seconds, format_cost_usd, number, seconds, usage_window, utc_day, window_start,
+    ModelCost, day_seconds, format_cost_usd, seconds, usage_window, utc_day, window_start,
 };
 
 const REPORT: &str = r#"{"object":"usage_report","cost_today":1.0,"daily_costs":[{"day":"2026-10-01","cost_usd":2.0},{"day":"2026-11-03","cost_usd":0.5},{"day":"2026-11-04","cost_usd":1.0}],"sessions":[{"id":"s1","created_at":1793700000,"updated_at":1793750000,"title":"Fix","cost_usd":1.25,"models":{"opus":0.25,"sonnet":1.0},"harness":"claude-code"},{"id":"s2","created_at":1790000000,"updated_at":1790000000,"title":"","cost_usd":2.0,"models":{},"harness":null}]}"#;
@@ -50,6 +51,9 @@ fn usage_report_windows_dates_and_field_helpers() {
 
     let object = json_str(r#"{"a":null}"#);
     let map = object.as_object().unwrap();
-    assert!(close(number(map, "a").unwrap(), 0.0) && close(number(map, "missing").unwrap(), 0.0));
+    assert_eq!(
+        (opt_f64(map, "a"), opt_f64(map, "missing")),
+        (Ok(None), Ok(None))
+    );
     assert_eq!((seconds(map, "a"), seconds(map, "missing")), (Ok(0), Ok(0)));
 }

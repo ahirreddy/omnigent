@@ -1,4 +1,3 @@
-//! Session-scoped reads through the host’s capability-filtered Connect service.
 use base64::Engine as _;
 use serde_json::Value;
 
@@ -23,7 +22,6 @@ pub(super) fn refused(message: impl Into<String>) -> SessionError {
 }
 
 impl<T: HttpTransport> ClientCore<T> {
-    #[allow(clippy::future_not_send, reason = "WASM transports are !Send")]
     pub(super) async fn workspace_unary_read(
         &self,
         session: &str,
@@ -35,7 +33,6 @@ impl<T: HttpTransport> ClientCore<T> {
             .await
     }
 
-    #[allow(clippy::future_not_send, reason = "WASM transports are !Send")]
     pub(super) async fn workspace_unary_read_at_epoch(
         &self,
         session: &str,
@@ -66,8 +63,6 @@ impl<T: HttpTransport> ClientCore<T> {
         })
     }
 
-    /// Reads the length-prefixed Connect stream including its terminal status.
-    #[allow(clippy::future_not_send, reason = "WASM transports are !Send")]
     pub(super) async fn workspace_text_stream(
         &self,
         session: &str,
@@ -78,7 +73,6 @@ impl<T: HttpTransport> ClientCore<T> {
         decode_text(&bytes)
     }
 
-    #[allow(clippy::future_not_send, reason = "WASM transports are !Send")]
     pub(super) async fn workspace_stream(
         &self,
         session: &str,

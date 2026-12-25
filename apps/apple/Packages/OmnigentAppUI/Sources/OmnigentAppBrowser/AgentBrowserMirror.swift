@@ -15,17 +15,15 @@ final class AgentBrowserMirror: NativeLayoutView {
   private let refreshInterval: Duration
   private let status = NativeObservation()
   private let snapshot = NativeIcon()
-  private let body = NativeSlot(frame: .zero)
+  private let body = NativeSlot(content: nil)
   private var context = NativeViewContext()
   private var refresh: Task<Void, Never>?
   private var attached = false
-
   init(
     tab: any BrowserTab, refreshInterval: Duration = .seconds(1),
     in context: NativeViewContext = .init()
   ) {
-    self.tab = tab
-    self.refreshInterval = refreshInterval
+    (self.tab, self.refreshInterval) = (tab, refreshInterval)
     super.init(frame: .zero)
     identify("agent-browser-tab")
     let stack = NativeStack()
@@ -51,18 +49,15 @@ final class AgentBrowserMirror: NativeLayoutView {
     }
     update(in: context)
   }
-
   func update(in context: NativeViewContext) {
     self.context = context
     showTitle()
     syncCapture()
   }
-
   private func showTitle() {
     guard !context.isTabContentHidden, context.isActiveTabPane else { return }
     context.sessionTitle?(tab.state.title.isEmpty ? "Agent Browser" : tab.state.title, "")
   }
-
   private func syncCapture() {
     guard attached && !context.isTabContentHidden else {
       refresh?.cancel()
@@ -89,11 +84,9 @@ final class AgentBrowserMirror: NativeLayoutView {
       }
     }
   }
-
   private func showFailure(_ message: String) {
     snapshot.image = nil
     body.content = browserErrorView("No Picture of the Page", message, in: context)
   }
-
   static func image(from data: Data) -> NativeImage? { NativeImage(data: data) }
 }

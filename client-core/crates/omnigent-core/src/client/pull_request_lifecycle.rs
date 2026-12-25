@@ -271,9 +271,7 @@ impl<T: HttpTransport> ClientCore<T> {
     /// Changes state or draft status on the session host.
     ///
     /// # Errors
-    ///
     /// The host refused the change or its exact result could not be confirmed.
-    #[allow(clippy::future_not_send, reason = "WASM transports are !Send")]
     pub async fn change_pull_request_lifecycle(
         &self,
         session: &str,
@@ -290,9 +288,7 @@ impl<T: HttpTransport> ClientCore<T> {
     /// Gets the provider’s ordered native stack, or the session host’s branch-derived stack.
     ///
     /// # Errors
-    ///
     /// Missing method, host failure or an inconsistent stack response.
-    #[allow(clippy::future_not_send, reason = "WASM transports are !Send")]
     pub async fn pull_request_stack(
         &self,
         session: &str,

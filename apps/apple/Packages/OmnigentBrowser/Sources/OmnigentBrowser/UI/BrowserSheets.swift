@@ -9,7 +9,6 @@ internal import OmnigentPlatform
 enum BrowserSheets {
   private static var sheets: [ObjectIdentifier: NativeSheet] = [:]
   private static var completions: [ObjectIdentifier: () -> Void] = [:]
-
   static func present(
     _ content: NativeView, from source: NativeView, width: CGFloat, height: CGFloat,
     initialFocus: NativeView? = nil
@@ -35,7 +34,6 @@ enum BrowserSheets {
       Task { @MainActor in focus.focusKeyboard() }
     }
   }
-
   static func dismiss(from content: NativeView, completion: (() -> Void)? = nil) {
     let key = ObjectIdentifier(content)
     if let sheet = sheets[key] {
@@ -43,20 +41,8 @@ enum BrowserSheets {
       sheet.dismiss()
       return
     }
-    #if os(macOS)
-      if let window = content.window, let parent = window.sheetParent { parent.endSheet(window) }
-      completion?()
-    #else
-      guard let controller = content.containingController,
-        controller.presentingViewController != nil
-      else {
-        completion?()
-        return
-      }
-      controller.dismiss(animated: true, completion: completion)
-    #endif
+    content.dismissContainingSheet(completion: completion)
   }
-
   static func confirm(
     from source: NativeView, title: String, message: String, destructive: String,
     perform: @escaping @MainActor () -> Void
@@ -76,7 +62,7 @@ class BrowserSheetPanel: NativeLayoutView {
   let cancel = NativeButton.bordered("Cancel", role: .cancel)
   let issue = NativeLabel.browser("", lines: 0, style: .callout)
   var closed: (() -> Void)?
-
+  var controlHeight: CGFloat { browserValue(mac: 30, touch: 44) }
   init(title: String, action: String = "Done", cancelable: Bool = false) {
     heading = .browser(title, lines: 0, style: .title2)
     done = .bordered(action, role: .primary)
@@ -86,38 +72,32 @@ class BrowserSheetPanel: NativeLayoutView {
     cancel.isHidden = !cancelable
     cancel.onPress = { [weak self] in self?.dismissSheet() }
     done.onPress = { [weak self] in self?.dismissSheet() }
-    for child in [heading, issue, cancel, done] as [NativeView] { addSubview(child) }
+    addSubviews([heading, issue, cancel, done])
   }
-
-  func dismissSheet() {
-    if let closed { closed() } else { BrowserSheets.dismiss(from: self) }
-  }
-
+  func dismissSheet() { if let closed { closed() } else { BrowserSheets.dismiss(from: self) } }
   func showIssue(_ text: String?) {
     issue.value = text ?? ""
     issue.isHidden = text == nil
     requestLayout()
   }
-
-  var controlHeight: CGFloat { browserValue(mac: 30, touch: 44) }
-
   func placeSheet(in rect: CGRect, leading: NativeView? = nil) -> CGRect {
     let pad: CGFloat = browserValue(mac: 20, touch: 16)
     let frame = safeContentRect(in: rect).insetBy(dx: pad, dy: pad)
     let width = max(1, frame.width)
-    let height = heading.isHidden ? 0 : heading.height(for: width)
-    heading.place(x: frame.minX, y: frame.minY, width: width, height: height)
+    heading.place(
+      x: frame.minX, y: frame.minY, width: width,
+      height: heading.isHidden ? 0 : heading.height(for: width))
     let bottom = frame.maxY - controlHeight
     let doneWidth = min(width, max(76, ceil(done.intrinsicContentSize.width) + 8))
     let rtl = isLayoutRightToLeft
     done.place(
-      x: rtl ? frame.minX : frame.maxX - doneWidth, y: bottom,
-      width: doneWidth, height: controlHeight)
+      x: rtl ? frame.minX : frame.maxX - doneWidth, y: bottom, width: doneWidth,
+      height: controlHeight)
     if !cancel.isHidden {
       let cancelWidth = max(76, ceil(cancel.intrinsicContentSize.width))
       cancel.place(
-        x: rtl ? done.frame.maxX + 8 : done.frame.minX - 8 - cancelWidth,
-        y: bottom, width: cancelWidth, height: controlHeight)
+        x: rtl ? done.frame.maxX + 8 : done.frame.minX - 8 - cancelWidth, y: bottom,
+        width: cancelWidth, height: controlHeight)
     }
     if let leading {
       let available = width - doneWidth - 8 - (cancel.isHidden ? 0 : cancel.frame.width + 8)
@@ -140,28 +120,23 @@ final class BrowserToolbar: NativeLayoutView {
   private let load = NativeButton.plain("Reload", symbol: "arrow.clockwise")
   private let address = NativeTextField("Address", id: "browser.address", contentType: .URL)
   private let issue = NativeLabel.browser("", lines: 0, style: .caption1)
-  private let row: NativeStack
+  private let row = NativeStack(
+    .horizontal, spacing: 4, insets: ContentInsets(horizontal: 8, vertical: 5))
   private let navigation = NativeObservation()
   private let url = NativeObservation()
   private let progress = BrowserProgressBar(frame: .zero)
   private let step: CGFloat = browserValue(mac: 30, touch: 44)
-
   init(controller: BrowserController) {
     self.controller = controller
-    let downloads = BrowserDownloadsButton(presenter: controller.presenter)
-    let picker = BrowserEnginePicker(controller: controller)
-    row = NativeStack(
-      .horizontal, spacing: 4, insets: ContentInsets(horizontal: 8, vertical: 5),
-      alignment: .center)
     super.init(frame: .zero)
     issue.textColor = .systemRed
     issue.isHidden = true
     address.setReturnKey(go: true)
     for button in [back, forward, load] { row.append(button, fixed: step) }
     row.append(address, share: 1)
-    row.append(downloads, fixed: step)
-    row.append(picker)
-    for child in [row, issue, progress] as [NativeView] { addSubview(child) }
+    row.append(BrowserDownloadsButton(presenter: controller.presenter), fixed: step)
+    row.append(BrowserEnginePicker(controller: controller))
+    addSubviews([row, issue, progress])
     back.onPress = { controller.tab?.goBack() }
     forward.onPress = { controller.tab?.goForward() }
     load.onPress = {
@@ -176,7 +151,6 @@ final class BrowserToolbar: NativeLayoutView {
     }
     navigation.observe { [weak self] in self?.update() }
   }
-
   private func update() {
     let state = controller.tab?.state
     let loading = state?.isLoading == true
@@ -186,7 +160,6 @@ final class BrowserToolbar: NativeLayoutView {
     load.update(title: loading ? "Stop" : "Reload", symbol: loading ? "xmark" : "arrow.clockwise")
     progress.update(visible: loading, value: state?.estimatedProgress ?? 0)
   }
-
   private func submitAddress() {
     do {
       try controller.load(addressText: address.value)
@@ -198,13 +171,11 @@ final class BrowserToolbar: NativeLayoutView {
     }
     invalidateMeasurement()
   }
-
   override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
     let width = limit.width ?? 520
     let error = issue.isHidden ? 0 : issue.height(for: max(1, width - 16)) + 4
     return CGSize(width: width, height: step + 14 + error)
   }
-
   override func arrange(in rect: CGRect) {
     row.place(x: 0, y: 0, width: rect.width, height: step + 10)
     issue.place(
@@ -217,25 +188,21 @@ final class BrowserEnginePicker: NativeLayoutView {
   private let controller: BrowserController
   private let observation = NativeObservation()
   private let picker = NativeChoicePicker(id: "browser.enginePicker")
-
   init(controller: BrowserController) {
     self.controller = controller
     super.init(frame: .zero)
     addSubview(picker)
-    picker.onSelect = { raw in
-      if let kind = BrowserEngineKind(rawValue: raw) { controller.switchEngine(to: kind) }
+    picker.onSelect = {
+      if let kind = BrowserEngineKind(rawValue: $0) { controller.switchEngine(to: kind) }
     }
-    observation.observe { [weak self] in self?.update() }
+    observation.observe { [weak self] in
+      guard let self else { return }
+      picker.items = controller.offeredEngines.map {
+        NativeMenuItem(title: $0.displayName, identifier: $0.rawValue)
+      }
+      picker.selectedID = (controller.activeEngine ?? controller.preferences.engine).rawValue
+      invalidateMeasurement()
+    }
   }
-
   override func preferredSize(in limit: ControlSizeLimit) -> CGSize { picker.intrinsicContentSize }
-
-  private func update() {
-    let current = controller.activeEngine ?? controller.preferences.engine
-    picker.items = controller.offeredEngines.map { kind in
-      NativeMenuItem(title: kind.displayName, identifier: kind.rawValue)
-    }
-    picker.selectedID = current.rawValue
-    invalidateMeasurement()
-  }
 }

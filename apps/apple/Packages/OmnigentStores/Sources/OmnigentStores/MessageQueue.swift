@@ -9,21 +9,15 @@ public struct MessageQueue: Equatable, Sendable {
     case waitingForHost
     case failed(String)
   }
-
   /// A file that goes with a queued message.
   public struct File: Equatable, Sendable {
     /// The file name.
     public let name: String
     /// An image rather than a document.
     public let isImage: Bool
-
     /// Creates a file.
-    public init(name: String, isImage: Bool) {
-      self.name = name
-      self.isImage = isImage
-    }
+    public init(name: String, isImage: Bool) { (self.name, self.isImage) = (name, isImage) }
   }
-
   /// What a message carries besides its text.
   public struct Extras: Equatable, Sendable {
     /// The core's hold of its files, or `nil` without files.
@@ -32,18 +26,13 @@ public struct MessageQueue: Equatable, Sendable {
     public var files: [File] = []
     /// Workspace paths tagged with `@`, sent as marker lines ahead of the text.
     public var mentions: [String] = []
-
     /// Creates extras.
     public init(holdID: UInt64? = nil, files: [File] = [], mentions: [String] = []) {
-      self.holdID = holdID
-      self.files = files
-      self.mentions = mentions
+      (self.holdID, self.files, self.mentions) = (holdID, files, mentions)
     }
-
     /// Nothing besides the text.
     public var isEmpty: Bool { holdID == nil && files.isEmpty && mentions.isEmpty }
   }
-
   /// One queued message.
   public struct Item: Equatable, Sendable, Identifiable {
     /// Stable id.
@@ -55,42 +44,35 @@ public struct MessageQueue: Equatable, Sendable {
     /// Its files and tagged paths.
     public internal(set) var extras: Extras
   }
-
   /// Why a queue operation was refused.
   public enum Refusal: Error, Equatable, Sendable {
     case empty
     case missing
     case sending
   }
-
   /// The messages, oldest first.
   public private(set) var items: [Item] = []
   private var lastID = 0
-
   /// Creates an empty queue.
   public init() {}
-
   /// Whether nothing is queued.
   public var isEmpty: Bool { items.isEmpty }
-
   /// A message is being sent.
   public var isSending: Bool { items.contains { $0.state == .sending } }
-
   /// Appends `text` with `extras`.
-  @discardableResult
-  public mutating func enqueue(_ text: String, extras: Extras = Extras()) throws(Refusal) -> Item {
+  @discardableResult public mutating func enqueue(
+    _ text: String, extras: Extras = Extras()
+  ) throws(Refusal) -> Item {
     let trimmed = text.trimmed
     guard !trimmed.isEmpty || !extras.isEmpty else { throw .empty }
     let item = make(trimmed, extras: extras, state: .queued)
     items.append(item)
     return item
   }
-
   private mutating func make(_ text: String, extras: Extras, state: State) -> Item {
     lastID += 1
     return Item(id: lastID, text: text, state: state, extras: extras)
   }
-
   /// Replaces a message's text. A failed message becomes queued again.
   public mutating func edit(_ id: Int, text: String) throws(Refusal) {
     let trimmed = text.trimmed
@@ -100,14 +82,11 @@ public struct MessageQueue: Equatable, Sendable {
     items[index].text = trimmed
     if items[index].state != .waitingForHost { items[index].state = .queued }
   }
-
   /// Removes a message.
   public mutating func remove(_ id: Int) throws(Refusal) {
     items.remove(at: try mutableIndex(of: id))
   }
-
   mutating func removeNewest() { _ = items.popLast() }
-
   /// Moves messages, as `List.onMove` reports it.
   public mutating func move(fromOffsets offsets: IndexSet, toOffset destination: Int) {
     let moving = offsets.sorted().filter { items.indices.contains($0) }.map { items[$0] }
@@ -115,56 +94,46 @@ public struct MessageQueue: Equatable, Sendable {
     items.removeAll { item in moving.contains { $0.id == item.id } }
     items.insert(contentsOf: moving, at: min(max(destination - before, 0), items.count))
   }
-
   /// The message to send next, or `nil`.
   public func next(isRunning: Bool, isBlocked: Bool) -> Item? {
     guard !isRunning, !isBlocked, !isSending, let first = items.first, first.state == .queued
     else { return nil }
     return first
   }
-
   /// Whether a message waits for the session's host.
   public var isHoldingForHost: Bool { items.contains { $0.state == .waitingForHost } }
-
   /// Holds `text`, refused while the host was offline, ahead of the messages queued after it.
   public mutating func hold(_ text: String, extras: Extras = Extras()) {
     let item = make(text.trimmed, extras: extras, state: .waitingForHost)
     let index = items.firstIndex { $0.state != .waitingForHost } ?? items.endIndex
     items.insert(item, at: index)
   }
-
   /// Ends a send the server refused because the host is offline: the message waits for it.
   public mutating func waitForHost(_ id: Int) {
-    guard let index = items.firstIndex(where: { $0.id == id }) else { return }
-    items[index].state = .waitingForHost
+    if let index = items.firstIndex(where: { $0.id == id }) { items[index].state = .waitingForHost }
   }
-
   /// The host is back: held messages queue again, in place.
   public mutating func releaseHeld() {
     for index in items.indices where items[index].state == .waitingForHost {
       items[index].state = .queued
     }
   }
-
   /// Marks a message as sending (drain, Send now, or Retry).
   public mutating func begin(_ id: Int) throws(Refusal) -> Item {
     let index = try mutableIndex(of: id)
     items[index].state = .sending
     return items[index]
   }
-
   /// Ends a send: a delivered message leaves the queue, a failed one keeps its place.
   public mutating func finish(_ id: Int, failure: String?) {
     guard let index = items.firstIndex(where: { $0.id == id }) else { return }
     if let failure { items[index].state = .failed(failure) } else { items.remove(at: index) }
   }
-
   private func mutableIndex(of id: Int) throws(Refusal) -> Int {
     let index = try index(of: id)
     guard items[index].state != .sending else { throw .sending }
     return index
   }
-
   private func index(of id: Int) throws(Refusal) -> Int {
     guard let index = items.firstIndex(where: { $0.id == id }) else { throw .missing }
     return index

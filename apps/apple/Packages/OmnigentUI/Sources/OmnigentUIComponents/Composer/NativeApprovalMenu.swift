@@ -9,7 +9,6 @@ import OmnigentPlatform
 #endif
 
 extension ApprovalRisk {
-  /// The chip's tint: neutral, then primary, then the theme's warning for full access.
   var tint: ThemeColor {
     switch self {
     case .readOnly, .ask: .secondary
@@ -28,7 +27,6 @@ extension ApprovalRisk {
     }
   }
 
-  /// A short risk word for VoiceOver.
   var accessibilityDescription: String {
     switch self {
     case .readOnly: "read only"
@@ -40,9 +38,6 @@ extension ApprovalRisk {
   }
 }
 
-/// The approval-mode chip: a shield symbol tinted by risk and the mode's name (a state, never an
-/// action). Single-choice menu; ⇧Tab in the editor cycles the switchable modes. It sits apart
-/// from the host and sandbox, and from the model picker.
 struct ApprovalModeChip {
   let modes: ApprovalModes
   let select: (@MainActor (ApprovalModeOption) -> Void)?
@@ -55,14 +50,11 @@ struct ApprovalModeChip {
       .makeView(in: context.setting(\.isEnabled, context.isEnabled && select != nil))
   }
 
-  /// The first word: "Auto-edit", "Full", "Ask".
   static func shortName(_ name: String) -> String {
     name.split(separator: " ").first.map(String.init) ?? name
   }
 }
 
-/// The brief notice after ⇧Tab switches the mode: its symbol, name and what it allows. Announced
-/// to VoiceOver; it fades on its own.
 struct ApprovalModeHUD {
   let option: ApprovalModeOption
 
@@ -83,10 +75,35 @@ struct ApprovalModeHUD {
   }
 }
 
-/// The same choice list serves toolbar requests from the card and the CLI.
 struct ComposerPickerRequests {
   private var lastApproval: Int?
   private var lastModel: Int?
+
+  private struct ChoiceRow {
+    let id: String
+    let title: String
+    let symbol: String?
+    let run: @MainActor () -> Void
+  }
+
+  private func presentChoices(
+    title: String, size: CGSize, note: String?, enabled: Bool = true, rows: [ChoiceRow],
+    in context: NativeViewContext
+  ) {
+    context.presentSheet(title, size: size) { sheet in
+      let choices = NativeStack(spacing: Theme.Spacing.small, insets: .init(Theme.Spacing.large))
+      let values = sheet.setting(\.isEnabled, enabled)
+      if let note { choices.append(sheet.formDetail(note)) }
+      for row in rows {
+        choices.append(
+          ContentAction(row.title, symbol: row.symbol, in: values) {
+            sheet.dismiss()
+            row.run()
+          }.named(row.id))
+      }
+      return NativeScrollPane(content: choices)
+    }
+  }
 
   mutating func apply(
     _ state: ComposerViewState, actions: ComposerActions, in context: NativeViewContext
@@ -99,44 +116,37 @@ struct ComposerPickerRequests {
     if let lastApproval, state.approvalPickerRequest != lastApproval,
       let modes = state.approvalModes, let select = actions.extras.selectApprovalMode
     {
-      context.presentSheet(modes.title, size: CGSize(width: 410, height: 380)) { sheet in
-        let choices = NativeStack(spacing: Theme.Spacing.small, insets: .init(Theme.Spacing.large))
-        choices.append(
-          sheet.formDetail("Shift-Tab also switches modes. The sandbox and model are separate."))
-        for option in modes.options where option.isSwitchable {
-          let title = option.id == modes.selectedID ? "\(option.label) (current)" : option.label
-          choices.append(
-            ContentAction(title, symbol: option.risk.systemImage, in: sheet) {
-              sheet.dismiss()
-              select(option)
-            }.named("composer-approval-picker-\(option.id)"))
-        }
-        return NativeScrollPane(content: choices)
+      let rows = modes.options.filter(\.isSwitchable).map { option in
+        ChoiceRow(
+          id: "composer-approval-picker-\(option.id)",
+          title: option.id == modes.selectedID ? "\(option.label) (current)" : option.label,
+          symbol: option.risk.systemImage
+        ) { select(option) }
       }
+      presentChoices(
+        title: modes.title, size: CGSize(width: 410, height: 380),
+        note: "Shift-Tab also switches modes. The sandbox and model are separate.",
+        rows: rows, in: context)
     } else if let lastModel, state.modelPickerRequest != lastModel,
       let configuration = state.configuration,
       let select = actions.selectModel, !configuration.visibleModels.isEmpty
     {
-      context.presentSheet("Model", size: CGSize(width: 420, height: 500)) { sheet in
-        let choices = NativeStack(spacing: Theme.Spacing.small, insets: .init(Theme.Spacing.large))
-        let values = sheet.setting(\.isEnabled, configuration.acceptsChanges)
-        if let reason = configuration.busyReason { choices.append(sheet.formDetail(reason)) }
-        choices.append(
-          ContentAction(configuration.defaultModelTitle, in: values) {
-            sheet.dismiss()
-            select(nil)
-          }.named("composer-model-picker-default"))
-        for model in configuration.visibleModels {
-          let title =
-            model.id == configuration.pickedModelId ? "\(model.label) (current)" : model.label
-          choices.append(
-            ContentAction(title, in: values) {
-              sheet.dismiss()
-              select(model.id)
-            }.named("composer-model-picker-\(model.id)"))
-        }
-        return NativeScrollPane(content: choices)
+      var rows = [
+        ChoiceRow(
+          id: "composer-model-picker-default", title: configuration.defaultModelTitle, symbol: nil
+        ) { select(nil) }
+      ]
+      rows += configuration.visibleModels.map { model in
+        ChoiceRow(
+          id: "composer-model-picker-\(model.id)",
+          title: model.id == configuration.pickedModelId ? "\(model.label) (current)" : model.label,
+          symbol: nil
+        ) { select(model.id) }
       }
+      presentChoices(
+        title: "Model", size: CGSize(width: 420, height: 500),
+        note: configuration.busyReason, enabled: configuration.acceptsChanges,
+        rows: rows, in: context)
     }
   }
 }
@@ -249,11 +259,7 @@ struct NativeApprovalMenu {
 
 extension NativeApprovalMenu: NativeControlConfiguration {
   typealias Coordinator = Void
-  #if os(macOS)
-    typealias Control = MacApprovalMenuButton
-  #else
-    typealias Control = MobileApprovalMenuButton
-  #endif
+  typealias Control = ApprovalMenuButton
 
   func makeControl(context: Context) -> Control { Control(frame: .zero) }
 
@@ -275,13 +281,35 @@ extension NativeApprovalMenu: NativeControlConfiguration {
 }
 
 #if os(macOS)
-  final class MacApprovalMenuButton: NSButton {
-    var source: NativeApprovalMenu?
-    var locale = Locale.current
-    private(set) var face: NativeApprovalMenu.Face?
+  typealias ApprovalMenuButtonBase = NSButton
+#else
+  typealias ApprovalMenuButtonBase = UIButton
+#endif
 
-    override init(frame: NSRect) {
-      super.init(frame: frame)
+final class ApprovalMenuButton: ApprovalMenuButtonBase {
+  var source: NativeApprovalMenu?
+  var locale = Locale.current
+  private(set) var face: NativeApprovalMenu.Face?
+
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    identify("composer-approval-mode")
+    configurePlatform()
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { nil }
+
+  func show(_ next: NativeApprovalMenu.Face) {
+    guard next != face else { return }
+    face = next
+    applyFace(next)
+    setToolTip(next.help)
+    configureAccessibility(label: next.label, value: next.value, help: next.help)
+  }
+
+  #if os(macOS)
+    private func configurePlatform() {
       title = ""
       isBordered = false
       bezelStyle = .regularSquare
@@ -291,15 +319,9 @@ extension NativeApprovalMenu: NativeControlConfiguration {
       action = #selector(openMenu)
       setAccessibilityRole(.popUpButton)
       cell?.setAccessibilityRole(.popUpButton)
-      identify("composer-approval-mode")
     }
 
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
-
-    func show(_ next: NativeApprovalMenu.Face) {
-      guard next != face else { return }
-      face = next
+    private func applyFace(_ next: NativeApprovalMenu.Face) {
       font = next.font
       imagePosition = next.symbol == nil ? .noImage : .imageLeading
       image = next.symbol.flatMap {
@@ -318,8 +340,6 @@ extension NativeApprovalMenu: NativeControlConfiguration {
         title.append(NSAttributedString(attachment: attachment))
       }
       attributedTitle = title
-      setToolTip(next.help)
-      configureAccessibility(label: next.label, value: next.value, help: next.help)
     }
 
     @objc private func openMenu() { _ = accessibilityPerformShowMenu() }
@@ -356,29 +376,16 @@ extension NativeApprovalMenu: NativeControlConfiguration {
       guard isEnabled, let id = sender.representedObject as? String else { return }
       source?.choose(id)
     }
-  }
-#else
-  final class MobileApprovalMenuButton: UIButton {
-    var source: NativeApprovalMenu?
-    var locale = Locale.current
-    private(set) var face: NativeApprovalMenu.Face?
-
-    override init(frame: CGRect) {
-      super.init(frame: frame)
+  #else
+    private func configurePlatform() {
       showsMenuAsPrimaryAction = true
       isPointerInteractionEnabled = true
-      identify("composer-approval-mode")
       menu = UIMenu(children: [
         UIDeferredMenuElement.uncached { [weak self] complete in complete(self?.choices() ?? []) }
       ])
     }
 
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { nil }
-
-    func show(_ next: NativeApprovalMenu.Face) {
-      guard next != face else { return }
-      face = next
+    private func applyFace(_ next: NativeApprovalMenu.Face) {
       var config = UIButton.Configuration.plain()
       config.contentInsets = .zero
       config.title = next.title
@@ -396,8 +403,6 @@ extension NativeApprovalMenu: NativeControlConfiguration {
       config.indicator = next.touch ? .popup : .none
       config.indicatorColorTransformer = .init { _ in .secondaryLabel }
       configuration = config
-      configureAccessibility(label: next.label, value: next.value, help: next.help)
-      setToolTip(next.help)
     }
 
     func choices() -> [UIMenuElement] {
@@ -428,5 +433,5 @@ extension NativeApprovalMenu: NativeControlConfiguration {
       performPrimaryAction()
       return true
     }
-  }
-#endif
+  #endif
+}

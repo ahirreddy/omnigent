@@ -1,7 +1,4 @@
 //! Presentation helpers: bounded display text, session sections and configuration labels.
-//!
-//! Ported from `NativeLab`'s `SessionEventState.sections`, `String.boundedDisplay`,
-//! `SessionConfiguration.modelLabel`/`effortLabel` and the reducer's stable fingerprints.
 
 use omnigent_protocol::display;
 use omnigent_protocol::sessions::{McpStartupStatus, ModelUsage};
@@ -10,31 +7,25 @@ use serde_json::{Map, Value};
 use super::state::{
     ChangedFiles, DetailSection, ReportedValue, Row, SessionEventState, SessionSettings,
 };
+use crate::macros::pub_structs;
 use crate::sandbox_state::LaunchStage;
 
-/// Default bound of an activity summary.
 pub(super) const SUMMARY_CHARS: usize = 320;
-/// Bound of an activity title.
 pub(super) const TITLE_CHARS: usize = 200;
-/// Bound of one session-section detail.
 pub(super) const SECTION_DETAIL_CHARS: usize = 16_384;
-/// Rows shown at most per session-section list.
 pub(super) const SECTION_ENTRIES: usize = 500;
 
-/// One block of the session activity surface (status, usage, plan, resources, children...).
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-pub struct EventSection {
-    /// Stable id, for example `usage` or `child-<id>`.
-    pub id: String,
-    /// Heading.
-    pub title: String,
-    /// One line.
-    pub summary: String,
-    /// Detail blocks.
-    pub details: Vec<DetailSection>,
-    /// A session the section links to (a child, or the superseding session).
-    pub session_id: Option<String>,
+pub_structs! {
+    /// One block of the session activity surface (status, usage, plan, resources, children...).
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+    pub struct EventSection {
+        pub id: String => "Stable id, for example `usage` or `child-<id>`.",
+        pub title: String => "Heading.",
+        pub summary: String => "One line.",
+        pub details: Vec<DetailSection> => "Detail blocks.",
+        pub session_id: Option<String> => "A session the section links to (a child, or the superseding session).",
+    }
 }
 
 impl EventSection {
@@ -54,13 +45,11 @@ impl EventSection {
     }
 }
 
-/// Cuts `text` to `limit` characters with a truncation marker.
 #[must_use]
 pub(super) fn bounded(text: &str, limit: usize) -> String {
     display::bounded(text, limit)
 }
 
-/// The first `limit` characters of `text`, without a marker.
 #[must_use]
 pub(super) fn prefix_chars(text: &str, limit: usize) -> String {
     text.chars().take(limit).collect()
@@ -82,7 +71,6 @@ pub fn capitalized(text: &str) -> String {
     out
 }
 
-/// A type name for display: underscores become spaces, words are capitalised.
 #[must_use]
 pub(super) fn type_title(item_type: &str) -> String {
     capitalized(&item_type.replace('_', " "))
@@ -97,7 +85,6 @@ pub fn fingerprint(text: &str) -> u64 {
         })
 }
 
-/// Formats a number the way Swift's `"\(double)"` does for the values the stream sends.
 #[must_use]
 pub(super) fn swift_number(value: f64) -> String {
     if value.is_finite() && value.fract() == 0.0 {
@@ -122,8 +109,7 @@ pub fn display_text(row: &Row) -> String {
     parts.join("\n")
 }
 
-/// The model label of a configuration: smart routing, a known option title, the raw value, or
-/// whether the harness default applies.
+/// The model label of a configuration: smart routing, a known option title, the raw value, or whether the harness default applies.
 #[must_use]
 pub fn model_label(settings: &SessionSettings) -> String {
     if settings.routing_mode.as_deref() == Some("on") {
@@ -266,9 +252,6 @@ fn status_sections(state: &SessionEventState, result: &mut Vec<EventSection>) {
     }
 }
 
-/// The running background shells (web `BackgroundTaskIndicator`): one detail per named shell,
-/// titled by its description or command, with the command as its text. The count is
-/// authoritative: a longer list is cut to it, and an `undetailed` detail counts the rest.
 fn background_section(state: &SessionEventState, result: &mut Vec<EventSection>) {
     let count = state.background_task_count.unwrap_or_default();
     if count == 0 {
@@ -367,9 +350,6 @@ fn usage_section(state: &SessionEventState, result: &mut Vec<EventSection>) {
     result.push(EventSection::new("usage", "Usage", summary).with_details(details));
 }
 
-/// The session overview's rows, as the web's `SessionOverview`: the session's cost, each
-/// model's cost (`model<TAB>cost`, most expensive first, unpriced last with no cost), and the
-/// tokens of every model when each reports a total.
 fn overview_details(state: &SessionEventState, details: &mut Vec<DetailSection>) {
     if let Some(cost) = state.total_cost_usd {
         details.push(detail("overview_cost", "Session cost", &dollars(cost)));
@@ -410,8 +390,6 @@ fn overview_details(state: &SessionEventState, details: &mut Vec<DetailSection>)
     }
 }
 
-/// The model the session has run on most, by tokens: what to call its model when neither the
-/// user nor the server names one. The first by name settles a tie.
 fn model_in_use(models: &std::collections::BTreeMap<String, ModelUsage>) -> Option<&str> {
     let tokens = |usage: &ModelUsage| {
         usage.total_tokens.unwrap_or_else(|| {
@@ -428,8 +406,6 @@ fn model_in_use(models: &std::collections::BTreeMap<String, ModelUsage>) -> Opti
         .map(|(model, _)| model.as_str())
 }
 
-/// One model's usage as a person reads it: `gpt-5: 8,303 input · 120 output · $0.04`. A total
-/// shows only when the server did not split it into input and output.
 fn model_usage_line(model: &str, usage: &ModelUsage) -> String {
     let split = usage.input_tokens.is_some() || usage.output_tokens.is_some();
     let counts = [
@@ -447,7 +423,9 @@ fn model_usage_line(model: &str, usage: &ModelUsage) -> String {
     ];
     let mut parts: Vec<String> = counts
         .iter()
-        .filter_map(|(count, label)| count.map(|count| format!("{} {label}", grouped(count))))
+        .filter_map(|(count, label)| {
+            count.map(|count| format!("{} {label}", crate::slash::grouped(count)))
+        })
         .collect();
     parts.extend(usage.total_cost_usd.map(dollars));
     if parts.is_empty() {
@@ -457,20 +435,6 @@ fn model_usage_line(model: &str, usage: &ModelUsage) -> String {
     }
 }
 
-/// `8303` as `8,303`.
-fn grouped(count: u64) -> String {
-    let digits = count.to_string();
-    let mut result = String::with_capacity(digits.len() + digits.len() / 3);
-    for (index, digit) in digits.chars().enumerate() {
-        if index > 0 && (digits.len() - index).is_multiple_of(3) {
-            result.push(',');
-        }
-        result.push(digit);
-    }
-    result
-}
-
-/// A cost in cents, or `<$0.01` when rounding would read as free.
 fn dollars(cost: f64) -> String {
     if cost > 0.0 && cost < 0.01 {
         "<$0.01".to_owned()
@@ -552,13 +516,9 @@ fn startup_sections(state: &SessionEventState, result: &mut Vec<EventSection>) {
     }
 }
 
-/// How many still-starting MCP servers the startup line names before "…".
 const MCP_STARTING_NAMES_SHOWN: usize = 3;
-/// The detail holding a mode's raw value, for clients that compare it with their mode menus.
 const REPORTED_MODE_DETAIL: &str = "mode";
 
-/// The transcript's startup line (`startup`): a failed sandbox launch, the sandbox's in-flight
-/// stage, or the MCP servers still starting. Its `state` detail is `failed` or `progress`.
 fn startup_line(state: &SessionEventState) -> Option<EventSection> {
     let line = |text: String, failed: bool, error: Option<&str>| {
         let mut details = vec![detail(

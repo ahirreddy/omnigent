@@ -1,21 +1,4 @@
-//! Databricks workspace session creation: trade a bearer for the `DBAUTH` cookie a workspace
-//! page needs.
-//!
-//! Port of web/ios `DatabricksSessionClient.create(context:tokens:)` and its cookie checks. This
-//! is the [`BootstrapStep::CreateSession`](crate::auth::databricks::bootstrap::BootstrapStep)
-//! step of the workspace bootstrap:
-//!
-//! 1. `GET <origin>/auth/session/create?next_url=<page path and query>` with the bearer. The
-//!    origin is the issuer's workspace for a workspace (`/oidc`) issuer, else the page's own; an
-//!    account issuer needs an `o=` workspace on the page.
-//! 2. Follow up to eight redirects by hand (the transport never follows them), sending only the
-//!    cookies collected so far and never the bearer again. Every hop must stay on an https
-//!    Databricks workspace host and in the same `o=` workspace.
-//! 3. Land on the page, the workspace UI root, the create route, or a known origin's root, with a
-//!    live `Secure`, `HttpOnly` `DBAUTH` cookie for the page.
-//!
-//! Every `Set-Cookie` must be scoped to the responding workspace host (or a parent workspace
-//! domain it belongs to); a cookie for any other domain fails the whole creation.
+//! Databricks workspace session creation: trade a bearer for the `DBAUTH` cookie a workspace page needs.
 
 use std::collections::BTreeSet;
 
@@ -40,7 +23,6 @@ fn origin(url: &Url) -> String {
     url.origin().ascii_serialization()
 }
 
-/// The path without a trailing slash (except the root), as Foundation's `URL.path` reports it.
 fn plain_path(url: &Url) -> &str {
     let path = url.path();
     match path.strip_suffix('/') {
@@ -50,7 +32,6 @@ fn plain_path(url: &Url) -> &str {
     }
 }
 
-/// Where the bearer is exchanged: the issuer's workspace for a workspace issuer, else the page's.
 fn exchange_origin(context: &WebContext, tokens: &DatabricksTokens) -> Url {
     tokens
         .issuer
@@ -63,21 +44,10 @@ fn exchange_origin(context: &WebContext, tokens: &DatabricksTokens) -> Url {
         )
 }
 
-/// Creates the workspace session for `context` with `tokens`. `now_ms` is the host's wall-clock
-/// time, for cookie expiry.
+/// Creates the workspace session for `context` with `tokens`.
 ///
 /// # Errors
-///
-/// [`DatabricksError::InvalidSessionResponse`] for unusable tokens or a login page context;
-/// [`DatabricksError::WorkspaceRequired`] for an account grant without `o=`;
-/// [`DatabricksError::Cancelled`] and [`DatabricksError::NetworkUnavailable`] from the transport;
-/// [`DatabricksError::UnsafeCookie`], [`DatabricksError::UnsafeRedirect`],
-/// [`DatabricksError::WorkspaceChanged`], [`DatabricksError::Rejected`],
-/// [`DatabricksError::UnexpectedLanding`] and [`DatabricksError::MissingCookie`].
-#[allow(
-    clippy::future_not_send,
-    reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-)]
+/// [`DatabricksError::InvalidSessionResponse`] for unusable tokens or a login page context; [`DatabricksError::WorkspaceRequired`] for an account grant without `o=`; [`DatabricksError::Cancelled`] and [`DatabricksError::NetworkUnavailable`] from the transport; [`DatabricksError::UnsafeCookie`], [`DatabricksError::UnsafeRedirect`], [`DatabricksError::WorkspaceChanged`], [`DatabricksError::Rejected`], [`DatabricksError::UnexpectedLanding`] and [`DatabricksError::MissingCookie`].
 pub async fn create_workspace_session<T: HttpTransport>(
     transport: &T,
     context: &WebContext,
@@ -154,8 +124,6 @@ pub async fn create_workspace_session<T: HttpTransport>(
     }
 }
 
-/// One hop's `GET`: the bearer on the first hop only, then the applicable cookies, longest path
-/// first.
 fn hop_request(
     url: &Url,
     jar: &[SessionCookie],
@@ -190,8 +158,6 @@ fn hop_request(
     }
 }
 
-/// Records `cookies`: each replaces its slot in the updates to install, and joins the jar sent
-/// on later hops unless it is expired or an empty `DBAUTH`.
 fn absorb(
     jar: &mut Vec<SessionCookie>,
     updates: &mut Vec<SessionCookie>,
@@ -209,8 +175,6 @@ fn absorb(
     }
 }
 
-/// The next hop of a redirect: on an https workspace host, in the same `o=` workspace, with no
-/// fragment, the canonical host and the default port.
 fn follow(
     response: &HttpResponse,
     current: &Url,
@@ -293,13 +257,8 @@ fn land(
 
 /// The cookies `response` (to a request for `url`) sets, validated.
 ///
-/// Each must be scoped to the responding workspace host or a parent workspace domain of it, with
-/// a sane name, value and path; a live `DBAUTH` must be `Secure` and `HttpOnly`.
-///
 /// # Errors
-///
-/// [`DatabricksError::InvalidSessionResponse`] for a non-https `url`;
-/// [`DatabricksError::UnsafeCookie`] for any cookie that breaks the rules.
+/// [`DatabricksError::InvalidSessionResponse`] for a non-https `url`; [`DatabricksError::UnsafeCookie`] for any cookie that breaks the rules.
 pub fn response_cookies(
     response: &HttpResponse,
     url: &Url,
@@ -344,7 +303,6 @@ pub fn response_cookies(
     Ok(cookies)
 }
 
-/// The RFC 6265 default path of `url`: its directory, or `/`.
 fn default_path(url: &Url) -> String {
     let path = url.path();
     match path.rfind('/') {
@@ -353,9 +311,6 @@ fn default_path(url: &Url) -> String {
     }
 }
 
-/// Parses one `Set-Cookie` value the way Foundation does for these headers: a `Domain`
-/// attribute gains a leading dot; without one the cookie is host-only. `Max-Age` wins over
-/// `Expires`. `None` for a header without `name=value`.
 fn parse_set_cookie(value: &str, url: &Url, now_ms: u64) -> Option<SessionCookie> {
     let mut parts = value.split(';');
     let (name, cookie_value) = parts.next()?.split_once('=')?;
@@ -402,7 +357,6 @@ fn parse_set_cookie(value: &str, url: &Url, now_ms: u64) -> Option<SessionCookie
     Some(cookie)
 }
 
-/// An IMF-fixdate (`Wdy, DD Mon YYYY HH:MM:SS GMT`) as ms since the Unix epoch.
 fn parse_http_date(text: &str) -> Option<u64> {
     let (_, rest) = text.split_once(", ")?;
     let mut fields = rest.split(' ');

@@ -3,7 +3,6 @@ import OmnigentCoreFFI
 import OmnigentStores
 import OmnigentUIComponents
 
-// MARK: - Harness Catalog
 enum HarnessCatalogAdapter {
   static func offersCatalog(_ detail: HarnessDetail) -> Bool {
     offersCatalog(harness: detail.harness, ready: detail.ready, canFix: detail.canFix)
@@ -26,16 +25,14 @@ enum HarnessCatalogAdapter {
     var state = HarnessCatalogState()
     state.firstTab = ready ? .mcpServers : .settings
     guard let read = load?.value else {
-      if case .failed = load {
-        state.serversNotice = "Couldn\u{2019}t load MCP servers from \(host)."
-        state.skillsNotice = "Couldn\u{2019}t load skills from \(host)."
-        state.pluginsNotice = "Couldn\u{2019}t load plugins from \(host)."
-      } else {
-        state.isLoading = true
-        state.serversNotice = "Loading MCP servers\u{2026}"
-        state.skillsNotice = "Loading skills\u{2026}"
-        state.pluginsNotice = "Loading plugins\u{2026}"
+      let failed = if case .failed = load { true } else { false }
+      state.isLoading = !failed
+      let note = { (noun: String) in
+        failed ? "Couldn\u{2019}t load \(noun) from \(host)." : "Loading \(noun)\u{2026}"
       }
+      (state.serversNotice, state.skillsNotice, state.pluginsNotice) = (
+        note("MCP servers"), note("skills"), note("plugins")
+      )
       return state
     }
     state.skillsOpen = harnessInventoryFamily(harness: harness).map(harnessSkillPagesOpen) ?? false
@@ -102,7 +99,6 @@ enum HarnessCatalogAdapter {
     return page
   }
 
-  // MARK: MCP Probe
   static func probing(
     _ catalog: HarnessCatalogState, tools: [String: CreationLoad<McpToolsRead>], prefix: String,
     harness: String, host: String
@@ -162,7 +158,6 @@ enum HarnessCatalogAdapter {
   }
 }
 
-// MARK: - Harness Fix
 enum HarnessFixAdapter {
   static func detail(
     _ detail: HarnessDetail, startup: CreationLoad<HarnessStartupRead>?, notice: String?
@@ -273,24 +268,20 @@ enum HarnessFixAdapter {
     case .confirmSwitch: "Switch \(name) Account?"
     case .deviceCode, .waitingForOtherSignIn, .runCommand: "Sign In to \(name) on \(host)"
     case .managedGateway: "Set Up Managed Gateway on \(host)"
-    case .failed: failureTitle(mode, name: name)
-    case .working: workingTitle(mode, name: name)
+    case .failed:
+      switch mode {
+      case .update: "Couldn\u{2019}t Update \(name)"
+      case .install: "Couldn\u{2019}t Install \(name)"
+      case .reconfigure, .switch: "Couldn\u{2019}t Reconfigure \(name)"
+      }
+    case .working:
+      switch mode {
+      case .switch: "Switching \(name) Account\u{2026}"
+      case .update: "Updating \(name)\u{2026}"
+      case .install: "Installing \(name)\u{2026}"
+      case .reconfigure: "Reconfiguring \(name)\u{2026}"
+      }
     case .idle, .needsSetup, .done: "Set Up \(name) on \(host)"
-    }
-  }
-  private static func failureTitle(_ mode: HarnessFixMode, name: String) -> String {
-    switch mode {
-    case .update: "Couldn\u{2019}t Update \(name)"
-    case .install: "Couldn\u{2019}t Install \(name)"
-    case .reconfigure, .switch: "Couldn\u{2019}t Reconfigure \(name)"
-    }
-  }
-  private static func workingTitle(_ mode: HarnessFixMode, name: String) -> String {
-    switch mode {
-    case .switch: "Switching \(name) Account\u{2026}"
-    case .update: "Updating \(name)\u{2026}"
-    case .install: "Installing \(name)\u{2026}"
-    case .reconfigure: "Reconfiguring \(name)\u{2026}"
     }
   }
   static func secureLink(_ text: String) -> URL? {
@@ -299,7 +290,6 @@ enum HarnessFixAdapter {
   }
 }
 
-// MARK: - Harness Setup
 enum HarnessSetupAdapter {
   struct Progress {
     var catalog: CreationLoad<HarnessSetupCatalog>
@@ -363,7 +353,6 @@ enum HarnessSetupAdapter {
   }
 }
 
-// MARK: - Custom Agents
 enum CustomAgentsAdapter {
   static var harnesses: [AgentHarnessOption] {
     agentHarnessChoices().map { AgentHarnessOption(id: $0.id, label: $0.label) }

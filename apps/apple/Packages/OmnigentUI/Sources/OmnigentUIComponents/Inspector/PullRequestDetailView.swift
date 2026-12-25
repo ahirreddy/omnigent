@@ -8,29 +8,13 @@ import OmnigentPlatform
   import UIKit
 #endif
 
-/// The PR the user opened from the Pull Requests tab, as the web's PR panel lays it out: back to
-/// the list, the repository and branches, the title with its status, then Summary, Comments and
-/// Changes. With the host offline, the PR as the server stored it.
-struct PullRequestDetailView {
+struct PullRequestDetailView: PRMountable {
   let content: PullRequestDetailContent
   let extras: PullRequestPanelExtras
   let listCount: Int
   let open: (@MainActor (URL) -> Void)?
+  func makeHost(in context: NativeViewContext) -> RequestDetailContent { RequestDetailContent() }
 
-  func makeView(in context: NativeViewContext = .init()) -> NativeView {
-    let view = RequestDetailContent(frame: .zero)
-    update(view, in: context)
-    return view
-  }
-
-  func update(_ view: NativeView, in context: NativeViewContext) {
-    (view as? RequestDetailContent)?.show(self, in: context)
-  }
-}
-
-extension PullRequestDetailView {
-  /// The host's copy with its `backticked` commands set in the monospaced font, as the web's
-  /// `codeSpans`; plain text when it isn't valid Markdown.
   static func inlineCode(_ text: String) -> AttributedString {
     let options = AttributedString.MarkdownParsingOptions(
       interpretedSyntax: .inlineOnlyPreservingWhitespace)
@@ -38,10 +22,10 @@ extension PullRequestDetailView {
   }
 }
 
-/// The open PR's tabs.
 enum PullRequestDetailTab: String, CaseIterable, Identifiable {
-  case summary, comments, changes
-
+  case summary
+  case comments
+  case changes
   var id: String { rawValue }
 
   func title(_ state: PullRequestDetailViewState) -> String {
@@ -55,14 +39,12 @@ enum PullRequestDetailTab: String, CaseIterable, Identifiable {
   }
 }
 
-private final class RequestDetailContent: NativeLayoutView {
-  private let tools = NativeSlot(frame: .zero)
-  private let link = RequestLinkEntry(frame: .zero)
-  private let status = NativeSlot(frame: .zero)
-  private let error = NativeSlot(frame: .zero)
-  private let detail = NativeSlot(frame: .zero)
-  private var linking = false
-  private var source: PullRequestDetailView?
+final class RequestDetailContent: NativeLayoutView, PRViewHost {
+  private let tools = NativeSlot()
+  private let link = RequestLinkEntry()
+  private let status = NativeSlot()
+  private let error = NativeSlot()
+  private let detail = NativeSlot()
   private var context = NativeViewContext()
 
   override init(frame: CGRect) {
@@ -73,94 +55,71 @@ private final class RequestDetailContent: NativeLayoutView {
   }
 
   func show(_ source: PullRequestDetailView, in context: NativeViewContext) {
-    self.source = source
     self.context = context
-    let extras = source.extras
-    let actions = extras.actions
+    let (extras, actions) = (source.extras, source.extras.actions)
     tools.content = toolbar(source)
-    setLinking(linking)
+    link.configure(extras: extras, in: context)
     if let acknowledge = extras.acknowledgeWrite {
-      status.content = PullRequestWriteNotice(checkAgain: actions.refresh, acknowledge: acknowledge)
-        .makeView(in: context)
+      status.content = prWriteNotice(
+        checkAgain: actions.refresh, acknowledge: acknowledge, in: context)
     } else if extras.showsLastLoadedDetail {
-      status.content = PullRequestErrorBar(
-        message: "Can’t reach this session’s machine right now. Showing what was loaded before.",
-        dismiss: nil
-      ).makeView(in: context)
+      status.content = prErrorBar(
+        "Can’t reach this session’s machine right now. Showing what was loaded before.",
+        dismiss: nil, in: context)
     } else {
       status.content = nil
     }
     error.content =
       extras.acknowledgeWrite == nil
-      ? extras.error.map {
-        PullRequestErrorBar(message: $0, dismiss: actions.dismissError).makeView(in: context)
-      } : nil
+      ? extras.error.map { prErrorBar($0, dismiss: actions.dismissError, in: context) } : nil
     updateDetail(source)
   }
 
-  private func setLinking(_ next: Bool) {
-    guard let source else { return }
-    linking = next
-    link.show(linking: next, extras: source.extras, in: context) { [weak self] in
-      self?.setLinking(false)
-    }
-  }
-
   private func toolbar(_ source: PullRequestDetailView) -> NativeView {
-    let row = NativeStack(
-      .horizontal, spacing: Theme.Spacing.small,
+    let row = prRow(
       insets: .init(horizontal: Theme.Spacing.medium, vertical: Theme.Spacing.small))
-    let extras = source.extras
-    let actions = extras.actions
+    let (extras, actions) = (source.extras, source.extras.actions)
     if let back = actions.showList, source.listCount > 1 {
-      let button = ContentAction(
-        "All pull requests (\(source.listCount))", symbol: "chevron.backward",
-        in: context, action: back)
-      row.append(button.named("pr-back"), share: 1)
+      row.append(
+        prAction(
+          "All pull requests (\(source.listCount))", symbol: "chevron.backward", id: "pr-back",
+          in: context, action: back), share: 1)
     } else {
       row.appendSpace()
     }
     if let lifecycle = extras.lifecycle { row.append(lifecycle) }
     if let review = extras.pendingReview { row.append(review) }
     if let refresh = actions.refresh {
-      row.append(
-        ContentAction(
-          "Refresh", symbol: "arrow.clockwise", iconOnly: true, in: context, action: refresh))
+      row.append(prIconAction("Refresh", symbol: "arrow.clockwise", in: context, action: refresh))
     }
     if actions.link != nil {
-      let add = ContentAction(
-        "Link a PR", symbol: "plus", iconOnly: true, in: context
-      ) { [weak self] in
-        guard let self else { return }
-        self.setLinking(!self.linking)
-      }
-      add.explain("Link a pull request to this session")
-      row.append(add.named("pr-link"))
+      row.append(
+        prIconAction(
+          "Link a PR", symbol: "plus", help: "Link a pull request to this session", id: "pr-link",
+          in: context
+        ) { [weak self] in self?.link.toggle() })
     }
     if let page = source.content.link {
       if let url = URL(string: page.url) {
         row.append(
-          ContentAction(
-            "Open on \(page.providerName)", symbol: "safari", iconOnly: true,
-            in: context
-          ) { source.open?(url) })
+          prIconAction("Open on \(page.providerName)", symbol: "safari", in: context) {
+            source.open?(url)
+          })
       }
       if let unlink = actions.unlink {
-        let button = ContentAction(
-          "Unlink PR", symbol: "minus.circle", iconOnly: true,
-          in: context
-        ) { unlink(page.url) }
-        button.isEnabled = !extras.isBusy && context.isEnabled
-        button.explain("Unlink this pull request from the session")
-        row.append(button)
+        row.append(
+          prIconAction(
+            "Unlink PR", symbol: "minus.circle",
+            help: "Unlink this pull request from the session",
+            enabled: !extras.isBusy && context.isEnabled, in: context
+          ) { unlink(page.url) })
       }
     }
     return row
   }
 
   private func updateDetail(_ source: PullRequestDetailView) {
-    let extras = source.extras
-    let actions = extras.actions
+    let (extras, actions) = (source.extras, source.extras.actions)
     switch source.content {
     case .loading:
       detail.content = inspectorCentered(LoadingCaptionView(title: "Loading pull request…"))
@@ -176,24 +135,24 @@ private final class RequestDetailContent: NativeLayoutView {
         "Couldn't Load the Pull Request", symbol: "exclamationmark.triangle",
         message: message, action: action, in: context)
     case .unavailable(let title, let message, let symbol, let selectedAccount):
-      let stack = NativeStack(spacing: Theme.Spacing.small, alignment: .center)
-      stack.append(contentIcon(symbol, size: 34))
-      stack.append(contentLabel(title, font: context.font(.headline)))
-      stack.append(inlineCode(message))
+      let stack = NativeStack(
+        spacing: Theme.Spacing.small, alignment: .center,
+        views: [
+          contentIcon(symbol, size: 34),
+          prLabel(title, style: .headline, color: .primaryText, in: context),
+          inlineCode(message),
+        ])
       if !extras.accountChoices.isEmpty, let choose = actions.setAccount {
         stack.append(
-          PullRequestAccountPicker(
+          prAccountPicker(
             title: "Account", accounts: extras.accountChoices, selected: selectedAccount,
-            isBusy: extras.isBusy, choose: choose
-          ).makeView(in: context))
+            isBusy: extras.isBusy, in: context, choose: choose))
       }
       detail.content = inspectorCentered(stack)
     case .stored(let state):
       detail.content = stored(state, in: source)
     case .ready(let state):
-      let page = detail.content as? ReadyRequest ?? ReadyRequest(frame: .zero)
-      page.show(state, extras: extras, open: source.open, in: context)
-      detail.content = page
+      detail.reuse { ReadyRequest() }.show(state, extras: extras, open: source.open, in: context)
     }
   }
 
@@ -204,69 +163,57 @@ private final class RequestDetailContent: NativeLayoutView {
       let font =
         run.inlinePresentationIntent?.contains(.code) == true ? Theme.codeFont : context.font(.body)
       rendered.append(
-        NSAttributedString(
-          string: String(text[run.range].characters),
-          attributes: [.font: font, .foregroundColor: NativeColor.secondaryText]))
+        prText(String(text[run.range].characters), font: font, color: .secondaryText))
     }
-    let label = NativeLabel("", font: context.font(.body))
+    let label = contentLabel("", font: context.font(.body), selectable: true)
     #if os(macOS)
-      label.isSelectable = true
+      label.attributedStringValue = rendered
+    #else
+      label.attributedText = rendered
     #endif
-    label.attributedText = rendered
     return label
   }
 
   private func stored(_ state: PullRequestStoredViewState, in source: PullRequestDetailView)
     -> NativeView
   {
-    let stack = NativeStack(spacing: Theme.Spacing.small, insets: .init(Theme.Spacing.medium))
-    stack.append(
-      contentLabel(state.repository, font: Theme.codeFont, color: .secondaryText, lines: 1))
-    let line = NativeStack(.horizontal, spacing: Theme.Spacing.small)
-    let text = NativeStack(.horizontal, spacing: Theme.Spacing.small)
-    text.append(contentLabel(state.title, font: context.font(.headline), lines: 3), share: 1)
-    text.append(contentLabel(state.numberLabel, font: context.font(.body), color: .secondaryText))
+    let text = prRow()
+    text.append(
+      prLabel(state.title, style: .headline, color: .primaryText, lines: 3, in: context), share: 1)
+    text.append(prLabel(state.numberLabel, style: .body, in: context))
     let button = PressableContent(text, label: "\(state.title), \(state.numberLabel)", in: context)
-    {
-      if let url = URL(string: state.url) { source.open?(url) }
-    }
+    { if let url = URL(string: state.url) { source.open?(url) } }
     button.button.explain("Open on \(state.providerName)")
+    let line = prRow()
     line.append(button, share: 1)
-    line.append(PullRequestStatusChip(status: state.status).makeView(in: context))
-    stack.append(line)
-    stack.append(contentDivider())
-    stack.append(
-      contentCaption(state.hint, symbol: "server.rack", in: context).named("pr-stored-hint"))
-    return stack
+    line.append(prStatusChip(state.status, in: context))
+    return NativeStack(
+      spacing: Theme.Spacing.small, insets: .init(Theme.Spacing.medium),
+      views: [
+        contentLabel(state.repository, font: Theme.codeFont, color: .secondaryText, lines: 1),
+        line, contentDivider(),
+        contentCaption(state.hint, symbol: "server.rack", in: context).named("pr-stored-hint"),
+      ])
   }
 }
 
-// MARK: - PullRequestDetailHeader
-
-struct PullRequestDetailHeader {
+struct PullRequestDetailHeader: PRMountable {
   let state: PullRequestDetailViewState
   let extras: PullRequestPanelExtras
   static let maxTitleLength = 256
-
-  func makeView(in context: NativeViewContext = .init()) -> NativeView {
-    let header = RequestHeading(frame: .zero)
-    update(header, in: context)
-    return header
-  }
-
-  func update(_ view: NativeView, in context: NativeViewContext) {
-    (view as? RequestHeading)?.show(self, in: context)
-  }
+  func makeHost(in context: NativeViewContext) -> RequestHeading { RequestHeading() }
 }
 
-private final class RequestHeading: NativeSlot {
-  @Observable fileprivate final class Draft { var title = "" }
+final class RequestHeading: NativeSlot, PRViewHost {
+  @Observable fileprivate final class Draft {
+    var title = ""
+  }
   private var model: PullRequestDetailHeader?
   private var context = NativeViewContext()
   private var draft: Draft?
   private let observation = NativeObservation()
   private let repository = contentLabel("", font: Theme.codeFont, color: .secondaryText, lines: 1)
-  private let title = NativeSlot(frame: .zero)
+  private let title = NativeSlot()
   private weak var field: ContentField?
   private weak var saveButton: ContentAction?
 
@@ -285,15 +232,10 @@ private final class RequestHeading: NativeSlot {
     {
       draft = nil
     }
-    self.context = context
-    model = next
+    (self.context, model) = (context, next)
     repository.setContent(next.state.context)
     repository.explain(next.state.context)
-    if let draft {
-      validate(draft)
-    } else {
-      displayTitle()
-    }
+    if let draft { validate(draft) } else { displayTitle() }
     invalidateMeasurement()
   }
 
@@ -302,20 +244,19 @@ private final class RequestHeading: NativeSlot {
     let state = model.state
     draft = nil
     observation.cancel()
-    let line = NativeStack(.horizontal, spacing: Theme.Spacing.small)
+    let line = prRow()
     line.append(
-      contentLabel(state.title, font: context.font(.headline), lines: 3, selectable: true), share: 1
-    )
-    line.append(contentLabel(state.numberLabel, font: context.font(.body), color: .secondaryText))
+      prLabel(
+        state.title, style: .headline, color: .primaryText, lines: 3, selectable: true, in: context),
+      share: 1)
+    line.append(prLabel(state.numberLabel, style: .body, in: context))
     if state.canEditDetails, model.extras.actions.editDetails != nil {
-      let edit = ContentAction(
-        "Edit title", symbol: "pencil", iconOnly: true, in: context
-      ) { [weak self] in
-        self?.edit()
-      }
-      line.append(edit.named("pr-edit-title"))
+      line.append(
+        prIconAction("Edit title", symbol: "pencil", id: "pr-edit-title", in: context) {
+          [weak self] in self?.edit()
+        })
     }
-    line.append(PullRequestStatusChip(status: state.status).makeView(in: context))
+    line.append(prStatusChip(state.status, in: context))
     title.content = line
   }
 
@@ -324,7 +265,6 @@ private final class RequestHeading: NativeSlot {
     let draft = Draft()
     draft.title = model.state.title
     self.draft = draft
-    let line = NativeStack(.horizontal, spacing: Theme.Spacing.small)
     let editor = ContentField(
       "Pull request title",
       text: NativeValue(
@@ -338,12 +278,12 @@ private final class RequestHeading: NativeSlot {
       self?.displayTitle()
       return true
     }
-    line.append(editor, share: 1)
     let action = ContentAction("Save", in: context) { [weak self] in self?.save() }
+    (field, saveButton) = (editor, action)
+    let line = prRow()
+    line.append(editor, share: 1)
     line.append(action)
     line.append(ContentAction("Cancel", in: context) { [weak self] in self?.displayTitle() })
-    field = editor
-    saveButton = action
     validate(draft)
     editor.focusWhenShown()
     title.content = line
@@ -354,16 +294,12 @@ private final class RequestHeading: NativeSlot {
     let enabled = context.isEnabled && !busy
     field?.field.isEnabled = enabled
     let text = busy ? "Saving…" : "Save"
-    #if os(macOS)
-      saveButton?.title = text
-    #else
-      saveButton?.configuration?.title = text
-    #endif
+    saveButton?.setPresentation(title: text)
     saveButton?.describeContent(text)
     observation.bind {
       enabled && !draft.title.trimmingCharacters(in: .whitespaces).isEmpty
-    } update: { [weak self] enabled in
-      self?.saveButton?.isEnabled = enabled
+    } update: { [weak self] isEnabled in
+      self?.saveButton?.isEnabled = isEnabled
     }
   }
 
@@ -378,15 +314,5 @@ private final class RequestHeading: NativeSlot {
     edit(next, nil) { [weak self] saved in
       if saved, self?.draft === draft { self?.displayTitle() }
     }
-  }
-}
-
-struct PullRequestStatusChip {
-  let status: PullRequestSummary.Status
-
-  func makeView(in context: NativeViewContext) -> NativeView {
-    inspectorBadge(
-      status.title, symbol: PullRequestStatusIcon.symbol(status),
-      tint: PullRequestStatusIcon.color(status), in: context)
   }
 }

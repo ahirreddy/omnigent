@@ -1,13 +1,4 @@
 //! In-place reconciliation of the live reducer with an authoritative snapshot.
-//!
-//! Ported from `NativeLab`'s `LiveConversationReducer.reconcile(with:)`. Each persisted row retires
-//! at most one matching preview; previews that history does not contain yet keep their
-//! chronological slot; a history read that finished with an older prefix of text still streaming
-//! never replaces the newer text.
-//!
-//! A preview's slot is found from the committed rows around it. The live stream commits tool calls
-//! and results under provider item ids that differ from the persisted ones, so a committed live row
-//! whose id history does not contain anchors at the history row of the same tool call instead.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
@@ -17,8 +8,7 @@ use super::ops::{ChangeSet, RowOp, diff_rows, index_of};
 use super::state::{ConversationSnapshot, LIVE_PREFIX, Row, TurnStatus};
 
 impl LiveReducer {
-    /// Puts older history `rows` (chronological) above the transcript. Rows already shown keep
-    /// their content and place.
+    /// Puts older history `rows` (chronological) above the transcript.
     pub fn prepend_history(&mut self, rows: Vec<Row>) -> ChangeSet {
         let checkpoint = self.checkpoint();
         let shown: HashSet<&str> = self.snap.rows.iter().map(|row| row.id.as_str()).collect();
@@ -53,8 +43,7 @@ impl LiveReducer {
         changes
     }
 
-    /// Replaces committed state with `authoritative` (a hydration or reconnect read) while keeping
-    /// live previews that history does not contain yet.
+    /// Replaces committed state with `authoritative` (a hydration or reconnect read) while keeping live previews that history does not contain yet.
     pub fn reconcile(&mut self, authoritative: ConversationSnapshot) -> ChangeSet {
         let checkpoint = self.checkpoint();
         let previous_rows = std::mem::take(&mut self.snap.rows);
@@ -127,7 +116,6 @@ impl LiveReducer {
         changes
     }
 
-    /// Puts each surviving preview back next to the rows it streamed between.
     pub(super) fn reinsert_previews(
         &mut self,
         previous_rows: &[Row],
@@ -166,8 +154,6 @@ impl LiveReducer {
     }
 }
 
-/// Maps each committed row of `previous` that `authoritative` holds under another id (the same
-/// tool call, persisted under a new item id) to that id, so previews next to it keep their slot.
 fn anchor_renamed_commits(
     previous: &[Row],
     authoritative: &[Row],

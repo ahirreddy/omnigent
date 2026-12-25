@@ -37,10 +37,7 @@ nonisolated public struct ShortcutGroup: Hashable, Sendable, Identifiable {
   public var id: String { title }
 }
 
-/// The Keyboard Shortcuts sheet's content, grouped as the web's dialog is and built from
-/// ``AppShortcuts``.
 enum ShortcutGuide {
-  /// Returns shortcut groups for a platform, send preference, and active server capabilities.
   static func groups(
     submitWithCommandReturn: Bool, isMac: Bool, nestedAgents: Bool = false,
     terminalSplit: Bool = false, quickPick: Bool = false
@@ -108,7 +105,6 @@ enum ShortcutGuide {
     return ShortcutGroup(title: "General", rows: rows)
   }
 
-  /// Return sends unless the preference (or a touch keyboard) moves sending to Command-Return.
   private static func chats(submitWithCommandReturn: Bool) -> ShortcutGroup {
     let send = submitWithCommandReturn ? AppShortcuts.text(AppShortcuts.send) : "Return"
     let newline = submitWithCommandReturn ? "Return" : "⇧Return or ⌥Return"
@@ -222,13 +218,11 @@ enum ShortcutGuide {
   }
 }
 
-/// Unique row identity for ``ShortcutGuideList``.
 struct ShortcutGuideRowID: Hashable, Sendable {
   let groupID: String
   let title: String
 }
 
-/// Grouped keyboard shortcut reference built on ``NativeListView`` for both macOS and iOS.
 final class ShortcutGuideList: NativeLayoutView {
   let list: NativeListView<String, ShortcutGuideRowID>
   let done = NativeButton("", role: .primary, id: "shortcuts-done")
@@ -398,7 +392,8 @@ private final class ShortcutRowView: NativeLayoutView {
       let keysHeight = keys.height(for: max(1, inner))
       label.place(x: rect.minX + inset, y: rect.minY + top, width: inner, height: labelHeight)
       keys.place(
-        x: rect.minX + inset, y: rect.minY + top + labelHeight + 4, width: inner, height: keysHeight)
+        x: rect.minX + inset, y: rect.minY + top + labelHeight + 4, width: inner, height: keysHeight
+      )
     } else {
       let labelWidth = max(0, inner - keysWidth - Self.gap)
       let labelHeight = label.height(for: max(1, labelWidth))

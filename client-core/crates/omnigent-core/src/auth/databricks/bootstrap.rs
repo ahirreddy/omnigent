@@ -1,26 +1,4 @@
 //! Workspace bootstrap, recovery and sign-out policy.
-//!
-//! Port of `web/ios/Omnigent/DatabricksWorkspaceBootstrap.swift` (`DatabricksWorkspaceBootstrap`,
-//! `DatabricksRecoveryPolicy`, `DatabricksSignOutManager`) and the coordinator's HTTP status
-//! handling in `OmnigentWebView.swift`.
-//!
-//! [`WorkspaceBootstrap`] decides each step of turning a saved (or new) grant into a cookie
-//! session for one web context; the host performs the steps: token lookups through the
-//! [`super::TokenManager`], interactive sign-in through the [`super::login::LoginManager`],
-//! session creation (`auth/session/create`), and the serialized cookie-store mutations.
-//!
-//! The rules it enforces:
-//!
-//! - A store for another context never receives this workspace's cookies.
-//! - An unfinished sign-out is completed before any credential is used or any login starts.
-//! - Storage and session errors never fall back to opening the browser; silent recovery never
-//!   opens it either ([`DatabricksError::ReauthenticationRequired`] instead).
-//! - Before an interactive login, the selected web store (and only it) is reset, so a failed
-//!   bootstrap cannot leave the previous account's data behind.
-//! - A cached token rejected with HTTP 401 is refreshed once and session creation retried once;
-//!   nothing else retries.
-//! - Every result is checked against cancellation, a pending or completed sign-out, and whether
-//!   the credential is still the saved one, so a late result never installs cookies.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -32,76 +10,44 @@ use super::scope::CredentialScope;
 use super::token_manager::CredentialFault;
 use super::tokens::DatabricksTokens;
 use super::web_context::{SessionCookie, StoreIdentifier, WebContext, WorkspaceSession};
+use crate::macros::pub_enums;
 
-/// Why a bootstrap runs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ConnectionIntent {
-    /// A user-initiated connection: an interactive sign-in is allowed.
-    Connect,
-    /// Silent recovery: never present the browser.
-    Recover,
-}
-
-/// The next thing the host must do for a bootstrap.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[allow(
-    clippy::large_enum_variant,
-    reason = "one step per bootstrap phase, moved straight to the host; boxing buys nothing"
-)]
-pub enum BootstrapStep {
-    /// Finish this store's pending sign-out (see [`SignOutTracker`]) and report it with
-    /// [`WorkspaceBootstrap::sign_out_finished`].
-    FinishPendingSignOut,
-    /// Look up the saved grant (cached mode) and report it with
-    /// [`WorkspaceBootstrap::tokens_loaded`].
-    LoadTokens {
-        /// The scope to look up.
-        scope: CredentialScope,
-    },
-    /// Reset (clear) the selected web store, calling [`WorkspaceBootstrap::check_active`]
-    /// immediately before mutating it, and report with [`WorkspaceBootstrap::web_store_reset`].
-    ResetWebStore,
-    /// Present interactive sign-in and report with [`WorkspaceBootstrap::signed_in`].
-    SignIn {
-        /// The page the user selected; its `o=` stays in the sign-in.
-        workspace_url: Url,
-        /// The client configuration.
-        configuration: OAuthConfiguration,
-    },
-    /// Create a cookie session and report with [`WorkspaceBootstrap::session_created`].
-    CreateSession {
-        /// The destination context (the recovery page when one was given).
-        context: WebContext,
-        /// The bearer to use.
-        tokens: DatabricksTokens,
-    },
-    /// Refresh this server-rejected token once (rejected mode) and report with
-    /// [`WorkspaceBootstrap::refreshed`].
-    RefreshRejected {
-        /// The scope.
-        scope: CredentialScope,
-        /// The rejected bundle.
-        tokens: DatabricksTokens,
-    },
-    /// Read the saved record, ask [`super::TokenManager::is_current`] about `tokens`, and report
-    /// with [`WorkspaceBootstrap::credential_checked`].
-    CheckCredential {
-        /// The scope.
-        scope: CredentialScope,
-        /// The bundle the session was created with.
-        tokens: DatabricksTokens,
-    },
-    /// Install `cookies` (replacing same-named and `DBAUTH` cookies, without a reset), calling
-    /// [`WorkspaceBootstrap::install_allowed`] immediately before mutating the store; then report
-    /// the store's cookies with [`WorkspaceBootstrap::cookies_installed`].
-    InstallCookies {
-        /// The cookie updates.
-        cookies: Vec<SessionCookie>,
-        /// The bundle the session was created with (for the pre-mutation check).
-        tokens: DatabricksTokens,
-    },
-    /// Done: load the session's page.
-    Ready(WorkspaceSession),
+pub_enums! {
+    /// Why a bootstrap runs.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum ConnectionIntent {
+        Connect => "A user-initiated connection: an interactive sign-in is allowed.",
+        Recover => "Silent recovery: never present the browser.",
+    }
+    /// The next thing the host must do for a bootstrap.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    #[allow(clippy::large_enum_variant, reason = "one step per bootstrap phase, moved straight to the host; boxing buys nothing")]
+    pub enum BootstrapStep {
+        FinishPendingSignOut => "Finish this store's pending sign-out (see [`SignOutTracker`]) and report it with [`WorkspaceBootstrap::sign_out_finished`].",
+        LoadTokens { scope: CredentialScope => "The scope to look up." } => "Look up the saved grant (cached mode) and report it with [`WorkspaceBootstrap::tokens_loaded`].",
+        ResetWebStore => "Reset (clear) the selected web store, calling [`WorkspaceBootstrap::check_active`] immediately before mutating it, and report with [`WorkspaceBootstrap::web_store_reset`].",
+        SignIn {
+            workspace_url: Url => "The page the user selected; its `o=` stays in the sign-in.",
+            configuration: OAuthConfiguration => "The client configuration.",
+        } => "Present interactive sign-in and report with [`WorkspaceBootstrap::signed_in`].",
+        CreateSession {
+            context: WebContext => "The destination context (the recovery page when one was given).",
+            tokens: DatabricksTokens => "The bearer to use.",
+        } => "Create a cookie session and report with [`WorkspaceBootstrap::session_created`].",
+        RefreshRejected {
+            scope: CredentialScope => "The scope.",
+            tokens: DatabricksTokens => "The rejected bundle.",
+        } => "Refresh this server-rejected token once (rejected mode) and report with [`WorkspaceBootstrap::refreshed`].",
+        CheckCredential {
+            scope: CredentialScope => "The scope.",
+            tokens: DatabricksTokens => "The bundle the session was created with.",
+        } => "Read the saved record, ask [`super::TokenManager::is_current`] about `tokens`, and report with [`WorkspaceBootstrap::credential_checked`].",
+        InstallCookies {
+            cookies: Vec<SessionCookie> => "The cookie updates.",
+            tokens: DatabricksTokens => "The bundle the session was created with (for the pre-mutation check).",
+        } => "Install `cookies` (replacing same-named and `DBAUTH` cookies, without a reset), calling [`WorkspaceBootstrap::install_allowed`] immediately before mutating the store; then report the store's cookies with [`WorkspaceBootstrap::cookies_installed`].",
+        Ready(WorkspaceSession) => "Done: load the session's page.",
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -135,13 +81,9 @@ pub struct WorkspaceBootstrap {
 }
 
 impl WorkspaceBootstrap {
-    /// Starts a bootstrap of `context` into the store `store`, landing on `page_url` (a recovery
-    /// page) when given.
-    ///
+    /// Starts a bootstrap of `context` into the store `store`, landing on `page_url` (a recovery page) when given.
     /// # Errors
-    ///
-    /// [`DatabricksError::WorkspaceChanged`] when `store` belongs to another context or
-    /// `page_url` is in another workspace; see [`WebContext::navigating`].
+    /// [`DatabricksError::WorkspaceChanged`] when `store` belongs to another context or `page_url` is in another workspace; see [`WebContext::navigating`].
     pub fn start(
         context: &WebContext,
         store: StoreIdentifier,
@@ -177,8 +119,7 @@ impl WorkspaceBootstrap {
         Ok((flow, step))
     }
 
-    /// Cancels the bootstrap; every later result is discarded with
-    /// [`DatabricksError::Cancelled`].
+    /// Cancels the bootstrap; every later result is discarded with [`DatabricksError::Cancelled`].
     pub const fn cancel(&mut self) {
         self.cancelled = true;
     }
@@ -191,11 +132,8 @@ impl WorkspaceBootstrap {
         }
     }
 
-    /// Fails unless the bootstrap may still mutate state: not cancelled, and no sign-out began
-    /// or finished for this store since the bootstrap captured its lifecycle generation.
-    ///
+    /// Fails unless the bootstrap may still mutate state: not cancelled, and no sign-out began or finished for this store since the bootstrap captured its lifecycle generation.
     /// # Errors
-    ///
     /// [`DatabricksError::Cancelled`] or [`DatabricksError::CredentialsChanged`].
     pub fn check_active(&self, sign_outs: &SignOutTracker) -> Result<(), DatabricksError> {
         if self.cancelled {
@@ -207,13 +145,9 @@ impl WorkspaceBootstrap {
         Ok(())
     }
 
-    /// The check to run immediately before installing cookies: active, and the credential is
-    /// still the saved one (`current`, from [`super::TokenManager::is_current`]).
-    ///
+    /// The check to run immediately before installing cookies: active, and the credential is still the saved one (`current`, from [`super::TokenManager::is_current`]).
     /// # Errors
-    ///
-    /// See [`WorkspaceBootstrap::check_active`]; [`DatabricksError::CredentialsChanged`] when the
-    /// credential is no longer current; or the store error behind `current`.
+    /// See [`WorkspaceBootstrap::check_active`]; [`DatabricksError::CredentialsChanged`] when the credential is no longer current; or the store error behind `current`.
     pub fn install_allowed(
         &self,
         sign_outs: &SignOutTracker,
@@ -236,11 +170,8 @@ impl WorkspaceBootstrap {
     }
 
     /// The pending sign-out finished.
-    ///
     /// # Errors
-    ///
-    /// The cleanup's error ([`DatabricksError::SignOutIncomplete`]): no credential is used and no
-    /// login starts until it succeeds.
+    /// The cleanup's error ([`DatabricksError::SignOutIncomplete`]): no credential is used and no login starts until it succeeds.
     pub fn sign_out_finished(
         &mut self,
         sign_outs: &SignOutTracker,
@@ -252,12 +183,8 @@ impl WorkspaceBootstrap {
     }
 
     /// The token lookup finished.
-    ///
     /// # Errors
-    ///
-    /// The lookup's error (storage errors never fall back to the browser);
-    /// [`DatabricksError::ReauthenticationRequired`] when silent recovery finds no grant; or see
-    /// [`WorkspaceBootstrap::check_active`].
+    /// The lookup's error (storage errors never fall back to the browser); [`DatabricksError::ReauthenticationRequired`] when silent recovery finds no grant; or see [`WorkspaceBootstrap::check_active`].
     pub fn tokens_loaded(
         &mut self,
         sign_outs: &SignOutTracker,
@@ -282,9 +209,7 @@ impl WorkspaceBootstrap {
     }
 
     /// The web store was reset.
-    ///
     /// # Errors
-    ///
     /// The reset's error, or see [`WorkspaceBootstrap::check_active`].
     pub fn web_store_reset(
         &mut self,
@@ -302,9 +227,7 @@ impl WorkspaceBootstrap {
     }
 
     /// The interactive sign-in finished (and persisted its tokens).
-    ///
     /// # Errors
-    ///
     /// The sign-in's error, or see [`WorkspaceBootstrap::check_active`].
     pub fn signed_in(
         &mut self,
@@ -331,11 +254,8 @@ impl WorkspaceBootstrap {
     }
 
     /// Session creation finished.
-    ///
     /// # Errors
-    ///
-    /// The session error (only a first HTTP 401 for a cached grant leads to a refresh instead),
-    /// or see [`WorkspaceBootstrap::check_active`].
+    /// The session error (only a first HTTP 401 for a cached grant leads to a refresh instead), or see [`WorkspaceBootstrap::check_active`].
     pub fn session_created(
         &mut self,
         sign_outs: &SignOutTracker,
@@ -372,11 +292,8 @@ impl WorkspaceBootstrap {
     }
 
     /// The forced refresh after a 401 finished.
-    ///
     /// # Errors
-    ///
-    /// The refresh error; [`DatabricksError::ReauthenticationRequired`] when the grant is gone;
-    /// or see [`WorkspaceBootstrap::check_active`].
+    /// The refresh error; [`DatabricksError::ReauthenticationRequired`] when the grant is gone; or see [`WorkspaceBootstrap::check_active`].
     pub fn refreshed(
         &mut self,
         sign_outs: &SignOutTracker,
@@ -389,11 +306,8 @@ impl WorkspaceBootstrap {
     }
 
     /// The credential check finished (before or after installing cookies).
-    ///
     /// # Errors
-    ///
-    /// The store error; [`DatabricksError::CredentialsChanged`] when the credential was cleared
-    /// or replaced, or a sign-out began; or see [`WorkspaceBootstrap::check_active`].
+    /// The store error; [`DatabricksError::CredentialsChanged`] when the credential was cleared or replaced, or a sign-out began; or see [`WorkspaceBootstrap::check_active`].
     pub fn credential_checked(
         &mut self,
         sign_outs: &SignOutTracker,
@@ -422,12 +336,8 @@ impl WorkspaceBootstrap {
     }
 
     /// The cookies were installed; `installed` is what the store now holds.
-    ///
     /// # Errors
-    ///
-    /// The installation's error; [`DatabricksError::MissingCookie`] unless the store holds a live
-    /// `Secure`, `HttpOnly` session cookie this session issued for the page; or see
-    /// [`WorkspaceBootstrap::check_active`].
+    /// The installation's error; [`DatabricksError::MissingCookie`] unless the store holds a live `Secure`, `HttpOnly` session cookie this session issued for the page; or see [`WorkspaceBootstrap::check_active`].
     pub fn cookies_installed(
         &mut self,
         sign_outs: &SignOutTracker,
@@ -446,25 +356,16 @@ impl WorkspaceBootstrap {
     }
 }
 
-/// What a sign-out request needs.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SignOutStart {
-    /// Persist [`SignOutTracker::pending_markers`], clear `scope`'s tokens, reset the store, and
-    /// report with [`SignOutTracker::finished`].
-    Run {
-        /// The credentials to clear.
-        scope: CredentialScope,
-    },
-    /// This store's cleanup is already running; wait for it.
-    AlreadyRunning,
+pub_enums! {
+    /// What a sign-out request needs.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub enum SignOutStart {
+        Run { scope: CredentialScope => "The credentials to clear." } => "Persist [`SignOutTracker::pending_markers`], clear `scope`'s tokens, reset the store, and report with [`SignOutTracker::finished`].",
+        AlreadyRunning => "This store's cleanup is already running; wait for it.",
+    }
 }
 
 /// Durable sign-out intent.
-///
-/// A non-secret pending marker per store is recorded before cleanup starts (the host persists [`SignOutTracker::pending_markers`]), so an interrupted or failed
-/// sign-out is finished on the next connection before any credential is reused. A per-store
-/// lifecycle generation makes every bootstrap that started before a sign-out stale, even after
-/// the cleanup finished.
 #[derive(Debug, Clone, Default)]
 pub struct SignOutTracker {
     pending: BTreeSet<String>,
@@ -508,9 +409,7 @@ impl SignOutTracker {
     }
 
     /// Begins (or joins) signing `context` out of `store`.
-    ///
     /// # Errors
-    ///
     /// [`DatabricksError::WorkspaceChanged`] when `store` belongs to another context.
     pub fn begin(
         &mut self,
@@ -534,12 +433,8 @@ impl SignOutTracker {
     }
 
     /// The cleanup for `store` finished.
-    ///
     /// # Errors
-    ///
-    /// [`DatabricksError::SignOutIncomplete`] carrying the cleanup's error when it failed; the
-    /// marker stays so the cleanup is retried before the next sign-in. There is no fallback to
-    /// the old credentials.
+    /// [`DatabricksError::SignOutIncomplete`] carrying the cleanup's error when it failed; the marker stays so the cleanup is retried before the next sign-in.
     pub fn finished(
         &mut self,
         store: StoreIdentifier,
@@ -557,8 +452,7 @@ impl SignOutTracker {
     }
 }
 
-/// Whether the saved default server URL belongs to `context` (same credential scope), so that
-/// signing out of `context` must stop auto-opening it on launch. Other workspaces' defaults stay.
+/// Whether the saved default server URL belongs to `context` (same credential scope), so that signing out of `context` must stop auto-opening it on launch.
 #[must_use]
 pub fn stops_auto_opening(saved_server_url: &str, context: &WebContext) -> bool {
     Url::parse(saved_server_url)
@@ -623,35 +517,26 @@ pub const fn workspace_http_status_action(status: u16) -> Option<WorkspaceStatus
     }
 }
 
-/// A debug-menu fault for watching recovery against a real workspace.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DebugFault {
-    /// Delete the session cookie: expect a silent repair.
-    SessionCookie,
-    /// Clear the access token: expect a silent refresh and no browser.
-    AccessToken,
-    /// Keep an unusable, unexpired access token: expect one rejection, one refresh and retry.
-    RejectedAccessToken,
-    /// Clear both tokens: expect a Sign In prompt instead of a silent retry.
-    RefreshToken,
-}
-
-/// How to inject a [`DebugFault`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DebugFaultPlan {
-    /// Delete the session cookie from the context's store, through the same serialized queue as
-    /// cookie installation. Credentials are untouched.
-    ClearSessionCookie,
-    /// Load the saved bundle (none: report that nothing was injected), apply the fault with
-    /// [`CredentialFault::apply`], and save it with [`super::TokenManager::save`].
-    Credentials(CredentialFault),
+pub_enums! {
+    /// A debug-menu fault for watching recovery against a real workspace.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum DebugFault {
+        SessionCookie => "Delete the session cookie: expect a silent repair.",
+        AccessToken => "Clear the access token: expect a silent refresh and no browser.",
+        RejectedAccessToken => "Keep an unusable, unexpired access token: expect one rejection, one refresh and retry.",
+        RefreshToken => "Clear both tokens: expect a Sign In prompt instead of a silent retry.",
+    }
+    /// How to inject a [`DebugFault`].
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum DebugFaultPlan {
+        ClearSessionCookie => "Delete the session cookie from the context's store, through the same serialized queue as cookie installation.",
+        Credentials(CredentialFault) => "Load the saved bundle (none: report that nothing was injected), apply the fault with [`CredentialFault::apply`], and save it with [`super::TokenManager::save`].",
+    }
 }
 
 impl DebugFault {
     /// The plan for this fault in `context`'s store `store`.
-    ///
     /// # Errors
-    ///
     /// [`DatabricksError::WorkspaceChanged`] when `store` belongs to another context.
     pub fn plan(
         self,

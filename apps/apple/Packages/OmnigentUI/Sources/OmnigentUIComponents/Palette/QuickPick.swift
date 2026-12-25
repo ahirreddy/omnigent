@@ -1,14 +1,12 @@
 import Foundation
 import OmnigentCoreFFI
 
-/// A QuickPick field keeps its own boundaries, so a fuzzy token cannot span two aliases.
 nonisolated struct QuickPickField {
   enum Role { case title, detail, alias }
   enum Strategy { case contiguous, fuzzy, words }
 
   enum Quality: Int, Comparable {
     case exact, prefix, wordStart, interior, subsequence
-
     static func < (lhs: Self, rhs: Self) -> Bool { lhs.rawValue < rhs.rawValue }
   }
 
@@ -24,7 +22,7 @@ nonisolated struct QuickPickField {
   let strategy: Strategy
 
   init(_ text: String, weight: Int, role: Role = .alias, strategy: Strategy) {
-    self.characters = Self.fold(text)
+    characters = Self.fold(text)
     self.weight = weight
     self.role = role
     self.strategy = strategy
@@ -56,12 +54,10 @@ nonisolated struct QuickPickField {
     for start in 0...(characters.count - token.count) where characters[start] == token[0] {
       let range = start..<(start + token.count)
       guard characters[range].elementsEqual(token) else { continue }
-      let kind: Quality
-      if start == 0 {
-        kind = token.count == characters.count ? .exact : .prefix
-      } else {
-        kind = startsWord(at: start) ? .wordStart : .interior
-      }
+      let kind: Quality =
+        start == 0
+        ? (token.count == characters.count ? .exact : .prefix)
+        : (startsWord(at: start) ? .wordStart : .interior)
       let hit = Hit(
         kind: kind, penalty: Double(start + characters.count - token.count), offsets: Array(range))
       if kind != .interior { return hit }
@@ -70,7 +66,6 @@ nonisolated struct QuickPickField {
     return interior
   }
 
-  /// Prefer the final path component. Sample at most sixteen starts in each search.
   private func fuzzy(_ token: [Character]) -> Hit? {
     let filename = characters.lastIndex(where: { $0 == "/" || $0 == "\\" }).map { $0 + 1 } ?? 0
     if filename < characters.count, let hit = fuzzy(token, in: filename..<characters.count) {
@@ -89,8 +84,11 @@ nonisolated struct QuickPickField {
     var best: Hit?
     for rank in 0..<count {
       let start = starts[rank * (starts.count - 1) / max(count - 1, 1)]
-      guard let hit = scan(token, from: start, to: range.upperBound) else { continue }
-      if hit.penalty < (best?.penalty ?? .infinity) { best = hit }
+      if let hit = scan(token, from: start, to: range.upperBound),
+        hit.penalty < (best?.penalty ?? .infinity)
+      {
+        best = hit
+      }
     }
     return best
   }
@@ -117,7 +115,6 @@ nonisolated struct QuickPickField {
     return Hit(kind: .subsequence, penalty: Double(penalty), offsets: offsets)
   }
 
-  /// A command abbreviation starts each piece at a word boundary, then may skip letters inside it.
   private func wordPieces(_ token: [Character]) -> Hit? {
     let words = characters.indices.split { !characters[$0].isLetter && !characters[$0].isNumber }
     var matches: [Int: Hit] = [0: Hit(kind: .subsequence, penalty: 0, offsets: [])]
@@ -152,9 +149,6 @@ nonisolated struct QuickPickField {
   }
 }
 
-// MARK: - QuickPickIndex
-
-/// The folded search fields of recently used rows, scoped to the open palette.
 nonisolated final class QuickPickIndex {
   private struct Key: Hashable {
     let source: QuickPickMatch.Source
@@ -171,10 +165,6 @@ nonisolated final class QuickPickIndex {
   }
 }
 
-// MARK: - QuickPickMatch
-
-/// The same field order as QuickPick: a session ranks by its title and aliases, a command by
-/// whether its label, other visible text, or an abbreviation matched.
 nonisolated struct QuickPickMatch {
   typealias Field = QuickPickField
 
@@ -182,7 +172,6 @@ nonisolated struct QuickPickMatch {
 
   enum Tier: Int, Comparable {
     case exactLabel, labelWord, labelSubstring, otherField, abbreviation
-
     static func < (lhs: Self, rhs: Self) -> Bool { lhs.rawValue < rhs.rawValue }
   }
 
@@ -206,14 +195,11 @@ nonisolated struct QuickPickMatch {
       if lhs.tier != rhs.tier { return lhs.tier < rhs.tier }
       if lhs.phrase != rhs.phrase { return lhs.phrase }
       if lhs.phrase, lhs.weight != rhs.weight { return lhs.weight > rhs.weight }
-      return (lhs.worst, lhs.total, lhs.penalty, -lhs.weight) < (
-        rhs.worst, rhs.total, rhs.penalty, -rhs.weight
-      )
+      return (lhs.worst, lhs.total, lhs.penalty, -lhs.weight)
+        < (rhs.worst, rhs.total, rhs.penalty, -rhs.weight)
     }
 
-    static func == (lhs: Self, rhs: Self) -> Bool {
-      !(lhs < rhs || rhs < lhs)
-    }
+    static func == (lhs: Self, rhs: Self) -> Bool { !(lhs < rhs || rhs < lhs) }
 
     mutating func add(_ hit: Field.Hit, field: Field) {
       worst = max(worst, hit.kind)
@@ -255,13 +241,12 @@ nonisolated struct QuickPickMatch {
 
   func results(_ entries: [PaletteEntry]) -> [PaletteEntry] {
     guard !tokens.isEmpty else { return entries }
-    let matches = entries.enumerated().compactMap { index, entry -> Result? in
-      guard let rank = match(entry) else { return nil }
-      return Result(rank: rank, index: index, entry: entry)
+    let ranked: [Result] = entries.enumerated().compactMap { index, entry in
+      match(entry).map { Result(rank: $0, index: index, entry: entry) }
     }
-    return matches.sorted { lhs, rhs in
-      lhs.rank == rhs.rank ? lhs.index < rhs.index : lhs.rank < rhs.rank
-    }.map { $0.entry }
+    return ranked.sorted {
+      $0.rank == $1.rank ? $0.index < $1.index : $0.rank < $1.rank
+    }.map(\.entry)
   }
 
   func match(_ entry: PaletteEntry) -> Rank? {
@@ -269,11 +254,9 @@ nonisolated struct QuickPickMatch {
     let fields = index?.fields(for: entry, source: source, build: prepare) ?? prepare(entry)
     if source == .session { return candidate(fields) }
     if let label = fields.first, var rank = candidate([label], contiguous: true) {
-      if rank.worst == .exact && (tokens.count == 1 || rank.phrase) {
-        rank.tier = .exactLabel
-      } else {
-        rank.tier = rank.worst <= .wordStart ? .labelWord : .labelSubstring
-      }
+      rank.tier =
+        rank.worst == .exact && (tokens.count == 1 || rank.phrase)
+        ? .exactLabel : (rank.worst <= .wordStart ? .labelWord : .labelSubstring)
       return rank
     }
     if var rank = candidate(fields, contiguous: true) {
@@ -287,8 +270,10 @@ nonisolated struct QuickPickMatch {
 
   private func prepare(_ entry: PaletteEntry) -> [Field] {
     if source == .session, case .session(let id) = entry.target {
-      let label = Field(entry.title, weight: 30, role: .title, strategy: .fuzzy)
-      var fields = [label, Field(id, weight: 10, strategy: .contiguous)]
+      var fields = [
+        Field(entry.title, weight: 30, role: .title, strategy: .fuzzy),
+        Field(id, weight: 10, strategy: .contiguous),
+      ]
       if let identity = entry.pullRequest?.identity {
         fields.append(Field(identity, weight: 10, strategy: .contiguous))
       }
@@ -298,27 +283,26 @@ nonisolated struct QuickPickMatch {
       return fields
     }
     let strategy: Field.Strategy = source == .command ? .words : .fuzzy
-    let label = Field(
-      Self.withoutEllipsis(entry.title), weight: 30, role: .title, strategy: strategy)
-    var fields = [label]
+    var fields = [
+      Field(Self.withoutEllipsis(entry.title), weight: 30, role: .title, strategy: strategy)
+    ]
     if !entry.detail.isEmpty {
       fields.append(Field(entry.detail, weight: 20, role: .detail, strategy: strategy))
     }
-    fields += entry.keywords.map { Field($0, weight: 10, strategy: strategy) }
-    return fields
+    return fields + entry.keywords.map { Field($0, weight: 10, strategy: strategy) }
   }
 
   private func candidate(_ fields: [Field], contiguous: Bool = false) -> Rank? {
     if !phrase.isEmpty {
-      let phrases = fields.compactMap { field -> Rank? in
+      let best = fields.compactMap { field -> Rank? in
         guard let hit = field.match(phrase, contiguousOnly: true) else { return nil }
         var rank = Rank(phrase: true)
         rank.add(hit, field: field)
         rank.titleOffsets = rank.titleOffsets.filter { !field.characters[$0].isWhitespace }
         rank.detailOffsets = rank.detailOffsets.filter { !field.characters[$0].isWhitespace }
         return rank
-      }
-      if let best = phrases.min() { return best }
+      }.min()
+      if let best { return best }
     }
     var rank = Rank()
     for token in tokens {
@@ -327,9 +311,8 @@ nonisolated struct QuickPickMatch {
       }
       guard
         let best = hits.min(by: {
-          ($0.hit.kind, $0.hit.penalty, -$0.field.weight) < (
-            $1.hit.kind, $1.hit.penalty, -$1.field.weight
-          )
+          ($0.hit.kind, $0.hit.penalty, -$0.field.weight)
+            < ($1.hit.kind, $1.hit.penalty, -$1.field.weight)
         })
       else { return nil }
       rank.add(best.hit, field: best.field)

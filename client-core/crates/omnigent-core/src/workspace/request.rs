@@ -1,28 +1,4 @@
 //! Typed requests for the session workspace routes, and their decoding.
-//!
-//! A [`WorkspaceRequest`] is validated when it is made, so nothing invalid is ever sent. It
-//! builds an [`HttpRequest`] from a [`HostedConnection`] (or a [`ServerEndpoint`] and bearer)
-//! and decodes the matching [`HttpResponse`] with the workspace status policy
-//! ([`super::error`]). The host sends it through its own `HttpTransport`.
-//!
-//! Routes, under `/v1/sessions/{session}/resources`:
-//!
-//! | Operation | Route |
-//! |---|---|
-//! | [`WorkspaceOperation::ListEnvironments`] | `GET environments` |
-//! | [`WorkspaceOperation::GetEnvironment`] | `GET environments/{env}` |
-//! | [`WorkspaceOperation::ListDirectory`] | `GET environments/{env}/filesystem[/{path}]?limit&order=asc[&after]` |
-//! | [`WorkspaceOperation::ReadFile`] | `GET environments/{env}/filesystem/{path}` |
-//! | [`WorkspaceOperation::DownloadFile`] | `GET environments/{env}/filesystem/{path}?download=true`, with `Range: bytes=a-b` for a part |
-//! | [`WorkspaceOperation::WriteFile`] | `PUT environments/{env}/filesystem/{path}` with `{content, encoding}` |
-//! | [`WorkspaceOperation::SearchPaths`] | `GET environments/{env}/search[/{path}]?q&limit[&include][&exclude]` |
-//! | [`WorkspaceOperation::SearchContent`] | `GET environments/{env}/content-search?q&case_sensitive&regex&include&exclude&limit` |
-//! | [`WorkspaceOperation::ListChanges`] | `GET environments/{env}/changes` |
-//! | [`WorkspaceOperation::FileDiff`] | `GET environments/{env}/diff/{path}` (not in `openapi.json`) |
-//! | [`WorkspaceOperation::ListSessionFiles`] | `GET files?limit&order=desc[&after]` |
-//!
-//! File paths are sent one percent-encoded segment per path segment (`docs/caf%C3%A9%20notes.md`),
-//! exactly as the web client's `browseLocationSegment` does, never with a leading `%2F`.
 
 use serde_json::{Value, json};
 use url::Url;
@@ -45,21 +21,21 @@ use crate::auth::endpoint::ServerEndpoint;
 use crate::auth::hosted::HostedConnection;
 use crate::client::SessionError;
 use crate::http::{HttpHeader, HttpRequest, HttpResponse};
+use crate::macros::{pub_enums, pub_structs};
 
 /// The environment every session's primary workspace uses.
 pub const DEFAULT_ENVIRONMENT_ID: &str = "default";
 /// The largest directory page the server returns.
 pub const MAX_DIRECTORY_LIMIT: u32 = 1000;
 
-/// One page of a directory.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DirectoryQuery {
-    /// The directory; the root lists the environment root.
-    pub path: WorkspacePath,
-    /// Entries per page, `1..=1000`.
-    pub limit: u32,
-    /// The previous page's [`DirectoryPage::next_cursor`].
-    pub after: Option<String>,
+pub_structs! {
+    /// One page of a directory.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct DirectoryQuery {
+        pub path: WorkspacePath => "The directory; the root lists the environment root.",
+        pub limit: u32 => "Entries per page, `1..=1000`.",
+        pub after: Option<String> => "The previous page's [`DirectoryPage::next_cursor`].",
+    }
 }
 
 impl DirectoryQuery {
@@ -74,31 +50,25 @@ impl DirectoryQuery {
     }
 }
 
-/// One page of session files.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SessionFilesQuery {
-    /// Files per page, `1..=1000`.
-    pub limit: u32,
-    /// The previous page's [`SessionFilesPage::next_cursor`].
-    pub after: Option<String>,
-}
-
-/// A file's new text.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FileWrite {
-    /// The file; created with its parent folders when missing.
-    pub path: WorkspacePath,
-    /// The whole new content, written as UTF-8.
-    pub content: String,
-}
-
-/// A file's raw bytes.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FileDownloadQuery {
-    /// The file.
-    pub path: WorkspacePath,
-    /// The bytes wanted; `None` for the whole file.
-    pub range: Option<ByteRange>,
+pub_structs! {
+    /// One page of session files.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct SessionFilesQuery {
+        pub limit: u32 => "Files per page, `1..=1000`.",
+        pub after: Option<String> => "The previous page's [`SessionFilesPage::next_cursor`].",
+    }
+    /// A file's new text.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct FileWrite {
+        pub path: WorkspacePath => "The file; created with its parent folders when missing.",
+        pub content: String => "The whole new content, written as UTF-8.",
+    }
+    /// A file's raw bytes.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct FileDownloadQuery {
+        pub path: WorkspacePath => "The file.",
+        pub range: Option<ByteRange> => "The bytes wanted; `None` for the whole file.",
+    }
 }
 
 /// The server-enforced boundary for an automatic chat image read.
@@ -119,65 +89,41 @@ impl ChatImageScope {
     }
 }
 
-/// What to ask for.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum WorkspaceOperation {
-    /// The session's environments.
-    ListEnvironments,
-    /// The request's environment.
-    GetEnvironment,
-    /// A directory page.
-    ListDirectory(DirectoryQuery),
-    /// A file's content.
-    ReadFile(WorkspacePath),
-    /// An inline image, with a scope the server must acknowledge.
-    ReadChatImage {
-        /// The canonical path segments, without a leading slash.
-        path: WorkspacePath,
-        /// The boundary the server must enforce.
-        scope: ChatImageScope,
-    },
-    /// Replaces a file's content.
-    WriteFile(FileWrite),
-    /// Files by name.
-    SearchPaths(PathSearchQuery),
-    /// Lines by content.
-    SearchContent(ContentSearchQuery),
-    /// The session's changed files.
-    ListChanges,
-    /// A changed file's before and after text.
-    FileDiff(WorkspacePath),
-    /// A file's raw bytes, whole or one range, without the read cap.
-    DownloadFile(FileDownloadQuery),
-    /// Files uploaded to the session. The environment is not used.
-    ListSessionFiles(SessionFilesQuery),
-}
-
-/// A decoded response.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum WorkspaceResponse {
-    /// [`WorkspaceOperation::ListEnvironments`].
-    Environments(Vec<WorkspaceEnvironment>),
-    /// [`WorkspaceOperation::GetEnvironment`].
-    Environment(WorkspaceEnvironment),
-    /// [`WorkspaceOperation::ListDirectory`].
-    Directory(DirectoryPage),
-    /// [`WorkspaceOperation::ReadFile`].
-    File(FileContent),
-    /// [`WorkspaceOperation::WriteFile`].
-    Written(FileWritten),
-    /// [`WorkspaceOperation::SearchPaths`].
-    PathSearch(PathSearchResult),
-    /// [`WorkspaceOperation::SearchContent`].
-    ContentSearch(ContentSearchResult),
-    /// [`WorkspaceOperation::ListChanges`].
-    Changes(ChangesList),
-    /// [`WorkspaceOperation::FileDiff`].
-    FileDiff(FileDiffContent),
-    /// [`WorkspaceOperation::ListSessionFiles`].
-    SessionFiles(SessionFilesPage),
-    /// [`WorkspaceOperation::DownloadFile`].
-    Download(FileDownload),
+pub_enums! {
+    /// What to ask for.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub enum WorkspaceOperation {
+        ListEnvironments => "The session's environments.",
+        GetEnvironment => "The request's environment.",
+        ListDirectory(DirectoryQuery) => "A directory page.",
+        ReadFile(WorkspacePath) => "A file's content.",
+        ReadChatImage {
+            path: WorkspacePath => "The canonical path segments, without a leading slash.",
+            scope: ChatImageScope => "The boundary the server must enforce.",
+        } => "An inline image, with a scope the server must acknowledge.",
+        WriteFile(FileWrite) => "Replaces a file's content.",
+        SearchPaths(PathSearchQuery) => "Files by name.",
+        SearchContent(ContentSearchQuery) => "Lines by content.",
+        ListChanges => "The session's changed files.",
+        FileDiff(WorkspacePath) => "A changed file's before and after text.",
+        DownloadFile(FileDownloadQuery) => "A file's raw bytes, whole or one range, without the read cap.",
+        ListSessionFiles(SessionFilesQuery) => "Files uploaded to the session. The environment is not used.",
+    }
+    /// A decoded response.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub enum WorkspaceResponse {
+        Environments(Vec<WorkspaceEnvironment>) => "[`WorkspaceOperation::ListEnvironments`].",
+        Environment(WorkspaceEnvironment) => "[`WorkspaceOperation::GetEnvironment`].",
+        Directory(DirectoryPage) => "[`WorkspaceOperation::ListDirectory`].",
+        File(FileContent) => "[`WorkspaceOperation::ReadFile`].",
+        Written(FileWritten) => "[`WorkspaceOperation::WriteFile`].",
+        PathSearch(PathSearchResult) => "[`WorkspaceOperation::SearchPaths`].",
+        ContentSearch(ContentSearchResult) => "[`WorkspaceOperation::SearchContent`].",
+        Changes(ChangesList) => "[`WorkspaceOperation::ListChanges`].",
+        FileDiff(FileDiffContent) => "[`WorkspaceOperation::FileDiff`].",
+        SessionFiles(SessionFilesPage) => "[`WorkspaceOperation::ListSessionFiles`].",
+        Download(FileDownload) => "[`WorkspaceOperation::DownloadFile`].",
+    }
 }
 
 /// A validated workspace request.
@@ -188,7 +134,6 @@ pub struct WorkspaceRequest {
     operation: WorkspaceOperation,
 }
 
-/// The route of a request: a fixed path, file path segments appended after it, and the query.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Route {
     pub(super) method: &'static str,
@@ -201,7 +146,6 @@ pub(super) struct Route {
 }
 
 impl Route {
-    /// `request` with this route's extra headers.
     pub(super) fn with_headers(&self, mut request: HttpRequest) -> HttpRequest {
         request.headers.extend(self.headers.iter().cloned());
         request
@@ -239,13 +183,8 @@ fn cursor(after: Option<&str>) -> Result<(), WorkspaceError> {
 
 impl WorkspaceRequest {
     /// Validates the ids and the operation's inputs.
-    ///
     /// # Errors
-    ///
-    /// [`WorkspaceError::InvalidIdentifier`] for an id that is not one plain path segment,
-    /// [`WorkspaceError::InvalidPath`] for the root where a file is required, and
-    /// [`WorkspaceError::InvalidQuery`] for a blank or multi-line query, a limit out of range,
-    /// an empty cursor or a malformed filter.
+    /// [`WorkspaceError::InvalidIdentifier`] for an id that is not one plain path segment, [`WorkspaceError::InvalidPath`] for the root where a file is required, and [`WorkspaceError::InvalidQuery`] for a blank or multi-line query, a limit out of range, an empty cursor or a malformed filter.
     pub fn new(
         session_id: &str,
         environment_id: &str,
@@ -259,13 +198,10 @@ impl WorkspaceRequest {
             {
                 return Err(super::path::PathError::Absolute.into());
             }
-            WorkspaceOperation::ListDirectory(query) => {
-                page_limit(query.limit)?;
-                cursor(query.after.as_deref())?;
-            }
-            WorkspaceOperation::ListSessionFiles(query) => {
-                page_limit(query.limit)?;
-                cursor(query.after.as_deref())?;
+            WorkspaceOperation::ListDirectory(DirectoryQuery { limit, after, .. })
+            | WorkspaceOperation::ListSessionFiles(SessionFilesQuery { limit, after }) => {
+                page_limit(*limit)?;
+                cursor(after.as_deref())?;
             }
             WorkspaceOperation::ReadFile(path)
             | WorkspaceOperation::ReadChatImage { path, .. }
@@ -443,36 +379,34 @@ impl WorkspaceRequest {
     }
 
     /// The request on `connection`, which must be connected.
-    ///
     /// # Errors
-    ///
-    /// [`SessionError::NotConnected`] (wrapped) before connecting, then the endpoint's URL and
-    /// bearer errors.
+    /// [`SessionError::NotConnected`] (wrapped) before connecting, then the endpoint's URL and bearer errors.
     pub fn build(&self, connection: &HostedConnection) -> Result<HttpRequest, WorkspaceError> {
-        let route = self.route()?;
-        let pairs: Vec<(&str, &str)> = route
-            .query
-            .iter()
-            .map(|(name, value)| (*name, value.as_str()))
-            .collect();
-        let request = connection
-            .request(route.method, &route.path, &pairs, "application/json")
-            .map_err(SessionError::from)?;
-        with_body(
-            with_segments(route.with_headers(request), &route.segments)?,
-            route.body.as_ref(),
-        )
+        self.build_with(|method, path, pairs| {
+            connection
+                .request(method, path, pairs, "application/json")
+                .map_err(SessionError::from)
+        })
     }
 
     /// The request on `endpoint` with `bearer`, for hosts that manage the connection themselves.
-    ///
     /// # Errors
-    ///
     /// The endpoint's URL and bearer errors.
     pub fn build_for_endpoint(
         &self,
         endpoint: &ServerEndpoint,
         bearer: Option<&SecretString>,
+    ) -> Result<HttpRequest, WorkspaceError> {
+        self.build_with(|method, path, pairs| {
+            endpoint
+                .request_with(method, path, pairs, "application/json", bearer)
+                .map_err(SessionError::from)
+        })
+    }
+
+    fn build_with(
+        &self,
+        make: impl FnOnce(&str, &str, &[(&str, &str)]) -> Result<HttpRequest, SessionError>,
     ) -> Result<HttpRequest, WorkspaceError> {
         let route = self.route()?;
         let pairs: Vec<(&str, &str)> = route
@@ -480,15 +414,7 @@ impl WorkspaceRequest {
             .iter()
             .map(|(name, value)| (*name, value.as_str()))
             .collect();
-        let request = endpoint
-            .request_with(
-                route.method,
-                &route.path,
-                &pairs,
-                "application/json",
-                bearer,
-            )
-            .map_err(SessionError::from)?;
+        let request = make(route.method, &route.path, &pairs)?;
         with_body(
             with_segments(route.with_headers(request), &route.segments)?,
             route.body.as_ref(),
@@ -526,11 +452,8 @@ impl WorkspaceRequest {
     }
 
     /// Decodes `response` to this request.
-    ///
     /// # Errors
-    ///
-    /// See [`WorkspaceError`]. A `401` yields `WorkspaceError::Session(Unauthorized)`; the caller
-    /// must end the connection ([`WorkspaceError::ends_connection`]).
+    /// See [`WorkspaceError`].
     pub fn decode(&self, response: &HttpResponse) -> Result<WorkspaceResponse, WorkspaceError> {
         // A download's body is the file, not JSON.
         if let WorkspaceOperation::DownloadFile(query) = &self.operation {
@@ -607,7 +530,6 @@ impl WorkspaceRequest {
     }
 }
 
-/// `request` carrying `body` as JSON, when there is one.
 pub(super) fn with_body(
     mut request: HttpRequest,
     body: Option<&Value>,
@@ -624,7 +546,6 @@ pub(super) fn with_body(
     Ok(request)
 }
 
-/// `request` with `segments` appended to its URL path, each percent-encoded as one segment.
 pub(super) fn with_segments(
     mut request: HttpRequest,
     segments: &[String],

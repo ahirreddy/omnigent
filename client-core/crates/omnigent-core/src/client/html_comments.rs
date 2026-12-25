@@ -1,20 +1,10 @@
-//! Comments on an HTML file's rendered preview, anchored to its source as the web's
-//! `htmlCommentBridge` anchors them (`findAnchorInSource`, `anchorOccurrence`).
-//!
-//! The preview reports the rendered text a reader selected and which copy of it (in document
-//! order) they picked. The comment stores that text as its anchor, with the offsets of the same
-//! copy in the source. Matching tolerates whitespace, since rendered prose collapses the
-//! newlines and indentation the source spells out, and skips source that never renders: tags
-//! (so attribute values), comments, and the contents of `script`, `style`, `title` and
-//! `noscript`. Offsets count characters (code points), as every comment's do.
+//! Comments on an HTML file's rendered preview, anchored to its source as the web's `htmlCommentBridge` anchors them (`findAnchorInSource`, `anchorOccurrence`).
 
 use super::comments::FileComment;
 
-/// The elements whose contents never render as text.
 const HIDDEN_ELEMENTS: [&str; 4] = ["script", "style", "title", "noscript"];
 
-/// Where a comment on `selected` text goes in `source`: the `occurrence` (0-based, counting only
-/// rendered text) of the whitespace-tolerant match. `None` when that copy isn't in the source.
+/// Where a comment on `selected` text goes in `source`: the `occurrence` (0-based, counting only rendered text) of the whitespace-tolerant match.
 #[must_use]
 pub fn html_anchor_range(source: &str, selected: &str, occurrence: u64) -> Option<(u64, u64)> {
     let source: Vec<char> = source.chars().collect();
@@ -25,9 +15,7 @@ pub fn html_anchor_range(source: &str, selected: &str, occurrence: u64) -> Optio
         .map(|(start, end)| (to_u64(start), to_u64(end)))
 }
 
-/// Which copy (0-based, in document order, counting only rendered text) of `anchor` the comment
-/// starting at `start` is on, so a repeated phrase highlights only the one commented. 0 when the
-/// anchor is blank.
+/// Which copy (0-based, in document order, counting only rendered text) of `anchor` the comment starting at `start` is on, so a repeated phrase highlights only the one commented.
 #[must_use]
 pub fn html_anchor_occurrence(source: &str, anchor: &str, start: u64) -> u64 {
     let source: Vec<char> = source.chars().collect();
@@ -51,8 +39,7 @@ pub fn previews_as_html(path: &str) -> bool {
     }
 }
 
-/// The copy of an HTML file's comment's anchor its preview highlights; `None` for other files
-/// and for comments without anchor text.
+/// The copy of an HTML file's comment's anchor its preview highlights; `None` for other files and for comments without anchor text.
 #[must_use]
 pub fn comment_html_occurrence(comment: &FileComment, text: &str) -> Option<u64> {
     if !previews_as_html(&comment.path) {
@@ -70,17 +57,14 @@ fn to_u64(value: usize) -> u64 {
     u64::try_from(value).unwrap_or(u64::MAX)
 }
 
-/// Every code point through U+0020 separates words, as the preview's whitespace folding does.
 const fn is_folded_space(character: char) -> bool {
     character <= ' '
 }
 
-/// JavaScript's `trim` whitespace.
 const fn is_trimmed_space(character: char) -> bool {
     character.is_whitespace() || character == '\u{feff}'
 }
 
-/// The anchor's words: the trimmed text split on runs of folded whitespace. `None` when blank.
 fn anchor_pieces(anchor: &str) -> Option<Vec<Vec<char>>> {
     let trimmed = anchor.trim_matches(is_trimmed_space);
     if trimmed.is_empty() {
@@ -107,8 +91,6 @@ fn anchor_pieces(anchor: &str) -> Option<Vec<Vec<char>>> {
     Some(pieces)
 }
 
-/// The end of the anchor matched at `start`: each word in turn, one or more folded spaces
-/// between them.
 fn match_at(source: &[char], start: usize, pieces: &[Vec<char>]) -> Option<usize> {
     let mut at = start;
     for (index, piece) in pieces.iter().enumerate() {
@@ -131,7 +113,6 @@ fn match_at(source: &[char], start: usize, pieces: &[Vec<char>]) -> Option<usize
     (at > start).then_some(at)
 }
 
-/// The anchor's non-overlapping matches in document order, outside source that never renders.
 fn rendered_matches<'a>(
     source: &'a [char],
     pieces: &'a [Vec<char>],
@@ -154,7 +135,6 @@ fn rendered_matches<'a>(
     })
 }
 
-/// Whether `index` falls in any of the `ranges`, sorted by start.
 fn in_ranges(index: usize, ranges: &[(usize, usize)]) -> bool {
     for (start, end) in ranges {
         if index < *start {
@@ -167,8 +147,6 @@ fn in_ranges(index: usize, ranges: &[(usize, usize)]) -> bool {
     false
 }
 
-/// The `[start, end)` ranges of `source` that never render as text, sorted by start: comments,
-/// hidden elements with their contents, and every tag.
 fn non_rendered_ranges(source: &[char]) -> Vec<(usize, usize)> {
     let mut ranges = comment_ranges(source);
     ranges.extend(hidden_element_ranges(source));
@@ -186,7 +164,6 @@ fn find(source: &[char], from: usize, needle: &str) -> Option<usize> {
     })
 }
 
-/// `<!-- … -->`.
 fn comment_ranges(source: &[char]) -> Vec<(usize, usize)> {
     let mut ranges = Vec::new();
     let mut from = 0;
@@ -200,7 +177,6 @@ fn comment_ranges(source: &[char]) -> Vec<(usize, usize)> {
     ranges
 }
 
-/// `<…>`: each `<` to the next `>`.
 fn tag_ranges(source: &[char]) -> Vec<(usize, usize)> {
     let mut ranges = Vec::new();
     let mut from = 0;
@@ -219,7 +195,6 @@ const fn is_word(character: char) -> bool {
     character.is_ascii_alphanumeric() || character == '_'
 }
 
-/// Whether `source` at `at` spells `name`, ignoring ASCII case.
 fn spells(source: &[char], at: usize, name: &str) -> bool {
     name.chars().enumerate().all(|(offset, expected)| {
         source
@@ -228,7 +203,6 @@ fn spells(source: &[char], at: usize, name: &str) -> bool {
     })
 }
 
-/// A hidden element from its opening tag through its first closing tag (`</name >`).
 fn hidden_element_ranges(source: &[char]) -> Vec<(usize, usize)> {
     let mut ranges = Vec::new();
     let mut index = 0;
@@ -255,7 +229,6 @@ fn hidden_element_ranges(source: &[char]) -> Vec<(usize, usize)> {
     ranges
 }
 
-/// The end of the first `</name>` (spaces allowed before `>`) from `from`.
 fn closing_tag_end(source: &[char], from: usize, name: &str) -> Option<usize> {
     let mut at = from;
     while let Some(start) = find(source, at, "</") {

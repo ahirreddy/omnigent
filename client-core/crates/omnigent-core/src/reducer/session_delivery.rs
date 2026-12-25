@@ -60,7 +60,6 @@ pub(super) fn message(call: &FunctionCallData) -> Option<DetailSection> {
     section("session-message-input", fields)
 }
 
-/// A harness may wrap its result in MCP text blocks or a single result string.
 fn wrapped_text(value: &Value) -> Option<String> {
     if let Some(map) = object(value) {
         return (map.len() == 1)

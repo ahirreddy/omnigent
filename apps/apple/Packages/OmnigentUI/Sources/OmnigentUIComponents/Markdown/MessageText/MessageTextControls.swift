@@ -3,28 +3,26 @@
   import OmnigentPlatform
   public import UniformTypeIdentifiers
 
-  /// A list that scrolls for the keys a read-only message text in it passes on.
   @MainActor
   protocol MessageTextKeyScrolling: AnyObject {
-    /// Scrolls for `event`.
-    /// - Returns: Whether it did, so the text does nothing more with it.
     func scrollsForKey(_ event: NSEvent) -> Bool
   }
 
-  /// A message's selectable text on TextKit 2. Links show the pointing hand (``linkAt`` finds
-  /// them), and copying gives plain text.
   final class MessageTextKitView: NSTextView {
-    /// The link at a point in this view.
     var fileMenu: ((CGPoint) -> NSMenu?)?
     var linkAt: ((CGPoint) -> URL?)?
-    /// Told when the view gives up the keyboard.
     var resigned: (() -> Void)?
     private(set) var dragSelection: TranscriptDragSelection?
     private weak var trackingSelection: TranscriptDragSelection?
+    private var pointerArea: NSTrackingArea?
+    var pointerLocation: (() -> NSPoint)?
+    private(set) lazy var turns = LinkHandTurns { [weak self] in self?.turnEnded() }
+    private(set) var isOverLinkNow = false { didSet { turns.isWatching = isOverLinkNow } }
 
-    func acceptScrollSelection(_ selection: TranscriptDragSelection) {
-      dragSelection = selection
-    }
+    static let viewportCoversText =
+      UserDefaults.standard.string(forKey: "omnigent:message-text-viewport") == "full"
+
+    func acceptScrollSelection(_ selection: TranscriptDragSelection) { dragSelection = selection }
 
     override func autoscroll(with event: NSEvent) -> Bool {
       guard let trackingSelection else { return super.autoscroll(with: event) }
@@ -36,45 +34,20 @@
       dragSelection = nil
     }
 
-    private var pointerArea: NSTrackingArea?
-    /// Where the pointer is in the window; tests give their own, the real one is far away.
-    var pointerLocation: (() -> NSPoint)?
-    /// Puts the hand back as each turn ends while the pointer rests on a link.
-    private(set) lazy var turns = LinkHandTurns { [weak self] in self?.turnEnded() }
-    /// Whether the hand is up for a link under the pointer.
-    private(set) var isOverLinkNow = false {
-      didSet { turns.isWatching = isOverLinkNow }
-    }
-
-    /// `omnigent:message-text-viewport full`: TextKit's viewport covers the whole text, so its
-    /// fragments draw once instead of being recycled and drawn again as the transcript scrolls.
-    static let viewportCoversText =
-      UserDefaults.standard.string(forKey: "omnigent:message-text-viewport") == "full"
-
-    override var visibleRect: NSRect {
-      Self.viewportCoversText ? bounds : super.visibleRect
-    }
-
+    override var visibleRect: NSRect { Self.viewportCoversText ? bounds : super.visibleRect }
     override var preparedContentRect: NSRect {
       get { Self.viewportCoversText ? bounds : super.preparedContentRect }
       set { super.preparedContentRect = newValue }
     }
 
-    /// Copies as plain text, as a selection on the web does: of the types the text view writes,
-    /// only its plain string (under its modern name or its legacy one).
     override var writablePasteboardTypes: [NSPasteboard.PasteboardType] {
-      super.writablePasteboardTypes.filter {
-        $0 == .string || $0.rawValue == "NSStringPboardType"
-      }
+      super.writablePasteboardTypes.filter { $0 == .string || $0.rawValue == "NSStringPboardType" }
     }
 
-    /// The plain text a copy of `range` gives: without list markers, placeholder lines or
-    /// attachment characters (``NSAttributedString/messageCopyText(in:)``).
     func copiedText(in range: NSRange) -> String {
       textContentStorage?.attributedString?.messageCopyText(in: range) ?? ""
     }
 
-    /// The selection's copied text, its ranges a line apart.
     var copiedSelection: String {
       selectedRanges.map { copiedText(in: $0.rangeValue) }.joined(separator: "\n")
     }
@@ -94,7 +67,6 @@
 
     override func resignFirstResponder() -> Bool {
       let resigned = super.resignFirstResponder()
-      // One selection in the transcript at a time: a click elsewhere ends this one.
       let selected = selectedRange()
       if resigned, selected.length > 0 {
         setSelectedRange(NSRange(location: selected.location, length: 0))
@@ -106,7 +78,6 @@
       return resigned
     }
 
-    /// With nothing selected, a right click opens the message's own menu, as beside the text.
     override func menu(for event: NSEvent) -> NSMenu? {
       if let menu = fileMenu?(convert(event.locationInWindow, from: nil)) { return menu }
       return selectedRange().length > 0 ? super.menu(for: event) : nil
@@ -118,7 +89,6 @@
         return
       }
       guard selectedRange().length > 0 else {
-        // AppKit declares `nextResponder` unowned(unsafe); it is only messaged here.
         unsafe nextResponder?.rightMouseDown(with: event)
         return
       }
@@ -129,15 +99,11 @@
       if !(event.modifierFlags.contains(.command) && event.charactersIgnoringModifiers == "c") {
         endDragSelection()
       }
-      // In a list that scrolls for them, a read-only text's arrows, Page Up and Down and Space
-      // scroll the list, as a reader of a page expects; Shift-arrows still select.
       if !isEditable, let list = enclosingKeyScroller, list.scrollsForKey(event) { return }
       super.keyDown(with: event)
     }
 
-    /// The nearest view around this one that scrolls for keys.
     private var enclosingKeyScroller: (any MessageTextKeyScrolling)? {
-      // AppKit declares `superview` unowned(unsafe); the chain is only read here.
       var view = unsafe superview
       while let current = view {
         if let scroller = current as? any MessageTextKeyScrolling { return scroller }
@@ -147,7 +113,6 @@
     }
 
     override func mouseDown(with event: NSEvent) {
-      // A click selects here, so this view takes the keyboard first, as a text field does.
       if let window = unsafe window, window.firstResponder !== self {
         window.makeFirstResponder(self)
       }
@@ -156,7 +121,6 @@
       dragSelection = drag
       trackingSelection = drag
       super.mouseDown(with: event)
-      // AppKit consumes the drag and mouse-up in its native text tracking loop.
       if let released = NSApp.currentEvent, released.type == .leftMouseUp,
         released.timestamp >= event.timestamp, let drag
       {
@@ -172,7 +136,6 @@
 
     override func updateTrackingAreas() {
       super.updateTrackingAreas()
-      // One area that follows the visible rect, so scrolling rebuilds nothing.
       guard pointerArea == nil else { return }
       let area = NSTrackingArea(
         rect: .zero,
@@ -212,9 +175,6 @@
       }
     }
 
-    /// The hand over a link this view shows, as ``LinkPointerAreas`` shows it over a `Text`:
-    /// put back as each turn ends while the pointer rests there, then the I-beam over the text
-    /// or the arrow off it.
     private func pointerMoved(to location: NSPoint) {
       if isOverLink(location) {
         isOverLinkNow = true
@@ -226,26 +186,22 @@
     }
 
     private func turnEnded() {
-      guard let location = unsafe turns.restingLocation(in: window, given: pointerLocation)
-      else { return }
+      guard let location = unsafe turns.restingLocation(in: window, given: pointerLocation) else {
+        return
+      }
       pointerMoved(to: location)
     }
 
-    /// Whether a link is under `location`, in the window's coordinates, and nothing covers it.
     func isOverLink(_ location: NSPoint) -> Bool {
       linkAt?(convert(location, from: nil)) != nil && isOwnText(at: location)
     }
 
-    /// Whether a click at `location`, in the window's coordinates, would reach this text.
     private func isOwnText(at location: NSPoint) -> Bool {
-      // AppKit declares `window` and `superview` unowned(unsafe); both are only read here.
       guard let content = unsafe window?.contentView else { return false }
       let hit = unsafe content.hitTest(content.superview?.convert(location, from: nil) ?? location)
       return hit.map { $0 === self || $0.isDescendant(of: self) } ?? false
     }
 
-    /// Sets the view up to show message text: read-only and selectable, transparent, with no
-    /// insets, links in `palette`'s color, and find left to the window.
     func configureForMessage(palette: MessageTextPalette) {
       isEditable = false
       isSelectable = true
@@ -255,12 +211,10 @@
       textContainerInset = .zero
       isVerticallyResizable = false
       isHorizontallyResizable = false
-      // Find stays the window's: one message's own find bar or panel would search only it.
       usesFindBar = false
       usesFindPanel = false
       isIncrementalSearchingEnabled = false
       displaysLinkToolTips = false
-      // Markdown supplies the links. Automatic checks start the spell checker during scrolling.
       enabledTextCheckingTypes = 0
       linkTextAttributes = [
         .foregroundColor: palette.link,
@@ -270,8 +224,6 @@
     }
   }
 
-  /// A code block's controls, as ``CodeBlockView`` draws them: Wrap, Download and a Copy button
-  /// that says "Copied" for a moment. The text draws the language beside them.
   final class MessageCodeHeaderView: NSView {
     private let labelFont: NSFont
     let wrapButton: NSButton
@@ -282,7 +234,6 @@
     private let languageLabel: NSTextField?
     private let palette: MessageTextPalette
     private var reset: Task<Void, Never>?
-    /// Wrap was turned on or off.
     var wrapChanged: ((Bool) -> Void)?
     var rightToLeft = false {
       didSet {
@@ -292,7 +243,6 @@
       }
     }
 
-    /// Whether long lines wrap; otherwise they scroll sideways.
     var wrapsLines: Bool {
       get { wrapButton.state == .on }
       set {
@@ -310,8 +260,7 @@
       self.palette = palette
       labelFont = palette.sectionFont
       let symbolSize = palette.style.ramp.body
-      wrapButton = Self.iconButton(
-        "text.word.spacing", label: "Wrap code lines", size: symbolSize)
+      wrapButton = Self.iconButton("text.word.spacing", label: "Wrap code lines", size: symbolSize)
       downloadButton = Self.iconButton(
         "arrow.down.circle", label: "Download code", size: symbolSize)
       copyButton = MessageHoverButton(highlight: palette.hover)
@@ -348,13 +297,10 @@
     }
 
     @available(*, unavailable)
-    required init?(coder: NSCoder) {
-      fatalError("init(coder:) is not supported")
-    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
     override var isFlipped: Bool { true }
 
-    /// A borderless button showing one symbol, which names it to accessibility.
     private static func iconButton(_ name: String, label: String, size: CGFloat) -> NSButton {
       let button = NSButton(title: "", target: nil, action: nil)
       button.isBordered = false
@@ -373,28 +319,25 @@
       if let languageLabel {
         let remaining =
           bounds.width - 2 * Theme.Spacing.medium - 2 * target - 3 * Theme.Spacing.small
-        let compact = remaining < languageLabel.intrinsicContentSize.width + copyWidth
-        let position: NSControl.ImagePosition = compact ? .imageOnly : .imageLeading
+        let position: NSControl.ImagePosition =
+          remaining < languageLabel.intrinsicContentSize.width + copyWidth
+          ? .imageOnly : .imageLeading
         if copyButton.imagePosition != position { copyButton.imagePosition = position }
       }
       for button in [copyButton, downloadButton, wrapButton] {
-        // Size the Copy button to its icon, gap and label before rounding.
-        let content =
-          button === copyButton && button.imagePosition != .imageOnly
-          ? copyWidth : 0
-        let width = max(target, content)
+        let width = max(
+          target, button === copyButton && button.imagePosition != .imageOnly ? copyWidth : 0)
         button.frame = CGRect(
           x: rightToLeft ? bounds.maxX - trailing : trailing - width, y: top, width: width,
           height: target)
         trailing -= width + Theme.Spacing.small
       }
       if let languageLabel {
-        let height = languageLabel.intrinsicContentSize.height
         let width = max(0, trailing - Theme.Spacing.medium)
         languageLabel.frame = CGRect(
           x: rightToLeft ? bounds.maxX - Theme.Spacing.medium - width : Theme.Spacing.medium,
           y: palette.codeHeaderBaseline - languageLabel.firstBaselineOffsetFromTop,
-          width: width, height: height)
+          width: width, height: languageLabel.intrinsicContentSize.height)
       }
     }
 
@@ -408,7 +351,6 @@
         + (languageLabel?.intrinsicContentSize.width ?? 0) + max(Theme.Control.target, copyWidth)
     }
 
-    /// Reused and streaming blocks keep their controls and copy the current source.
     func setContent(code: String, language: String?) {
       guard self.code != code || self.language != language else { return }
       self.code = code
@@ -428,8 +370,7 @@
     }
 
     @objc private func download() {
-      MessageTextExport.save(
-        code, name: "snippet.\(CodeFileExtension.for(language))", from: self)
+      MessageTextExport.save(code, name: "snippet.\(CodeFileExtension.for(language))", from: self)
     }
 
     @objc private func copyCode() {
@@ -437,29 +378,23 @@
       showCopied(true)
       reset?.cancel()
       reset = Task { [weak self] in
-        do {
-          try await Task.sleep(for: Theme.Timing.pause(.seconds(1.5)))
-        } catch {
-          // A newer copy or the view going away cancelled it; that one shows its own state.
-          return
-        }
+        guard (try? await Task.sleep(for: Theme.Timing.pause(.seconds(1.5)))) != nil else { return }
         self?.showCopied(false)
       }
     }
 
     private func showCopied(_ copied: Bool) {
-      copyButton.title = copied ? "Copied" : "Copy code"
+      let title = copied ? "Copied" : "Copy code"
+      copyButton.title = title
       copyButton.image = NSImage(
-        systemSymbolName: copied ? "checkmark" : "doc.on.doc",
-        accessibilityDescription: copied ? "Copied" : "Copy code")?
+        systemSymbolName: copied ? "checkmark" : "doc.on.doc", accessibilityDescription: title)?
         .withSymbolConfiguration(
           NSImage.SymbolConfiguration(pointSize: labelFont.pointSize, weight: .medium))
-      copyButton.setAccessibilityLabel(copied ? "Copied" : "Copy code")
+      copyButton.setAccessibilityLabel(title)
       needsLayout = true
     }
   }
 
-  /// The same native action row for selectable transcript grids and drawn TextKit tables.
   final class MessageTableControlsView: NSView {
     var table: MarkdownTable?
     var onExpand: (() -> Void)?
@@ -479,7 +414,23 @@
       if stamp == nil { mountButtons() }
     }
 
-    /// Keep the drawn controls current until the row settles or receives a click.
+    convenience init(table: MarkdownTable, palette: MessageTextPalette) {
+      let style = palette.style
+      var values = NativeViewContext()
+      values.typeRamp = style.ramp
+      values.colorScheme = style.isDark ? .dark : .light
+      let environment = TranscriptTableEnvironment()
+      environment.values = values
+      self.init(environment: environment)
+      self.table = table
+      appearance = NSAppearance(named: style.isDark ? .darkAqua : .aqua)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+    override var isFlipped: Bool { true }
+
     func updateStamp(_ image: MessageTextChromeStamp?) {
       guard stamp != nil else { return }
       guard let image else {
@@ -530,34 +481,15 @@
       super.mouseDown(with: event)
     }
 
-    convenience init(table: MarkdownTable, palette: MessageTextPalette) {
-      let style = palette.style
-      var values = NativeViewContext()
-      values.typeRamp = style.ramp
-      values.colorScheme = style.isDark ? .dark : .light
-      let environment = TranscriptTableEnvironment()
-      environment.values = values
-      self.init(environment: environment)
-      self.table = table
-      appearance = NSAppearance(named: style.isDark ? .darkAqua : .aqua)
-    }
-
-    override var isFlipped: Bool { true }
-
     override func layout() {
       super.layout()
       let rightToLeft =
-        direction.map { $0 == .rightToLeft }
-        ?? (userInterfaceLayoutDirection == .rightToLeft)
+        direction.map { $0 == .rightToLeft } ?? (userInterfaceLayoutDirection == .rightToLeft)
       for (control, button) in zip(MarkdownTableControl.allCases, subviews) {
-        let frame = control.frame(
-          in: bounds, rightToLeft: rightToLeft)
+        let frame = control.frame(in: bounds, rightToLeft: rightToLeft)
         if button.frame != frame { button.frame = frame }
       }
     }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
     private func menuButton(actions: [MarkdownTableAction]) -> NSPopUpButton {
       let button = NSPopUpButton(frame: .zero, pullsDown: true)
@@ -597,8 +529,9 @@
 
     func presentNativeTable(in values: NativeViewContext?) -> Bool {
       guard let parent = unsafe window, let table else { return false }
-      let context = values ?? NativeViewContext(view: self)
-      parent.beginSheet(MacExpandedMarkdownTable(table: table, values: context, owner: parent))
+      parent.beginSheet(
+        MacExpandedMarkdownTable(
+          table: table, values: values ?? NativeViewContext(view: self), owner: parent))
       return true
     }
 
@@ -607,10 +540,8 @@
     }
   }
 
-  /// A borderless button with ``View/hoverHighlight(cornerRadius:)``'s fill under the pointer.
   final class MessageHoverButton: NSButton {
     private let highlight: NSColor
-    /// Whether the pointer is over it, for tests.
     private(set) var isHovered = false {
       didSet { if isHovered != oldValue { needsDisplay = true } }
     }
@@ -623,9 +554,7 @@
     }
 
     @available(*, unavailable)
-    required init?(coder: NSCoder) {
-      fatalError("init(coder:) is not supported")
-    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
     override func viewWillMove(toWindow newWindow: NSWindow?) {
       super.viewWillMove(toWindow: newWindow)
@@ -635,15 +564,14 @@
     override func draw(_ dirtyRect: NSRect) {
       if isHovered, isEnabled {
         highlight.setFill()
-        NSBezierPath(
-          roundedRect: bounds, xRadius: Theme.Radius.small, yRadius: Theme.Radius.small
-        ).fill()
+        NSBezierPath(roundedRect: bounds, xRadius: Theme.Radius.small, yRadius: Theme.Radius.small)
+          .fill()
       }
       super.draw(dirtyRect)
     }
   }
 
-  /// Saves text to the selected location and reports failures in an alert.
+  /// Saves text or data via `NSSavePanel` and reports write failures.
   @MainActor
   public enum MessageTextExport {
     static func save(_ text: String, name: String, type: UTType? = nil, from view: NSView) {
@@ -658,10 +586,10 @@
     ) {
       let panel = NSSavePanel()
       panel.nameFieldStringValue = name
-      let named = UTType(filenameExtension: URL(filePath: name).pathExtension)
-      if let kind = type ?? named { panel.allowedContentTypes = [kind] }
+      if let kind = type ?? UTType(filenameExtension: URL(filePath: name).pathExtension) {
+        panel.allowedContentTypes = [kind]
+      }
       panel.allowsOtherFileTypes = true
-      // AppKit declares `window` unowned(unsafe); it is only used to present the panel.
       let window = unsafe view.window
       let finish: (NSApplication.ModalResponse) -> Void = { response in
         guard response == .OK, allowsWrite?() != false, let url = panel.url else { return }
@@ -684,26 +612,14 @@
       alert.messageText = "Could Not Save"
       alert.informativeText = error.localizedDescription
       alert.addButton(withTitle: "OK")
-      if let window {
-        alert.beginSheetModal(for: window)
-      } else {
-        alert.runModal()
-      }
+      if let window { alert.beginSheetModal(for: window) } else { alert.runModal() }
     }
   }
 
-  /// A block's controls at rest as images (``MessageTextChromeStamp``), taken from the controls
-  /// themselves once per look and scale, so a drawn run shows them without making them: a code
-  /// block's header (Wrap, Download, Copy) and a table's row (Copy, Download, Expand).
   @MainActor
   enum MessageTextChromeStamps {
-    /// `omnigent:message-text-chrome views` makes every drawn run's controls as views at once,
-    /// to measure what drawing them saves.
     static let isEnabled =
       UserDefaults.standard.string(forKey: "omnigent:message-text-chrome") != "views"
-
-    /// A code header's stamp is this wide: wider than its controls, which keep to its trailing
-    /// edge, so it fits any header.
     static let codeWidth: CGFloat = 240
     static let tableWidth = MessageTextMetrics.tableButtonWidth
 
@@ -719,7 +635,6 @@
 
     private static var made: [Key: Stamps] = [:]
 
-    /// The stamps for `palette`'s look at `scale`, taken on first ask.
     static func stamps(for palette: MessageTextPalette, scale: CGFloat) -> Stamps {
       guard isEnabled, scale > 0 else { return Stamps() }
       let key = Key(style: palette.style, scale: scale)
@@ -734,15 +649,12 @@
           table: MarkdownTable(header: [], rows: [], alignments: []), palette: palette),
         size: CGSize(width: tableWidth, height: MessageTextMetrics.tableControlsHeight),
         scale: scale, isDark: isDark, isTrailing: false)
-      // A few looks at most: light and dark, a size or two.
       if made.count >= 8 { made.removeAll() }
       let stamps = Stamps(code: code, table: table)
       made[key] = stamps
       return stamps
     }
 
-    /// `view` at rest, `size` points at `scale`, in a window that never shows; `nil` when it
-    /// draws nothing there, so its run makes the view instead.
     static func stamp(
       _ view: NSView, size: CGSize, scale: CGFloat, isDark: Bool, isTrailing: Bool
     ) -> MessageTextChromeStamp? {
@@ -751,14 +663,12 @@
         backing: .buffered, defer: true)
       window.isReleasedWhenClosed = false
       window.appearance = NSAppearance(named: isDark ? .darkAqua : .aqua)
-      // AppKit aligns pop-up button images differently outside a table.
       let container = NSTableCellView(frame: CGRect(origin: .zero, size: size))
       window.contentView = container
       view.frame = container.bounds
       container.addSubview(view)
       container.layoutSubtreeIfNeeded()
       defer { window.contentView = nil }
-      // No planes: the rep allocates its own pixels.
       guard
         let rep = unsafe NSBitmapImageRep(
           bitmapDataPlanes: nil, pixelsWide: Int((size.width * scale).rounded(.up)),
@@ -772,7 +682,6 @@
       return MessageTextChromeStamp(image: image, size: size, isTrailing: isTrailing)
     }
 
-    /// Whether any pixel of `rep` is drawn.
     static func hasInk(_ rep: NSBitmapImageRep) -> Bool {
       for line in 0..<rep.pixelsHigh {
         for column in 0..<rep.pixelsWide

@@ -1,18 +1,4 @@
 //! Remote agent browser: the client side of protocol v1 (design doc section 5).
-//!
-//! Everything here is sans-IO:
-//!
-//! - [`attach`]: [`RemoteBrowserAttach`], the attach state machine (connect, reconnect with
-//!   backoff, ping watchdog, acks, close codes, control ownership, keyframe requests).
-//! - [`codec`]: Annex-B NAL splitting and access-unit assembly, Annex-B to AVCC with SPS/PPS
-//!   extraction, the per-connection [`VideoTrack`] and the latest-wins [`VideoQueue`].
-//! - [`state`]: [`TabState`], the tab as host messages describe it.
-//! - [`input`]: input validation and mouse coalescing.
-//! - [`keymap`]: macOS virtual key codes and USB HID usages to DOM `code` and `key`.
-//! - [`viewport`]: letterboxing, point mapping and "Fit to window".
-//! - [`rest`]: tab list, create, delete, profiles and the attach upgrade request.
-//!
-//! The wire models live in [`omnigent_protocol::remote_browser`].
 
 pub mod attach;
 pub mod codec;
@@ -24,8 +10,11 @@ pub mod viewport;
 
 /// Which protocol to use when opening a remote browser.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-#[cfg_attr(feature = "uniffi", uniffi(name = "RemoteBrowserBackend"))]
+#[cfg_attr(
+    feature = "uniffi",
+    derive(uniffi::Enum),
+    uniffi(name = "RemoteBrowserBackend")
+)]
 pub enum BrowserBackend {
     /// A session's headless Chrome with a live JPEG stream.
     Chrome,

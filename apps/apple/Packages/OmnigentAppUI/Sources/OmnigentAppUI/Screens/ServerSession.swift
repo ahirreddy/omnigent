@@ -18,13 +18,30 @@ import os
 #endif
 
 enum AppPlatform {
-  static var isMac: Bool {
-    #if os(macOS)
-      true
-    #else
-      false
-    #endif
-  }
+  #if os(macOS)
+    static let isMac = true
+    static func sandboxChrome(
+      core: ClientCore?, paired: PairedSandboxChrome?
+    ) -> (chrome: (any SandboxChromeTransport)?, provider: String?) {
+      let sandbox = core.flatMap { MacSandboxChrome.installed(core: $0) }
+      return (sandbox, sandbox?.provider)
+    }
+    static func authOptions(in context: NativeViewContext) -> AuthViewOptions {
+      var options = AuthViewOptions()
+      (options.accent, options.openURL) = (context.controlAccent, context.openURL)
+      options.locale = context.locale
+      options.direction = context.isRightToLeft ? .rightToLeft : .leftToRight
+      return options
+    }
+  #else
+    static let isMac = false
+    static func sandboxChrome(
+      core: ClientCore?, paired: PairedSandboxChrome?
+    ) -> (chrome: (any SandboxChromeTransport)?, provider: String?) { (paired, nil) }
+    static func authOptions(in context: NativeViewContext) -> AuthViewOptions {
+      context.phoneAuthOptions
+    }
+  #endif
 }
 
 /// One server connection on screen.
@@ -69,7 +86,6 @@ public final class ServerSession {
   /// Runs on the core's offline demo server (``demo()``).
   public private(set) var isDemo = false
   @ObservationIgnored private var pendingFiles: [String: (path: String, offset: UInt64?)] = [:]
-
   /// Wraps an existing store.
   public init(
     connection: ConnectionStore, opener: ExternalURLOpener = .system,
@@ -79,7 +95,7 @@ public final class ServerSession {
   ) {
     self.connection = connection
     forkRequests = ForkRequests(presentsBanners: true) { [weak connection] in
-      connection?.connectedServer.map { $0.baseUrl + "\n" + $0.userId }
+      connection?.accountKey
     }
     designOutbox = DesignRequestOutbox(connection: connection, storage: designOutboxStorage)
     let paging = connection.sessionList.paging
@@ -92,14 +108,11 @@ public final class ServerSession {
     // Remote tabs are offered once the server says so, unless a connector or default forces them.
     let forced = remoteBrowser != nil || RemoteBrowserAvailability.forced()
     remoteBrowsersForced = forced
-    #if os(macOS)
-      let sandbox = connection.core.flatMap { MacSandboxChrome.installed(core: $0) }
-      sandboxChromeProvider = sandbox?.provider
-    #else
-      let sandbox = pairedSandbox
-    #endif
+    let sandbox = AppPlatform.sandboxChrome(core: connection.core, paired: pairedSandbox)
+    sandboxChromeProvider = sandbox.provider
     remoteBrowsers =
-      (remoteBrowser ?? RemoteBrowserAvailability.connector(core: connection.core, sandbox: sandbox))
+      (remoteBrowser
+      ?? RemoteBrowserAvailability.connector(core: connection.core, sandbox: sandbox.chrome))
       .map { RemoteBrowserTabs(connector: $0, offered: forced) }
     // An SSH viewer can stay alive while its tab is hidden, even across a fresh sign-in.
     remoteBrowserSignIn.bind(
@@ -108,8 +121,7 @@ public final class ServerSession {
         guard let self else { return }
         remoteBrowsers?.detachAll()
         if !remoteBrowsersForced { remoteBrowsers?.backend = nil }
-        remoteBrowserUnavailable = false
-        remoteBrowserOfferAccount = nil
+        (remoteBrowserUnavailable, remoteBrowserOfferAccount) = (false, nil)
         sandboxChromeHosts.removeAll()
       })
     tabs.stopSideChat = { [weak connection, weak tabs] childID in
@@ -128,7 +140,6 @@ public final class ServerSession {
       return await stop()
     }
   }
-
   /// A session over the live host services.
   public static func live(keychain: KeychainModeSelection.Choice) -> ServerSession {
     let connection = ConnectionStore(
@@ -138,21 +149,17 @@ public final class ServerSession {
     connection.draftArchive = ComposerDraftArchive.shared
     return ServerSession(connection: connection, designOutboxStorage: .shared)
   }
-
   /// A session over the core's offline demo server.
   public static func demo() throws -> ServerSession {
     let session = ServerSession(connection: try PreviewData.demoStore())
     session.isDemo = true
     return session
   }
-
   /// The demo server's address, which a demo window connects to when nothing else is bound.
   public static let demoServerURL = PreviewData.demoServerURL
-
   /// Opens `sessionID`: its conversation (stream and history), terminal list and workspace.
   public func open(_ sessionID: String) {
-    // `conversation(_:)` returns nil only when the core failed to start; that failure is in
-    // `connection.issues`, which the screen shows.
+    // `conversation(_:)` returns nil only when the core failed to start (`connection.issues`).
     guard connection.conversation(sessionID) != nil else { return }
     openSessionIDs.insert(sessionID)
     changingStores(of: sessionID) {
@@ -179,7 +186,6 @@ public final class ServerSession {
     }
     Task { await loadDeclaredTerminalNames([sessionID]) }
   }
-
   /// Shows a workspace file in `sessionID`'s right panel, now or once the session opens.
   public func openFile(_ path: String, at offset: UInt64?, in sessionID: String) {
     guard let workspace = workspaces[sessionID] else {
@@ -195,7 +201,6 @@ public final class ServerSession {
       workspace.reveal(line: line)
     }
   }
-
   /// Closes `sessionID`: its stream, terminal attaches and workspace browser.
   public func close(_ sessionID: String) {
     connection.closeConversation(sessionID)
@@ -210,11 +215,9 @@ public final class ServerSession {
       } else {
         workspaces[sessionID] = nil
       }
-      panels[sessionID] = nil
-      sessionTasks[sessionID] = nil
+      (panels[sessionID], sessionTasks[sessionID]) = (nil, nil)
     }
   }
-
   private func saveThenDrop(_ workspace: WorkspaceBrowserModel, of sessionID: String) {
     Task { [weak self] in
       let unsaved = await workspace.saveAll()
@@ -224,64 +227,51 @@ public final class ServerSession {
       changingStores(of: sessionID) { self.workspaces[sessionID] = nil }
     }
   }
-
   /// A session's terminal surfaces.
   public func terminals(of sessionID: String) -> TerminalStore? {
     readStores(of: sessionID).terminals
   }
-
   /// A session's workspace browser.
   public func workspace(of sessionID: String) -> WorkspaceBrowserModel? {
     readStores(of: sessionID).workspace
   }
-
   /// A session's right panel data.
   public func panel(of sessionID: String) -> SessionPanelStore? { readStores(of: sessionID).panel }
-
   /// A session's Tasks tab journal.
   public func tasks(of sessionID: String) -> SessionTasksStore? { readStores(of: sessionID).tasks }
-
   private func readStores(of sessionID: String) -> SessionStores {
     access(keyPath: \.[storesOf: sessionID])
     return self[storesOf: sessionID]
   }
-
   private struct SessionStores {
     let terminals: TerminalStore?
     let workspace: WorkspaceBrowserModel?
     let panel: SessionPanelStore?
     let tasks: SessionTasksStore?
   }
-
   private subscript(storesOf sessionID: String) -> SessionStores {
     SessionStores(
       terminals: _terminalStores[sessionID], workspace: _workspaces[sessionID],
       panel: _panels[sessionID], tasks: _sessionTasks[sessionID])
   }
-
   private subscript(declaredTerminalsOf sessionID: String) -> DeclaredTerminals {
     _declaredTerminals[sessionID].map(DeclaredTerminals.names) ?? .unknown
   }
-
   private func changingStores(of sessionID: String, _ change: () -> Void) {
     withMutation(keyPath: \.[storesOf: sessionID], change)
   }
-
   /// Opens and closes sessions so exactly `wanted` are open.
   public func keepOpen(_ wanted: Set<String>) {
     for id in openSessionIDs.subtracting(wanted) { close(id) }
     for id in wanted.subtracting(openSessionIDs) { open(id) }
   }
-
   /// The terminal New Terminal starts while the agent's declared names are unknown.
   public static let defaultTerminalName = "Shell"
-
   /// The terminal names `sessionID`'s agent declares, for New Terminal and the new-tab page.
   public func declaredTerminalNames(in sessionID: String) -> DeclaredTerminals {
     access(keyPath: \.[declaredTerminalsOf: sessionID])
     return self[declaredTerminalsOf: sessionID]
   }
-
   /// Reads the declared terminal names of sessions not read yet.
   public func loadDeclaredTerminalNames(_ sessionIDs: [String]) async {
     for id in sessionIDs where declaredTerminals[id] == nil {
@@ -294,13 +284,10 @@ public final class ServerSession {
       }
     }
   }
-
   /// Whether the connection is signed in.
   public var isSignedIn: Bool { connection.isSignedIn }
-
   /// Whether the app shows the server's sessions rather than sign-in.
   public var showsSessions: Bool { connection.showsSessions }
-
   /// Reconnect: reopens the streams when signed in.
   public func reconnect() {
     if isSignedIn {
@@ -309,13 +296,10 @@ public final class ServerSession {
       signIn.reconnect()
     }
   }
-
   /// The connected server's canonical URL.
   public var connectedURL: URL? { connection.connectedServer.flatMap { URL(string: $0.baseUrl) } }
-
   /// The files with unsaved edits in this window's workspaces, by path.
   public var unsavedFilePaths: [String] { workspaces.values.flatMap(\.unsavedPaths).sorted() }
-
   /// Saves every unsaved edit in this window's workspaces.
   @discardableResult
   public func saveUnsavedFiles() async -> [String] {
@@ -323,7 +307,6 @@ public final class ServerSession {
     for workspace in workspaces.values { unsaved += await workspace.saveAll() }
     return unsaved.sorted()
   }
-
   /// Discards every unsaved edit in this window's workspaces.
   public func discardUnsavedFiles() {
     for workspace in workspaces.values { workspace.discardAll() }
@@ -334,7 +317,6 @@ public final class ServerSession {
 public enum DeclaredTerminals: Hashable, Sendable {
   case unknown
   case names([String])
-
   var choices: [String] {
     switch self {
     case .unknown: [ServerSession.defaultTerminalName]
@@ -343,46 +325,40 @@ public enum DeclaredTerminals: Hashable, Sendable {
   }
 }
 
-// MARK: - Automatic Reconnect
-
 struct AutomaticReconnect {
   let session: ServerSession
   var paths: @MainActor () -> AsyncStream<NetworkPath> = { NetworkPathMonitor.paths() }
-
   static func waitsForTheApp(_ connection: ConnectionStore) -> Bool {
-    if case .offline = connection.health.reachability { return true }
-    if case .unreachable = connection.health.reachability { return true }
-    return false
+    switch connection.health.reachability {
+    case .offline, .unreachable: true
+    default: false
+    }
   }
-
   static func delay(attempt: Int) -> Duration {
     .seconds(min(30, 1 << min(max(attempt, 1), 5)))
   }
-
   static func isConnecting(_ connection: ConnectionStore) -> Bool {
     switch connection.phase {
     case .discovering, .connecting, .signingIn, .awaitingBrowserLogin: true
     case .disconnected, .signInRequired, .connected, .failed: false
     }
   }
-
   fileprivate func retryWhileUnreachable() async {
     var attempt = 0
     while !Task.isCancelled {
       attempt += 1
-      guard (try? await Task.sleep(for: Self.delay(attempt: attempt))) != nil else { return }
-      guard Self.waitsForTheApp(session.connection) else { return }
+      guard (try? await Task.sleep(for: Self.delay(attempt: attempt))) != nil,
+        Self.waitsForTheApp(session.connection)
+      else { return }
       if !Self.isConnecting(session.connection) { session.reconnect() }
     }
   }
-
   fileprivate func reconnectWhenTheNetworkReturns() async {
     var previous: NetworkPath?
     for await path in paths() {
       defer { previous = path }
       guard path.isReturn(after: previous), session.showsSessions else { continue }
-      // A link that looks live may have died with the old network; foreground replaces the
-      // ones silent long enough and redials the ones waiting.
+      // A link that looks live may have died with the old network; foreground replaces silent ones.
       if !Self.isConnecting(session.connection) { session.reconnect() }
     }
   }
@@ -392,30 +368,25 @@ final class ServerReconnectWatch {
   private let reachability = NativeObservation()
   private var paths: Task<Void, Never>?
   private var retry: Task<Void, Never>?
-
   func start(_ reconnect: AutomaticReconnect) {
     guard paths == nil else { return }
     paths = Task { await reconnect.reconnectWhenTheNetworkReturns() }
     reachability.bind {
       AutomaticReconnect.waitsForTheApp(reconnect.session.connection)
-    } update: { [weak self] needed in
+    } update: {
+      [weak self] needed in
       self?.retry?.cancel()
       self?.retry = needed ? Task { await reconnect.retryWhileUnreachable() } : nil
     }
   }
-
   func stop() {
     reachability.cancel()
     paths?.cancel()
     retry?.cancel()
-    paths = nil
-    retry = nil
+    (paths, retry) = (nil, nil)
   }
-
   isolated deinit { stop() }
 }
-
-// MARK: - Server Root View
 
 /// What a window or scene shows for its ``ServerSession``.
 public struct ServerRootView {
@@ -425,28 +396,22 @@ public struct ServerRootView {
   fileprivate let openInNewWindow: (@MainActor (String) -> Void)?
   fileprivate let tabContext: TabWindowContext
   fileprivate let serverSwitching: ServerSwitching?
-
   /// Creates the root.
   public init(
     session: ServerSession, selection: NativeValue<SidebarDestination?>,
     isWindowFocused: Bool = true, openInNewWindow: (@MainActor (String) -> Void)? = nil,
     tabContext: TabWindowContext = TabWindowContext(), serverSwitching: ServerSwitching? = nil
   ) {
-    self.session = session
-    _selection = selection
-    self.isWindowFocused = isWindowFocused
-    self.openInNewWindow = openInNewWindow
-    self.tabContext = tabContext
+    (self.session, _selection, self.isWindowFocused) = (session, selection, isWindowFocused)
+    (self.openInNewWindow, self.tabContext) = (openInNewWindow, tabContext)
     self.serverSwitching = serverSwitching
   }
-
   /// Installs the active workspace or its sign-in screen.
   public func makeView(in context: NativeViewContext = .init()) -> NativeView {
     let host = ServerRootHost(frame: .zero)
     host.apply(self, in: context)
     return host
   }
-
   /// Updates scene inputs while preserving the mounted workspace.
   public func update(_ view: NativeView, in context: NativeViewContext) {
     (view as? ServerRootHost)?.apply(self, in: context)
@@ -464,12 +429,10 @@ private final class ServerRootHost: NativeSlot {
   private var input: ServerRootView?
   private var context = NativeViewContext()
   private var attached = false
-
   override init(frame: CGRect) {
     super.init(frame: frame)
     attachmentDidChange = { [weak self] visible in self?.mounted(visible) }
   }
-
   private func mounted(_ visible: Bool) {
     guard attached != visible else { return }
     attached = visible
@@ -482,7 +445,6 @@ private final class ServerRootHost: NativeSlot {
       approvals = nil
     }
   }
-
   func apply(_ root: ServerRootView, in values: NativeViewContext) {
     let session = root.session
     if input?.session !== session {
@@ -490,11 +452,9 @@ private final class ServerRootHost: NativeSlot {
       imports?.stop()
       branding = ServerBrandingEnvironment(connection: session.connection)
       imports = ImportReviewPresenter(connection: session.connection)
-      approvals = nil
-      content = nil
+      (approvals, content) = (nil, nil)
     }
-    input = root
-    context = values
+    (input, context) = (root, values)
     context.presentationAnchor = self
     if attached { reconnect.start(AutomaticReconnect(session: session)) }
     route.bind {
@@ -503,21 +463,12 @@ private final class ServerRootHost: NativeSlot {
       if connected { self?.showWorkspace(root) } else { self?.showAuthentication(root) }
     }
   }
-
   private func showAuthentication(_ root: ServerRootView) {
     brand.cancel()
     imports?.stop()
     approvals = nil
     context.workspaceCommands?(nil)
-    #if os(iOS)
-      let options = context.phoneAuthOptions
-    #else
-      var options = AuthViewOptions()
-      options.accent = context.controlAccent
-      options.openURL = context.openURL
-      options.locale = context.locale
-      options.direction = context.isRightToLeft ? .rightToLeft : .leftToRight
-    #endif
+    let options = AppPlatform.authOptions(in: context)
     let signIn = root.session.signIn
     (content as? AuthView)?.options = options
     self.signIn.start {
@@ -531,7 +482,6 @@ private final class ServerRootHost: NativeSlot {
       }
     }
   }
-
   private func showWorkspace(_ root: ServerRootView) {
     signIn.cancel()
     if content is AuthView { content = nil }
@@ -549,7 +499,6 @@ private final class ServerRootHost: NativeSlot {
       if self.attached { self.present() }
     }
   }
-
   private func present() {
     guard let input else { return }
     if approvals == nil {
@@ -567,19 +516,14 @@ private final class ServerRootHost: NativeSlot {
   }
 }
 
-// MARK: - Server Branding Environment
-
 @MainActor @Observable
 final class ServerBrandingEnvironment {
   let connection: ConnectionStore
   private var logo: Data?
   @ObservationIgnored private var requestedPath: String?
   @ObservationIgnored private var load: Task<Void, Never>?
-
   init(connection: ConnectionStore) { self.connection = connection }
-
   isolated deinit { load?.cancel() }
-
   func update(_ context: inout NativeViewContext) {
     let branding = connection.pages?.offered?.branding
     let path = branding?.logoMain
@@ -603,19 +547,14 @@ final class ServerBrandingEnvironment {
     }
     context.appBranding = Self.appBranding(branding, logo: logo)
   }
-
   static func appBranding(_ branding: ServerBranding?, logo: Data?) -> AppBranding? {
-    guard let branding else { return nil }
-    return AppBranding(appName: branding.appName, logo: logo, poweredBy: branding.poweredBy)
+    branding.map { AppBranding(appName: $0.appName, logo: logo, poweredBy: $0.poweredBy) }
   }
 }
-
-// MARK: - Supporting Screens
 
 struct ConnectionIssuesBanner {
   let connection: ConnectionStore
   var retry: (@MainActor () -> Void)?
-
   func makeView(in context: NativeViewContext = .init()) -> NativeView {
     let status = ObservedContent {
       Self.status(connection.health)
@@ -635,7 +574,6 @@ struct ConnectionIssuesBanner {
     }
     return NativeStack(views: [status, issue]).named("connection.issues")
   }
-
   static func status(_ health: ConnectionHealth) -> ConnectionBannerState? {
     if health.showsReconnected { return .reconnected }
     switch health.visibleDisruption {
@@ -644,14 +582,12 @@ struct ConnectionIssuesBanner {
     case .unreachable(let error): return .unreachable(detail: ConnectionReason.text(error))
     }
   }
-
   static func showsOutage(_ health: ConnectionHealth) -> Bool {
     switch health.visibleDisruption {
     case .reconnecting, .unreachable: true
     case .online, .offline, nil: false
     }
   }
-
   static func shownIssues(_ connection: ConnectionStore) -> [CoreIssue] {
     connection.issues.filter { !$0.error.isConnectivityProblem }
   }
@@ -660,7 +596,6 @@ struct ConnectionIssuesBanner {
 struct TabFailureBanner {
   let message: String
   let dismiss: @MainActor () -> Void
-
   func makeView(
     in context: NativeViewContext, identifier: String = "tab-failure",
     buttonID: String = "tab-failure.dismiss"
@@ -671,25 +606,21 @@ struct TabFailureBanner {
     line.append(
       contentCaption(
         message, symbol: "exclamationmark.triangle", in: context,
-        color: .systemRed, selectable: true), share: 1)
+        color: .errorRed, selectable: true), share: 1)
     line.append(ContentAction("Dismiss", in: context, action: dismiss).named(buttonID))
     return line.named(identifier)
   }
 }
 
-// MARK: - Device UI Feature Sheet
-
 struct DeviceUIFeatureSheet {
   let pages: PagesStore
-
   func makeView(in context: NativeViewContext) -> NativeView {
     let content = ObservedContent {
       let section = context.formSection()
       for feature in LocalUIFeature.allCases {
         guard let server = pages.featureDefault(feature) else { continue }
         let value = NativeValue(
-          get: { pages.override(for: feature) },
-          set: { pages.setOverride($0, for: feature) })
+          get: { pages.override(for: feature) }, set: { pages.setOverride($0, for: feature) })
         section.append(
           context.formChoice(
             feature.title, selection: value,
@@ -698,10 +629,10 @@ struct DeviceUIFeatureSheet {
               (.enabled, "On"), (.disabled, "Off"),
             ], identifier: "feature-\(feature.rawValue)"))
       }
-      let reset = ContentAction("Reset all to Automatic", in: context) {
+      let canReset = LocalUIFeature.allCases.contains { pages.override(for: $0) != .automatic }
+      let reset = ContentAction("Reset all to Automatic", in: context.enabled(canReset)) {
         pages.clearUIFeatureOverrides()
       }
-      reset.isEnabled = LocalUIFeature.allCases.contains { pages.override(for: $0) != .automatic }
       let note = context.formDetail(
         "Automatic follows this server. Your choices apply on this device.")
       return NativeStack(

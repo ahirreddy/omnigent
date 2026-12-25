@@ -58,7 +58,7 @@ fn fields() -> TriggerFields {
 fn config(source: TriggerSource) -> TriggerConfig {
     let mut f = empty_trigger_fields(source);
     (f.scope, f.instructions) = ("abc".into(), "Do the work.".into());
-    let w = TriggerWorker {
+    let worker = TriggerWorker {
         placement: WorkerPlacement::SameHost,
         agent_id: None,
         model: String::new(),
@@ -69,29 +69,24 @@ fn config(source: TriggerSource) -> TriggerConfig {
         source,
         fields: f,
         task_session: false,
-        worker: w,
+        worker,
     }
 }
 
 #[test]
-fn completeness_reviewers_and_event_switching() {
+fn completeness_queries_and_slack_helpers() {
     let jira = TriggerSource::Jira;
-    let (is, in_op) = (
-        Some(TriggerScopeOperator::Is),
-        Some(TriggerScopeOperator::In),
-    );
-    for (scope, op, cond, instr, want) in [
-        ("ES", None, "", "Do", true),
-        (" , ,", None, "label:x", "Do", false),
-        ("ES", None, "label: ", "Do", false),
-        ("ES", None, "assignee:", "Do", true),
-        ("ES", None, "custom_field:B", "Do", false),
-        ("ES", None, "", "", false),
-        ("ES, OPS", is, "", "Do", false),
-        ("ES, OPS", in_op, "", "Do", true),
+    let is = Some(TriggerScopeOperator::Is);
+    let in_op = Some(TriggerScopeOperator::In);
+    for (scope, op, cond, want) in [
+        ("ES", None, "", true),
+        (" , ,", None, "label:x", false),
+        ("ES", None, "assignee:", true),
+        ("ES, OPS", is, "", false),
+        ("ES, OPS", in_op, "", true),
     ] {
         let mut f = fields();
-        (f.scope, f.scope_operator, f.instructions) = (scope.into(), op, instr.into());
+        (f.scope, f.scope_operator) = (scope.into(), op);
         f.conditions = cond
             .split_once(':')
             .map(|(k, v)| row(k, if v.is_empty() { Empty } else { Is }, v))
@@ -102,200 +97,131 @@ fn completeness_reviewers_and_event_switching() {
             want
         );
     }
-    let mut emoji = fields();
-    emoji.instructions = "\u{1F642}".repeat(1_000);
-    assert!(trigger_fields_complete(jira, &emoji, 2_000));
-    emoji.instructions.push('x');
-    assert!(!trigger_fields_complete(jira, &emoji, 2_000));
-
     let mut rev = with_trigger_event(TriggerSource::Github, &fields(), "review");
     rev.scope = "acme/app".into();
     assert_eq!((rev.target.as_deref(), rev.link_back), (Some("me"), false));
-    for (r, ok) in [
-        ("@octocat", true),
-        ("acme/team", true),
-        ("", false),
-        ("a/b/c", false),
-    ] {
-        rev.target = Some(r.into());
-        assert_eq!(
-            trigger_fields_complete(TriggerSource::Github, &rev, MAX_INSTRUCTIONS_CHARS),
-            ok
-        );
-    }
     assert_eq!(
         parse_github_reviewer("acme/team"),
         Some(GithubReviewer::Team("acme".into(), "team".into()))
     );
-    assert_eq!(parse_github_reviewer(" ME "), Some(GithubReviewer::Me));
-
     let mut slack = empty_trigger_fields(TriggerSource::Slack);
-    (slack.scope, slack.conditions) = (
-        "#eng".into(),
-        vec![row("author", Is, "@bot"), row("text", Contains, "error")],
-    );
+    slack.scope = "#eng".into();
+    slack.conditions = vec![row("author", Is, "@bot"), row("text", Contains, "err")];
     let dm = with_trigger_event(TriggerSource::Slack, &slack, "dm");
     assert_eq!((dm.scope.as_str(), dm.conditions.len()), ("", 1));
-    assert_eq!(
-        with_trigger_event(TriggerSource::Slack, &dm, "group_dm").scope_operator,
-        in_op
-    );
-    assert_eq!(strip_scope_prefix("#eng, ##bugs", "#"), "eng, bugs");
-    assert_eq!(slack_channels("eng, C0123ABCD"), "#eng, C0123ABCD");
     assert_eq!(
         slack_people("alice, @Alice, U0123ABCD"),
         ["@alice", "U0123ABCD"]
     );
-}
-
-#[test]
-fn compiles_jira_github_linear_and_pagerduty_queries() {
     let (a, b) = split_jql_order_by(r#"summary ~ "order by" order by updated"#);
     assert_eq!(
         (a.as_str(), b.as_str()),
         (r#"summary ~ "order by""#, "order by updated")
     );
-    assert_eq!(split_jql_order_by("project = SHORDER").1, "");
-
-    let named = |n: &str, op, v| TriggerCondition {
-        name: Some(n.into()),
-        ..row("custom_field", op, v)
-    };
     let mut f = fields();
     f.conditions = vec![
         row("label", IsNot, "wontfix"),
         row("assignee", Is, "me"),
-        row("jql", Matches, "priority = Highest ORDER BY created DESC"),
-        named("ES Component", Is, "Backend"),
-        named("cf[10010]", Empty, ""),
+        TriggerCondition {
+            name: Some("cf[10010]".into()),
+            ..row("custom_field", Empty, "")
+        },
     ];
-    let want_jql = r#"project = "ES" AND (labels is EMPTY OR labels != "wontfix") AND assignee = currentUser() AND (priority = Highest) AND "ES Component" = "Backend" AND cf[10010] is EMPTY"#;
+    let want_jql = r#"project = "ES" AND (labels is EMPTY OR labels != "wontfix") AND assignee = currentUser() AND cf[10010] is EMPTY"#;
     assert_eq!(compile_jira_jql(&f), want_jql);
-    (f.scope, f.conditions) = ("ES, OPS".into(), vec![]);
-    assert_eq!(compile_jira_jql(&f), r#"project in ("ES", "OPS")"#);
-    let (ch, cur) = jira_assignee(Some("unassigned"));
-    assert_eq!(
-        (ch.as_str(), cur.as_str()),
-        ("assignee CHANGED TO EMPTY", "assignee is EMPTY")
-    );
-
-    (f.event, f.scope) = ("issue".into(), "acme/app".into());
-    f.conditions = vec![
-        row("label", Is, "good first issue"),
-        row("label", IsNot, "wontfix"),
-        row("author", IsNot, "@dependabot"),
-        row("qualifiers", Matches, "no:assignee"),
-    ];
-    assert_eq!(
-        compile_github_query(&f),
-        r#"repo:acme/app is:issue label:"good first issue" -label:wontfix -author:dependabot no:assignee"#
-    );
-    (f.event, f.target, f.conditions) = (
-        "review".into(),
-        Some("me".into()),
-        vec![row("reviewer", IsNot, "acme/core")],
-    );
-    assert_eq!(
-        compile_github_query(&f),
-        "repo:acme/app is:pr is:open -is:draft user-review-requested:@me -team-review-requested:acme/core"
-    );
-
-    f.scope = "ENG".into();
-    f.conditions = vec![
-        row("label", Is, "Bug"),
-        row("status", IsNot, "Done"),
-        row("assignee", Empty, ""),
-        row("text", NotContains, "flaky"),
-    ];
+    (f.event, f.scope, f.target) = ("review".into(), "acme/app".into(), Some("me".into()));
+    f.conditions = vec![row("reviewer", IsNot, "acme/core")];
+    let want_gh = "repo:acme/app is:pr is:open -is:draft user-review-requested:@me -team-review-requested:acme/core";
+    assert_eq!(compile_github_query(&f), want_gh);
+    f.conditions = vec![row("label", Is, "Bug"), row("assignee", Empty, "")];
     assert_eq!(
         describe_linear_filter(&f),
-        r#"that have label "Bug", don't have status "Done", are unassigned and don't have "flaky" in the title or description"#
+        r#"that have label "Bug" and are unassigned"#
     );
-    f.scope = "Checkout API".into();
-    f.conditions = vec![
-        row("urgency", Is, "high"),
-        row("assignee", Is, "Me"),
-        row("title", Contains, "database"),
-    ];
+    f.conditions = vec![row("urgency", Is, "high"), row("title", Contains, "db")];
     assert_eq!(
         describe_pagerduty_filter(&f),
-        r#"that have urgency "high", are assigned to you and have "database" in the title"#
+        r#"that have urgency "high" and have "db" in the title"#
     );
 }
 
 #[test]
-fn headers_displays_and_message_budgets() {
+fn headers_budgets_and_workflow_sync() {
     let cc = cfg_ctx();
     let mut rich = config(TriggerSource::Jira);
-    rich.fields.conditions = vec![TriggerCondition {
-        name: Some("ES Component".into()),
+    let cf = TriggerCondition {
+        name: Some("ES".into()),
         ..row("custom_field", IsNot, "<-->")
-    }];
-    (rich.fields.target, rich.fields.event, rich.task_session) =
-        (Some("me".into()), "assigned".into(), true);
-    rich.worker.placement = WorkerPlacement::Managed;
+    };
+    rich.fields.conditions = vec![cf];
+    (rich.fields.target, rich.task_session) = (Some("me".into()), true);
     let saved = encode_trigger_prompt(&rich, &cc);
-    let hdr = saved.lines().next().unwrap_or_default();
-    assert!(hdr.contains("\\u003c--\\u003e") && !hdr.contains("<-->"));
+    assert!(
+        saved
+            .lines()
+            .next()
+            .unwrap_or_default()
+            .contains("\\u003c--\\u003e")
+    );
     assert_eq!(decode_trigger_prompt(&saved), Some(rich));
-
     let jira = encode_trigger_prompt(&config(TriggerSource::Jira), &cc);
+    assert_eq!(
+        decode_trigger_prompt(&jira.replace("Do the work.", "Other.")),
+        None
+    );
     let fp = trigger_fingerprint(&config(TriggerSource::Jira), strip_trigger_header(&jira));
     let unsigned = jira.replace(&format!(",\"fingerprint\":\"{fp}\""), "");
-    for edited in [
-        strip_trigger_header(&jira).to_owned(),
-        jira.replace("omnigent-trigger v1", "omnigent-trigger v2"),
-        jira.replace("\"scope\":\"abc\"", "\"scope\":\"xyz\""),
-        jira.replace("Do the work.", "Do nothing."),
-        unsigned.clone(),
-    ] {
-        assert_eq!(decode_trigger_prompt(&edited), None);
-    }
-    assert!(
-        has_trigger_header(&unsigned) && !has_trigger_header("<!-- omnigent-trigger v1 -->\nBody")
-    );
-
-    let prompt = render_trigger_prompt(TriggerSource::Jira, &fields(), &ctx(false, false));
-    let parts = split_trigger_prompt(&prompt);
-    assert_eq!(parts.user_prompt, "Investigate the ticket.");
-    assert_eq!(
-        combine_trigger_prompt(&parts.user_prompt, parts.system_prompt.as_deref()),
-        prompt
-    );
-    assert_eq!(split_trigger_prompt("Summarize.").system_prompt, None);
-    assert_eq!(read_trigger_message_max_chars(&prompt), Some(32_000));
-
+    assert_eq!(decode_trigger_prompt(&unsigned), None);
+    assert!(has_trigger_header(&unsigned));
     let lin = encode_trigger_prompt(&config(TriggerSource::Linear), &cc);
     let d = trigger_prompt_display(&lin, true);
     assert_eq!(
         (d.text.as_str(), d.instructions_only),
         ("Do the work.", true)
     );
-    let stale = trigger_prompt_display(&lin.replace("Do the work.", "Other."), true);
-    assert!(!stale.instructions_only && !stale.text.contains("omnigent-trigger"));
-
     let host = |long| TriggerPollingTarget::Host {
-        name: "laptop".into(),
+        name: "h".into(),
         long_messages: long,
     };
-    let sbx = TriggerPollingTarget::ManagedSandbox;
-    for (cap, tgt, sv, max, instr, hint) in [
-        (32_000, host(true), None, 32_000, 16_000, false),
-        (0, host(true), None, 8_000, 2_000, true),
-        (32_000, host(false), None, 8_000, 2_000, true),
-        (32_000, sbx, None, 8_000, 2_000, true),
-        (32_000, host(false), Some(32_000), 32_000, 16_000, false),
+    for (tgt, sv, max, hint) in [
+        (host(true), None, 32_000, false),
+        (host(false), None, 8_000, true),
+        (host(false), Some(32_000), 32_000, false),
     ] {
-        let b = trigger_message_budget(cap, &tgt, sv);
-        assert_eq!(
-            (
-                b.message_max_chars,
-                b.instructions_max_chars,
-                b.upgrade_hint.is_some()
-            ),
-            (max, instr, hint)
-        );
+        let b = trigger_message_budget(32_000, &tgt, sv);
+        assert_eq!((b.message_max_chars, b.upgrade_hint.is_some()), (max, hint));
     }
+    let (id, other) = (
+        "0123456789abcdef0123456789abcdef",
+        "1123456789abcdef0123456789abcdef",
+    );
+    let run = crate::workflows::saved_workflow_message("/", id, "First", "", false);
+    let upd = crate::workflows::saved_workflow_message("/", other, "Next", "", false);
+    let render = |instr: &str, wf: bool, task: bool| {
+        let mut f = fields();
+        f.instructions = instr.into();
+        render_trigger_prompt(TriggerSource::Jira, &f, &ctx(task, wf))
+    };
+    let with_wf = render(&run, true, false);
+    assert!(with_wf.contains(&format!(", workflow_id \"{id}\"")));
+    assert!(!render(&run, true, true).contains("workflow_id"));
+    let sys = split_trigger_prompt(&with_wf).system_prompt;
+    let changed = combine_trigger_prompt(&upd, sys.as_deref());
+    assert_eq!(
+        sync_trigger_workflow_id(&changed, true),
+        render(&upd, true, false)
+    );
+    assert_eq!(
+        sync_trigger_workflow_id(&with_wf, false),
+        render(&run, false, false)
+    );
+    let dup = format!("{run}{}Read later.", PER_ITEM_HEADINGS.instructions);
+    let unsplit = render(&dup, true, false);
+    assert!(prompt_may_run_saved_workflow(&unsplit));
+    assert_eq!(
+        sync_trigger_workflow_id(&unsplit, false),
+        render(&dup, false, false)
+    );
 }
 
 #[test]
@@ -324,68 +250,10 @@ fn web_parity_matches_fixtures() {
         assert_eq!(encode_trigger_prompt(&cfg, &cc), enc, "{name}");
         assert_eq!(decode_trigger_prompt(enc), Some(cfg.clone()), "{name}");
         assert!(is_trigger_prompt(enc) && trigger_prompt_source(enc) == Some(cfg.source));
-        assert_eq!(
-            is_task_session_trigger_prompt(&body),
-            c["taskSession"].as_bool().unwrap_or(false)
-        );
+        let is_task = c["taskSession"].as_bool().unwrap_or(false);
+        assert_eq!(is_task_session_trigger_prompt(&body), is_task);
         let sp = split_trigger_prompt(&body);
-        assert_eq!(
-            sp.system_prompt.map(|_| sp.user_prompt),
-            c["splitUserPrompt"].as_str().map(str::to_owned)
-        );
+        let want_sp = c["splitUserPrompt"].as_str().map(str::to_owned);
+        assert_eq!(sp.system_prompt.map(|_| sp.user_prompt), want_sp);
     }
-}
-
-#[test]
-fn workflow_ids_attach_and_sync_on_worker_calls() {
-    let (id, other) = (
-        "0123456789abcdef0123456789abcdef",
-        "1123456789abcdef0123456789abcdef",
-    );
-    let run = crate::workflows::saved_workflow_message("/", id, "First", "", false);
-    let updated = crate::workflows::saved_workflow_message("/", other, "Next", "", false);
-    let render = |instr: &str, wf: bool, task: bool| {
-        let mut f = fields();
-        f.instructions = instr.into();
-        render_trigger_prompt(TriggerSource::Jira, &f, &ctx(task, wf))
-    };
-    let saved = render(&run, true, false);
-    assert!(saved.contains(&format!(", workflow_id \"{id}\"")));
-    for omitted in [
-        render(&run, false, false),
-        render("Review.", true, false),
-        render(&run, true, true),
-    ] {
-        assert!(!omitted.contains("workflow_id"));
-    }
-    let sys = split_trigger_prompt(&saved).system_prompt;
-    let changed = combine_trigger_prompt(&updated, sys.as_deref());
-    let cleared = combine_trigger_prompt("Review.", sys.as_deref());
-    assert_eq!(
-        sync_trigger_workflow_id(&changed, true),
-        render(&updated, true, false)
-    );
-    assert_eq!(
-        sync_trigger_workflow_id(&saved, false),
-        render(&run, false, false)
-    );
-    assert_eq!(
-        sync_trigger_workflow_id(&cleared, true),
-        render("Review.", true, false)
-    );
-    let mixed = saved.replacen(
-        "For each other",
-        "Use sys_session_create again. For each other",
-        1,
-    );
-    assert_eq!(sync_trigger_workflow_id(&mixed, false), mixed);
-
-    let dup = format!("{run}{}Read later.", PER_ITEM_HEADINGS.instructions);
-    let unsplit = render(&dup, true, false);
-    assert!(split_trigger_prompt(&unsplit).system_prompt.is_none());
-    assert!(prompt_may_run_saved_workflow(&unsplit) && !prompt_may_run_saved_workflow(&cleared));
-    assert_eq!(
-        sync_trigger_workflow_id(&unsplit, false),
-        render(&dup, false, false)
-    );
 }

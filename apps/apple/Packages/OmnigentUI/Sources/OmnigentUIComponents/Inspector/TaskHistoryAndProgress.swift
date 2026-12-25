@@ -9,7 +9,12 @@ import OmnigentPlatform
 #endif
 
 struct TaskHeaderPresentation: Equatable {
-  enum Run: Equatable { case none, stop, stopping, resume }
+  enum Run: Equatable {
+    case none
+    case stop
+    case stopping
+    case resume
+  }
 
   let planName: String?
   let updatedAt: Date?
@@ -23,38 +28,28 @@ struct TaskHeaderPresentation: Equatable {
 
   init(_ source: InspectorTaskList) {
     let list = source.list
-    planName = list.planName
-    updatedAt = list.updatedDate
-    title = list.summary
-    counts = list.counts
-    paused = list.paused
-    let showsControls = planName != nil || updatedAt != nil
-    showsGraph = showsControls && source.content.graph != nil
-    showsSave = showsControls && source.content.saveAsWorkflow != nil
-    saveDisabledReason = source.content.saveAsWorkflow?.disabledReason
-    if !showsControls {
-      run = .none
-    } else if list.isStopping {
-      run = .stopping
-    } else if list.canStop {
-      run = .stop
-    } else if list.canContinue {
-      run = .resume
-    } else {
-      run = .none
-    }
+    (planName, updatedAt, title, counts, paused) = (
+      list.planName, list.updatedDate, list.summary, list.counts, list.paused
+    )
+    let controls = planName != nil || updatedAt != nil
+    (showsGraph, showsSave, saveDisabledReason) = (
+      controls && source.content.graph != nil, controls && source.content.saveAsWorkflow != nil,
+      source.content.saveAsWorkflow?.disabledReason
+    )
+    run =
+      !controls
+      ? .none
+      : (list.isStopping
+        ? .stopping : (list.canStop ? .stop : (list.canContinue ? .resume : .none)))
   }
 
   func summary(in environment: NativeViewContext) -> NSAttributedString {
-    let context = environment
-    let regular = context.font(.callout)
-    let medium = context.font(.callout, weight: .medium)
+    let (regular, medium) = (
+      environment.font(.callout), environment.font(.callout, weight: .medium)
+    )
     func part(_ text: String, _ tint: ThemeColor, font: PlatformFont) -> NSAttributedString {
       NSAttributedString(
-        string: text,
-        attributes: [
-          .font: font, .foregroundColor: tint.resolve(in: environment),
-        ])
+        string: text, attributes: [.font: font, .foregroundColor: tint.resolve(in: environment)])
     }
     let result = NSMutableAttributedString(attributedString: part(title, .primary, font: medium))
     let separator = part(" · ", Theme.secondary, font: regular)
@@ -72,7 +67,6 @@ struct TaskHeaderPresentation: Equatable {
 
 extension InspectorTaskList {
   var header: TaskHeaderPresentation { TaskHeaderPresentation(self) }
-
   var progress: TaskProgressStrip {
     TaskProgressStrip(
       segments: list.rows.map(TaskProgressSegment.init), prefix: "tasks-segment", open: select)
@@ -80,11 +74,7 @@ extension InspectorTaskList {
 
   func performRun(_ action: TaskHeaderPresentation.Run) {
     guard header.run == action else { return }
-    switch action {
-    case .stop: content.stop()
-    case .resume: content.continuePlan()
-    case .none, .stopping: break
-    }
+    if action == .stop { content.stop() } else if action == .resume { content.continuePlan() }
   }
 }
 
@@ -105,12 +95,7 @@ final class TaskHeaderClock {
       timer?.invalidate()
       timer = nil
     } else if timer == nil {
-      let timer = Timer(timeInterval: 30, repeats: true) { [weak self] _ in
-        MainActor.assumeIsolated { self?.refresh() }
-      }
-      timer.tolerance = 3
-      RunLoop.main.add(timer, forMode: .common)
-      self.timer = timer
+      timer = makeMainTimer(interval: 30) { [weak self] in self?.refresh() }
     }
   }
 
@@ -124,7 +109,6 @@ final class TaskHeaderClock {
 
 // MARK: - TaskHistoryCard
 
-/// The task table shares measurement, indentation and the selectable goal text across platforms.
 final class TaskHistoryCard: NativeLayoutView {
   private let events = TaskHistoryDocument()
   private let dependencies = NativeLabel()
@@ -134,6 +118,7 @@ final class TaskHistoryCard: NativeLayoutView {
   private lazy var prose = TranscriptSecondaryProse(environment: environment) { [weak self] in
     self?.palette
   }
+
   private struct Display: Equatable {
     let task: TaskRowState
     let style: InspectorTaskAppearance
@@ -148,20 +133,14 @@ final class TaskHistoryCard: NativeLayoutView {
   private var lastWidth: CGFloat?
   private var goal: String?
   private var rtl = false
+  private var formattedGoal: NativeLayoutView?
+  var heightChanged: ((CGFloat) -> Void)?
 
   override init(frame: CGRect) {
     super.init(frame: frame)
-    #if os(macOS)
-      configureAccessibility(role: .group, isElement: true)
-    #else
-      shouldGroupAccessibilityChildren = true
-    #endif
-    for label in [dependencies, empty] { addSubview(label) }
-    addSubview(events)
+    configureSemanticGroup()
+    addSubviews([dependencies, empty, events])
   }
-
-  private var formattedGoal: NativeLayoutView?
-  var heightChanged: ((CGFloat) -> Void)?
 
   func updateFormattedGoal(_ row: TaskRowState?, environment: NativeViewContext) {
     guard let row, let text = row.goal else {
@@ -170,13 +149,13 @@ final class TaskHistoryCard: NativeLayoutView {
       formattedGoal = nil
       return
     }
-    let goal = StepDescription(text: text)
+    let description = StepDescription(text: text)
     if let formattedGoal, display?.task.id == row.id {
-      goal.update(formattedGoal, in: environment)
+      description.update(formattedGoal, in: environment)
     } else {
       display = nil
       formattedGoal?.removeFromSuperview()
-      let content = goal.makeView(in: environment)
+      let content = description.makeView(in: environment)
       content.sizeDidChange = { [weak self] in self?.goalResized() }
       formattedGoal = content
       addSubview(content)
@@ -194,23 +173,19 @@ final class TaskHistoryCard: NativeLayoutView {
     environment.values = values
     let next = Display(
       task: row, style: InspectorTaskAppearance(values, expanded: true, flashed: false),
-      context: values.font(.caption1), locale: values.locale,
-      direction: values.layoutDirection,
+      context: values.font(.caption1), locale: values.locale, direction: values.layoutDirection,
       scale: values.displayScale, code: MessageCodeFont())
     guard display != next else { return false }
-    display = next
-    lastWidth = nil
-    rtl = values.layoutDirection == .rightToLeft
-    goal = row.goal.flatMap { $0.isEmpty ? nil : $0 }
+    (display, lastWidth, rtl) = (next, nil, values.layoutDirection == .rightToLeft)
+    goal = formattedGoal == nil ? row.goal.flatMap { $0.isEmpty ? nil : $0 } : nil
     events.show(row.history, environment: values)
-    events.isHidden = row.history.isEmpty
-    empty.isHidden = !events.isHidden
-    dependencies.isHidden = row.dependsOn.isEmpty
-    let label = String(localized: "\(row.name) history")
-    let color = ThemeColor.primary.resolve(in: values).withAlphaComponent(0.055)
-    if formattedGoal != nil { goal = nil }
-    configureAccessibility(label: label)
-    setSurface(background: color, cornerRadius: Theme.Radius.small)
+    (events.isHidden, empty.isHidden, dependencies.isHidden) = (
+      row.history.isEmpty, !row.history.isEmpty, row.dependsOn.isEmpty
+    )
+    configureAccessibility(label: String(localized: "\(row.name) history"))
+    setSurface(
+      background: ThemeColor.primary.resolve(in: values).withAlphaComponent(0.055),
+      cornerRadius: Theme.Radius.small)
     if !dependencies.isHidden {
       let names = TaskTimes.names(row.dependsOn)
       set(dependencies, text: String(localized: "After \(names)"), emphasized: names, in: values)
@@ -218,36 +193,23 @@ final class TaskHistoryCard: NativeLayoutView {
     if !empty.isHidden {
       set(empty, text: String(localized: "Nothing recorded yet."), in: values)
     }
-    updateGoal(in: values, code: next.code)
-    return true
-  }
-
-  private func updateGoal(in values: NativeViewContext, code: MessageCodeFont) {
     if goal != nil {
-      var reading = values
-      #if os(macOS)
-        reading.typeRamp = TypeRamp(body: 11)
-      #else
-        let traits = UITraitCollection(
-          preferredContentSizeCategory: values.dynamicTypeSize.category)
-        let size = UIFontMetrics(forTextStyle: .body).scaledValue(for: 13, compatibleWith: traits)
-        reading.typeRamp = TypeRamp(body: size, usesCompactLeading: values.hasDeviceHinge)
-      #endif
-      let style = MessageTextStyle(environment: reading, code: code)
+      let style = MessageTextStyle(
+        environment: StepDescription.compactContext(values), code: next.code)
       if palette?.style != style { palette = MessageTextPalette(style) }
     } else {
       prose.close()
     }
+    return true
   }
 
   private func set(
     _ label: NativeLabel, text: String, emphasized: String? = nil, in values: NativeViewContext
   ) {
-    let font = values.font(.caption1)
     let value = NSMutableAttributedString(
       string: text,
       attributes: [
-        .font: font, .foregroundColor: Theme.secondary.resolve(in: values),
+        .font: values.font(.caption1), .foregroundColor: Theme.secondary.resolve(in: values),
       ])
     if let emphasized, let range = text.range(of: emphasized, options: .backwards) {
       value.addAttribute(
@@ -260,8 +222,7 @@ final class TaskHistoryCard: NativeLayoutView {
 
   @discardableResult
   func place(width: CGFloat) -> CGFloat {
-    let inset = Theme.Spacing.medium
-    let gap = Theme.Spacing.small
+    let (inset, gap) = (Theme.Spacing.medium, Theme.Spacing.small)
     guard width != lastWidth else { return frame.height + gap }
     lastWidth = width
     let indent = min(30, max(0, width - 4 * inset - 40))
@@ -278,7 +239,7 @@ final class TaskHistoryCard: NativeLayoutView {
     }
     if let formattedGoal {
       let height = ceil(formattedGoal.preferredSize(in: .init(width: available)).height)
-      formattedGoal.place(in: CGRect(x: inset, y: top, width: available, height: height))
+      formattedGoal.place(x: inset, y: top, width: available, height: height)
       top += height + gap
     }
     if let goal,
@@ -294,34 +255,23 @@ final class TaskHistoryCard: NativeLayoutView {
       events.place(x: inset, y: top, width: available, height: height)
       top += height
     }
-    updateAccessibility()
+    prose.textView?.identify("tasks-step-description")
+    let candidates: [NativeView?] = [dependencies, formattedGoal ?? prose.textView, empty, events]
+    setAccessibleElements(candidates.compactMap { $0 }.filter { !$0.isHidden })
     place(x: rtl ? inset : inset + indent, y: 0, width: available + 2 * inset, height: top + inset)
     return frame.height + gap
-  }
-
-  private func updateAccessibility() {
-    let elements: [NativeView?] = [dependencies, formattedGoal ?? prose.textView, empty, events]
-    let children = elements.compactMap { $0 }.filter { !$0.isHidden }
-    prose.textView?.identify("tasks-step-description")
-    #if os(macOS)
-      setAccessibilityChildren(children)
-    #else
-      accessibilityElements = children
-    #endif
   }
 }
 
 // MARK: - TaskHistoryEventLayout
 
-/// Measures a task's history for its parent scroll view. Reused text retains its width measurements.
 final class TaskHistoryEventLayout {
   struct Geometry {
     var frames: [CGRect]
     var height: CGFloat
 
     func firstVisible(at offset: CGFloat) -> Int {
-      var lower = 0
-      var upper = frames.count
+      var (lower, upper) = (0, frames.count)
       while lower < upper {
         let middle = lower + (upper - lower) / 2
         if frames[middle].maxY <= offset { lower = middle + 1 } else { upper = middle }
@@ -336,25 +286,6 @@ final class TaskHistoryEventLayout {
     let time: CGRect
   }
 
-  func columns(for line: Line, in frame: CGRect, rtl: Bool) -> Columns {
-    func directed(_ rect: CGRect) -> CGRect {
-      rtl
-        ? CGRect(x: frame.width - rect.maxX, y: rect.minY, width: rect.width, height: rect.height)
-        : rect
-    }
-    let gap = Theme.Spacing.small
-    let time = CGRect(
-      x: stacked ? 6 + gap : frame.maxX - line.timeWidth,
-      y: stacked ? frame.maxY - lineHeight : frame.minY,
-      width: line.timeWidth, height: lineHeight)
-    let label = CGRect(
-      x: 6 + gap, y: frame.minY,
-      width: max(0, frame.width - 6 - 2 * gap - (stacked ? 0 : time.width)),
-      height: frame.height - (stacked ? lineHeight + gap : 0))
-    let dot = CGRect(x: 0, y: frame.minY + ceil(font.ascender) - 6, width: 6, height: 6)
-    return Columns(dot: directed(dot), label: directed(label), time: directed(time))
-  }
-
   final class Line {
     let entry: TaskHistoryLine
     let text: NSAttributedString
@@ -366,22 +297,15 @@ final class TaskHistoryEventLayout {
     init(_ entry: TaskHistoryLine, layout: TaskHistoryEventLayout, environment: NativeViewContext) {
       self.entry = entry
       let label = NSMutableAttributedString(
-        string: entry.label,
-        attributes: [
-          .font: layout.font, .foregroundColor: layout.primary,
-        ])
+        string: entry.label, attributes: [.font: layout.font, .foregroundColor: layout.primary])
       label.append(
         NSAttributedString(
           string: entry.detailSuffix,
-          attributes: [
-            .font: layout.font, .foregroundColor: layout.secondary,
-          ]))
+          attributes: [.font: layout.font, .foregroundColor: layout.secondary]))
       text = label
       time = NSAttributedString(
         string: entry.timeText,
-        attributes: [
-          .font: layout.timeFont, .foregroundColor: layout.secondary,
-        ])
+        attributes: [.font: layout.timeFont, .foregroundColor: layout.secondary])
       timeWidth = ceil(time.size().width)
       tint = TaskStyle.segment(entry.state).resolve(in: environment)
     }
@@ -409,23 +333,45 @@ final class TaskHistoryEventLayout {
   private var locale: Locale?
   private var layouts = BoundedCache<CGFloat, Geometry>(limit: 4)
   private var entries: [TaskHistoryLine] = []
-  var lineHeight: CGFloat { ceil(font.ascender - font.descender + font.leading) }
+  var lineHeight: CGFloat { font.lineHeight }
+
+  func columns(for line: Line, in frame: CGRect, rtl: Bool) -> Columns {
+    let gap = Theme.Spacing.small
+    let time = CGRect(
+      x: stacked ? 6 + gap : frame.maxX - line.timeWidth,
+      y: stacked ? frame.maxY - lineHeight : frame.minY, width: line.timeWidth, height: lineHeight)
+    let label = CGRect(
+      x: 6 + gap, y: frame.minY,
+      width: max(0, frame.width - 6 - 2 * gap - (stacked ? 0 : time.width)),
+      height: frame.height - (stacked ? lineHeight + gap : 0))
+    let dot = CGRect(x: 0, y: frame.minY + ceil(font.ascender) - 6, width: 6, height: 6)
+    return Columns(
+      dot: directedFrame(dot, in: frame.width, rtl: rtl),
+      label: directedFrame(label, in: frame.width, rtl: rtl),
+      time: directedFrame(time, in: frame.width, rtl: rtl))
+  }
 
   func update(_ next: [TaskHistoryLine], environment: NativeViewContext) -> Bool {
     let style = InspectorTaskAppearance(environment, expanded: true, flashed: false)
-    let ink = ThemeColor.primary.resolve(in: environment)
-    let muted = Theme.secondary.resolve(in: environment)
+    let (ink, muted) = (
+      ThemeColor.primary.resolve(in: environment), Theme.secondary.resolve(in: environment)
+    )
     let restyle =
-      style != previousStyle || weight != environment.legibilityWeight
-      || primary != ink || secondary != muted || environment.locale != locale
+      style != previousStyle || weight != environment.legibilityWeight || primary != ink
+      || secondary != muted || environment.locale != locale
     guard restyle || entries != next else { return false }
     if restyle {
-      previousStyle = style
-      primary = ink
-      secondary = muted
-      locale = environment.locale
-      weight = environment.legibilityWeight
-      updateFonts(environment)
+      (previousStyle, primary, secondary, locale, weight) = (
+        style, ink, muted, environment.locale, environment.legibilityWeight
+      )
+      (font, stacked) = (
+        environment.font(.caption1), environment.dynamicTypeSize.isAccessibilitySize
+      )
+      timeFont = .monospacedDigit(
+        size: font.pointSize, weight: environment.legibilityWeight == .bold ? .bold : .regular)
+      restart = NSAttributedString(
+        string: String(localized: "Restarted", locale: environment.locale),
+        attributes: [.font: environment.font(.caption2), .foregroundColor: secondary])
     }
     let previous = lines
     lines = next.enumerated().map { index, entry in
@@ -434,36 +380,23 @@ final class TaskHistoryEventLayout {
       }
       return Line(entry, layout: self, environment: environment)
     }
-    entries = next
-    layouts = BoundedCache(limit: 4)
+    (entries, layouts) = (next, BoundedCache(limit: 4))
     return true
-  }
-
-  private func updateFonts(_ environment: NativeViewContext) {
-    font = environment.font(.caption1)
-    let separatorFont = environment.font(.caption2)
-    let timeWeight: NativeFontWeight = environment.legibilityWeight == .bold ? .bold : .regular
-    stacked = environment.dynamicTypeSize.isAccessibilitySize
-    timeFont = .monospacedDigit(size: font.pointSize, weight: timeWeight)
-    restart = NSAttributedString(
-      string: String(localized: "Restarted", locale: environment.locale),
-      attributes: [.font: separatorFont, .foregroundColor: secondary])
   }
 
   func geometry(width: CGFloat) -> Geometry {
     layouts.value(for: width) {
       var frames: [CGRect] = []
       var top: CGFloat = 0
-      let gap = Theme.Spacing.small
-      let separatorHeight = ceil(restart.size().height)
-      let height = lineHeight
+      let (gap, separatorH, height) = (
+        Theme.Spacing.small, ceil(restart.size().height), lineHeight
+      )
       for line in lines {
-        if line.entry.restarted { top += separatorHeight + gap }
-        let labelWidth = max(1, width - 6 - 2 * gap - (stacked ? 0 : line.timeWidth))
-        let body = max(height, line.messageHeight(width: labelWidth))
-        let rowHeight = body + (stacked ? height + gap : 0)
-        frames.append(CGRect(x: 0, y: top, width: width, height: rowHeight))
-        top += rowHeight + gap
+        if line.entry.restarted { top += separatorH + gap }
+        let labelW = max(1, width - 6 - 2 * gap - (stacked ? 0 : line.timeWidth))
+        let rowH = max(height, line.messageHeight(width: labelW)) + (stacked ? height + gap : 0)
+        frames.append(CGRect(x: 0, y: top, width: width, height: rowH))
+        top += rowH + gap
       }
       return Geometry(frames: frames, height: max(0, top - gap))
     }
@@ -481,21 +414,15 @@ struct TaskProgressSegment: Identifiable, Equatable {
   let action: TaskMenuItem?
 
   init(_ task: TaskRowState) {
-    id = task.id
-    number = Int(task.number)
-    name = task.name
-    state = task.state
-    stateLabel = task.stateLabel
-    action = nil
+    (id, number, name, state, stateLabel, action) = (
+      task.id, Int(task.number), task.name, task.state, task.stateLabel, nil
+    )
   }
 
   init(_ step: WorkflowStepState) {
-    id = step.id
-    number = step.number
-    name = step.name
-    state = step.state ?? .waiting
-    stateLabel = nil
-    action = step.action
+    (id, number, name, state, stateLabel, action) = (
+      step.id, step.number, step.name, step.state ?? .waiting, nil, step.action
+    )
   }
 
   var label: String { "Task \(number), \(name)" + (stateLabel.map { ": \($0)" } ?? "") }
@@ -512,13 +439,13 @@ struct TaskProgressStrip {
   var perform: ((String, TaskMenuAction) -> Void)?
 
   func makeView(in context: NativeViewContext = .init()) -> NativeView {
-    let strip = TaskProgressStripControl(source: self).makeView(in: context)
+    let strip = TaskProgressView(frame: .zero)
+    strip.show(self, environment: context)
     return SizedContent(strip, height: 14)
   }
 
   func update(_ view: NativeView, in context: NativeViewContext) {
-    let strip = (view as? SizedContent)?.content as? BoundControl<TaskProgressStripControl>
-    strip?.apply(TaskProgressStripControl(source: self), in: context)
+    ((view as? SizedContent)?.content as? TaskProgressView)?.show(self, environment: context)
   }
 
   var gap: CGFloat { segments.count > 16 ? 1 : 3 }

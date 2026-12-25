@@ -1,8 +1,4 @@
-//! The live view of execution logs: each open session's stream events as raw JSON, newest last,
-//! as the web's `sseEventLog` keeps them for its execution logs panel.
-//!
-//! Each session keeps at most [`MAX_EVENTS`] events and [`MAX_BYTES`] of JSON; the oldest go
-//! first. A session's log starts empty when its stream is opened anew, so reconnects keep it.
+//! The live view of execution logs: each open session's stream events as raw JSON, newest last, as the web's `sseEventLog` keeps them for its execution logs panel.
 
 use std::collections::VecDeque;
 
@@ -31,7 +27,6 @@ pub struct StreamLogEntry {
     pub pretty: String,
 }
 
-/// One session's events, oldest first.
 #[derive(Debug, Default)]
 pub(crate) struct StreamLog {
     entries: VecDeque<(u64, u64, String)>,
@@ -85,8 +80,7 @@ impl<T: HttpTransport> ClientCore<T> {
         lock(&self.state).stream_logs.remove(session_id);
     }
 
-    /// The events kept from `session_id`'s stream, oldest first, those after the `after` index
-    /// only; none when it never streamed.
+    /// The events kept from `session_id`'s stream, oldest first, those after the `after` index only; none when it never streamed.
     #[must_use]
     pub fn stream_log(&self, session_id: &str, after: Option<u64>) -> Vec<StreamLogEntry> {
         lock(&self.state)

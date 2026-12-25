@@ -1,7 +1,3 @@
-//! Reading a message attachment's bytes back for an inline preview, as the web's `SessionImage`
-//! does: a session file or an embedded image from one persisted message, within the MIME and size
-//! limits ([`crate::attachments::preview`]).
-
 use super::requests::{connected_base_url, validate_identifier};
 use super::{ClientCore, SessionError, lock};
 use crate::attachments::{
@@ -13,51 +9,27 @@ impl<T: HttpTransport> ClientCore<T> {
     /// Reads a scoped message-image reference or a file of `session_id` on this server.
     ///
     /// # Errors
-    ///
-    /// [`SessionError::InvalidIdentifier`] and [`SessionError::NotConnected`] before any request;
-    /// [`SessionError::Preview`] with [`PreviewError::NotASessionFile`] for any other reference
-    /// (nothing is fetched), or the response's status, media type or size refusal (a `401` also
-    /// ends the connection); [`SessionError::Transport`] or [`SessionError::Cancelled`].
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
+    /// [`SessionError::InvalidIdentifier`] and [`SessionError::NotConnected`] before any request; [`SessionError::Preview`] with [`PreviewError::NotASessionFile`] for any other reference (nothing is fetched), or the response's status, media type or size refusal (a `401` also ends the connection); [`SessionError::Transport`] or [`SessionError::Cancelled`].
     pub async fn attachment_preview(
         &self,
         session_id: &str,
         reference: &str,
     ) -> Result<AttachmentPreview, SessionError> {
-        let result = self.read_attachment_preview(session_id, reference).await;
-        self.dispatch();
-        result
+        dispatched!(self, {
+            validate_identifier(session_id)?;
+            let path = if let Some(path) =
+                crate::attachments::preview::message_image_path(reference, session_id)
+            {
+                path
+            } else {
+                let file_id = self.attachment_file(session_id, reference)?;
+                format!("/v1/sessions/{session_id}/resources/files/{file_id}/content")
+            };
+            preview_from_response(self.attachment_content(&path, None).await?)
+                .map_err(SessionError::Preview)
+        })
     }
 
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
-    async fn read_attachment_preview(
-        &self,
-        session_id: &str,
-        reference: &str,
-    ) -> Result<AttachmentPreview, SessionError> {
-        validate_identifier(session_id)?;
-        let path = if let Some(path) =
-            crate::attachments::preview::message_image_path(reference, session_id)
-        {
-            path
-        } else {
-            let file_id = self.attachment_file(session_id, reference)?;
-            format!("/v1/sessions/{session_id}/resources/files/{file_id}/content")
-        };
-        preview_from_response(self.attachment_content(&path, None).await?)
-            .map_err(SessionError::Preview)
-    }
-
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     pub(super) async fn attachment_content(
         &self,
         path: &str,
@@ -92,7 +64,6 @@ impl<T: HttpTransport> ClientCore<T> {
         Ok(response)
     }
 
-    /// The file id `reference` names on the connected server.
     fn attachment_file(&self, session_id: &str, reference: &str) -> Result<String, SessionError> {
         let state = lock(&self.state);
         let endpoint = state

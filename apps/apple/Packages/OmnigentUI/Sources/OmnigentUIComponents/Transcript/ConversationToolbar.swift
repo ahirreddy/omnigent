@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import OmnigentCoreFFI
 import OmnigentPlatform
@@ -9,12 +10,10 @@ import OmnigentPlatform
 #endif
 
 extension NativeViewContext {
-  /// A tab host places the shown conversation's toolbar items itself (``KeptAliveTabs``).
   var hostsConversationToolbar: Bool {
     get { self[HostsConversationToolbarOption.self] }
     set { self[HostsConversationToolbarOption.self] = newValue }
   }
-  /// The session's chat tab in the titlebar's strip carries the Chat / Terminal switch.
   var tabCarriesViewSwitch: Bool {
     get { self[TabCarriesViewSwitchOption.self] }
     set { self[TabCarriesViewSwitchOption.self] = newValue }
@@ -26,7 +25,6 @@ extension NativeViewContext {
   }
 }
 
-/// The conversation's toolbar items and what they act on.
 final class ConversationToolbarItems {
   let state: ConversationViewState
   let extras: ConversationExtras
@@ -36,7 +34,6 @@ final class ConversationToolbarItems {
   let hasHinge: Bool
   let usesVerticalSessionToolbar: Bool
   let harnessMenus: SessionHarnessMenus?
-  /// The session's chat tab carries the Chat / Terminal switch, so the toolbar has none.
   let tabCarriesViewSwitch: Bool
   let mode: NativeValue<SessionViewMode>
   let showsInspector: NativeValue<Bool>
@@ -45,8 +42,6 @@ final class ConversationToolbarItems {
   let showShare: @MainActor () -> Void
   let titleMenu: @MainActor () -> [TabMenuEntry]
   let creatorAction: TabMenuEntry.Item?
-
-  // Reducing toolbar preferences through restored tabs should pass just one reference per frame.
   init(
     state: ConversationViewState, extras: ConversationExtras, offersTerminal: Bool,
     tabsInTitlebar: Bool, isRegular: Bool, hasHinge: Bool = false,
@@ -57,25 +52,15 @@ final class ConversationToolbarItems {
     creatorAction: TabMenuEntry.Item? = nil,
     titleMenu: @escaping @MainActor () -> [TabMenuEntry]
   ) {
-    self.state = state
-    self.extras = extras
-    self.offersTerminal = offersTerminal
-    self.tabsInTitlebar = tabsInTitlebar
-    self.isRegular = isRegular
-    self.hasHinge = hasHinge
+    (self.state, self.extras, self.offersTerminal) = (state, extras, offersTerminal)
+    (self.tabsInTitlebar, self.isRegular, self.hasHinge) = (tabsInTitlebar, isRegular, hasHinge)
     self.usesVerticalSessionToolbar = usesVerticalSessionToolbar
     self.harnessMenus = harnessMenus
     self.tabCarriesViewSwitch = tabCarriesViewSwitch
-    self.mode = mode
-    self.showsInspector = showsInspector
-    self.dockedOverview = dockedOverview
-    self.showsInfo = showsInfo
-    self.showShare = showShare
-    self.creatorAction = creatorAction
-    self.titleMenu = titleMenu
+    (self.mode, self.showsInspector) = (mode, showsInspector)
+    (self.dockedOverview, self.showsInfo) = (dockedOverview, showsInfo)
+    (self.showShare, self.creatorAction, self.titleMenu) = (showShare, creatorAction, titleMenu)
   }
-
-  /// The browser chip's state and action, where the server offers the agent browser.
   var browserTarget: (state: BrowserTargetState, choose: @MainActor (BrowserTargetChoice) -> Void)?
   {
     guard let state = state.browserTarget, let choose = extras.chooseBrowserTarget else {
@@ -83,8 +68,6 @@ final class ConversationToolbarItems {
     }
     return (state, choose)
   }
-
-  /// The split actions, while the Terminal view shows at regular width.
   var terminalSplit: TerminalSplitControls? {
     guard offersTerminal, isRegular, mode.wrappedValue == .terminal else { return nil }
     return extras.terminalSplit
@@ -93,24 +76,20 @@ final class ConversationToolbarItems {
 
 struct ConversationToolbar {
   let items: ConversationToolbarItems
-
   func makeView(in context: NativeViewContext) -> NativeView {
     let toolbar = ConversationControls(frame: .zero)
     toolbar.show(items, in: context)
     return toolbar
   }
-
   func update(_ view: NativeView, in context: NativeViewContext) {
     (view as? ConversationControls)?.show(items, in: context)
   }
 }
 
-/// Keep the sandbox control and any open popover mounted across status changes.
 private final class ConversationControls: NativeSlot {
   private let line = NativeStack(.horizontal, spacing: 6, alignment: .center)
   private let infoPopover = PullRequestPopover()
   private var sandboxView: NativeView?
-
   func show(_ items: ConversationToolbarItems, in context: NativeViewContext) {
     content = line
     if let compactViews = compactToolbarViews(for: items, in: context) {
@@ -122,16 +101,13 @@ private final class ConversationControls: NativeSlot {
     appendSessionActions(to: &views, for: items, in: context)
     let panel = ContentAction(
       "Right panel", symbol: "sidebar.trailing", iconOnly: true, in: context
-    ) {
-      items.showsInspector.value.toggle()
-    }
+    ) { items.showsInspector.value.toggle() }
     panel.explain(
       items.showsInspector.value
         ? "Hide the right panel (Option-Command-])" : "Show the right panel (Option-Command-])")
     views.append(panel.named("toggle-inspector"))
     finishToolbar(views, panel: panel)
   }
-
   private func appendTools(
     to views: inout [NativeView], for items: ConversationToolbarItems, in context: NativeViewContext
   ) {
@@ -148,7 +124,6 @@ private final class ConversationControls: NativeSlot {
     }
     appendPlatformTools(to: &views, for: items, in: context)
   }
-
   private func appendSessionActions(
     to views: inout [NativeView], for items: ConversationToolbarItems, in context: NativeViewContext
   ) {
@@ -199,14 +174,12 @@ private final class ConversationControls: NativeSlot {
     private func compactToolbarViews(
       for items: ConversationToolbarItems, in context: NativeViewContext
     ) -> [NativeView]? { nil }
-
     private func finishToolbar(_ views: [NativeView], panel: ContentAction) {
       panel.keyEquivalent = AppShortcuts.rightPanel.key.input
       panel.keyEquivalentModifierMask = AppShortcuts.rightPanel.modifiers
       line.spacing = WorkspaceToolbarIcon.gap
       line.setViews(views.map(WorkspaceToolbarIcon.slot))
     }
-
     private func appendPlatformTools(
       to views: inout [NativeView], for items: ConversationToolbarItems,
       in context: NativeViewContext
@@ -234,9 +207,7 @@ private final class ConversationControls: NativeSlot {
       guard items.hasHinge else { return nil }
       return context.usesPhoneTabMenu ? [] : [PhoneSessionMenu(items: items).makeView(in: context)]
     }
-
     private func finishToolbar(_ views: [NativeView], panel: ContentAction) { line.setViews(views) }
-
     private func appendPlatformTools(
       to views: inout [NativeView], for items: ConversationToolbarItems,
       in context: NativeViewContext
@@ -244,15 +215,11 @@ private final class ConversationControls: NativeSlot {
   #endif
 }
 
-// MARK: - SessionHarnessToolbar
-
-/// The focused conversation's pickers use the same choices and callbacks as its composer.
 struct SessionHarnessMenus {
   let configuration: ConfigurationMenu?
   let offersModel: Bool
   let offersEffort: Bool
   let approval: NativeApprovalMenu?
-
   init?(state: ComposerViewState, actions: ComposerActions) {
     guard state.purpose == .session, state.isEditable, !state.isReadOnly else { return nil }
     configuration = state.configuration.map {
@@ -265,8 +232,7 @@ struct SessionHarnessMenus {
       offersEffort =
         actions.selectEffort != nil && !config.efforts.isEmpty && !config.isSmartRoutingOn
     } else {
-      offersModel = false
-      offersEffort = false
+      (offersModel, offersEffort) = (false, false)
     }
     if let modes = state.approvalModes, let select = actions.extras.selectApprovalMode,
       modes.options.contains(where: \.isSwitchable)
@@ -303,17 +269,16 @@ extension NativeViewContext {
 
   private enum CompactHeightComposer: NativeContextKey { static let defaultValue = false }
   private enum UsesPhonePortraitComposerOption: NativeContextKey { static let defaultValue = false }
-  private enum ShowsModelInSessionToolbarOption: NativeContextKey { static let defaultValue = false }
+  private enum ShowsModelInSessionToolbarOption: NativeContextKey {
+    static let defaultValue = false
+  }
   private enum ShowsApprovalsInSessionToolbarOption: NativeContextKey {
     static let defaultValue = false
   }
   private enum VerticalToolbar: NativeContextKey { static let defaultValue = false }
 }
 
-// MARK: - PresenceAvatars
-
 extension ConversationToolbar {
-  /// The others viewing the session, from its presence section.
   static func otherViewers(_ state: ConversationViewState) -> [SectionReading.Viewer] {
     guard let presence = state.section("presence") else { return [] }
     return PresenceAvatars.others(SectionReading.viewers(presence), selfName: state.viewerName)
@@ -321,13 +286,10 @@ extension ConversationToolbar {
 }
 
 extension TitlebarTrailingItems {
-  /// The presence avatars' width, in button widths: one for an avatar, two for more.
   static func presence(_ state: ConversationViewState, isRegular: Bool) -> Int {
     guard isRegular else { return 0 }
     return min(ConversationToolbar.otherViewers(state).count, 2)
   }
-
-  /// Trailing toolbar items in button widths for the conversation screen.
   static func count(
     _ state: ConversationViewState, hasShare: Bool, tabsInTitlebar: Bool, isRegular: Bool
   ) -> Int {
@@ -337,22 +299,17 @@ extension TitlebarTrailingItems {
     if hasShare, isRegular { items += 1 }
     return items + platformExtraCount(state) + presence(state, isRegular: isRegular)
   }
-
-  /// The Chat / Terminal switch leading the trailing items, in button widths.
   static let viewSwitch = 3
 }
 
-/// Up to three viewer avatars (idle dimmed) plus "+N"; hidden when no one else is viewing.
 struct PresenceAvatars {
   let viewers: [SectionReading.Viewer]
   static let limit = 3
-
   static func others(_ viewers: [SectionReading.Viewer], selfName: String?) -> [SectionReading
     .Viewer]
   {
     viewers.filter { $0.name != selfName }
   }
-
   func makeView(in context: NativeViewContext) -> NativeView {
     let line = NativeStack(.horizontal, spacing: Theme.Spacing.extraSmall, alignment: .center)
     for viewer in viewers.prefix(Self.limit) {
@@ -376,15 +333,10 @@ struct PresenceAvatars {
   }
 }
 
-// MARK: - BrowserTargetMenu
-
-/// Which browser a session's agent drives through Chrome DevTools.
+/// Browser destination options for an agent session.
 nonisolated public enum BrowserTargetChoice: String, CaseIterable, Hashable, Sendable {
-  /// Omnigent picks, and asks once when both browsers would do.
   case auto
-  /// The Mac app's browser, with the owner's logins.
   case local
-  /// The browser on the agent's machine, which works while the Mac sleeps.
   case remote
 
   /// The menu's order: the two browsers, then letting Omnigent pick.
@@ -409,7 +361,7 @@ nonisolated public enum BrowserTargetChoice: String, CaseIterable, Hashable, Sen
   }
 }
 
-/// The session's browser choice, for the Mac toolbar's chip and the iOS title menu.
+/// Current browser target choice and any local unavailability reason.
 nonisolated public struct BrowserTargetState: Hashable, Sendable {
   /// The current choice.
   public var choice: BrowserTargetChoice
@@ -425,24 +377,19 @@ nonisolated public struct BrowserTargetState: Hashable, Sendable {
 
   /// Creates the browser target state.
   public init(choice: BrowserTargetChoice, localUnavailableReason: String? = nil) {
-    self.choice = choice
-    self.localUnavailableReason = localUnavailableReason
+    (self.choice, self.localUnavailableReason) = (choice, localUnavailableReason)
   }
 
   /// Whether `option` can be picked: This Mac only where the session allows it.
   public func allows(_ option: BrowserTargetChoice) -> Bool {
     option != .local || localUnavailableReason == nil
   }
-
-  /// What the chip says to VoiceOver and on hover.
   var summary: String { "Browser: \(choice.title)" }
 }
 
-/// The browser choices with a check on the current one, plus availability and login notes.
 struct BrowserTargetMenuItems {
   let state: BrowserTargetState
   let choose: @MainActor (BrowserTargetChoice) -> Void
-
   var entries: [TabMenuEntry] {
     var menu = BrowserTargetChoice.menuOrder.map { option in
       TabMenuEntry.action(
@@ -460,14 +407,11 @@ struct BrowserTargetMenuItems {
     }
     return menu
   }
-
   var submenu: TabMenuEntry {
     .submenu(
       state.summary, entries, symbol: state.choice.systemImage, identifier: "header-browser-target")
   }
 }
-
-// MARK: - Platform Toolbar Extensions
 
 #if os(macOS)
   private let defaultTabCarriesViewSwitch = true
@@ -477,7 +421,6 @@ struct BrowserTargetMenuItems {
       guard state.sideChatSourceID == nil, state.parentSessionID == nil else { return nil }
       return creatorAction
     }
-
     var showsSessionMenu: Bool { tabsInTitlebar }
   }
 
@@ -493,13 +436,10 @@ struct BrowserTargetMenuItems {
     let state: BrowserTargetState
     let choose: @MainActor (BrowserTargetChoice) -> Void
     static func width(_ choice: BrowserTargetChoice) -> Int { choice == .remote ? 4 : 3 }
-
     func makeView(in context: NativeViewContext) -> NativeView {
       let button = contentMenu(
         state.choice.title, symbol: state.choice.systemImage, iconOnly: false, in: context
-      ) {
-        BrowserTargetMenuItems(state: state, choose: choose).entries
-      }
+      ) { BrowserTargetMenuItems(state: state, choose: choose).entries }
       button.explain(state.summary)
       button.describeContent(state.summary)
       return button.named("header-browser-target")
@@ -528,7 +468,6 @@ struct BrowserTargetMenuItems {
 
   struct PhoneSessionMenu {
     let items: ConversationToolbarItems?
-
     func makeView(
       in context: NativeViewContext, additional: @escaping () -> [TabMenuEntry] = { [] }
     ) -> NativeView {
@@ -544,9 +483,10 @@ struct BrowserTargetMenuItems {
       menu.configureAccessibility(id: "header-session-menu", value: items?.state.header.title)
       return menu
     }
-
     private func toolbarEntries(_ items: ConversationToolbarItems) -> [TabMenuEntry] {
-      var entries: [TabMenuEntry] = [PhoneInspectorToggle(isPresented: items.showsInspector).menuEntry]
+      var entries: [TabMenuEntry] = [
+        PhoneInspectorToggle(isPresented: items.showsInspector).menuEntry
+      ]
       if let approval = items.harnessMenus?.approval {
         entries.append(
           .submenu(
@@ -560,7 +500,6 @@ struct BrowserTargetMenuItems {
       }
       return entries
     }
-
     private func sessionActions(_ items: ConversationToolbarItems, in context: NativeViewContext)
       -> [TabMenuEntry]
     {
@@ -633,16 +572,13 @@ struct BrowserTargetMenuItems {
 
   struct PhoneInspectorToggle {
     @NativeValue var isPresented: Bool
-
     var title: String { isPresented ? "Close right sidebar" : "Open right sidebar" }
-
     func makeView(in context: NativeViewContext) -> NativeView {
       ContentAction(
         title, symbol: isPresented ? "sidebar.trailing.fill" : "sidebar.trailing",
         iconOnly: true, in: context
       ) { isPresented.toggle() }.named("toggle-inspector")
     }
-
     var menuEntry: TabMenuEntry {
       .action(
         .init(title: title, symbol: "sidebar.trailing", identifier: "toggle-inspector") {
@@ -654,7 +590,6 @@ struct BrowserTargetMenuItems {
   struct SessionHarnessToolbar {
     let menus: SessionHarnessMenus
     let sessionID: String
-
     func makeView(in context: NativeViewContext) -> NativeView {
       let column = NativeStack(.vertical, spacing: 6, alignment: .center)
       if let menu = menus.configuration {
@@ -672,7 +607,8 @@ struct BrowserTargetMenuItems {
             button.configuration?.image = image.withRenderingMode(.alwaysOriginal)
           }
           button.isEnabled = !configuration.isApplying
-          button.configureAccessibility(id: "session-toolbar-model", value: configuration.modelTitle)
+          button.configureAccessibility(
+            id: "session-toolbar-model", value: configuration.modelTitle)
           column.append(button)
         }
         if menus.offersEffort {

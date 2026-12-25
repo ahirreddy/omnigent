@@ -1,21 +1,6 @@
 //! Hosted authentication: mode resolution, accounts, OIDC, PKCE, token refresh.
-//!
-//! # Shared surface
-//!
-//! The items defined directly in this module are shared by every auth flow, including
-//! [`databricks`]. Keep them stable:
-//!
-//! - [`SecretString`]: a credential string whose `Debug` is redacted.
-//! - [`TokenSet`]: the access/refresh token pair a flow produces, with an absolute expiry.
-//! - [`SecureStore`], [`SecureStoreKey`], [`SecureStoreError`]: the host's secure storage
-//!   (Keychain on Apple), byte values keyed by a namespace and an account.
-//! - [`EntropySource`], [`EntropyError`]: host randomness for PKCE verifiers and OAuth state.
-//! - [`pkce`]: verifier/challenge generation and form encoding.
-//! - [`renewal_delay_ms`]: when to refresh a token before it expires.
-//!
-//! The core never reads a clock: every time-dependent function takes `now_ms`, milliseconds
-//! since the Unix epoch as the host reads it.
 
+use crate::macros::{pub_enums, pub_structs};
 use std::fmt;
 use std::future::Future;
 
@@ -38,8 +23,7 @@ mod loopback_tests;
 #[cfg(test)]
 pub(crate) mod testing;
 
-/// A credential (token, password, verifier). `Debug` never prints the value, and there is no
-/// `Display`: read it with [`SecretString::expose`] only where it goes on the wire.
+/// A credential (token, password, verifier).
 #[derive(Clone, PartialEq, Eq, Hash, Default)]
 pub struct SecretString(String);
 
@@ -86,17 +70,15 @@ impl From<&str> for SecretString {
     }
 }
 
-/// Tokens a sign-in or refresh produced.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TokenSet {
-    /// The bearer (or session-cookie) value for API requests.
-    pub access_token: SecretString,
-    /// The grant to mint the next access token, when the server issued one.
-    pub refresh_token: Option<SecretString>,
-    /// When `access_token` stops working, in ms since the Unix epoch; `None` when unknown.
-    pub expires_at_ms: Option<u64>,
-    /// The server's user id for the signed-in account, when it said.
-    pub user_id: Option<String>,
+pub_structs! {
+    /// Tokens a sign-in or refresh produced.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct TokenSet {
+        pub access_token: SecretString => "The bearer (or session-cookie) value for API requests.",
+        pub refresh_token: Option<SecretString> => "The grant to mint the next access token, when the server issued one.",
+        pub expires_at_ms: Option<u64> => "When `access_token` stops working, in ms since the Unix epoch; `None` when unknown.",
+        pub user_id: Option<String> => "The server's user id for the signed-in account, when it said.",
+    }
 }
 
 impl TokenSet {
@@ -108,9 +90,6 @@ impl TokenSet {
 }
 
 /// Where a secret lives in the host's secure store.
-///
-/// On Apple, `namespace` selects the Keychain service and `account` is the item's account
-/// attribute. Hosts must keep items device-only (never synced).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct SecureStoreKey {
@@ -174,9 +153,6 @@ impl From<uniffi::UnexpectedUniFFICallbackError> for SecureStoreError {
 }
 
 /// Host secure storage of byte values.
-///
-/// `get` of an absent key is `Ok(None)` and `delete` of an absent key is `Ok(())`; every other
-/// failure is an error, never an empty result.
 pub trait SecureStore {
     /// The bytes stored under `key`.
     fn get(
@@ -195,44 +171,22 @@ pub trait SecureStore {
     fn delete(&self, key: SecureStoreKey) -> impl Future<Output = Result<(), SecureStoreError>>;
 }
 
-/// Why the host could not supply random bytes.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum EntropyError {
-    /// The platform RNG failed.
-    Unavailable {
-        /// Host-provided detail.
-        message: String,
-    },
-    /// The host returned fewer bytes than requested.
-    ShortRead {
-        /// Bytes asked for.
-        requested: usize,
-        /// Bytes returned.
-        received: usize,
-    },
-}
-
-impl fmt::Display for EntropyError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Unavailable { message } => write!(f, "random bytes unavailable: {message}"),
-            Self::ShortRead {
-                requested,
-                received,
-            } => write!(f, "asked for {requested} random bytes, got {received}"),
-        }
+pub_enums! {
+    /// Why the host could not supply random bytes.
+    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+    pub enum EntropyError {
+        #[error("random bytes unavailable: {message}")] Unavailable { message: String => "Host-provided detail." } => "The platform RNG failed.",
+        #[error("asked for {requested} random bytes, got {received}")] ShortRead {
+            requested: usize => "Bytes asked for.",
+            received: usize => "Bytes returned.",
+        } => "The host returned fewer bytes than requested.",
     }
 }
 
-impl std::error::Error for EntropyError {}
-
-/// Cryptographically secure random bytes from the host (`SecRandomCopyBytes`,
-/// `crypto.getRandomValues`).
+/// Cryptographically secure random bytes from the host (`SecRandomCopyBytes`, `crypto.getRandomValues`).
 pub trait EntropySource {
     /// Exactly `len` random bytes.
-    ///
     /// # Errors
-    ///
     /// The platform RNG failed.
     fn random_bytes(&self, len: usize) -> Result<Vec<u8>, EntropyError>;
 }
@@ -243,9 +197,6 @@ pub const RENEWAL_MARGIN_MS: u64 = 60_000;
 pub const MAX_RENEWAL_DELAY_MS: u64 = 24 * 3_600_000;
 
 /// How long to wait before renewing a token that expires at `expires_at_ms`.
-///
-/// Renews early by a fifth of the remaining lifetime, at most [`RENEWAL_MARGIN_MS`], and never
-/// waits more than [`MAX_RENEWAL_DELAY_MS`]. Zero once the token is at or past expiry.
 #[must_use]
 pub const fn renewal_delay_ms(expires_at_ms: u64, now_ms: u64) -> u64 {
     let remaining = expires_at_ms.saturating_sub(now_ms);
@@ -262,9 +213,7 @@ pub const fn renewal_delay_ms(expires_at_ms: u64, now_ms: u64) -> u64 {
     }
 }
 
-/// Whether `token` can go in an `Authorization: Bearer` header or a `Cookie` value unchanged:
-/// non-empty, and only RFC 6265 cookie-octets that are also visible ASCII (no space, `"`, `,`,
-/// `;`, `\`, or controls).
+/// Whether `token` can go in an `Authorization: Bearer` header or a `Cookie` value unchanged: non-empty, and only RFC 6265 cookie-octets that are also visible ASCII (no space, `"`, `,`, `;`, `\`, or controls).
 #[must_use]
 pub fn is_header_safe_token(token: &str) -> bool {
     !token.is_empty()

@@ -5,12 +5,6 @@ import OmnigentStores
 import OmnigentUIComponents
 import OmnigentWorkspaceUI
 
-#if os(macOS)
-  import AppKit
-#else
-  import UIKit
-#endif
-
 enum ReviewThreadsAdapter {
   struct Permissions {
     var canCreate: Bool
@@ -179,11 +173,10 @@ enum ReviewThreadsAdapter {
     }
     actions.resolution = { thread in
       guard permissions.canEdit, let action = panel.resolutionAction(thread) else { return nil }
-      let button = ContentAction(
-        action == .resolve ? "Resolve conversation" : "Reopen conversation", in: environment,
+      return ContentAction(
+        action == .resolve ? "Resolve conversation" : "Reopen conversation",
+        in: environment.enabled(!panel.isPullRequestBusy),
         action: asyncAction { await panel.setThreadResolution(action == .resolve, thread: thread) })
-      button.isEnabled = environment.isEnabled && !panel.isPullRequestBusy
-      return button
     }
     actions.isBusy = panel.isPullRequestBusy
     if panel.offersPendingReview {
@@ -218,12 +211,10 @@ enum ReviewThreadsAdapter {
     var actions = PullRequestLocalCommentActions()
     actions.isBusy = panel.pendingEdit != nil
     guard canEdit else { return actions }
-    actions.edit = { id, body, done in Task { done(await panel.editLocalComment(id, body: body)) } }
+    actions.edit = callbackAction { await panel.editLocalComment($0, body: $1) }
     actions.delete = asyncAction(panel.deleteLocalComment)
     return actions
   }
-
-  // MARK: States & Suggestions
   static func anchor(
     _ thread: ReviewThread, in file: OmnigentWorkspaceUI.FileDiff, path: String? = nil
   ) -> DiffLineAnchor? {

@@ -8,7 +8,7 @@ public import OmnigentPlatform
   public import UIKit
 #endif
 
-/// The window's tab strip: pinned tabs on the left, scrolling tabs, and optional trailing controls.
+/// Window tab strip with pinned tabs, scrolling tabs, and optional trailing controls.
 public struct TabStrip {
   let state: TabsState
   let actions: TabActions
@@ -37,7 +37,6 @@ public struct TabStrip {
     (view as? TabStripSurface)?.show(self, in: context)
   }
 
-  /// Returns the selected and background tab widths for `count` unpinned tabs in `available` points.
   static func widths(available: CGFloat, count: Int, includesSelected: Bool, compact: Bool = false)
     -> (selected: CGFloat, other: CGFloat)
   {
@@ -59,9 +58,7 @@ public struct TabStrip {
     min(TabMetrics.maxWidth, max(TabMetrics.minWidth, width))
   }
 
-  /// Returns the leading split strip section width aligned to `dividerX` or `fraction`.
-  static func leadingSectionWidth(sections: CGRect, dividerX: CGFloat?, fraction: Double)
-    -> CGFloat
+  static func leadingSectionWidth(sections: CGRect, dividerX: CGFloat?, fraction: Double) -> CGFloat
   {
     let gap = Theme.Spacing.extraSmall * 2 + 1
     let room = sections.width - gap
@@ -73,7 +70,6 @@ public struct TabStrip {
     return min(max(wanted, minimum), room - minimum).rounded(.down)
   }
 
-  /// Returns whether a dragged tab may swap past `neighbour` without passing its group leader.
   static func canSwap(_ tab: TabItemState, with neighbour: TabItemState, forward: Bool) -> Bool {
     guard !forward, neighbour.leadsGroup, !tab.leadsGroup, let group = tab.groupID else {
       return true
@@ -82,25 +78,19 @@ public struct TabStrip {
   }
 }
 
-/// A tab being dragged.
 struct TabDrag: Equatable {
-  /// How far below the strip a release tears the tab off.
   static let tearDistance: CGFloat = 56
-
   let id: String
-  /// Horizontal distance already absorbed by swaps with neighbours.
   var shift: CGFloat = 0
   var offset: CGFloat = 0
   var lift: CGFloat = 0
   var isTearing = false
 
-  /// Pointer drag offset and global position.
   struct Pointer {
     var translation: CGSize
     var location: CGPoint
   }
 
-  /// Drop targets outside the strip.
   struct Drops {
     var tracker: TabDragTracker?
     var section: TabPane?
@@ -108,7 +98,6 @@ struct TabDrag: Equatable {
     var canTear: Bool
   }
 
-  /// Updates drag state and returns a neighbour tab ID to swap with, if crossed.
   mutating func follow(
     _ pointer: Pointer, tab: TabItemState, group: [TabItemState],
     widthOf: (TabItemState) -> CGFloat, drops: Drops
@@ -132,23 +121,19 @@ struct TabDrag: Equatable {
     offset = pointer.translation.width - shift
     lift = pointer.translation.height
     drops.tracker?.update(
-      id: tab.id, pane: tab.pane, location: isBelow ? pointer.location : nil,
-      section: drops.section)
+      id: tab.id, pane: tab.pane, location: isBelow ? pointer.location : nil, section: drops.section
+    )
     let dropsInPane =
       drops.canShowInPane && (drops.tracker?.target != nil || drops.tracker?.tileTarget != nil)
-    let canLeave = drops.canTear && tab.isClosable && tab.canMoveToNewWindow
-    isTearing = canLeave && isBelow && !dropsInPane
+    isTearing = drops.canTear && tab.isClosable && tab.canMoveToNewWindow && isBelow && !dropsInPane
     return neighbour
   }
 }
 
-/// What releasing a dragged tab does.
 enum TabDragRelease: Equatable {
   case show(TabPane)
-  case newWindow
-  case stay
+  case newWindow, stay
 
-  /// Resolves the drop outcome from target pane, strip section, and tear-off state.
   init(
     target: TabPane?, isTearing: Bool, canShowInPane: Bool, isSplit: Bool, pane: TabPane?,
     isOverOtherSection: Bool
@@ -163,79 +148,18 @@ enum TabDragRelease: Equatable {
   }
 }
 
-#if os(macOS)
-  /// What a double-click on the titlebar does, from the user's Desktop & Dock setting.
-  enum TitlebarDoubleClick {
-    @MainActor static func perform() {
-      perform(
-        on: NSApp.keyWindow ?? NSApp.mainWindow,
-        setting: UserDefaults.standard.string(forKey: "AppleActionOnDoubleClick"))
-    }
-
-    @MainActor static func perform(on window: NSWindow?, setting: String?) {
-      guard let window else { return }
-      switch setting {
-      case "Minimize": window.performMiniaturize(nil)
-      case "None": break
-      default: window.performZoom(nil)
-      }
-    }
-  }
-#endif
-
-/// Whether tabs are scrolled out of view at either end.
 struct TabOverflow: Equatable {
   var leading = false
   var trailing = false
 }
 
-/// Width shared by the native scroll masks.
-enum TabOverflowFade {
-  static let width: CGFloat = 28
-}
+enum TabOverflowFade { static let width: CGFloat = 28 }
 
-// MARK: - TabStripControls
-
-/// New Tab, the tab overview menu, and the tabs' issue indicator.
+/// New Tab, tab overview menu, and pane arrangement controls.
 public struct TabStripControls {
   let state: TabsState
   let actions: TabActions
-  #if os(iOS)
-    var showsTabSwitcher = false
-    var usesMoreMenu = false
-    var session: ConversationToolbarItems?
-
-    init(menuFor tabs: TabStripContent, session: ConversationToolbarItems?) {
-      self.init(state: tabs.state, actions: tabs.actions)
-      usesMoreMenu = true
-      self.session = session
-    }
-
-    init(switcherFor tabs: TabStripContent) {
-      self.init(state: tabs.state, actions: tabs.actions)
-      showsTabSwitcher = true
-    }
-
-    func additionalActions(in context: NativeViewContext) -> [TabMenuEntry] {
-      var items: [TabMenuEntry] = []
-      if let entries = actions.newTabEntries(
-        store: context.settingsDefaults, locale: context.locale)
-      {
-        items.append(.submenu("Open Tab", entries(), symbol: "plus.rectangle"))
-      }
-      if let reopen = actions.reopenTab, !state.recentlyClosed.isEmpty {
-        let recent: [TabMenuEntry] = state.recentlyClosed.prefix(8).map { tab in
-          .action(
-            .init(
-              title: tab.displayTitle, symbol: tab.kind.systemImage,
-              identifier: "reopen-tab-\(tab.id)"
-            ) { reopen(tab.id) })
-        }
-        items.append(.submenu("Recently Closed", recent, symbol: "clock.arrow.circlepath"))
-      }
-      return items
-    }
-  #endif
+  fileprivate var platformState = TabStripControlsPlatform()
 
   /// Creates the strip's trailing controls.
   public init(state: TabsState, actions: TabActions) {
@@ -243,7 +167,7 @@ public struct TabStripControls {
     self.actions = actions
   }
 
-  /// Creates the overview, launcher and layout controls.
+  /// Creates the overview, launcher, and layout controls.
   public func makeView(in context: NativeViewContext = .init()) -> NativeView {
     let view = TabStripButtons(frame: .zero)
     view.show(self, in: context)
@@ -258,36 +182,27 @@ public struct TabStripControls {
   var arranger: PaneArrangerButton? {
     guard let apply = actions.arrangePanes, let layout = state.paneLayout, let id = state.selectedID
     else { return nil }
+    var closeFocused: ((String) -> Void)?
+    if state.tabs.first(where: { $0.id == state.selectedID })?.isClosable == true {
+      closeFocused = { id in actions.close(id) }
+    }
     return PaneArrangerButton(
       layout: layout, focused: id,
       title: { id in state.tabs.first { $0.id == id }?.displayTitle ?? id },
       select: actions.select, apply: apply, split: actions.splitPane,
       available: state.tabs.filter { !layout.keys.contains($0.id) },
-      insert: actions.movePane, hide: actions.hidePane, closeTab: closeFocusedTab)
-  }
-
-  private var closeFocusedTab: ((String) -> Void)? {
-    guard state.tabs.first(where: { $0.id == state.selectedID })?.isClosable == true else {
-      return nil
-    }
-    return { id in actions.close(id) }
+      insert: actions.movePane, hide: actions.hidePane, closeTab: closeFocused)
   }
 }
 
 private final class TabStripButtons: NativeLayoutView {
   private let overview = TabOverviewAnchor(frame: .zero)
   private let arrangement = PaneArrangementAnchor(frame: .zero)
-  #if os(macOS)
-    private let buttons = MacTabStripControls.Controls()
-  #else
-    private let buttons = MobileTabStripControls(frame: .zero)
-  #endif
+  fileprivate let buttons = PlatformTabStripControls(frame: .zero)
 
   override init(frame: CGRect) {
     super.init(frame: frame)
-    addSubview(buttons)
-    addSubview(overview)
-    addSubview(arrangement)
+    for child in [buttons, overview, arrangement] as [NativeView] { addSubview(child) }
   }
 
   override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
@@ -306,24 +221,14 @@ private final class TabStripButtons: NativeLayoutView {
     let source = model.arranger
     arrangement.show(source, in: context)
     let open: @MainActor () -> Void = { @MainActor [weak overview] in overview?.open() }
-    let arrange: (@MainActor () -> Void)? =
-      source == nil ? nil : { @MainActor [weak arrangement] in arrangement?.open() }
+    var arrange: (@MainActor () -> Void)?
+    if source != nil { arrange = { @MainActor [weak arrangement] in arrangement?.open() } }
     let old = intrinsicContentSize
-    #if os(macOS)
-      let entries = model.actions.newTabEntries(
-        store: context.settingsDefaults, locale: context.locale)
-      let menu = TabOverviewMenu(state: model.state, actions: model.actions, showAll: open)
-      buttons.show(.init(overview: menu, entries: entries, arrange: arrange), in: context)
-    #else
-      buttons.show(model, in: context, open: open, arrange: arrange)
-    #endif
+    applyControls(model, in: context, open: open, arrange: arrange)
     if old != intrinsicContentSize { invalidateMeasurement() }
   }
 }
 
-// MARK: - TabStripSection
-
-/// One pane's tabs (or the window's, when unsplit): pinned tabs followed by scrolling tabs.
 struct TabStripSection {
   let tabs: [TabItemState]
   let numberedPanes: [TabItemState]
@@ -345,7 +250,6 @@ struct TabStripSection {
   }
 }
 
-/// Each pane has a fixed pinned rail and a scrolling rail.
 struct TabStripSectionLayout: Equatable {
   let pinnedCount: Int
   let rightToLeft: Bool
@@ -369,28 +273,21 @@ struct TabStripSectionLayout: Equatable {
     return Frames(
       pinned: frame(0, pinnedWidth, TabMetrics.height),
       divider: frame(pinnedWidth + gap, dividerWidth, TabMetrics.height - 12),
-      scrolling: frame(leading, max(0, bounds.width - leading - gap), bounds.height)
-    )
+      scrolling: frame(leading, max(0, bounds.width - leading - gap), bounds.height))
   }
 }
 
-/// Hosts one pane's pinned rail, separator rule, and scrolling tab rail across macOS and iOS.
 final class TabStripSectionContainer: NativeLayoutView {
-  #if os(macOS)
-    private let scrolling = MacTabScrollViewport(pinned: false)
-    private var pinned: MacTabScrollViewport?
-  #else
-    private let scope = UUID()
-    private let scrolling = MobileTabStripList()
-    private var pinned: MobileTabStripList?
-  #endif
+  fileprivate let railState = TabRailSectionState()
+  private let scrolling = TabRailView.makeRail(pinned: false)
+  private var pinned: TabRailView?
   private let divider = NativeRule(.vertical)
   private var placement: TabStripSectionLayout?
 
   override init(frame: CGRect) {
     super.init(frame: frame)
     divider.isHidden = true
-    divider.disableTouchInteraction()
+    divider.setInteractionEnabled(false)
     addSubview(divider)
     addSubview(scrolling)
   }
@@ -411,54 +308,22 @@ final class TabStripSectionContainer: NativeLayoutView {
       requestLayout()
     }
     let unpinnedTabs = pinnedTabs.isEmpty ? section.tabs : section.tabs.filter { !$0.isPinned }
-    updateRails(
-      section, pinnedTabs: pinnedTabs, unpinnedTabs: unpinnedTabs, origin: origin,
-      environment: environment)
-  }
-
-  private func updateRails(
-    _ section: TabStripSection, pinnedTabs: [TabItemState], unpinnedTabs: [TabItemState],
-    origin: CGPoint, environment: NativeViewContext
-  ) {
-    #if os(macOS)
-      func group(_ tabs: [TabItemState], pinned: Bool) -> MacTabStripGroup {
-        MacTabStripGroup(
-          tabs: tabs, activeID: section.activeID, isFocused: section.isFocused,
-          isSplit: section.isSplit, isInTitlebar: section.isInTitlebar,
-          numberedPanes: section.numberedPanes, actions: section.actions, drag: section.drag,
-          origin: origin, dragChanged: section.dragChanged, dragEnded: section.dragEnded,
-          pinned: pinned)
+    if pinnedTabs.isEmpty {
+      pinned?.removeFromSuperview()
+      pinned = nil
+    } else {
+      let rail = pinned ?? TabRailView.makeRail(pinned: true)
+      if pinned == nil {
+        insert(rail, below: divider)
+        pinned = rail
       }
-      if pinnedTabs.isEmpty {
-        pinned?.removeFromSuperview()
-        pinned = nil
-      } else {
-        let viewport = pinned ?? MacTabScrollViewport(pinned: true)
-        if pinned == nil {
-          addSubview(viewport, positioned: .below, relativeTo: scrolling)
-          pinned = viewport
-        }
-        viewport.update(group(pinnedTabs, pinned: true), environment: environment)
-      }
-      scrolling.update(group(unpinnedTabs, pinned: false), environment: environment)
-    #else
-      if pinnedTabs.isEmpty {
-        pinned?.removeFromSuperview()
-        pinned = nil
-      } else {
-        let list = pinned ?? MobileTabStripList()
-        if pinned == nil {
-          insertSubview(list, belowSubview: divider)
-          pinned = list
-        }
-        list.update(
-          .init(section: section, tabs: pinnedTabs, scope: scope, pinned: true),
-          environment: environment)
-      }
-      scrolling.update(
-        .init(section: section, tabs: unpinnedTabs, scope: scope, pinned: false),
+      updateRail(
+        rail, section: section, tabs: pinnedTabs, pinned: true, origin: origin,
         environment: environment)
-    #endif
+    }
+    updateRail(
+      scrolling, section: section, tabs: unpinnedTabs, pinned: false, origin: origin,
+      environment: environment)
   }
 
   override func arrange(in rect: CGRect) {
@@ -470,8 +335,6 @@ final class TabStripSectionContainer: NativeLayoutView {
     scrolling.place(in: frames.scrolling)
   }
 }
-
-// MARK: - TabStripSurface
 
 final class TabStripSurface: NativeLayoutView {
   private let background = ThemeBackdrop(.bar, in: .init())
@@ -492,7 +355,7 @@ final class TabStripSurface: NativeLayoutView {
     super.init(frame: frame)
     for child in [background, bottom, divider, leading] as [NativeView] { addSubview(child) }
     configureAccessibility(id: "tab-strip", label: "Tabs", role: .group, isElement: true)
-    setSemanticGroup()
+    configureSemanticGroup()
     attachmentDidChange = { [weak self] attached in
       if !attached, self?.drag != nil {
         self?.tracker?.end()
@@ -555,7 +418,6 @@ final class TabStripSurface: NativeLayoutView {
     guard let model else { return }
     background.place(in: rect)
     bottom.place(in: CGRect(x: rect.minX, y: rect.maxY - 1, width: rect.width, height: 1))
-    // Keep the first and last tab inside the rounded ends of the macOS toolbar group.
     let inset = model.isInTitlebar ? TabPlatform.tabStripTitlebarInset : Theme.Spacing.small
     var region = rect.insetBy(dx: min(inset, rect.width / 2), dy: 0)
     let spacing = Theme.Spacing.extraSmall
@@ -586,9 +448,7 @@ final class TabStripSurface: NativeLayoutView {
     } else {
       leading.place(in: region)
     }
-    #if os(macOS)
-      if origins != sectionOrigins { refreshSections() }
-    #endif
+    if TabPlatform.refreshesSectionOriginsOnArrange, origins != sectionOrigins { refreshSections() }
   }
 
   private var sectionOrigins: [CGPoint] {
@@ -616,11 +476,10 @@ final class TabStripSurface: NativeLayoutView {
       },
       dragEnded: { [weak self] in self?.dragEnded(at: $0, tab: $1) },
       moveDroppedTab: { state.reorder($0, onto: $1, using: actions) })
-    let title = pane.map { "\($0.label) pane tabs" } ?? "Tabs"
     view.configureAccessibility(
-      id: pane.map { "tab-section-\($0.rawValue)" } ?? "tab-section", label: title, role: .group,
-      isElement: true)
-    view.setSemanticGroup()
+      id: pane.map { "tab-section-\($0.rawValue)" } ?? "tab-section",
+      label: pane.map { "\($0.label) pane tabs" } ?? "Tabs", role: .group, isElement: true)
+    view.configureSemanticGroup()
     view.update(section, origin: view.tabCoordinates.origin, environment: context)
   }
 
@@ -637,7 +496,9 @@ final class TabStripSurface: NativeLayoutView {
         canShowInPane: model.actions.showInPane != nil,
         canTear: model.actions.moveToNewWindow != nil))
     drag = current
-    if let neighbour { move(tab.id, besides: neighbour) }
+    if let neighbour, let target = model.state.tabs.firstIndex(where: { $0.id == neighbour }) {
+      model.actions.move(tab.id, target)
+    }
     refreshSections()
   }
 
@@ -648,8 +509,7 @@ final class TabStripSurface: NativeLayoutView {
       canShowInPane: model.actions.showInPane != nil, isSplit: model.state.split != nil,
       pane: tab.pane, isOverOtherSection: otherSection(under: location, for: tab) != nil)
     let drop = tracker?.tileTarget
-    let overTile =
-      tracker?.tileLayout != nil && tracker?.contentFrame.contains(location) == true
+    let overTile = tracker?.tileLayout != nil && tracker?.contentFrame.contains(location) == true
     tracker?.end()
     drag = nil
     refreshSections()
@@ -670,10 +530,141 @@ final class TabStripSurface: NativeLayoutView {
     else { return nil }
     return other
   }
-
-  private func move(_ id: String, besides neighbour: String) {
-    guard let model, let target = model.state.tabs.firstIndex(where: { $0.id == neighbour })
-    else { return }
-    model.actions.move(id, target)
-  }
 }
+
+#if os(macOS)
+  private struct TabStripControlsPlatform {}
+  private typealias PlatformTabStripControls = MacTabStripControls.Controls
+  private typealias TabRailView = MacTabScrollViewport
+  private struct TabRailSectionState {}
+
+  extension TabRailView {
+    fileprivate static func makeRail(pinned: Bool) -> TabRailView { TabRailView(pinned: pinned) }
+  }
+
+  extension TabStripButtons {
+    fileprivate func applyControls(
+      _ model: TabStripControls, in context: NativeViewContext,
+      open: @escaping @MainActor () -> Void, arrange: (@MainActor () -> Void)?
+    ) {
+      let entries = model.actions.newTabEntries(
+        store: context.settingsDefaults, locale: context.locale)
+      let menu = TabOverviewMenu(state: model.state, actions: model.actions, showAll: open)
+      buttons.show(.init(overview: menu, entries: entries, arrange: arrange), in: context)
+    }
+  }
+
+  extension TabStripSectionContainer {
+    fileprivate func updateRail(
+      _ rail: TabRailView, section: TabStripSection, tabs: [TabItemState], pinned: Bool,
+      origin: CGPoint, environment: NativeViewContext
+    ) {
+      rail.update(
+        MacTabStripGroup(
+          tabs: tabs, activeID: section.activeID, isFocused: section.isFocused,
+          isSplit: section.isSplit, isInTitlebar: section.isInTitlebar,
+          numberedPanes: section.numberedPanes, actions: section.actions, drag: section.drag,
+          origin: origin, dragChanged: section.dragChanged, dragEnded: section.dragEnded,
+          pinned: pinned),
+        environment: environment)
+    }
+  }
+
+  enum TitlebarDoubleClick {
+    @MainActor static func perform() {
+      perform(
+        on: NSApp.keyWindow ?? NSApp.mainWindow,
+        setting: UserDefaults.standard.string(forKey: "AppleActionOnDoubleClick"))
+    }
+
+    @MainActor static func perform(on window: NSWindow?, setting: String?) {
+      guard let window else { return }
+      switch setting {
+      case "Minimize": window.performMiniaturize(nil)
+      case "None": break
+      default: window.performZoom(nil)
+      }
+    }
+  }
+#else
+  private struct TabStripControlsPlatform {
+    var showsTabSwitcher = false
+    var usesMoreMenu = false
+    var session: ConversationToolbarItems?
+  }
+  private typealias PlatformTabStripControls = MobileTabStripControls
+  private typealias TabRailView = MobileTabStripList
+  private struct TabRailSectionState { let scope = UUID() }
+
+  extension TabStripControls {
+    var showsTabSwitcher: Bool {
+      get { platformState.showsTabSwitcher }
+      set { platformState.showsTabSwitcher = newValue }
+    }
+    var usesMoreMenu: Bool {
+      get { platformState.usesMoreMenu }
+      set { platformState.usesMoreMenu = newValue }
+    }
+    var session: ConversationToolbarItems? {
+      get { platformState.session }
+      set { platformState.session = newValue }
+    }
+
+    init(menuFor tabs: TabStripContent, session: ConversationToolbarItems?) {
+      self.init(state: tabs.state, actions: tabs.actions)
+      usesMoreMenu = true
+      self.session = session
+    }
+
+    init(switcherFor tabs: TabStripContent) {
+      self.init(state: tabs.state, actions: tabs.actions)
+      showsTabSwitcher = true
+    }
+
+    func additionalActions(in context: NativeViewContext) -> [TabMenuEntry] {
+      var items: [TabMenuEntry] = []
+      if let entries = actions.newTabEntries(
+        store: context.settingsDefaults, locale: context.locale)
+      {
+        items.append(.submenu("Open Tab", entries(), symbol: "plus.rectangle"))
+      }
+      if let reopen = actions.reopenTab, !state.recentlyClosed.isEmpty {
+        let recent: [TabMenuEntry] = state.recentlyClosed.prefix(8).map { tab in
+          .action(
+            .init(
+              title: tab.displayTitle, symbol: tab.kind.systemImage,
+              identifier: "reopen-tab-\(tab.id)"
+            ) {
+              reopen(tab.id)
+            })
+        }
+        items.append(.submenu("Recently Closed", recent, symbol: "clock.arrow.circlepath"))
+      }
+      return items
+    }
+  }
+
+  extension TabRailView {
+    fileprivate static func makeRail(pinned _: Bool) -> TabRailView { TabRailView() }
+  }
+
+  extension TabStripButtons {
+    fileprivate func applyControls(
+      _ model: TabStripControls, in context: NativeViewContext,
+      open: @escaping @MainActor () -> Void, arrange: (@MainActor () -> Void)?
+    ) {
+      buttons.show(model, in: context, open: open, arrange: arrange)
+    }
+  }
+
+  extension TabStripSectionContainer {
+    fileprivate func updateRail(
+      _ rail: TabRailView, section: TabStripSection, tabs: [TabItemState], pinned: Bool,
+      origin _: CGPoint, environment: NativeViewContext
+    ) {
+      rail.update(
+        .init(section: section, tabs: tabs, scope: railState.scope, pinned: pinned),
+        environment: environment)
+    }
+  }
+#endif

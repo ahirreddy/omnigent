@@ -4,7 +4,6 @@ import OmnigentAuthUI
 import OmnigentPlatform
 import OmnigentServices
 
-/// The pairing code stays in this pane. The app owns the listener across Settings presentations.
 final class MacPhoneSharingSettings: NativeLayoutView {
   private let relay: MacPhoneRelay
   private let observation = NativeObservation()
@@ -15,24 +14,21 @@ final class MacPhoneSharingSettings: NativeLayoutView {
   private var selected: URL?
 
   init(servers: [String], relay: MacPhoneRelay, in context: NativeViewContext = .init()) {
-    self.servers = servers
-    self.relay = relay
+    (self.servers, self.relay) = (servers, relay)
     super.init(frame: .zero)
     addSubview(pairing)
     update(servers: servers, in: context)
   }
-
   func update(servers: [String], in context: NativeViewContext) {
     self.servers = servers
     var options = AuthViewOptions()
     options.direction = context.isRightToLeft ? .rightToLeft : .leftToRight
-    options.locale = context.locale
-    options.isEnabled = context.isEnabled
-    options.openURL = context.openURL
+    (options.locale, options.isEnabled, options.openURL) = (
+      context.locale, context.isEnabled, context.openURL
+    )
     pairing.options = options
     observation.observe { [weak self] in self?.refresh() }
   }
-
   private func refresh() {
     PairingSettingsView(
       servers: servers, sharingServer: relay.link?.serverURL.absoluteString,
@@ -43,26 +39,24 @@ final class MacPhoneSharingSettings: NativeLayoutView {
       return controls
     }.update(pairing)
   }
-
   private func configure(_ server: String?) {
     selected = server.flatMap(URL.init(string:))
     controls.reset()
     guard server != nil || relay.link != nil || relay.isStarting else { return }
-    let title = NSTextField(labelWithString: "Connect through this Mac")
-    title.font = .preferredFont(forTextStyle: .headline)
+    let title = NSTextField.make(
+      "Connect through this Mac", font: .preferredFont(forTextStyle: .headline))
     title.setAccessibilityRole(.init(rawValue: "AXHeading"))
     controls.append(title)
     if let link = relay.link {
       active(link)
     } else if relay.isStarting {
-      let spinner = NSProgressIndicator()
-      spinner.style = .spinning
-      spinner.controlSize = .small
-      spinner.startAnimation(nil)
       controls.append(
         NativeStack(
           .horizontal, spacing: 8,
-          views: [spinner, NSTextField(labelWithString: "Starting sharing…")]))
+          views: [
+            NSProgressIndicator.smallSpinner(animating: true),
+            NSTextField.make("Starting sharing…"),
+          ]))
       stopButton()
     } else {
       let supported = selected.map(PhoneRelayLink.supportsUpstream) ?? false
@@ -73,29 +67,25 @@ final class MacPhoneSharingSettings: NativeLayoutView {
       if !supported { detail(ServerURLRejection.unsupportedForMacSharing.message) }
     }
     if let error = relay.errorMessage ?? startError {
-      let label = NSTextField(wrappingLabelWithString: error)
-      label.setAccessibilityIdentifier("pairing.sharing-error")
       let symbol = NSImageView(
         image: NSImage(
-          systemSymbolName: "exclamationmark.circle",
-          accessibilityDescription: "Error") ?? NSImage())
+          systemSymbolName: "exclamationmark.circle", accessibilityDescription: "Error")
+          ?? NSImage()
+      )
       let row = NativeStack(.horizontal, spacing: 6)
       row.append(symbol)
-      row.append(label, share: 1)
+      row.append(NSTextField.make(error, wrapping: true, id: "pairing.sharing-error"), share: 1)
       controls.append(row)
     }
   }
-
   private func active(_ link: PhoneRelayLink) {
     for (title, value) in [
       ("Mac", link.host),
       ("Server", PhoneRelayLink.origin(for: link.serverURL) ?? link.serverURL.absoluteString),
     ] {
       let row = NativeStack(.horizontal, spacing: 8)
-      row.append(NSTextField(labelWithString: title))
-      let text = NSTextField(wrappingLabelWithString: value)
-      text.alignment = .right
-      row.append(text, share: 1)
+      row.append(NSTextField.make(title))
+      row.append(NSTextField.make(value, wrapping: true, align: .right), share: 1)
       controls.append(row)
     }
     let code = QRCodeTile(text: link.qrText, label: "In-app Mac pairing code").makeView()
@@ -106,30 +96,21 @@ final class MacPhoneSharingSettings: NativeLayoutView {
     center.appendSpace()
     controls.append(center, fixed: 220)
     detail(
-      """
-      Anyone who scans this code can read and reply to sessions as you while sharing is on. \
-      On your iPhone, scan it in Omnigent and tap Connect.
-      """)
+      "Anyone who scans this code can read and reply to sessions as you while sharing is on. "
+        + "On your iPhone, scan it in Omnigent and tap Connect.")
     stopButton()
   }
-
   private func stopButton() {
     button("Stop Sharing", action: #selector(stop), id: "pairing.stop-sharing")
   }
-
   private func detail(_ value: String) {
-    let label = NSTextField(wrappingLabelWithString: value)
-    label.textColor = .secondaryLabelColor
-    controls.append(label)
+    controls.append(NSTextField.make(value, wrapping: true, color: .secondaryLabelColor))
   }
-
   private func button(_ title: String, action: Selector, id: String, enabled: Bool = true) {
-    let button = NSButton(title: title, target: self, action: action)
-    button.setAccessibilityIdentifier(id)
-    button.isEnabled = enabled && pairing.options.isEnabled
-    controls.append(NativeStack(.horizontal, views: [button]))
+    let control = NSButton.make(title, target: self, action: action, id: id)
+    control.isEnabled = enabled && pairing.options.isEnabled
+    controls.append(NativeStack(.horizontal, views: [control]))
   }
-
   @objc private func start() {
     guard let url = selected else { return }
     startError = nil
@@ -145,7 +126,6 @@ final class MacPhoneSharingSettings: NativeLayoutView {
       refresh()
     }
   }
-
   @objc private func stop() {
     relay.stop()
     startError = nil

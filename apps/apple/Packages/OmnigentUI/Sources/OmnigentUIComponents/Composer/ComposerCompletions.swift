@@ -10,11 +10,6 @@ import OmnigentWorkspaceUI
   import UIKit
 #endif
 
-/// `/` command and `@` mention completions for the current draft.
-///
-/// `/` (or `$`) opens commands at the start of the draft and skills after other text, under
-/// "Commands" and "Skills" headers. `@` browses the workspace like the web: `@src/` lists `src`,
-/// `@src/ma` filters it, and a folder row opens the folder (Return) or attaches it whole (Tab).
 struct ComposerCompletions {
   struct Item: Identifiable, Hashable {
     let id: String
@@ -22,20 +17,15 @@ struct ComposerCompletions {
     let detail: String
     let replacement: String
     let systemImage: String
-    /// The workspace path of an `@` row.
     var mentionPath: String?
-    /// The header this row starts ("Commands", "Skills"), if any.
     var section: String?
 
-    /// An `@` folder row: Return opens it, Tab or its button attaches it whole.
     var isFolder: Bool { mentionPath?.hasSuffix("/") == true }
   }
 
-  /// The most `@` rows listed for one folder, as on the web.
   static let mentionLimit = 50
 
   let items: [Item]
-  /// The folder an `@` mention is browsing (`""` for the workspace root); `nil` for commands.
   let mentionFolder: String?
   private let prefixRange: Range<String.Index>?
   private let draft: String
@@ -64,8 +54,6 @@ struct ComposerCompletions {
     mentionFolder = nil
   }
 
-  /// The `/` or `$` token being typed at the end of the draft: at the start or after
-  /// whitespace, made of letters, digits, `_`, `:` and `-`.
   static func commandToken(in draft: String) -> Range<String.Index>? {
     let start = draft.lastIndex(where: \.isWhitespace).map { draft.index(after: $0) }
     let tokenStart = start ?? draft.startIndex
@@ -77,9 +65,6 @@ struct ComposerCompletions {
     return allowed ? tokenStart..<draft.endIndex : nil
   }
 
-  /// Commands for the typed token, names that start with the query first; built-ins, then
-  /// skills. `/` lists every command; `$` lists the ones typed with `$`. A token that already
-  /// names its only match offers nothing, so Return sends it.
   private static func commandItems(token: String, commands: [SlashCommand]) -> [Item] {
     let typed = String(token.prefix(1))
     let query = token.dropFirst().lowercased()
@@ -108,8 +93,6 @@ struct ComposerCompletions {
     return items(builtins, section: "Commands") + items(skills, section: "Skills")
   }
 
-  /// Rows for an `@` query: the candidates under the browsed folder whose path contains the
-  /// typed filter, as the store listed them (folders first).
   private static func mentionItems(query: String, candidates: [String]) -> [Item] {
     let lowered = query.lowercased()
     let folder = lowered.lastIndex(of: "/").map { String(lowered[...$0]) } ?? ""
@@ -131,12 +114,10 @@ struct ComposerCompletions {
     }
   }
 
-  /// Whether `draft` ends in an `@` mention being typed.
   static func isTypingMention(_ draft: String) -> Bool {
     OmnigentWorkspaceUI.WorkspacePaths.mentionStart(in: draft) != nil
   }
 
-  /// The draft without the token being completed (a picked path becomes a chip instead).
   func removingToken() -> String {
     guard let prefixRange else { return draft }
     var copy = draft
@@ -144,7 +125,6 @@ struct ComposerCompletions {
     return copy
   }
 
-  /// The row at `index`, clamped to the list; `nil` when the list is empty.
   func item(at index: Int) -> Item? {
     guard !items.isEmpty else { return nil }
     return items[min(max(index, 0), items.count - 1)]
@@ -158,36 +138,32 @@ struct ComposerCompletions {
   }
 }
 
-/// Workspace files and folders tagged with `@`, as chips over the editor; they go with the next
-/// message as `[Attached: path]` lines.
 struct MentionChips {
   let paths: [String]
   let remove: (@MainActor (String) -> Void)?
 
   func makeView(in context: NativeViewContext) -> NativeView {
-    let row = NativeStack(
-      .horizontal, spacing: Theme.Spacing.small, insets: .init(Theme.Spacing.tiny))
-    for path in paths {
-      let chip = NativeStack(
-        .horizontal, spacing: Theme.Spacing.extraSmall,
-        insets: .init(horizontal: Theme.Spacing.small, vertical: Theme.Spacing.extraSmall))
-      chip.backdrop = ThemeBackdrop(.card(), in: context, radius: Theme.Radius.medium)
-      chip.append(
-        contentIcon(path.hasSuffix("/") ? "folder" : "doc", size: 13, color: .secondaryText))
+    composerChipStrip(paths, in: context) { path in
       let label = contentLabel(path, font: Theme.codeFont, lines: 1)
       label.lineBreakMode = .byTruncatingMiddle
       label.explain(path)
-      chip.append(label, fixed: min(198, label.contentSizeThatFits().width))
-      if let remove {
-        chip.append(
-          ContentAction(
-            "Remove \(path)", symbol: "xmark.circle.fill", iconOnly: true,
-            in: context
-          ) { remove(path) })
+      let button = remove.map { action in
+        ContentAction("Remove \(path)", symbol: "xmark.circle.fill", iconOnly: true, in: context) {
+          action(path)
+        }
       }
-      row.append(chip.named("composer-mention-\(path)"))
+      return (
+        id: "composer-mention-\(path)",
+        body: [
+          (
+            contentIcon(path.hasSuffix("/") ? "folder" : "doc", size: 13, color: .secondaryText),
+            nil
+          ),
+          (label, min(198, label.contentSizeThatFits().width)),
+        ],
+        remove: button
+      )
     }
-    return NativeScrollPane(content: row, axis: .horizontal)
   }
 }
 
@@ -208,11 +184,7 @@ final class ComposerCompletionCache {
   }
 }
 
-/// What both transcript styles' composers (``ComposerView`` and ``CLIComposer``) share, so the
-/// CLI style changes presentation only: completions, command output, picker requests, sending.
-
 extension ComposerCompletions {
-  /// The completions offered for `draft`; none once Esc dismissed them for this exact draft.
   static func offered(
     draft: String, dismissed: String?, state: ComposerViewState,
     cache: ComposerCompletionCache? = nil
@@ -226,12 +198,10 @@ extension ComposerCompletions {
     return Self(draft: draft, commands: commands, mentions: mentions)
   }
 
-  /// A mention's note under its rows, or the skills note under commands.
   static func note(draft: String, state: ComposerViewState) -> String? {
     isTypingMention(draft) ? state.mentionsNote : state.slashCommandsNote
   }
 
-  /// Why a mention being typed has no rows: the search failed.
   static func failedMentionNote(draft: String, dismissed: String?, state: ComposerViewState)
     -> String?
   {
@@ -241,8 +211,6 @@ extension ComposerCompletions {
 }
 
 extension ComposerActions {
-  /// Sends now (idle or steering) or queues, as `intent` says.
-  /// - Returns: Whether anything was sent; `false` while `rules` block the intent.
   @MainActor @discardableResult
   func perform(_ intent: ComposerSendIntent, rules: ComposerSendRules) -> Bool {
     guard rules.blockedReason(for: intent) == nil else { return false }
@@ -256,8 +224,6 @@ extension ComposerActions {
   }
 }
 
-/// Over the editor in both styles: a local command's output (`/help`, `/context`), then the
-/// `/mcp` panel, the `/` and `@` completions, or why a mention search found nothing.
 struct ComposerSuggestions {
   let state: ComposerViewState
   let actions: ComposerActions
@@ -265,7 +231,6 @@ struct ComposerSuggestions {
   let dismissedDraft: String?
   let completions: ComposerCompletions
   let highlighted: Int
-  /// Attaches an `@` folder row whole.
   var attachFolder: ((ComposerCompletions.Item) -> Void)?
   let apply: (ComposerCompletions.Item) -> Void
 
@@ -459,19 +424,11 @@ extension ComposerActions {
   }
 }
 
-/// The completions over the composer: every match, scrolling past a few rows, with "Commands"
-/// and "Skills" headers. Up and Down move the highlighted row; Return and Tab apply it. While an
-/// `@` mention browses the workspace, a folder row opens the folder and its Attach button (or
-/// Tab) attaches it whole.
 struct CompletionList {
   let items: [ComposerCompletions.Item]
-  /// Why the list may be incomplete.
   var note: String?
-  /// The row Return and Tab apply.
   var highlighted: Int?
-  /// The folder an `@` mention browses (`""` for the workspace root), for the header.
   var mentionFolder: String?
-  /// Attaches a folder row whole; `nil` hides the button.
   var attachFolder: ((ComposerCompletions.Item) -> Void)?
   let pick: (ComposerCompletions.Item) -> Void
 
@@ -570,11 +527,7 @@ struct ComposerCompletionRows {
   let attachFolder: ((Item) -> Void)?
   let pick: (Item) -> Void
 
-  #if os(macOS)
-    static let minimumButtonHeight: CGFloat = 24
-  #else
-    static let minimumButtonHeight: CGFloat = 44
-  #endif
+  static var minimumButtonHeight: CGFloat { ComposerPlatform.completionMinButtonHeight }
 
   var buttonHeight: CGFloat {
     max(Self.minimumButtonHeight, ceil(titleSize * 1.4) + 8)
@@ -711,7 +664,7 @@ final class CompletionRowView: NativeLayoutView {
     titleLabel.lineBreakMode = .byTruncatingMiddle
     for view in [symbol, titleLabel, detail] as [NativeView] {
       view.configureAccessibility(isElement: false)
-      view.disableTouchInteraction()
+      view.setInteractionEnabled(false)
       primary.addSubview(view)
     }
     #if os(macOS)
@@ -779,7 +732,8 @@ final class CompletionRowView: NativeLayoutView {
     let attachSize = attach.isHidden ? .zero : attach.contentSizeThatFits()
     let attachGap = attach.isHidden ? 0 : Theme.Spacing.extraSmall
     let primaryWidth = max(0, contentWidth - attachSize.width - attachGap)
-    func rowRect(_ leading: CGFloat, _ top: CGFloat, _ width: CGFloat, _ height: CGFloat) -> CGRect {
+    func rowRect(_ leading: CGFloat, _ top: CGFloat, _ width: CGFloat, _ height: CGFloat) -> CGRect
+    {
       CGRect(
         x: rtl ? rect.width - leading - width : leading, y: top, width: width, height: height)
     }

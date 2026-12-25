@@ -32,7 +32,6 @@ nonisolated public enum AppTabContent: Hashable, Sendable, Codable {
   case browser(browserID: UUID)
   case agentBrowser(sessionID: String)
   case remoteBrowser(sessionID: String, tabID: String)
-
   /// The session the tab belongs to.
   public var sessionID: String? {
     switch self {
@@ -43,7 +42,6 @@ nonisolated public enum AppTabContent: Hashable, Sendable, Codable {
     default: nil
     }
   }
-
   /// The session whose conversation the tab shows: a chat's own, a side chat's or a sub-agent's.
   public var conversationID: String? {
     switch self {
@@ -53,13 +51,10 @@ nonisolated public enum AppTabContent: Hashable, Sendable, Codable {
     default: nil
     }
   }
-
   /// The session a window of its own can show in place of the tab.
   public var ownWindowSessionID: String? {
-    if case .subagent(_, let childID) = self { return childID }
-    return nil
+    if case .subagent(_, let childID) = self { childID } else { nil }
   }
-
   /// The strip's kind.
   public var kind: TabKind {
     switch self {
@@ -83,7 +78,6 @@ nonisolated public enum AppTabContent: Hashable, Sendable, Codable {
     case .pullRequest: .pullRequest
     }
   }
-
   /// Whether opening this content again focuses the tab that already shows it.
   public var focusesExisting: Bool {
     switch self {
@@ -93,7 +87,6 @@ nonisolated public enum AppTabContent: Hashable, Sendable, Codable {
     default: true
     }
   }
-
   var discoverableChildID: String? {
     switch self {
     case .sideChatSession(_, let id): id
@@ -101,7 +94,6 @@ nonisolated public enum AppTabContent: Hashable, Sendable, Codable {
     default: nil
     }
   }
-
   /// The sessions a built tab keeps open: its session's, and a side chat's or sub-agent's own.
   public var openSessionIDs: [String] {
     switch self {
@@ -110,7 +102,6 @@ nonisolated public enum AppTabContent: Hashable, Sendable, Codable {
     default: sessionID.map { [$0] } ?? []
     }
   }
-
   /// The sidebar row that shows this content, when there is one.
   public var destination: SidebarDestination? {
     switch self {
@@ -129,7 +120,6 @@ nonisolated public enum AppTabContent: Hashable, Sendable, Codable {
     default: nil
     }
   }
-
   /// The content a sidebar row opens.
   public init(_ destination: SidebarDestination) {
     self =
@@ -162,20 +152,15 @@ nonisolated public struct AppTab: Hashable, Sendable, Codable, Identifiable {
   public var title: String?
   /// The browser host's opaque restore state for browser tabs.
   public var browserState: Data?
-
   /// The nested conversation that opened this browser link in its parent's strip.
   public var browserLinkSessionID: String?
-
   /// Creates a tab.
   public init(
     id: String = UUID().uuidString, content: AppTabContent, isPinned: Bool = false,
     title: String? = nil, browserState: Data? = nil
   ) {
-    self.id = id
-    self.content = content
-    self.isPinned = isPinned
-    self.title = title
-    self.browserState = browserState
+    (self.id, self.content, self.isPinned) = (id, content, isPinned)
+    (self.title, self.browserState) = (title, browserState)
   }
 }
 
@@ -193,70 +178,54 @@ nonisolated public struct TabWindowSnapshot: Hashable, Sendable, Codable {
   public var split: TabSplitSnapshot?
   /// Visible tabs in a recursively divided workspace.
   public var layout: PaneLayout<String>?
-
   var alternatePanes: SavedTabPanes?
-
   /// Restores saved tabs, including snapshots written before dismissed side chats were recorded.
   public init(from decoder: any Decoder) throws {
     self = try LenientSnapshot.decode(from: decoder).0
   }
-
   /// Creates a snapshot.
   public init(
     tabs: [AppTab] = [], selectedID: String? = nil, closed: [AppTab] = [],
     split: TabSplitSnapshot? = nil, layout: PaneLayout<String>? = nil,
     dismissedSideChats: Set<String> = []
   ) {
-    self.tabs = tabs
-    self.selectedID = selectedID
-    self.closed = closed
-    self.dismissedSideChats = dismissedSideChats
-    self.split = split
-    self.layout = layout
+    (self.tabs, self.selectedID, self.closed) = (tabs, selectedID, closed)
+    (self.dismissedSideChats, self.split, self.layout) = (dismissedSideChats, split, layout)
   }
 }
-
-// MARK: - Page History
 
 /// A window's Back and Forward over the pages it showed.
 public struct PageHistory: Hashable, Sendable {
   /// The most pages kept behind or ahead of the shown one.
   public static let limit = 50
-
   /// The pages behind the shown one, the oldest first.
   public private(set) var back: [SidebarDestination] = []
   /// The pages ahead of the shown one, the nearest last.
   public private(set) var forward: [SidebarDestination] = []
-
   /// An empty history.
   public init() {}
-
   /// Back has a page to go to.
   public var canGoBack: Bool { !back.isEmpty }
   /// Forward has a page to go to.
   public var canGoForward: Bool { !forward.isEmpty }
-
   /// Records `left` as the page before a newly shown one; what was ahead is gone.
   public mutating func leave(_ left: SidebarDestination) {
     if back.last != left { back.append(left) }
     if back.count > Self.limit { back.removeFirst(back.count - Self.limit) }
     forward.removeAll()
   }
-
   /// Steps back from `current`, which goes ahead.
   public mutating func goBack(from current: SidebarDestination?) -> SidebarDestination? {
     guard let target = back.popLast() else { return nil }
     if let current { forward.append(current) }
     return target
   }
-
   /// Steps forward from `current`, which goes behind.
   public mutating func goForward(from current: SidebarDestination?) -> SidebarDestination? {
     guard let target = forward.popLast() else { return nil }
     if let current { back.append(current) }
     return target
   }
-
   /// Forgets pages of sessions that left, and the repeats that leaves side by side.
   public mutating func remove(sessions sessionIDs: Set<String>, grids: Set<String> = []) {
     let gone = { (page: SidebarDestination) in
@@ -266,15 +235,10 @@ public struct PageHistory: Hashable, Sendable {
     back = Self.collapsed(back.filter { !gone($0) })
     forward = Self.collapsed(forward.filter { !gone($0) })
   }
-
   private static func collapsed(_ pages: [SidebarDestination]) -> [SidebarDestination] {
-    pages.reduce(into: []) { kept, page in
-      if kept.last != page { kept.append(page) }
-    }
+    pages.reduce(into: []) { kept, page in if kept.last != page { kept.append(page) } }
   }
 }
-
-// MARK: - Browser Tab Hosting
 
 /// What a browser tab shows in the strip.
 nonisolated public struct BrowserTabStatus: Hashable, Sendable {
@@ -294,76 +258,51 @@ nonisolated public struct BrowserTabStatus: Hashable, Sendable {
   public var profileColor: NativeColor?
   /// An agent driving the page over DevTools.
   public var agentControl: TabAgentControl?
-
   /// Creates a status.
   public init(
     title: String, url: URL? = nil, isLoading: Bool = false, isAudible: Bool = false,
     hasError: Bool = false, favicon: Data? = nil, profileColor: NativeColor? = nil,
     agentControl: TabAgentControl? = nil
   ) {
-    self.title = title
-    self.url = url
-    self.isLoading = isLoading
-    self.isAudible = isAudible
-    self.hasError = hasError
-    self.favicon = favicon
-    self.profileColor = profileColor
-    self.agentControl = agentControl
+    (self.title, self.url, self.isLoading, self.isAudible) = (title, url, isLoading, isAudible)
+    (self.hasError, self.favicon) = (hasError, favicon)
+    (self.profileColor, self.agentControl) = (profileColor, agentControl)
   }
 }
 
-/// The app's controls a browser page shows beside its address field where it hides the app's
-/// navigation bar: back to the session list and the tab overview.
+/// Controls a browser page shows beside its address field when the app's navigation bar is hidden.
 public struct BrowserTabNavigation {
   /// Shows the session list.
   public var showSessions: @MainActor () -> Void
   /// The tab overview button, with the tab count.
   public var tabsButton: @MainActor (NativeViewContext) -> NativeView
-
   /// Creates the controls.
   public init(
     showSessions: @escaping @MainActor () -> Void,
     tabsButton: @escaping @MainActor (NativeViewContext) -> NativeView
-  ) {
-    self.showSessions = showSessions
-    self.tabsButton = tabsButton
-  }
+  ) { (self.showSessions, self.tabsButton) = (showSessions, tabsButton) }
 }
 
 /// The app's browser, for browser tabs.
 @MainActor
 public protocol BrowserTabHosting: AnyObject {
   func makePage(url: URL?) -> (id: UUID, state: Data?)
-
   func content(
     for id: UUID, restoring state: Data?, navigation: BrowserTabNavigation?,
     in context: NativeViewContext, onChange: @escaping @MainActor () -> Void
   ) -> NativeView
-
   func update(_ view: NativeView, in context: NativeViewContext)
-
   func status(of id: UUID) -> BrowserTabStatus?
-
   func reusableLinkURL(of id: UUID) -> URL?
-
   func snapshot(of id: UUID) throws -> Data?
-
   func close(_ id: UUID) throws -> Data?
-
   func agentContent(for sessionID: String, in context: NativeViewContext) -> NativeView?
-
   func attach(window: UUID, tabs: SessionTabGroups)
-
   func isPageShown(_ id: UUID, outside window: UUID) -> Bool
-
   func detach(window: UUID)
-
   func attachDesignRequests(window: UUID, outbox: DesignRequestOutbox)
-
   func canStep(_ id: UUID, by offset: Int) -> Bool
-
   func finishHandoff(on id: UUID)
-
   func step(_ id: UUID, by offset: Int)
 }
 
@@ -373,16 +312,12 @@ extension BrowserTabHosting {
     guard let page = status(of: id), page.agentControl == nil, !page.hasError else { return nil }
     return page.url
   }
-
   /// Hosts without agent input have no page ownership to return.
   public func finishHandoff(on id: UUID) {}
-
   /// A host whose pages have no design tools.
   public func attachDesignRequests(window: UUID, outbox: DesignRequestOutbox) {}
-
   /// A host whose pages keep no history.
   public func canStep(_ id: UUID, by offset: Int) -> Bool { false }
-
   /// A host whose pages keep no history.
   public func step(_ id: UUID, by offset: Int) {}
 }

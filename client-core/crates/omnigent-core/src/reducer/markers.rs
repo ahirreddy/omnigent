@@ -1,7 +1,4 @@
-//! Chat markers the server writes as `resource_event` items: a sub-agent's start and end
-//! (`omnigent/server/subagent_activity.py`), and a task's start or end or a plan change
-//! (`omnigent/server/journal_markers.py`). Ground truth for how they read:
-//! `web/src/lib/subagentActivity.ts` and `web/src/lib/taskActivity.ts`.
+//! Chat markers the server writes as `resource_event` items: a sub-agent's start and end (`omnigent/server/subagent_activity.py`), and a task's start or end or a plan change (`omnigent/server/journal_markers.py`).
 
 use omnigent_protocol::items::ResourceEventData;
 use serde_json::{Map, Value};
@@ -10,15 +7,11 @@ use super::presentation::{TITLE_CHARS, bounded};
 use super::state::{ActivityKind, DetailSection};
 use crate::session_journal::tasks::{journal_marker_id, todo_marker_id};
 
-/// The resource type of the journal's receipts: task markers, plan lines and checkpoints.
 pub(super) const JOURNAL_RESOURCE: &str = "journal";
 
-/// Past this many names, a plan line counts them instead.
 const NAMES_IN_A_LINE: usize = 3;
-/// The detail holding the id a task marker answers to (`journal-<entry>`, `todo-<task>-<status>`).
 pub(super) const MARKER_DETAIL: &str = "marker";
 
-/// What a marker row shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Marker {
     pub(super) kind: ActivityKind,
@@ -33,7 +26,6 @@ pub(super) struct Marker {
     pub(super) text: String,
 }
 
-/// The marker `resource` stands for, if it is one.
 pub(super) fn marker(resource: &ResourceEventData) -> Option<Marker> {
     subagent_marker(resource)
         .or_else(|| task_marker(resource))
@@ -48,8 +40,6 @@ fn string<'a>(fields: Option<&'a Map<String, Value>>, key: &str) -> Option<&'a s
     fields?.get(key).and_then(Value::as_str)
 }
 
-/// `session.subagent.delegated` and `.returned` (`readSubagentActivity`): "Started",
-/// "Completed", "Failed" or "Stopped", then the sub-agent's title, which opens its session.
 fn subagent_marker(resource: &ResourceEventData) -> Option<Marker> {
     let phase = match resource.event_type.as_str() {
         "session.subagent.delegated" => "delegated",
@@ -86,7 +76,6 @@ fn subagent_marker(resource: &ResourceEventData) -> Option<Marker> {
     })
 }
 
-/// How a task marker leads (`taskMarkerLabel`).
 fn task_label(status: &str) -> Option<&'static str> {
     Some(match status {
         "started" => "Started",
@@ -97,8 +86,6 @@ fn task_label(status: &str) -> Option<&'static str> {
     })
 }
 
-/// `session.journal.task` (`readTaskActivity`): where a task started, finished, failed or began
-/// waiting for the person, then its name.
 fn task_marker(resource: &ResourceEventData) -> Option<Marker> {
     if resource.resource_type != JOURNAL_RESOURCE
         || resource.event_type != "session.journal.task"
@@ -167,7 +154,6 @@ fn names(fields: Option<&Map<String, Value>>, key: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// "added A, B" or "added 4 tasks" (`changedTasks`); empty without names.
 fn changed_tasks(names: &[String], verb: &str) -> String {
     match names.len() {
         0 => String::new(),
@@ -176,8 +162,6 @@ fn changed_tasks(names: &[String], verb: &str) -> String {
     }
 }
 
-/// A plan line's text (`planChangeText`): "Made a plan: Ship it · 5 tasks", "Updated the
-/// plan: added A, removed B", ...
 fn plan_text(change: &str, fields: Option<&Map<String, Value>>) -> Option<String> {
     let name = string(fields, "name").unwrap_or_default();
     // The server counts the plan's steps; anything but a count reads as none.
@@ -208,7 +192,6 @@ fn plan_text(change: &str, fields: Option<&Map<String, Value>>) -> Option<String
     })
 }
 
-/// `session.journal.plan` (`readTaskActivity`): one line for each change to the plan.
 fn plan_marker(resource: &ResourceEventData) -> Option<Marker> {
     if resource.resource_type != JOURNAL_RESOURCE || resource.event_type != "session.journal.plan" {
         return None;

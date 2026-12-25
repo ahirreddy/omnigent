@@ -1,8 +1,4 @@
 //! Notification identity: the account scope, the push payload route, and the dedupe ledger.
-//!
-//! Port of `NativeLab`'s `NotificationScope`, `NotificationRoute` and `NotificationLedger`
-//! (`NativeNotifications.swift`). A push payload is only ever turned into a scoped
-//! `(server, user, workspace, session, event)` route; it never carries a URL to navigate.
 
 use std::collections::VecDeque;
 
@@ -11,6 +7,7 @@ use serde_json::{Map, Value};
 use super::attention::ViewContext;
 use crate::auth::endpoint::ServerEndpoint;
 use crate::auth::errors::HostedAuthError;
+use crate::macros::{pub_enums, pub_structs};
 
 /// Most identifier bytes a payload may carry.
 pub const MAX_IDENTIFIER_BYTES: usize = 256;
@@ -22,55 +19,22 @@ const LEDGER_VERSION: u64 = 1;
 const LOCAL_USER: &str = "local";
 const DEFAULT_WORKSPACE: &str = "0";
 
-/// A push payload, ledger or scope that cannot be used.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum NotificationError {
-    /// The server URL is not an accepted API root.
-    #[error("invalid notification server URL: {0}")]
-    InvalidServerUrl(HostedAuthError),
-    /// An empty user or workspace id.
-    #[error("the notification scope has an empty {field}")]
-    EmptyIdentity {
-        /// `user_id` or `workspace_id`.
-        field: &'static str,
-    },
-    /// No `omnigent` object in the payload: not an Omnigent notification.
-    #[error("the notification has no omnigent payload")]
-    MissingPayload,
-    /// A payload version other than [`PAYLOAD_VERSION`].
-    #[error("unsupported notification payload version {version}")]
-    UnsupportedVersion {
-        /// The version as sent.
-        version: String,
-    },
-    /// A required string field is missing or not a string.
-    #[error("the notification payload has no string {field}")]
-    MissingField {
-        /// The field.
-        field: &'static str,
-    },
-    /// A session, event or installation id that is not a plain identifier.
-    #[error("the notification {field} is not a valid identifier")]
-    InvalidIdentifier {
-        /// The field.
-        field: &'static str,
-    },
-    /// A `kind` this client does not know.
-    #[error("unknown notification kind {kind:?}")]
-    UnknownKind {
-        /// The kind as sent.
-        kind: String,
-    },
-    /// A persisted ledger that does not decode.
-    #[error("malformed notification ledger: {message}")]
-    MalformedLedger {
-        /// What was wrong.
-        message: String,
-    },
+pub_enums! {
+    /// A push payload, ledger or scope that cannot be used.
+    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+    pub enum NotificationError {
+        #[error("invalid notification server URL: {0}")] InvalidServerUrl(HostedAuthError) => "The server URL is not an accepted API root.",
+        #[error("the notification scope has an empty {field}")] EmptyIdentity { field: &'static str => "`user_id` or `workspace_id`." } => "An empty user or workspace id.",
+        #[error("the notification has no omnigent payload")] MissingPayload => "No `omnigent` object in the payload: not an Omnigent notification.",
+        #[error("unsupported notification payload version {version}")] UnsupportedVersion { version: String => "The version as sent." } => "A payload version other than [`PAYLOAD_VERSION`].",
+        #[error("the notification payload has no string {field}")] MissingField { field: &'static str => "The field." } => "A required string field is missing or not a string.",
+        #[error("the notification {field} is not a valid identifier")] InvalidIdentifier { field: &'static str => "The field." } => "A session, event or installation id that is not a plain identifier.",
+        #[error("unknown notification kind {kind:?}")] UnknownKind { kind: String => "The kind as sent." } => "A `kind` this client does not know.",
+        #[error("malformed notification ledger: {message}")] MalformedLedger { message: String => "What was wrong." } => "A persisted ledger that does not decode.",
+    }
 }
 
-/// Whether `value` is a non-empty ASCII `[A-Za-z0-9_-]` identifier of at most
-/// [`MAX_IDENTIFIER_BYTES`].
+/// Whether `value` is a non-empty ASCII `[A-Za-z0-9_-]` identifier of at most [`MAX_IDENTIFIER_BYTES`].
 #[must_use]
 pub fn is_valid_identifier(value: &str) -> bool {
     !value.is_empty()
@@ -80,8 +44,7 @@ pub fn is_valid_identifier(value: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
 }
 
-/// The account a notification belongs to: canonical API root (mount and `?o=` included), user
-/// and workspace. Two mounts or two users on one host are different scopes.
+/// The account a notification belongs to: canonical API root (mount and `?o=` included), user and workspace.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct NotificationScope {
     endpoint: ServerEndpoint,
@@ -91,12 +54,8 @@ pub struct NotificationScope {
 
 impl NotificationScope {
     /// Validates and canonicalizes the scope.
-    ///
     /// # Errors
-    ///
-    /// [`NotificationError::InvalidServerUrl`] for a URL [`ServerEndpoint`] rejects (userinfo,
-    /// queries, encoded or dot segments, plain http other than literal loopback), and
-    /// [`NotificationError::EmptyIdentity`] for an empty user or workspace.
+    /// [`NotificationError::InvalidServerUrl`] for a URL [`ServerEndpoint`] rejects (userinfo, queries, encoded or dot segments, plain http other than literal loopback), and [`NotificationError::EmptyIdentity`] for an empty user or workspace.
     pub fn new(
         server_url: &str,
         user_id: &str,
@@ -120,9 +79,7 @@ impl NotificationScope {
     }
 
     /// The scope for `user_id` in the default workspace (`"0"`).
-    ///
     /// # Errors
-    ///
     /// See [`NotificationScope::new`].
     pub fn in_default_workspace(
         server_url: &str,
@@ -155,8 +112,7 @@ impl NotificationScope {
         &self.workspace_id
     }
 
-    /// The single-user loopback development server: literal `127.0.0.1` or `[::1]` over http,
-    /// user `local`, workspace `0`. `localhost` and look-alike hosts never qualify.
+    /// The single-user loopback development server: literal `127.0.0.1` or `[::1]` over http, user `local`, workspace `0`.
     #[must_use]
     pub fn is_loopback_development(&self) -> bool {
         self.endpoint.is_loopback_http()
@@ -165,16 +121,15 @@ impl NotificationScope {
     }
 }
 
-/// What a notification is about.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-pub enum NotificationKind {
-    /// `approval`: a session is waiting for a decision.
-    Approval,
-    /// `completed`: a turn finished.
-    Completed,
-    /// `failed`: a turn failed.
-    Failed,
+pub_enums! {
+    /// What a notification is about.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+    #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+    pub enum NotificationKind {
+        Approval => "`approval`: a session is waiting for a decision.",
+        Completed => "`completed`: a turn finished.",
+        Failed => "`failed`: a turn failed.",
+    }
 }
 
 impl NotificationKind {
@@ -200,17 +155,15 @@ impl NotificationKind {
     }
 }
 
-/// A scoped push notification: where tapping it leads.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct NotificationRoute {
-    /// The account.
-    pub scope: NotificationScope,
-    /// The session to open.
-    pub session_id: String,
-    /// The event, for dedupe.
-    pub event_id: String,
-    /// What happened.
-    pub kind: NotificationKind,
+pub_structs! {
+    /// A scoped push notification: where tapping it leads.
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+    pub struct NotificationRoute {
+        pub scope: NotificationScope => "The account.",
+        pub session_id: String => "The session to open.",
+        pub event_id: String => "The event, for dedupe.",
+        pub kind: NotificationKind => "What happened.",
+    }
 }
 
 fn string_field<'a>(
@@ -236,13 +189,8 @@ fn identifier_field<'a>(
 }
 
 impl NotificationRoute {
-    /// Parses the push `userInfo` (or FCM data) payload: only the versioned
-    /// `{"omnigent": {"version": 1, server_url, user_id, workspace_id, session_id, event_id, kind}}`
-    /// shape is accepted. Anything else (for example a bare `navigatePath`) is an error, never a
-    /// navigation.
-    ///
+    /// Parses the push `userInfo` (or FCM data) payload: only the versioned `{"omnigent": {"version": 1, server_url, user_id, workspace_id, session_id, event_id, kind}}` shape is accepted.
     /// # Errors
-    ///
     /// See [`NotificationError`].
     pub fn from_payload(user_info: &Value) -> Result<Self, NotificationError> {
         let payload = user_info
@@ -270,8 +218,7 @@ impl NotificationRoute {
         })
     }
 
-    /// The dedupe key: a JSON array of every identity component, so no delimiter in a server or
-    /// account id can make two routes collide.
+    /// The dedupe key: a JSON array of every identity component, so no delimiter in a server or account id can make two routes collide.
     #[must_use]
     pub fn deduplication_key(&self) -> String {
         Value::Array(
@@ -291,9 +238,6 @@ impl NotificationRoute {
 }
 
 /// Events already handled, bounded to the most recent [`MAX_LEDGER_ENTRIES`].
-///
-/// Keep separate ledgers for presentation and activation: showing a banner must not consume its
-/// tap.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct NotificationLedger {
     keys: VecDeque<String>,
@@ -343,11 +287,8 @@ impl NotificationLedger {
         Value::Object(object)
     }
 
-    /// Restores a ledger saved by [`NotificationLedger::to_json`]. More than
-    /// [`MAX_LEDGER_ENTRIES`] keys keeps the most recent.
-    ///
+    /// Restores a ledger saved by [`NotificationLedger::to_json`].
     /// # Errors
-    ///
     /// [`NotificationError::MalformedLedger`] for any other shape.
     pub fn from_json(value: &Value) -> Result<Self, NotificationError> {
         let malformed = |message: &str| NotificationError::MalformedLedger {
@@ -375,19 +316,17 @@ impl NotificationLedger {
     }
 }
 
-/// What to do with a push that arrived while the app runs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PushPresentation {
-    /// Show the banner.
-    Present,
-    /// Already shown once.
-    Duplicate,
-    /// The user is looking at that session in that account right now.
-    SuppressViewed,
+pub_enums! {
+    /// What to do with a push that arrived while the app runs.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum PushPresentation {
+        Present => "Show the banner.",
+        Duplicate => "Already shown once.",
+        SuppressViewed => "The user is looking at that session in that account right now.",
+    }
 }
 
 /// Decides whether to show `route` in the foreground, recording it in the presentation ledger.
-/// `connected` is the scope of the account the app currently shows, if any.
 pub fn foreground_presentation(
     route: &NotificationRoute,
     connected: Option<&NotificationScope>,

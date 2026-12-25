@@ -8,7 +8,6 @@ import OmnigentPlatform
   import AppKit
 #endif
 
-/// Sidebar header: brand action, server switcher, and Search/Settings buttons.
 struct SidebarHeader: NativeControlConfiguration {
   typealias Coordinator = Void
   typealias Control = SidebarHeaderView
@@ -23,11 +22,9 @@ struct SidebarHeader: NativeControlConfiguration {
   }
 
   func makeControl(context: Context) -> SidebarHeaderView { SidebarHeaderView() }
-
   func refresh(_ view: SidebarHeaderView, context: Context) {
     view.show(state: state, actions: actions, in: context.environment)
   }
-
   func measure(_ proposal: ControlSizeLimit, control view: SidebarHeaderView, context: Context)
     -> CGSize?
   {
@@ -35,20 +32,16 @@ struct SidebarHeader: NativeControlConfiguration {
   }
 }
 
-/// Sidebar filter menu: Grouping, Display, Ordering, and row detail fields.
 struct DisplayMenu {
   let options: SessionDisplayOptions
   var showsShared = true
   var savedViews: SidebarSavedViewMenu?
   let set: @MainActor (SessionDisplayOptions) -> Void
-
   var displayItems: DisplayMenuItems {
     DisplayMenuItems(options: options, showsShared: showsShared, set: set)
   }
-
 }
 
-/// The display menu's items, for the sidebar's menu and the menu bar's.
 struct DisplayMenuItems {
   let options: SessionDisplayOptions
   let showsShared: Bool
@@ -79,6 +72,41 @@ struct DisplayMenuItems {
         set(copy)
       })
   }
+
+  var paletteActions: [PagePaletteAction] {
+    scopes.map { choice in
+      PagePaletteAction(
+        "show-\(choice.rawValue)", "Session list: \(choice.title)",
+        symbol: "line.3.horizontal.decrease", detail: "Display"
+      ) {
+        binding(\.show).wrappedValue = choice
+      }
+    }
+      + SessionGrouping.allCases.map { choice in
+        PagePaletteAction(
+          "group-\(choice.rawValue)", "Group sessions: \(choice.title)",
+          symbol: "rectangle.3.group", detail: "Sidebar"
+        ) {
+          binding(\.groupBy).wrappedValue = choice
+        }
+      }
+      + SessionSort.allCases.map { choice in
+        PagePaletteAction(
+          "sort-\(choice.rawValue)", "Order sessions: \(choice.title)",
+          symbol: "arrow.up.arrow.down", detail: "Sidebar"
+        ) {
+          binding(\.sortBy).wrappedValue = choice
+        }
+      }
+      + SessionRowDetail.allCases.map { detail in
+        let selected = options.details.contains(detail)
+        return PagePaletteAction(
+          "detail-\(detail.rawValue)-\(selected)",
+          "Session list: \(selected ? "Hide" : "Show") \(detail.title)",
+          symbol: "list.bullet", detail: "Sidebar"
+        ) { detailBinding(detail).wrappedValue = !selected }
+      }
+  }
 }
 
 struct UndoBar {
@@ -86,10 +114,6 @@ struct UndoBar {
   let actions: SidebarActions
 
   var bar: SidebarNativeBar {
-    SidebarNativeBar(.undo, message: banner.message, note: banner.note, controls: controls)
-  }
-
-  private var controls: [SidebarBarAction] {
     var result: [SidebarBarAction] = []
     if case .archived = banner.kind, let viewArchived = actions.viewArchived {
       result.append(
@@ -98,74 +122,54 @@ struct UndoBar {
     }
     if let undo = actions.undo {
       result.append(
-        .init(
-          id: "undo-action", title: String(localized: "Undo"), run: { undo(banner) }))
+        .init(id: "undo-action", title: String(localized: "Undo"), run: { undo(banner) }))
     }
     if let dismiss = actions.dismissUndo {
       result.append(
         .init(
           id: "undo-dismiss", title: String(localized: "Dismiss"), symbol: "xmark", run: dismiss))
     }
-    return result
+    return SidebarNativeBar(.undo, message: banner.message, note: banner.note, controls: result)
   }
 }
 
-// MARK: - SidebarGroupSortMenu
-
-/// A group's sort choices as a picker: a submenu in a menu, with a checkmark on the current one.
 struct GroupSortPicker {
   var title = "Sort sessions by"
   let sort: SessionGroupSort
   let set: @MainActor (SessionGroupSort) -> Void
-
   var selection: NativeValue<SessionGroupSort> {
     NativeValue(get: { sort }, set: { if $0 != sort { set($0) } })
   }
-
 }
 
-/// A Move submenu (up, down, top, bottom) for one of `items`; a move that would leave it where
-/// it is shows disabled.
 struct MoveMenu<Item: Identifiable> {
   var title = "Move"
-  /// The items in order, read when the menu opens.
   let items: () -> [Item]
   let id: Item.ID
   let save: @MainActor ([Item]) -> Void
-
 }
 
-/// A session row's place among its group's rows (Pinned, or a project), for its Reorder menu.
 struct SessionRowMove {
-  /// The group's rows top to bottom.
   let rows: () -> [SessionSummary]
-  /// Saves the rows in a new order.
   let save: @MainActor ([SessionSummary]) -> Void
 }
 
-/// One group's sort as the menu bar offers it.
 nonisolated struct GroupSortChoice: Hashable, Identifiable {
   let group: SessionGroup
-  /// The project's name; Pinned needs none.
   let title: String
   let sort: SessionGroupSort
-
   var id: SessionGroup { group }
 
-  /// The groups `state` shows: Pinned while something is pinned, then each project.
   static func choices(_ state: SidebarViewState) -> [Self] {
-    let pinned = Self(group: .pinned, title: "Pinned", sort: state.sort(of: .pinned))
-    return (state.pinnedCount > 0 ? [pinned] : [])
-      + state.projects.map { project in
-        let group = SessionGroup.project(project.id)
-        return Self(group: group, title: project.name, sort: state.sort(of: group))
+    (state.pinnedCount > 0
+      ? [Self(group: .pinned, title: "Pinned", sort: state.sort(of: .pinned))] : [])
+      + state.projects.map {
+        let group = SessionGroup.project($0.id)
+        return Self(group: group, title: $0.name, sort: state.sort(of: group))
       }
   }
 }
 
-// MARK: - SidebarServerMenu
-
-/// The server and settings choices shown by both sidebar headers.
 @MainActor
 struct SidebarServerMenu {
   struct Item: Identifiable {
@@ -179,7 +183,6 @@ struct SidebarServerMenu {
   }
 
   enum SectionID { case organization, recents, account, settings }
-
   struct Group: Identifiable {
     let id: SectionID
     let title: String?
@@ -211,11 +214,8 @@ struct SidebarServerMenu {
         Item(
           id: "sign-out", title: String(localized: "Sign Out of \(name)", locale: locale),
           symbol: "rectangle.portrait.and.arrow.right", identifier: "sidebar-sign-out"
-        ) {
-          if $0.state.currentServerID == current { $0.actions.signOut?() }
-        })
+        ) { if $0.state.currentServerID == current { $0.actions.signOut?() } })
     }
-
     var settings: [Item] = []
     if actions.openServerSettings != nil {
       settings.append(
@@ -231,30 +231,23 @@ struct SidebarServerMenu {
         Item(
           id: "settings", title: String(localized: "Settings…", locale: locale),
           symbol: "gearshape", identifier: "sidebar-settings-screen"
-        ) {
-          $0.openSettingsScreen?()
-        })
+        ) { $0.openSettingsScreen?() })
     } else {
       if openAppearanceSettings != nil {
         settings.append(
           Item(
             id: "appearance", title: String(localized: "Appearance…", locale: locale),
             symbol: "paintpalette", identifier: "sidebar-appearance"
-          ) {
-            if $0.openSettingsScreen == nil { $0.openAppearanceSettings?() }
-          })
+          ) { if $0.openSettingsScreen == nil { $0.openAppearanceSettings?() } })
       }
       if openNotificationSettings != nil {
         settings.append(
           Item(
             id: "notifications", title: String(localized: "Notifications…", locale: locale),
             symbol: "bell.badge", identifier: "sidebar-notifications"
-          ) {
-            if $0.openSettingsScreen == nil { $0.openNotificationSettings?() }
-          })
+          ) { if $0.openSettingsScreen == nil { $0.openNotificationSettings?() } })
       }
     }
-
     return [
       Group(
         id: .organization,
@@ -299,9 +292,6 @@ struct SidebarServerMenu {
   }
 }
 
-// MARK: - SidebarGadgets
-
-/// A failed refresh keeps the last successful pins for this viewer only.
 struct SidebarGadgets {
   struct Snapshot: Equatable {
     var account: String?
@@ -317,15 +307,12 @@ struct SidebarGadgets {
       do {
         next.pins = try await action.loadPins()
         next.failure = nil
-      } catch {
-        next.failure = error.localizedDescription
-      }
+      } catch { next.failure = error.localizedDescription }
       return next
     }
   }
 
   static var refreshTitle: String { String(localized: "Refresh Pinned Gadgets") }
-
   let action: OpenGadgetsAction
   let snapshot: Snapshot
 
@@ -335,9 +322,6 @@ struct SidebarGadgets {
   }
 }
 
-// MARK: - SidebarPaletteActions
-
-/// The folder menus and palette share the same dialog bindings and selection.
 struct SidebarPaletteControls {
   let state: SidebarViewState
   let actions: SidebarActions
@@ -368,34 +352,37 @@ struct SidebarPaletteControls {
       rename: {
         projectName = project.name
         projectPrompt = .rename(project)
-      }, confirmDelete: { confirmingProjectDelete = project })
+      },
+      confirmDelete: { confirmingProjectDelete = project })
   }
 
   var sidebarCommands: [PagePaletteAction] {
     var entries = projectsMenu.paletteActions
     if actions.createProject != nil {
       entries.append(
-        PagePaletteAction(
+        .init(
           "new-project", "New project…", symbol: "folder.badge.plus", detail: "Sidebar",
           run: beginNewProject))
     }
     if bulk.isActive {
       let ids = Set(visibleSessionIDs())
       entries += [
-        PagePaletteAction(
+        .init(
           "select-all", "Select all sessions", symbol: "checklist", detail: "Sidebar",
           enabled: !ids.isEmpty && !ids.isSubset(of: bulk.ids)
-        ) { bulk.ids.formUnion(ids) },
-        PagePaletteAction(
+        ) {
+          bulk.ids.formUnion(ids)
+        },
+        .init(
           "clear-selection", "Deselect all sessions", symbol: "square", detail: "Sidebar",
           enabled: !bulk.ids.isEmpty
-        ) { bulk.clear() },
+        ) {
+          bulk.clear()
+        },
       ]
     } else if !state.list.sessions.isEmpty {
       entries.append(
-        PagePaletteAction("select", "Select Sessions", symbol: "checklist", detail: "Sidebar") {
-          bulk.begin()
-        })
+        .init("select", "Select Sessions", symbol: "checklist", detail: "Sidebar") { bulk.begin() })
     }
     if let set = actions.setDisplay {
       entries +=
@@ -412,7 +399,6 @@ struct SidebarPaletteControls {
     }
     return entries
   }
-
 }
 
 extension ProjectsHeaderMenu {
@@ -423,11 +409,15 @@ extension ProjectsHeaderMenu {
       PagePaletteAction(
         "expand-projects", "Expand all projects", symbol: "arrow.down.right.and.arrow.up.left",
         detail: "Sidebar", enabled: !ids.isSubset(of: expanded)
-      ) { setExpanded(expanded.union(ids)) },
+      ) {
+        setExpanded(expanded.union(ids))
+      },
       PagePaletteAction(
         "collapse-projects", "Collapse all projects", symbol: "arrow.up.left.and.arrow.down.right",
         detail: "Sidebar", enabled: !ids.isDisjoint(with: expanded)
-      ) { setExpanded(expanded.subtracting(ids)) },
+      ) {
+        setExpanded(expanded.subtracting(ids))
+      },
     ]
     if let sort = actions.setProjectSort {
       commands += ProjectSort.allCases.map { choice in
@@ -454,25 +444,25 @@ extension ProjectMenu {
   }
 
   func paletteActions(newSession: Bool) -> [PagePaletteAction] {
-    let start = newSession ? actions.newSessionInProject : nil
+    var startAction: (@MainActor () -> Void)?
+    if newSession, let start = actions.newSessionInProject { startAction = { start(project) } }
     return Self.managementActions(
-      for: project, actions: actions,
-      start: start.map { start in { @MainActor in start(project) } },
-      rename: { rename() }, confirmDelete: { confirmDelete() }) + orderCommands
+      for: project, actions: actions, start: startAction, rename: { rename() },
+      confirmDelete: { confirmDelete() }
+    ) + orderCommands
   }
 
   var orderCommands: [PagePaletteAction] {
-    let name = project.name
-    if let reorder = actions.reorderProjects, projects.count > 1 {
-      return ProjectMove.allCases.map { move in
-        let order = projects.moved(project.id, move)
-        return PagePaletteAction(
-          "move-\(project.id)-\(move.id)", "\(move.title): \(name)", symbol: "arrow.up.arrow.down",
-          detail: "Project", enabled: !order.isEmpty
-        ) { reorder(order) }
+    guard let reorder = actions.reorderProjects, projects.count > 1 else { return [] }
+    return ProjectMove.allCases.map { move in
+      let order = projects.moved(project.id, move)
+      return PagePaletteAction(
+        "move-\(project.id)-\(move.id)", "\(move.title): \(project.name)",
+        symbol: "arrow.up.arrow.down", detail: "Project", enabled: !order.isEmpty
+      ) {
+        reorder(order)
       }
     }
-    return []
   }
 
   static func managementActions(
@@ -483,69 +473,33 @@ extension ProjectMenu {
     var commands: [PagePaletteAction] = []
     if let start {
       commands.append(
-        PagePaletteAction(
+        .init(
           "new-session-\(project.id)", "New session in \(name)", symbol: "plus.bubble",
-          detail: "Project"
-        ) { start() })
+          detail: "Project", run: start))
     }
     if let settings = actions.openProjectSettings {
       commands.append(
-        PagePaletteAction(
+        .init(
           "settings-\(project.id)", "Project settings for \(name)…", symbol: "slider.horizontal.3",
           detail: "Project"
         ) { settings(project) })
     }
     if actions.renameProject != nil {
       commands.append(
-        PagePaletteAction(
-          "rename-\(project.id)", "Rename project \(name)…", symbol: "pencil", detail: "Project"
-        ) { rename() })
+        .init(
+          "rename-\(project.id)", "Rename project \(name)…", symbol: "pencil", detail: "Project",
+          run: rename))
     }
     if actions.deleteProject != nil {
       commands.append(
-        PagePaletteAction(
-          "delete-\(project.id)", "Delete project \(name)…", symbol: "trash", detail: "Project"
-        ) { confirmDelete() })
+        .init(
+          "delete-\(project.id)", "Delete project \(name)…", symbol: "trash", detail: "Project",
+          run: confirmDelete))
     }
     return commands
   }
 }
 
-extension DisplayMenuItems {
-  var paletteActions: [PagePaletteAction] {
-    let scope = scopes.map { choice in
-      PagePaletteAction(
-        "show-\(choice.rawValue)", "Session list: \(choice.title)",
-        symbol: "line.3.horizontal.decrease", detail: "Display"
-      ) { binding(\.show).wrappedValue = choice }
-    }
-    let grouping = SessionGrouping.allCases.map { choice in
-      PagePaletteAction(
-        "group-\(choice.rawValue)", "Group sessions: \(choice.title)", symbol: "rectangle.3.group",
-        detail: "Sidebar"
-      ) { binding(\.groupBy).wrappedValue = choice }
-    }
-    let ordering = SessionSort.allCases.map { choice in
-      PagePaletteAction(
-        "sort-\(choice.rawValue)", "Order sessions: \(choice.title)", symbol: "arrow.up.arrow.down",
-        detail: "Sidebar"
-      ) { binding(\.sortBy).wrappedValue = choice }
-    }
-    let details = SessionRowDetail.allCases.map { detail in
-      let selected = options.details.contains(detail)
-      return PagePaletteAction(
-        "detail-\(detail.rawValue)-\(selected)",
-        "Session list: \(selected ? "Hide" : "Show") \(detail.title)", symbol: "list.bullet",
-        detail: "Sidebar"
-      ) { detailBinding(detail).wrappedValue = !selected }
-    }
-    return scope + grouping + ordering + details
-  }
-}
-
-// MARK: - SidebarBulkSelection
-
-/// Multi-select session state and Shift-click range anchor.
 nonisolated struct SidebarBulkSelection: Hashable {
   var isActive = false
   var ids: Set<String> = []
@@ -553,7 +507,6 @@ nonisolated struct SidebarBulkSelection: Hashable {
 
   mutating func begin() { self = Self(isActive: true) }
   mutating func end() { self = Self() }
-
   mutating func clear() {
     ids = []
     anchor = nil
@@ -579,7 +532,6 @@ nonisolated struct SidebarBulkSelection: Hashable {
   }
 }
 
-/// The bars under the sidebar's list: the bulk actions while selecting, Undo, and a load failure.
 struct SidebarBottomBars {
   let state: SidebarViewState
   let actions: SidebarActions
@@ -596,17 +548,18 @@ struct SidebarBottomBars {
   var notice: SidebarNativeBar? {
     switch state.savedListNotice {
     case .offline(let message):
-      return SidebarNativeBar(.offline, message: message, retry: actions.sessions.retry)
-    case .refreshing(let message):
-      return SidebarNativeBar(.refreshing, message: message)
+      SidebarNativeBar(.offline, message: message, retry: actions.sessions.retry)
+    case .refreshing(let message): SidebarNativeBar(.refreshing, message: message)
     case nil:
-      guard case .failed(let message) = state.list.phase else { return nil }
-      return SidebarNativeBar(.error, message: message, retry: actions.sessions.retry)
+      if case .failed(let message) = state.list.phase {
+        SidebarNativeBar(.error, message: message, retry: actions.sessions.retry)
+      } else {
+        nil
+      }
     }
   }
 }
 
-/// Bulk actions for selected sessions (ownership gates Archive, Move, and Delete).
 struct BulkActionBar {
   let selected: [SessionSummary]
   let state: SidebarViewState
@@ -618,24 +571,21 @@ struct BulkActionBar {
   var rows: [SidebarRowContent] {
     selected.map { actions.live?.row($0.id, false) ?? state.rowContent($0) }
   }
-  var owned: [SessionSummary] {
-    rows.filter { !$0.info.isShared }.map(\.session)
-  }
+  var owned: [SessionSummary] { rows.filter { !$0.info.isShared }.map(\.session) }
   var unread: [SessionSummary] { unreadRows(from: rows) }
-  private func unreadRows(from rows: [SidebarRowContent]) -> [SessionSummary] {
-    let mutedUnseen = actions.sessions.hasUnseenWhileMuted
-    return rows.filter { row in
-      row.isUnread || (row.session.isMuted && mutedUnseen?(row.session.id) == true)
-    }
-    .map(\.session)
-  }
   var archived: [SessionSummary] { owned.filter(\.isArchived) }
   var active: [SessionSummary] { owned.filter { !$0.isArchived } }
 
+  private func unreadRows(from rows: [SidebarRowContent]) -> [SessionSummary] {
+    let mutedUnseen = actions.sessions.hasUnseenWhileMuted
+    return rows.filter {
+      $0.isUnread || ($0.session.isMuted && mutedUnseen?($0.session.id) == true)
+    }.map(\.session)
+  }
+
   var bar: SidebarNativeBar {
     SidebarNativeBar(
-      .bulk, message: String(localized: "\(selected.count) selected"), controls: controls
-    )
+      .bulk, message: String(localized: "\(selected.count) selected"), controls: controls)
   }
 
   var controls: [SidebarBarAction] {
@@ -646,8 +596,7 @@ struct BulkActionBar {
     let rows = rows
     let owned = rows.filter { !$0.info.isShared }.map(\.session)
     if let set = actions.sessions.setUnread, !rows.isEmpty {
-      let read = unreadRows(from: rows)
-      if !read.isEmpty {
+      if !unreadRows(from: rows).isEmpty {
         result.append(
           .init(
             id: "bulk-mark-read", title: String(localized: "Mark as read"), symbol: "envelope.open",
@@ -673,33 +622,33 @@ struct BulkActionBar {
           symbol: restore ? "tray.and.arrow.up" : "archivebox",
           run: { archive(restore ? archived : active, !restore, using: set) }))
     }
-    if let move = moveControl(owned) { result.append(move) }
+    if let move = actions.moveMany, !state.filingProjects.isEmpty {
+      let allowed = actions.canMoveTogether(owned)
+      let choices =
+        state.filingProjects.map { project in
+          SidebarBarAction.Choice(id: project.id, title: project.name) {
+            file(in: project, using: move)
+          }
+        } + [
+          .init(id: nil, title: String(localized: "Remove from project")) {
+            file(in: nil, using: move)
+          }
+        ]
+      result.append(
+        SidebarBarAction(
+          id: "bulk-move-to-project", title: String(localized: "Move to project"), symbol: "folder",
+          enabled: allowed,
+          hint: allowed ? nil : "A nested agent moves with its parent session; select that too",
+          choices: choices))
+    }
     if actions.sessions.delete != nil {
-      let title = owned.count == selected.count ? "Delete" : "Delete \(owned.count)"
       result.append(
         .init(
-          id: "bulk-delete", title: title, symbol: "trash", run: { confirmDelete(self.owned) }))
+          id: "bulk-delete",
+          title: owned.count == selected.count ? "Delete" : "Delete \(owned.count)",
+          symbol: "trash", run: { confirmDelete(self.owned) }))
     }
     return result
-  }
-
-  private func moveControl(_ sessions: [SessionSummary]) -> SidebarBarAction? {
-    guard let move = actions.moveMany, !state.filingProjects.isEmpty else { return nil }
-    let allowed = actions.canMoveTogether(sessions)
-    var choices = state.filingProjects.map { project in
-      SidebarBarAction.Choice(id: project.id, title: project.name) {
-        file(in: project, using: move)
-      }
-    }
-    choices.append(
-      .init(id: nil, title: String(localized: "Remove from project")) {
-        file(in: nil, using: move)
-      })
-    return SidebarBarAction(
-      id: "bulk-move-to-project", title: String(localized: "Move to project"), symbol: "folder",
-      enabled: allowed,
-      hint: allowed ? nil : "A nested agent moves with its parent session; select that too",
-      choices: choices)
   }
 
   func archive(
@@ -720,11 +669,6 @@ struct BulkActionBar {
     exit()
   }
 
-}
-
-// MARK: - SidebarBulkPaletteActions
-
-extension BulkActionBar {
   var paletteActions: [PagePaletteAction] {
     let key = selected.map(\.id).sorted().map { "\($0.utf8.count):\($0)" }.joined()
     func action(
@@ -784,9 +728,6 @@ extension BulkActionBar {
   }
 }
 
-// MARK: - SidebarSelection
-
-/// The session whose title is edited in place, and the text.
 struct SidebarInlineEdit {
   var session: SessionSummary?
   var text = ""
@@ -796,31 +737,23 @@ struct SidebarInlineEdit {
     self.session = session
   }
 
-  /// The field's hooks for the edit in `edit`.
-  static func field(
-    _ edit: NativeValue<Self>, rename: ((SessionSummary, String) -> Void)?
-  ) -> InlineRename {
+  static func field(_ edit: NativeValue<Self>, rename: ((SessionSummary, String) -> Void)?)
+    -> InlineRename
+  {
     let id = edit.wrappedValue.session?.id
     let text = NativeValue(
       get: { edit.wrappedValue.text },
-      set: { value in
-        if id == edit.wrappedValue.session?.id { edit.wrappedValue.text = value }
-      })
+      set: { if id == edit.wrappedValue.session?.id { edit.wrappedValue.text = $0 } })
     return InlineRename(
       text: text,
       commit: {
-        guard id == edit.wrappedValue.session?.id,
-          let (session, title) = edit.wrappedValue.finish()
+        guard id == edit.wrappedValue.session?.id, let (session, title) = edit.wrappedValue.finish()
         else { return }
         rename?(session, title)
       },
-      cancel: {
-        if id == edit.wrappedValue.session?.id { edit.wrappedValue.session = nil }
-      })
+      cancel: { if id == edit.wrappedValue.session?.id { edit.wrappedValue.session = nil } })
   }
 
-  /// Ends the edit. Returns the session and its new title, trimmed; `nil` when there's nothing to
-  /// save (no edit, or a title that is empty, unchanged or too long).
   mutating func finish() -> (session: SessionSummary, title: String)? {
     guard let session else { return nil }
     self.session = nil

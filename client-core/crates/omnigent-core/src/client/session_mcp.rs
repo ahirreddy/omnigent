@@ -1,16 +1,13 @@
 //! A started session's `/mcp` panel, as the web's composer builds it.
-//!
-//! It reads the agent's servers (`GET /v1/agents/{id}`), the host's servers for the session's
-//! harness (`GET /v1/hosts/{id}/mcp-servers`), the registry's account state
-//! (`GET /v1/mcp-registry/services`) and, for claude-sdk, the connections its CLI holds
-//! (`GET /v1/sessions/{id}/live-mcp-servers`, reconnected with `POST …/reconnect`).
 
 use serde_json::{Value, json};
 
 use super::automations::has_connection;
 use super::harness_inventory::inventory_family;
-use super::json::{as_object, opt_array, opt_bool, opt_str, req_str};
-use super::requests::{InfoReadMode, validate_identifier};
+use super::json::{
+    as_object, opt_bool, opt_bool_or, opt_objects, opt_str, opt_str_non_empty, req_str,
+};
+use super::requests::{InfoReadMode, malformed, session_path, validate_identifier};
 use super::{ClientCore, SessionError, lock};
 use crate::config::session::canonical_harness;
 use crate::http::HttpTransport;
@@ -36,8 +33,7 @@ pub struct AgentMcpServer {
 pub struct AgentMcp {
     /// Its servers.
     pub servers: Vec<AgentMcpServer>,
-    /// `false` for an agent with `skills: none`, whose claude-sdk sessions load only managed
-    /// servers.
+    /// `false` for an agent with `skills: none`, whose claude-sdk sessions load only managed servers.
     pub loads_user_settings: bool,
 }
 
@@ -66,9 +62,6 @@ pub enum LiveMcpRead {
 }
 
 /// Where the panel's "Go to Settings" leads, as the web links it.
-///
-/// A native harness opens its own settings, a claude-sdk session on a host opens Claude Code's
-/// (it lists the host's Claude servers), and both show the host the session routes to.
 #[must_use]
 pub fn mcp_settings_target(
     harness: Option<&str>,
@@ -101,57 +94,44 @@ fn read<T>(answer: Result<T, SessionError>) -> SourceRead<T> {
     answer.map_or(SourceRead::Failed, SourceRead::Loaded)
 }
 
-fn malformed(path: &str) -> impl Fn(String) -> SessionError + '_ {
-    move |detail| SessionError::MalformedResponse {
-        detail: format!("{path}: {detail}"),
-    }
-}
-
 fn agent_mcp_from(value: &Value) -> Result<AgentMcp, String> {
     let object = as_object(value, "agent")?;
-    let servers = opt_array(object, "mcp_servers")?
+    let servers = opt_objects(object, "mcp_servers")?
         .into_iter()
-        .flatten()
         .map(|entry| {
-            let entry = as_object(entry, "MCP server")?;
             Ok(AgentMcpServer {
                 name: req_str(entry, "name")?,
-                description: opt_str(entry, "description")?.filter(|text| !text.is_empty()),
+                description: opt_str_non_empty(entry, "description")?,
                 transport: opt_str(entry, "transport")?.unwrap_or_default(),
             })
         })
         .collect::<Result<Vec<_>, String>>()?;
     Ok(AgentMcp {
         servers,
-        loads_user_settings: opt_bool(object, "loads_user_settings")?.unwrap_or(true),
+        loads_user_settings: opt_bool_or(object, "loads_user_settings", true)?,
     })
 }
 
 /// Decodes a live read's answer.
 ///
 /// # Errors
-///
 /// A description of the first field with the wrong shape.
 pub fn live_mcp_read_from(value: &Value) -> Result<LiveMcpRead, String> {
     let object = as_object(value, "live MCP servers")?;
     if opt_bool(object, "live")? != Some(true) {
         return Ok(match opt_str(object, "reason")?.as_deref() {
             Some("not_running") => LiveMcpRead::NotRunning,
-            Some("unavailable") => {
-                LiveMcpRead::Unavailable(opt_str(object, "detail")?.filter(|text| !text.is_empty()))
-            }
+            Some("unavailable") => LiveMcpRead::Unavailable(opt_str_non_empty(object, "detail")?),
             _ => LiveMcpRead::Unsupported,
         });
     }
-    let servers = opt_array(object, "servers")?
+    let servers = opt_objects(object, "servers")?
         .into_iter()
-        .flatten()
         .map(|entry| {
-            let entry = as_object(entry, "server")?;
             Ok(LiveMcpServer {
                 name: req_str(entry, "name")?,
                 status: req_str(entry, "status")?,
-                error: opt_str(entry, "error")?.filter(|text| !text.is_empty()),
+                error: opt_str_non_empty(entry, "error")?,
             })
         })
         .collect::<Result<Vec<_>, String>>()?;
@@ -159,16 +139,10 @@ pub fn live_mcp_read_from(value: &Value) -> Result<LiveMcpRead, String> {
 }
 
 impl<T: HttpTransport> ClientCore<T> {
-    /// The `/mcp` panel for `session`. A source that can't be read becomes the panel's status,
-    /// as on the web.
+    /// The `/mcp` panel for `session`.
     ///
     /// # Errors
-    ///
     /// [`SessionError::InvalidIdentifier`] before any request.
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     pub async fn session_mcp_panel(
         &self,
         session: McpPanelSession<'_>,
@@ -247,7 +221,6 @@ impl<T: HttpTransport> ClientCore<T> {
         Ok(panel)
     }
 
-    #[allow(clippy::future_not_send, reason = "WASM transports are !Send")]
     async fn session_registry(
         &self,
         epoch: u64,
@@ -266,43 +239,27 @@ impl<T: HttpTransport> ClientCore<T> {
         }
     }
 
-    /// Reconnects the session harness's MCP server `name`; `Ok(Some(reason))` when the harness
-    /// refused.
+    /// Reconnects the session harness's MCP server `name`; `Ok(Some(reason))` when the harness refused.
     ///
     /// # Errors
-    ///
-    /// [`SessionError::InvalidIdentifier`]; the write errors (`Rejected` carries the server's
-    /// message: not running, unknown server, or a harness that can't reconnect).
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
+    /// [`SessionError::InvalidIdentifier`]; the write errors (`Rejected` carries the server's message: not running, unknown server, or a harness that can't reconnect).
     pub async fn reconnect_live_mcp_server(
         &self,
         session_id: &str,
         name: &str,
     ) -> Result<Option<String>, SessionError> {
-        let result = async {
-            validate_identifier(session_id)?;
-            let path = format!("/v1/sessions/{session_id}/live-mcp-servers/reconnect");
-            let answer = self
-                .write_json("POST", &path, &json!({ "name": name }))
-                .await?;
-            Ok(answer
-                .get("reconnect_error")
-                .and_then(Value::as_str)
-                .filter(|text| !text.is_empty())
-                .map(str::to_owned))
-        }
-        .await;
+        let path = session_path(session_id, "/live-mcp-servers/reconnect")?;
+        let result = self
+            .write_json("POST", &path, &json!({ "name": name }))
+            .await;
         self.dispatch();
-        result
+        Ok(result?
+            .get("reconnect_error")
+            .and_then(Value::as_str)
+            .filter(|text| !text.is_empty())
+            .map(str::to_owned))
     }
 
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     async fn agent_mcp(&self, agent_id: &str) -> Result<AgentMcp, SessionError> {
         validate_identifier(agent_id)?;
         let path = format!("/v1/agents/{agent_id}");
@@ -310,10 +267,6 @@ impl<T: HttpTransport> ClientCore<T> {
         agent_mcp_from(&value).map_err(malformed(&path))
     }
 
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     async fn live_mcp_servers(&self, session_id: &str) -> Result<LiveMcpRead, SessionError> {
         let path = format!("/v1/sessions/{session_id}/live-mcp-servers");
         match self.get_json(&path, &[]).await {

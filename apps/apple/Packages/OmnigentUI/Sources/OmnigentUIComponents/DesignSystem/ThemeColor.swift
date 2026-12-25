@@ -10,36 +10,10 @@ import Synchronization
 /// Theme color resolved at render time from the active theme and color scheme.
 nonisolated public struct ThemeColor: Hashable, Sendable {
   enum Role: Hashable, Sendable {
-    case accent
-    case controlTint
-    case brandAccent
-    case attention
-    case attentionFill
-    case mutedText
-    case link
-    case selection
-    case rowSelection
-    case focus
-    case running
-    case success
-    case warning
-    case info
-    case failure
-    case diffAdded
-    case diffRemoved
-    case approval
-    case prGreen
-    case prRed
-    case prAmber
-    case prPurple
-    case userBubble
-    case surface
-    case border
-    case hover
-    case codeSurface
-    case onAccent
-    case primary
-    case secondary
+    case accent, controlTint, brandAccent, attention, attentionFill, mutedText, link, selection
+    case rowSelection, focus, running, success, warning, info, failure, diffAdded, diffRemoved
+    case approval, prGreen, prRed, prAmber, prPurple, userBubble, surface, border, hover
+    case codeSurface, onAccent, primary, secondary
     case fixed(NativeColor)
   }
 
@@ -184,7 +158,6 @@ nonisolated public struct ThemeColor: Hashable, Sendable {
   }
 }
 
-/// Contrast-safe brand colors shifted in lightness until they meet WCAG AA/AAA on all surfaces.
 nonisolated enum ThemeContrast {
   struct Key: Hashable, Sendable {
     let palette: ThemePalette
@@ -216,10 +189,10 @@ nonisolated enum ThemeContrast {
   }
 
   @MainActor static func roles(in environment: NativeViewContext) -> Roles {
-    let dark = environment.colorScheme == .dark
-    return roles(
+    roles(
       Key(
-        palette: environment.omnigentTheme.palette(for: environment.colorScheme), dark: dark,
+        palette: environment.omnigentTheme.palette(for: environment.colorScheme),
+        dark: environment.colorScheme == .dark,
         increased: environment.colorSchemeContrast == .increased))
   }
 
@@ -275,7 +248,7 @@ nonisolated enum ThemeContrast {
   }
 
   static func primaryAction(_ accent: SRGB, minimum: Double) -> (fill: SRGB, label: SRGB) {
-    let fill = shift(accent, toward: .black, until: { SRGB.contrast(.white, $0) >= minimum })
+    let fill = shift(accent, toward: .black) { SRGB.contrast(.white, $0) >= minimum }
     return (fill?.color ?? .black, .white)
   }
 
@@ -338,9 +311,9 @@ nonisolated enum ThemeContrast {
 
   static func composite(_ color: NativeColor, over background: SRGB) -> SRGB {
     let resolved = color.components
-    let opaque = SRGB(
-      red: Double(resolved.red), green: Double(resolved.green), blue: Double(resolved.blue))
-    return background.mixed(with: opaque, by: Double(resolved.opacity))
+    return background.mixed(
+      with: SRGB(red: resolved.red, green: resolved.green, blue: resolved.blue),
+      by: resolved.opacity)
   }
 }
 
@@ -359,10 +332,8 @@ nonisolated extension NativeColor {
 
   /// Platform primary text color.
   public static var primaryText: NativeColor { .primaryLabel }
-
   /// Platform supplementary text color.
   public static var secondaryText: NativeColor { .secondaryLabel }
-
   /// Platform system accent color.
   public static var systemAccent: NativeColor { .controlAccent }
 

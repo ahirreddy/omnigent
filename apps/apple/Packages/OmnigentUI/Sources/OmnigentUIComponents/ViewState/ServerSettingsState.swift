@@ -17,32 +17,25 @@ nonisolated public enum ServerSettingsPane: String, Hashable, Sendable, CaseIter
   case policies
   case sharing
   case archived
+  private static let info: [Self: (title: String, symbol: String)] = [
+    .account: ("Account", "person.crop.circle"), .harnesses: ("Harnesses", "cpu"),
+    .customAgents: ("Custom Agents", "person.crop.rectangle.stack"), .mcp: ("MCP", "powerplug"),
+    .integrations: ("Sandbox Integrations", "square.grid.2x2"),
+    .sessions: ("Sessions", "text.bubble"), .advisor: ("Omni Advisor", "lightbulb"),
+    .git: ("Git", "arrow.triangle.branch"),
+    .importSessions: ("Import Sessions", "square.and.arrow.down"),
+    .adminGeneral: ("General", "gearshape.2"), .members: ("Members", "person.2"),
+    .policies: ("Policies", "hand.raised"), .sharing: ("Sharing", "person.badge.plus"),
+    .archived: ("Archived Sessions", "archivebox"),
+  ]
   /// The pane itself.
   public var id: Self { self }
   /// Display title.
-  public var title: String { metadata.title }
+  public var title: String { Self.info[self]?.title ?? "" }
   /// SF Symbol name.
-  public var systemImage: String { metadata.symbol }
+  public var systemImage: String { Self.info[self]?.symbol ?? "gearshape" }
   /// Whether this pane belongs under Admin.
   public var isAdmin: Bool { [.adminGeneral, .members, .policies, .sharing].contains(self) }
-  private var metadata: (title: String, symbol: String) {
-    switch self {
-    case .account: ("Account", "person.crop.circle")
-    case .harnesses: ("Harnesses", "cpu")
-    case .customAgents: ("Custom Agents", "person.crop.rectangle.stack")
-    case .mcp: ("MCP", "powerplug")
-    case .integrations: ("Sandbox Integrations", "square.grid.2x2")
-    case .sessions: ("Sessions", "text.bubble")
-    case .advisor: ("Omni Advisor", "lightbulb")
-    case .git: ("Git", "arrow.triangle.branch")
-    case .importSessions: ("Import Sessions", "square.and.arrow.down")
-    case .adminGeneral: ("General", "gearshape.2")
-    case .members: ("Members", "person.2")
-    case .policies: ("Policies", "hand.raised")
-    case .sharing: ("Sharing", "person.badge.plus")
-    case .archived: ("Archived Sessions", "archivebox")
-    }
-  }
 }
 /// A harness row known to the server.
 nonisolated public struct ServerHarness: Hashable, Sendable, Identifiable {
@@ -100,11 +93,7 @@ nonisolated extension ProviderConnectionRecord {
   public var isConnected: Bool { connected }
   /// Human-readable provider name.
   public var name: String {
-    switch provider {
-    case "github": "GitHub"
-    case "databricks": "Databricks"
-    default: provider
-    }
+    provider == "github" ? "GitHub" : provider == "databricks" ? "Databricks" : provider
   }
 }
 nonisolated extension ServerMemberRecord {
@@ -149,9 +138,7 @@ nonisolated extension PolicyParam {
   /// Parameter description.
   public var detail: String? { description }
 }
-nonisolated extension MemberInvite {
-  var expiresDate: Date? { expiresAt?.unixDate }
-}
+nonisolated extension MemberInvite { var expiresDate: Date? { expiresAt?.unixDate } }
 /// A choice in a settings menu.
 nonisolated public struct SettingChoice: Hashable, Sendable, Identifiable {
   /// Wire value.
@@ -207,8 +194,6 @@ nonisolated public enum SharingChange: Hashable, Sendable {
   case defaultPublic(String)
   case nestedAgentDestinations(String)
 }
-
-// MARK: - ServerSettingsViewState
 /// Server administration view state loaded per pane.
 nonisolated public struct ServerSettingsViewState: Hashable, Sendable {
   /// Servers to pick from.
@@ -277,10 +262,9 @@ nonisolated public struct ServerSettingsViewState: Hashable, Sendable {
     (self.servers, self.panes, self.harnesses) = (servers, panes, harnesses)
     (self.mcpServices, self.connections, self.members) = (mcpServices, connections, members)
     (self.policies, self.sharing, self.archived) = (policies, sharing, archived)
-    (self.hasMoreArchived, self.importHosts) = (hasMoreArchived, importHosts)
+    (self.hasMoreArchived, self.importHosts, self.isAdmin) = (hasMoreArchived, importHosts, isAdmin)
     (self.importSources, self.archiveWorktreeCleanup) = (importSources, archiveWorktreeCleanup)
-    (self.isAdmin, self.isLoading, self.isSaving) = (isAdmin, isLoading, isSaving)
-    self.errorMessage = errorMessage
+    (self.isLoading, self.isSaving, self.errorMessage) = (isLoading, isSaving, errorMessage)
   }
 }
 /// Server settings actions; `nil` hides or disables the corresponding control.
@@ -342,8 +326,6 @@ public struct ServerSettingsActions {
   /// Creates empty actions.
   public init() {}
 }
-
-// MARK: - ServerSettingsAccountState
 /// Signed-in account summary for the Account pane.
 nonisolated public struct ServerAccountState: Hashable, Sendable {
   /// User identifier.
@@ -388,15 +370,11 @@ nonisolated enum ArchivedRetention {
   static func expired(
     _ sessions: [SessionSummary], info: [String: ArchivedSessionInfo], days: Int?, now: Date
   ) -> [String] {
-    guard let days else { return [] }
-    let (span, overflowed) = Int64(days).multipliedReportingOverflow(by: 86_400)
-    guard !overflowed else { return [] }
+    guard let days, case (let span, false) = Int64(days).multipliedReportingOverflow(by: 86_400)
+    else { return [] }
     let cutoff = now.unixSeconds - span
-    return sessions.compactMap { session in
-      guard let facts = info[session.id], facts.canDelete, facts.archivedAt < cutoff else {
-        return nil
-      }
-      return session.id
-    }
+    return sessions.filter {
+      info[$0.id].map { $0.canDelete && $0.archivedAt < cutoff } == true
+    }.map(\.id)
   }
 }

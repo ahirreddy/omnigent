@@ -17,17 +17,14 @@ public struct TabWindowContext {
   public var browser: (any BrowserTabHosting)?
   /// Publishes this window's tab commands to the desktop menu while the titlebar has focus.
   public var reportCommands: (@MainActor (TabCommandActions?) -> Void)?
-
   /// Creates a context.
   public init(
     window: UUID = UUID(), persistence: TabPersistence? = nil,
     browser: (any BrowserTabHosting)? = nil,
     reportCommands: (@MainActor (TabCommandActions?) -> Void)? = nil
   ) {
-    self.window = window
-    self.persistence = persistence
-    self.browser = browser
-    self.reportCommands = reportCommands
+    (self.window, self.persistence) = (window, persistence)
+    (self.browser, self.reportCommands) = (browser, reportCommands)
   }
 }
 
@@ -40,20 +37,14 @@ struct WindowTabs {
   var openInNewWindow: (@MainActor (String) -> Void)?
   var chooseNewTabSession: (@MainActor () -> Void)?
   var preferences = UserDefaults.standard
-
   var groups: SessionTabGroups { session.tabs }
   var store: TabStore? { groups.current }
   var browser: (any BrowserTabHosting)? { context.browser }
-
-  var strip: (state: TabsState, actions: TabActions)? {
-    store.map { (state($0), actions($0)) }
-  }
-
+  var strip: (state: TabsState, actions: TabActions)? { store.map { (state($0), actions($0)) } }
   func state(_ store: TabStore) -> TabsState {
     TabAdapter.state(
       store, session: session, browser: browser, issue: context.persistence?.issue?.description)
   }
-
   func actions(_ store: TabStore) -> TabActions {
     var actions = TabActions(
       select: { store.select($0) }, close: store.requestClose, newTab: { store.open(.newTab) },
@@ -75,18 +66,15 @@ struct WindowTabs {
     }
     if supportsSplit {
       if store.tilingEnabled {
-        actions.focusedTabID = store.selectedID
-        actions.splitPane = store.splitPane
-        actions.arrangePanes = store.arrangePanes
-        actions.showTabInPane = store.showTab
-        actions.hidePane = store.hidePane
-        actions.movePane = store.movePane
-        actions.resizePane = store.resizePane
+        (actions.focusedTabID, actions.splitPane) = (store.selectedID, store.splitPane)
+        (actions.arrangePanes, actions.showTabInPane) = (store.arrangePanes, store.showTab)
+        (actions.hidePane, actions.movePane, actions.resizePane) = (
+          store.hidePane, store.movePane, store.resizePane
+        )
       } else {
         actions.toggleSplit = store.toggleSplit
       }
-      actions.showInPane = store.show
-      actions.focusPane = store.focus
+      (actions.showInPane, actions.focusPane) = (store.show, store.focus)
       actions.setSplitFraction = store.setSplitFraction
     }
     actions.newTabMenu = {
@@ -94,11 +82,9 @@ struct WindowTabs {
     }
     return actions
   }
-
   private static func profileNames(_ names: [String]) -> [String] {
     Array(Set(names)).sorted { $0 == "default" || ($1 != "default" && $0 < $1) }
   }
-
   var commands: TabCommandActions {
     let groups = groups
     guard let store, let sessionID = groups.currentSessionID else {
@@ -132,9 +118,8 @@ struct WindowTabs {
       }
     }
     if supportsSplit {
-      commands.supportsSplit = true
+      (commands.supportsSplit, commands.hasNumberedLayout) = (true, store.layout != nil)
       commands.isSplit = store.split != nil || store.layout != nil
-      commands.hasNumberedLayout = store.layout != nil
       if store.tilingEnabled, let selected {
         commands.splitPane = { store.splitPane(selected.id, axis: $0) }
       }
@@ -158,10 +143,9 @@ struct WindowTabs {
     if let selected, Self.offersTerminal(selected.content) {
       commands.toggleTerminal = { toggleTerminal(sessionID) }
     }
-    commands.newShell = { Task { await newTerminal(in: sessionID, named: nil, replacing: nil) } }
+    commands.newShell = asyncAction { await newTerminal(in: sessionID, named: nil, replacing: nil) }
     return commands
   }
-
   private func addHistory(to commands: inout TabCommandActions, selected: AppTab?) {
     if let page = selected?.content.browserID, let browser {
       if browser.canStep(page, by: -1) { commands.goBack = { browser.step(page, by: -1) } }
@@ -171,7 +155,6 @@ struct WindowTabs {
     if groups.history.canGoBack { commands.goBack = groups.goBack }
     if groups.history.canGoForward { commands.goForward = groups.goForward }
   }
-
   var newTabState: NewTabPageState {
     guard let current = groups.currentSessionID else { return NewTabPageState() }
     let terminals: NewTabTerminals =
@@ -187,7 +170,6 @@ struct WindowTabs {
       remoteBrowserProfiles: Self.profileNames(profiles.map(\.name)), usesRemoteChrome: chrome,
       remoteBrowserIssue: session.remoteBrowserLaunchIssue(in: current))
   }
-
   func newTabActions(replacing id: String?) -> NewTabPageActions {
     var actions = NewTabPageActions()
     guard let current = groups.currentSessionID else { return actions }
@@ -201,9 +183,7 @@ struct WindowTabs {
         openPendingSideChat(current, draft: start.draft, sendNow: false, replacing: id)
       }
     }
-    actions.newTerminal = { name in
-      Task { await newTerminal(in: current, named: name, replacing: id) }
-    }
+    actions.newTerminal = asyncAction { await newTerminal(in: current, named: $0, replacing: id) }
     if let browser {
       actions.openBrowser = {
         let page = browser.makePage(url: session.connectedURL)
@@ -231,7 +211,6 @@ struct WindowTabs {
     }
     return actions
   }
-
   @discardableResult
   func show(
     _ content: AppTabContent, in sessionID: String, replacing id: String?,
@@ -241,7 +220,6 @@ struct WindowTabs {
     groups.show(.session(sessionID))
     return tab
   }
-
   func openBrowser(url: URL? = nil, in sessionID: String, nestedSessionID: String? = nil) {
     guard let browser else { return }
     let page = browser.makePage(url: url ?? session.connectedURL)
@@ -249,16 +227,13 @@ struct WindowTabs {
       .browser(browserID: page.id), browserState: page.state, browserLinkSessionID: nestedSessionID)
     groups.show(.session(sessionID))
   }
-
   func open(_ content: AppTabContent, title: String? = nil) { groups.open(content, title: title) }
-
   static func offersTerminal(_ content: AppTabContent) -> Bool {
     switch content {
     case .chat, .terminal: true
     default: false
     }
   }
-
   func toggleTerminal(_ sessionID: String) {
     if case .terminal = groups.group(sessionID).selected?.content {
       open(.chat(sessionID: sessionID))
@@ -274,7 +249,6 @@ struct WindowTabs {
       Task { await newTerminal(in: sessionID, named: nil, replacing: nil) }
     }
   }
-
   func newTerminal(
     in sessionID: String, named name: String?, replacing id: String?, shownIn ownerID: String? = nil
   ) async {
@@ -300,7 +274,6 @@ struct WindowTabs {
       .terminal(sessionID: sessionID, terminalID: created.id), in: ownerID ?? sessionID,
       replacing: id)
   }
-
   private func duplicate(_ id: String, in store: TabStore) {
     guard let tab = store.tab(id) else { return }
     if case .browser(let pageID) = tab.content {
@@ -310,21 +283,15 @@ struct WindowTabs {
       store.duplicate(id)
     }
   }
-
-  // MARK: Links, Routes & Remote Browser
-
   enum LinkSource {
     case conversation(String)
     case tab(String)
-
     func conversationID(in store: TabStore) -> String? {
       switch self {
       case .conversation(let id): id
-      case .tab(let id):
-        store.tab(id)?.content.conversationID ?? store.tab(id)?.content.sessionID
+      case .tab(let id): store.tab(id)?.content.conversationID ?? store.tab(id)?.content.sessionID
       }
     }
-
     func tabID(in store: TabStore) -> String? {
       switch self {
       case .conversation(let id): store.tabs.first { $0.content.conversationID == id }?.id
@@ -332,7 +299,6 @@ struct WindowTabs {
       }
     }
   }
-
   func linkOpener(
     _ fallback: ExternalURLOpener, inApp: Bool, from source: LinkSource? = nil, in sessionID: String
   ) -> ExternalURLOpener {
@@ -340,7 +306,6 @@ struct WindowTabs {
       openLinkBeside($0, from: source, in: sessionID)
     }
   }
-
   func openLinkBeside(_ url: URL, from source: LinkSource? = nil, in sessionID: String) {
     guard let browser else { return }
     let store = groups.group(sessionID)
@@ -374,14 +339,12 @@ struct WindowTabs {
     }
     groups.show(.session(sessionID))
   }
-
   private static func webPageKey(_ url: URL) -> String? {
     guard ExternalURLOpener.opensInApp(url),
       var parts = URLComponents(url: url.standardized, resolvingAgainstBaseURL: true),
       let host = parts.host, !host.isEmpty
     else { return nil }
-    parts.scheme = parts.scheme?.lowercased()
-    parts.host = host.lowercased()
+    (parts.scheme, parts.host) = (parts.scheme?.lowercased(), host.lowercased())
     if (parts.scheme == "http" && parts.port == 80)
       || (parts.scheme == "https" && parts.port == 443)
     {
@@ -390,7 +353,6 @@ struct WindowTabs {
     if parts.percentEncodedPath.isEmpty { parts.percentEncodedPath = "/" }
     return parts.string
   }
-
   func routes(for sessionID: String, in ownerID: String? = nil, subagentsApart: Bool)
     -> ConversationTabRoutes
   {
@@ -404,13 +366,11 @@ struct WindowTabs {
     }
     return routes
   }
-
   func routes(
     for sessionID: String, in ownerID: String? = nil,
     childrenApart: (@MainActor (String) -> Void)? = nil
   ) -> ConversationTabRoutes {
-    let groups = groups
-    let ownerID = ownerID ?? sessionID
+    let (groups, ownerID) = (groups, ownerID ?? sessionID)
     let openChildTab: @MainActor (String) -> Void = {
       openChild($0, from: sessionID, in: ownerID, apart: childrenApart)
     }
@@ -433,8 +393,8 @@ struct WindowTabs {
       routes.windowPanel = windowPanel(of: ownerID, isSessionChat: sessionID == ownerID)
     }
     routes.openNewSideChat = { openPendingSideChat(sessionID, draft: $0, sendNow: $1) }
-    routes.newTerminal = { name in
-      Task { await newTerminal(in: sessionID, named: name, replacing: nil, shownIn: ownerID) }
+    routes.newTerminal = asyncAction {
+      await newTerminal(in: sessionID, named: $0, replacing: nil, shownIn: ownerID)
     }
     if browser != nil {
       routes.openBrowser = {
@@ -443,7 +403,6 @@ struct WindowTabs {
     }
     return routes
   }
-
   func windowPanel(of sessionID: String, isSessionChat: Bool) -> WindowPanelRoute {
     let (chrome, session) = (groups.chrome(sessionID), session)
     return WindowPanelRoute(chrome: chrome, isSessionChat: isSessionChat) { tab in
@@ -451,7 +410,6 @@ struct WindowTabs {
       chrome.show(tab)
     }
   }
-
   func openHandoffTab(in sessionID: String, tabID: String, remote: Bool) {
     let group = groups.group(sessionID)
     if remote {
@@ -467,7 +425,6 @@ struct WindowTabs {
       fail("That browser tab is no longer open on this device.")
     }
   }
-
   func openRemoteBrowserFromPicker(in sessionID: String) {
     groups.show(.session(sessionID))
     let actions = newTabActions(replacing: groups.group(sessionID).open(.newTab).id)
@@ -477,7 +434,6 @@ struct WindowTabs {
       actions.recoverRemoteBrowser?()
     }
   }
-
   func openRemoteBrowser(
     in sessionID: String, profile: String, url: String? = nil, replacing requestedID: String?,
     requiring content: AppTabContent? = nil,
@@ -486,8 +442,7 @@ struct WindowTabs {
     guard let remote = session.remoteBrowsers else { return }
     let group = groups.group(sessionID)
     let original = requestedID.flatMap(group.tab)
-    let id = original?.id
-    let launch = UUID()
+    let (id, launch) = (original?.id, UUID())
     guard content == nil || original?.content == content,
       group.beginRemoteBrowserLaunch(launch, for: id)
     else { return }
@@ -541,7 +496,6 @@ struct WindowTabs {
       fail("The unused remote browser tab could not be closed: \(error)")
     }
   }
-
   private func remoteBrowserAvailabilityError(
     _ issue: RemoteBrowserLaunchIssue, in sessionID: String
   ) async -> String? {
@@ -554,14 +508,12 @@ struct WindowTabs {
     case .unknown: return "Couldn’t check remote browser availability. Try Remote Browser again."
     }
   }
-
   func pullRequestLauncher(replacing id: String? = nil) -> (@MainActor () -> Void)? {
     guard let current = groups.currentSessionID,
       session.panel(of: current)?.usesHostPullRequests == true
     else { return nil }
     return { openPullRequest(in: current, url: nil, replacing: id) }
   }
-
   func openPullRequest(
     in sessionID: String, url: String?, commit: String? = nil, replacing id: String? = nil
   ) {
@@ -589,26 +541,21 @@ extension TabStore {
     openingRemoteBrowsers[id] = launch
     return true
   }
-
   func ownsRemoteBrowserLaunch(_ launch: UUID, replacing original: AppTab?) -> Bool {
     guard let original else { return true }
     return openingRemoteBrowsers[original.id] == launch
       && tab(original.id)?.content == original.content
   }
-
   func finishRemoteBrowserLaunch(_ id: String?, matching launch: UUID? = nil) {
     guard let id, let current = openingRemoteBrowsers[id], launch == nil || launch == current else {
       return
     }
     openingRemoteBrowsers.removeValue(forKey: id)
   }
-
   func clearRemoteBrowserLaunchError(_ id: String) {
     if remoteBrowserLaunchErrors[id] != nil { remoteBrowserLaunchErrors.removeValue(forKey: id) }
   }
 }
-
-// MARK: - Conversation Tab Routes & Pull Request Tab Page
 
 struct ConversationTabRoutes {
   var openHarness: @MainActor () -> Void
@@ -644,23 +591,19 @@ struct PullRequestTabPage: PageAdapter {
   let open: @MainActor (String?) -> Void
   let openCommit: @MainActor (String) -> Void
   var local = Local()
-
   final class Local {
     let panel = NativeValue<SessionPanelStore?>.local(nil)
     var openedCommit = false
   }
-
   private struct Selection: Hashable {
     let owner: ObjectIdentifier
     let sessionID: String
     let url: String?
     let commit: String?
   }
-
   var identity: AnyHashable {
     Selection(owner: ObjectIdentifier(session), sessionID: sessionID, url: url, commit: commit)
   }
-
   func render(in page: PageAdapterContent<Self>) {
     page.identify("pull-request-tab")
     page.load("panel", key: identity) {
@@ -679,10 +622,9 @@ struct PullRequestTabPage: PageAdapter {
     page.show(
       PullRequestsPanel(
         state: PullRequestAdapter.state(panel), extras: extras(panel, in: page.context),
-        open: { address in Task { _ = await opener.open(address) } },
-        refresh: { Task { await panel.reloadPullRequests() } }, autoSelectSingle: false))
+        open: asyncAction(opener.open), refresh: asyncAction(panel.reloadPullRequests),
+        autoSelectSingle: false))
   }
-
   private func extras(_ panel: SessionPanelStore, in context: NativeViewContext)
     -> PullRequestPanelExtras
   {
@@ -690,8 +632,7 @@ struct PullRequestTabPage: PageAdapter {
     var extras = PullRequestPanelSlots.extras(
       panel, canEdit: canEdit, openCommitInTab: openCommit, openStackMember: { open($0) },
       in: context)
-    extras.actions.select = { open($0) }
-    extras.actions.showList = { open(nil) }
+    (extras.actions.select, extras.actions.showList) = ({ open($0) }, { open(nil) })
     return extras
   }
 }

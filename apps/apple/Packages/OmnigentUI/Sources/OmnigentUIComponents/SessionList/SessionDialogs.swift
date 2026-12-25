@@ -9,7 +9,6 @@ public import OmnigentPlatform
   import UIKit
 #endif
 
-/// The sidebar's session prompts: Rename, Delete, bulk Delete, Leave, and Stop confirmations.
 struct SessionDialogs {
   @NativeValue var renaming: SessionSummary?
   @NativeValue var renameText: String
@@ -20,7 +19,6 @@ struct SessionDialogs {
   let rowInfo: [String: SessionRowInfo]
   let actions: SessionListActions
   let deletedMany: () -> Void
-
   static let maxTitleLength = 120
 
   @discardableResult
@@ -37,22 +35,24 @@ struct SessionDialogs {
           actions.leave?(session)
         })
     }
-    if let session = confirmingDelete {
-      return delete([session], bulk: false, in: context)
-    }
+    if let session = confirmingDelete { return delete([session], bulk: false, in: context) }
     if !confirmingBulkDelete.isEmpty {
       return delete(confirmingBulkDelete, bulk: true, in: context)
     }
     return StopSessionConfirmation(
-      confirming: $confirmingStop,
-      runsOnHost: { rowInfo[$0.id]?.runsOnHost == true }, stop: actions.stop
+      confirming: $confirmingStop, runsOnHost: { rowInfo[$0.id]?.runsOnHost == true },
+      stop: actions.stop
     ).present(in: context)
   }
 
   private func delete(_ sessions: [SessionSummary], bulk: Bool, in context: NativeViewContext)
     -> Bool
   {
-    let notice = automationNotice(sessions)
+    let notice =
+      actions.deletesSourceAutomations
+      ? DeleteSessionsSheet.automationNotice(
+        count: sessions.filter { $0.automationSourceID != nil }.count, total: sessions.count)
+      : nil
     let dismiss: @MainActor () -> Void = {
       if bulk { confirmingBulkDelete = [] } else { confirmingDelete = nil }
     }
@@ -68,6 +68,9 @@ struct SessionDialogs {
         }, cancel: dismiss, automationNotice: notice
       ).present(in: context)
     }
+    let bulkTitle =
+      confirmingBulkDelete.count == 1
+      ? "Delete 1 session?" : "Delete \(confirmingBulkDelete.count) sessions?"
     let title =
       bulk ? bulkTitle : notice == nil ? "Delete this session?" : "Delete session and automation?"
     let message =
@@ -83,21 +86,8 @@ struct SessionDialogs {
       if bulk { deletedMany() }
     }
   }
-
-  private func automationNotice(_ sessions: [SessionSummary]) -> String? {
-    guard actions.deletesSourceAutomations else { return nil }
-    return DeleteSessionsSheet.automationNotice(
-      count: sessions.filter { $0.automationSourceID != nil }.count, total: sessions.count)
-  }
-
-  /// The web's branch cleanup applies when the host can delete branches and one has a branch.
-  private var bulkTitle: String {
-    confirmingBulkDelete.count == 1
-      ? "Delete 1 session?" : "Delete \(confirmingBulkDelete.count) sessions?"
-  }
 }
 
-/// The web's "Stop session?" confirmation, for the row menu and the session menu.
 struct StopSessionConfirmation {
   @NativeValue var confirming: SessionSummary?
   let runsOnHost: (SessionSummary) -> Bool
@@ -123,110 +113,26 @@ struct StopSessionConfirmation {
   }
 }
 
-// MARK: - SessionRenamePrompt
-
 extension NativeViewContext {
-  /// Presents the title editor in the originating window. Return accepts a valid title.
+  /// Presents the session rename prompt in the originating window.
   @discardableResult
   public func sessionRenamePrompt(
     _ renaming: NativeValue<SessionSummary?>, text: NativeValue<String>,
     rename: (@MainActor (SessionSummary, String) -> Void)?
   ) -> Bool {
     guard let session = renaming.value else { return false }
-    let finish: @MainActor (Bool) -> Void = { accepted in
+    return showTitleEditor(text) { accepted in
       guard renaming.value?.id == session.id else { return }
       renaming.value = nil
       if accepted, let value = Self.sessionTitle(text.value) { rename?(session, value) }
     }
-    return showTitleEditor(text, finish: finish)
   }
 
   fileprivate static func sessionTitle(_ text: String) -> String? {
     let value = text.trimmingCharacters(in: .whitespacesAndNewlines)
     return !value.isEmpty && value.count <= SessionDialogs.maxTitleLength ? value : nil
   }
-}
 
-// MARK: - ArchiveWorktreePrompt
-
-/// Archive worktree cleanup decision derived from server support and user preference.
-nonisolated public enum ArchiveWorktreeDecision: Hashable, Sendable {
-  /// Archive now, removing worktrees for the specified session IDs.
-  case archive(deletingWorktrees: Set<String>)
-  /// Prompt the user before archiving the specified worktree sessions.
-  case ask(worktreeSessionIDs: Set<String>)
-
-  /// Resolves the worktree cleanup decision for a set of sessions.
-  public static func resolve(
-    worktreeSessionIDs: Set<String>, cleanupSupported: Bool, preference: String?
-  ) -> Self {
-    guard cleanupSupported, !worktreeSessionIDs.isEmpty else {
-      return .archive(deletingWorktrees: [])
-    }
-    switch preference {
-    case "true": return .archive(deletingWorktrees: worktreeSessionIDs)
-    case "false": return .archive(deletingWorktrees: [])
-    default: return .ask(worktreeSessionIDs: worktreeSessionIDs)
-    }
-  }
-}
-
-/// Pending archive waiting on the worktree deletion confirmation.
-nonisolated public struct ArchiveWorktreeRequest: Hashable, Sendable, Identifiable {
-  /// Sessions being archived.
-  public var sessionIDs: [String]
-  /// Subset of sessions with a git worktree.
-  public var worktreeSessionIDs: Set<String>
-
-  /// Dialog identity derived from the session IDs.
-  public var id: [String] { sessionIDs }
-
-  /// Creates an archive worktree request.
-  public init(sessionIDs: [String], worktreeSessionIDs: Set<String>) {
-    self.sessionIDs = sessionIDs
-    self.worktreeSessionIDs = worktreeSessionIDs
-  }
-}
-
-/// An archive waiting on a confirmation: some of the sessions' agents are still working.
-nonisolated public struct ArchiveRunningRequest: Hashable, Sendable, Identifiable {
-  /// The sessions being archived.
-  public var sessionIDs: [String]
-  /// How many of them are working: running, waiting on an approval, or with background work.
-  public var runningCount: Int
-
-  /// The sessions, as the dialog's identity.
-  public var id: [String] { sessionIDs }
-
-  /// Creates a request.
-  public init(sessionIDs: [String], runningCount: Int) {
-    self.sessionIDs = sessionIDs
-    self.runningCount = runningCount
-  }
-
-  /// The dialog's title, as the web words it.
-  public var title: String {
-    if sessionIDs.count == 1 { return "Archive running session?" }
-    return runningCount == 1
-      ? "Archive a running session?" : "Archive \(runningCount) running sessions?"
-  }
-
-  /// The dialog's message, as the web words it.
-  public var message: String {
-    if sessionIDs.count == 1 {
-      return "This session's agent is still working. Archiving stops it. You can unarchive the "
-        + "session later."
-    }
-    if runningCount == 1 {
-      return "1 of the \(sessionIDs.count) sessions you're archiving has an agent still working. "
-        + "Archiving stops it. You can unarchive sessions later."
-    }
-    return "\(runningCount) of the \(sessionIDs.count) sessions you're archiving have agents still "
-      + "working. Archiving stops them. You can unarchive sessions later."
-  }
-}
-
-extension NativeViewContext {
   /// Asks before archiving sessions whose agents are still working.
   @discardableResult
   public func archiveRunningPrompt(
@@ -251,28 +157,137 @@ extension NativeViewContext {
   ) -> Bool {
     guard let pending = request.value else { return false }
     let count = pending.worktreeSessionIDs.count
-    let title = count > 1 ? "Also delete the worktrees?" : "Also delete the worktree?"
-    let destructive = count > 1 ? "Delete Worktrees" : "Delete Worktree"
     let message =
       (count > 1
         ? "\(count) of the sessions you're archiving have a git worktree."
         : "This session has a git worktree.")
-      + " Deleting removes the worktree folder, including uncommitted changes. The branch is"
-      + " kept. You can change this in Settings › Git."
-    let finish: @MainActor (Bool, Bool) -> Void = { delete, remember in
-      guard request.value == pending else { return }
-      request.value = nil
-      choose(pending, delete, remember)
-    }
+      + " Deleting removes the worktree folder, including uncommitted changes. The branch is kept. You can change this in Settings › Git."
     return presentArchiveWorktree(
-      title: title, message: message, destructive: destructive,
-      cancel: { if request.value == pending { request.value = nil } }, finish: finish)
+      title: count > 1 ? "Also delete the worktrees?" : "Also delete the worktree?",
+      message: message, destructive: count > 1 ? "Delete Worktrees" : "Delete Worktree",
+      cancel: { if request.value == pending { request.value = nil } },
+      finish: { delete, remember in
+        guard request.value == pending else { return }
+        request.value = nil
+        choose(pending, delete, remember)
+      })
+  }
+
+  /// Asks before deleting a project whose agents are still working.
+  @discardableResult
+  public func projectDeleteRunningPrompt(
+    _ request: NativeValue<ProjectDeleteRunningRequest?>,
+    delete: @escaping @MainActor (SessionProject) -> Void
+  ) -> Bool {
+    guard let pending = request.value else { return false }
+    return confirm(
+      "Delete project?", message: pending.message, accept: "Delete Anyway",
+      identifier: "project-delete-anyway", destructive: true, onCancel: { request.value = nil },
+      action: {
+        request.value = nil
+        delete(pending.project)
+      })
   }
 }
 
-// MARK: - DeleteSessionsSheet
+/// Archive worktree cleanup decision derived from server support and user preference.
+nonisolated public enum ArchiveWorktreeDecision: Hashable, Sendable {
+  /// Archive now, removing worktrees for the specified session IDs.
+  case archive(deletingWorktrees: Set<String>)
+  /// Prompt the user before archiving the specified worktree sessions.
+  case ask(worktreeSessionIDs: Set<String>)
 
-/// Delete confirmation sheet for worktree sessions with optional local branch deletion.
+  /// Resolves the worktree cleanup decision for a set of sessions.
+  public static func resolve(
+    worktreeSessionIDs: Set<String>, cleanupSupported: Bool, preference: String?
+  ) -> Self {
+    guard cleanupSupported, !worktreeSessionIDs.isEmpty else {
+      return .archive(deletingWorktrees: [])
+    }
+    switch preference {
+    case "true": return .archive(deletingWorktrees: worktreeSessionIDs)
+    case "false": return .archive(deletingWorktrees: [])
+    default: return .ask(worktreeSessionIDs: worktreeSessionIDs)
+    }
+  }
+}
+
+/// Pending archive waiting on worktree deletion confirmation.
+nonisolated public struct ArchiveWorktreeRequest: Hashable, Sendable, Identifiable {
+  /// Sessions being archived.
+  public var sessionIDs: [String]
+  /// Subset of sessions with a git worktree.
+  public var worktreeSessionIDs: Set<String>
+  /// Dialog identity derived from the session IDs.
+  public var id: [String] { sessionIDs }
+
+  /// Creates an archive worktree request.
+  public init(sessionIDs: [String], worktreeSessionIDs: Set<String>) {
+    self.sessionIDs = sessionIDs
+    self.worktreeSessionIDs = worktreeSessionIDs
+  }
+}
+
+/// Pending archive waiting on confirmation while agents are still working.
+nonisolated public struct ArchiveRunningRequest: Hashable, Sendable, Identifiable {
+  /// Sessions being archived.
+  public var sessionIDs: [String]
+  /// Number of sessions whose agent is still working.
+  public var runningCount: Int
+  /// Dialog identity derived from the session IDs.
+  public var id: [String] { sessionIDs }
+
+  /// Creates an archive running request.
+  public init(sessionIDs: [String], runningCount: Int) {
+    self.sessionIDs = sessionIDs
+    self.runningCount = runningCount
+  }
+
+  /// Confirmation dialog title.
+  public var title: String {
+    if sessionIDs.count == 1 { return "Archive running session?" }
+    return runningCount == 1
+      ? "Archive a running session?" : "Archive \(runningCount) running sessions?"
+  }
+
+  /// Confirmation dialog message.
+  public var message: String {
+    if sessionIDs.count == 1 {
+      return
+        "This session's agent is still working. Archiving stops it. You can unarchive the session later."
+    }
+    if runningCount == 1 {
+      return
+        "1 of the \(sessionIDs.count) sessions you're archiving has an agent still working. Archiving stops it. You can unarchive sessions later."
+    }
+    return
+      "\(runningCount) of the \(sessionIDs.count) sessions you're archiving have agents still working. Archiving stops them. You can unarchive sessions later."
+  }
+}
+
+/// Pending project deletion waiting on confirmation while agents are still working.
+nonisolated public struct ProjectDeleteRunningRequest: Hashable, Sendable, Identifiable {
+  /// Project being deleted.
+  public var project: SessionProject
+  /// Number of sessions whose agent is still working.
+  public var runningCount: Int
+  /// Dialog identity derived from the project ID.
+  public var id: String { project.id }
+
+  /// Creates a project delete running request.
+  public init(project: SessionProject, runningCount: Int) {
+    self.project = project
+    self.runningCount = runningCount
+  }
+
+  /// Confirmation dialog message.
+  public var message: String {
+    runningCount == 1
+      ? "1 session in \(project.name) has an agent still working. Deleting the project archives it, which stops its agent."
+      : "\(runningCount) sessions in \(project.name) have agents still working. Deleting the project archives them, which stops their agents."
+  }
+}
+
 struct DeleteSessionsSheet {
   let sessions: [SessionSummary]
   let branches: [String: String]
@@ -281,7 +296,6 @@ struct DeleteSessionsSheet {
   var automationNotice: String?
 
   private var withBranch: [SessionSummary] { sessions.filter { branches[$0.id] != nil } }
-
   private var title: String {
     guard sessions.count == 1 else { return "Delete \(sessions.count) sessions?" }
     return automationNotice == nil ? "Delete this session?" : "Delete session and automation?"
@@ -303,11 +317,9 @@ struct DeleteSessionsSheet {
     let height = min(540, 290 + 52 * withBranch.count + (automationNotice == nil ? 0 : 52))
     let selection = Selection()
     return context.presentSheet(
-      title, size: CGSize(width: 460, height: height),
-      showsDone: false, onDismiss: { if !selection.answered { cancel() } },
-      content: { sheet in
-        makeView(in: sheet, selection: selection, dismiss: sheet.dismiss)
-      }) != nil
+      title, size: CGSize(width: 460, height: height), showsDone: false,
+      onDismiss: { if !selection.answered { cancel() } },
+      content: { makeView(in: $0, selection: selection, dismiss: $0.dismiss) }) != nil
   }
 
   func makeView(in context: NativeViewContext) -> NativeView {
@@ -320,9 +332,10 @@ struct DeleteSessionsSheet {
   }
 
   private func makeView(
-    in context: NativeViewContext, selection: Selection,
-    dismiss: @escaping @MainActor () -> Void
-  ) -> NativeView {
+    in context: NativeViewContext, selection: Selection, dismiss: @escaping @MainActor () -> Void
+  )
+    -> NativeView
+  {
     let root = NativeStack(
       .vertical, spacing: Theme.Spacing.medium, insets: ContentInsets(Theme.Spacing.large))
     root.identify("delete-sessions-sheet")
@@ -335,8 +348,7 @@ struct DeleteSessionsSheet {
         font: context.font(.body), color: .secondaryText))
     if let automationNotice {
       let warning = contentCaption(
-        automationNotice, symbol: "exclamationmark.triangle.fill",
-        in: context)
+        automationNotice, symbol: "exclamationmark.triangle.fill", in: context)
       warning.identify("delete-sessions-automation-notice")
       body.append(warning)
     }
@@ -348,8 +360,7 @@ struct DeleteSessionsSheet {
       cancel()
     }
     let confirm = SidebarDialog.button(
-      "Delete", role: .destructive,
-      id: "delete-sessions-confirm", in: context
+      "Delete", role: .destructive, id: "delete-sessions-confirm", in: context
     ) {
       selection.answered = true
       dismiss()
@@ -361,8 +372,7 @@ struct DeleteSessionsSheet {
 
   private func branchTable(_ selection: Selection, in context: NativeViewContext) -> NativeView {
     let list = NativeStack(
-      .vertical, spacing: Theme.Spacing.small,
-      insets: ContentInsets(Theme.Spacing.medium))
+      .vertical, spacing: Theme.Spacing.small, insets: ContentInsets(Theme.Spacing.medium))
     list.append(
       contentLabel(
         "Optionally delete the local git branches of these worktree sessions. This is irreversible.",
@@ -370,40 +380,33 @@ struct DeleteSessionsSheet {
     let sessions = withBranch
     if sessions.count > 1 {
       let ids = Set(sessions.map(\.id))
-      let all = NativeValue(
-        get: { selection.chosen == ids },
-        set: { selection.chosen = $0 ? ids : [] })
-      list.append(SidebarOption("All branches", value: all, id: "delete-branches-all", in: context))
+      list.append(
+        SidebarOption(
+          "All branches",
+          value: NativeValue(
+            get: { selection.chosen == ids }, set: { selection.chosen = $0 ? ids : [] }),
+          id: "delete-branches-all", in: context))
     }
     for session in sessions {
       guard let branch = branches[session.id] else { continue }
       let value = NativeValue(
         get: { selection.chosen.contains(session.id) },
-        set: { enabled in
-          if enabled {
-            selection.chosen.insert(session.id)
-          } else {
-            selection.chosen.remove(session.id)
-          }
+        set: {
+          if $0 { selection.chosen.insert(session.id) } else { selection.chosen.remove(session.id) }
         })
       let row = NativeStack(.vertical, spacing: 2)
       row.append(
         SidebarOption(
-          branch, value: value, id: "delete-branch-checkbox",
-          label: "Delete branch " + branch, font: Theme.codeFont, in: context))
+          branch, value: value, id: "delete-branch-checkbox", label: "Delete branch " + branch,
+          font: Theme.codeFont, in: context))
       row.append(
-        contentLabel(
-          session.title, font: context.font(.caption1),
-          color: .secondaryText, lines: 2))
+        contentLabel(session.title, font: context.font(.caption1), color: .secondaryText, lines: 2))
       list.append(row)
     }
     return list
   }
 }
 
-// MARK: - SidebarDialogControls
-
-/// The same option is a checkbox on Mac and a labeled switch on touch screens.
 final class SidebarOption: NativeSlot {
   fileprivate let observation = NativeObservation()
 
@@ -415,16 +418,15 @@ final class SidebarOption: NativeSlot {
     installPlatformOption(title, value: value, id: id, label: label, font: font, in: context)
   }
 
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
+  @available(*, unavailable) required init?(coder: NSCoder) { nil }
 }
 
 enum SidebarDialog {
   enum Role { case cancel, accept, destructive }
 
   static func button(
-    _ title: String, role: Role, id: String? = nil,
-    in context: NativeViewContext, action: @escaping @MainActor () -> Void
+    _ title: String, role: Role, id: String? = nil, in context: NativeViewContext,
+    action: @escaping @MainActor () -> Void
   ) -> ContentAction {
     let button = ContentAction(title, in: context, action: action)
     button.identify(id)
@@ -453,13 +455,15 @@ enum SidebarDialog {
       let accept = alert.addButton(withTitle: "Rename")
       accept.isEnabled = Self.sessionTitle(text.value) != nil
       alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
-      let edit = NativeValue(
-        get: { text.value },
-        set: { [weak accept] value in
-          text.value = value
-          accept?.isEnabled = Self.sessionTitle(value) != nil
-        })
-      let editor = ContentField("Title", text: edit, in: self)
+      let editor = ContentField(
+        "Title",
+        text: NativeValue(
+          get: { text.value },
+          set: { [weak accept] in
+            text.value = $0
+            accept?.isEnabled = Self.sessionTitle($0) != nil
+          }),
+        in: self)
       editor.frame = CGRect(x: 0, y: 0, width: 300, height: editor.intrinsicContentSize.height)
       editor.onSubmit = { [weak accept] in accept?.performClick(nil) }
       alert.accessoryView = editor
@@ -506,14 +510,13 @@ enum SidebarDialog {
 
   extension SidebarOption {
     fileprivate func installPlatformOption(
-      _ title: String, value: NativeValue<Bool>, id: String, label: String?,
-      font: NativeFont?, in context: NativeViewContext
+      _ title: String, value: NativeValue<Bool>, id: String, label: String?, font: NativeFont?,
+      in context: NativeViewContext
     ) {
       let button = ContentAction(title, in: context) { value.value.toggle() }
       button.setButtonType(.switch)
       button.font = font ?? context.font(.body)
-      button.setAccessibilityLabel(label ?? title)
-      button.identify(id)
+      button.configureAccessibility(id: id, label: label ?? title)
       content = button
       observation.bind {
         value.value
@@ -574,8 +577,7 @@ enum SidebarDialog {
         body.append(contentLabel(message, font: sheet.font(.body)))
         body.append(
           SidebarOption(
-            "Remember my choice",
-            value: NativeValue(get: { remember }, set: { remember = $0 }),
+            "Remember my choice", value: NativeValue(get: { remember }, set: { remember = $0 }),
             id: "archive-worktree-remember", in: sheet))
         body.append(
           SidebarDialog.button(
@@ -599,8 +601,8 @@ enum SidebarDialog {
 
   extension SidebarOption {
     fileprivate func installPlatformOption(
-      _ title: String, value: NativeValue<Bool>, id: String, label: String?,
-      font: NativeFont?, in context: NativeViewContext
+      _ title: String, value: NativeValue<Bool>, id: String, label: String?, font: NativeFont?,
+      in context: NativeViewContext
     ) {
       let toggle = NativeToggle(label: label ?? title, id: id) { value.value = $0 }
       toggle.isEnabled = context.isEnabled
@@ -624,50 +626,3 @@ enum SidebarDialog {
     }
   }
 #endif
-
-// MARK: - ProjectDeleteRunningPrompt
-
-/// A project delete waiting on a confirmation: some of its sessions' agents are working, and
-/// archiving them stops them.
-nonisolated public struct ProjectDeleteRunningRequest: Hashable, Sendable, Identifiable {
-  /// The project.
-  public var project: SessionProject
-  /// Its sessions whose agents are working.
-  public var runningCount: Int
-
-  /// The project, as the dialog's identity.
-  public var id: String { project.id }
-
-  /// Creates a request.
-  public init(project: SessionProject, runningCount: Int) {
-    self.project = project
-    self.runningCount = runningCount
-  }
-
-  /// The dialog's message, as the web words it.
-  public var message: String {
-    runningCount == 1
-      ? "1 session in \(project.name) has an agent still working. Deleting the project archives "
-        + "it, which stops its agent."
-      : "\(runningCount) sessions in \(project.name) have agents still working. Deleting the "
-        + "project archives them, which stops their agents."
-  }
-}
-
-extension NativeViewContext {
-  /// Asks again before deleting a project whose agents are working.
-  @discardableResult
-  public func projectDeleteRunningPrompt(
-    _ request: NativeValue<ProjectDeleteRunningRequest?>,
-    delete: @escaping @MainActor (SessionProject) -> Void
-  ) -> Bool {
-    guard let pending = request.value else { return false }
-    return confirm(
-      "Delete project?", message: pending.message, accept: "Delete Anyway",
-      identifier: "project-delete-anyway", destructive: true, onCancel: { request.value = nil },
-      action: {
-        request.value = nil
-        delete(pending.project)
-      })
-  }
-}

@@ -10,14 +10,11 @@ public import OmnigentPlatform
 #endif
 
 extension TabsState {
-  /// Matching cards keep their strip order so a search can also be used to rearrange them.
   func overviewTabs(matching query: String) -> [TabItemState] {
     let query = TabOverviewQuery(query)
-    guard !query.isEmpty else { return tabs }
-    return tabs.filter { query.matches(TabOverviewQuery.fields(for: $0)) }
+    return query.isEmpty ? tabs : tabs.filter { query.matches(TabOverviewQuery.fields(for: $0)) }
   }
 
-  /// Moves a tab within its pinned group and pane, preserving the current selection.
   @MainActor
   @discardableResult
   func reorder(_ source: String, onto target: String, using actions: TabActions) -> Bool {
@@ -26,7 +23,6 @@ extension TabsState {
     return true
   }
 
-  /// The full-strip position for a drop. A group leader moves with its tabs.
   func overviewMoveIndex(for id: String, onto targetID: String) -> Int? {
     guard id != targetID, let from = tabs.firstIndex(where: { $0.id == id }),
       let to = tabs.firstIndex(where: { $0.id == targetID })
@@ -44,16 +40,14 @@ extension TabsState {
   }
 }
 
-/// The searchable collection, available as a page as well as a presented overview.
+/// Searchable tab overview collection presented as a sheet or page.
 public struct TabOverviewSheet {
   fileprivate let state: TabsState
   fileprivate let actions: TabActions
   fileprivate let dismiss: @MainActor () -> Void
 
   /// Creates the searchable tab overview sheet.
-  public init(
-    state: TabsState, actions: TabActions, dismiss: @escaping @MainActor () -> Void
-  ) {
+  public init(state: TabsState, actions: TabActions, dismiss: @escaping @MainActor () -> Void) {
     self.state = state
     self.actions = actions
     self.dismiss = dismiss
@@ -71,30 +65,23 @@ public struct TabOverviewSheet {
     if let slot = view as? NativeSlot { mountOverview(in: slot, context: context) }
   }
 
-  /// The row's second line: the pane in a split window, the live state ("Needs you",
-  /// "Running"), then the subtitle (the agent and project) or the kind.
   static func detail(_ tab: TabItemState) -> String {
     let pane = tab.paneNumber.map { "Pane \($0)" } ?? tab.pane.map { "\($0.label) pane" }
-    return [pane, tab.status.label, tab.subtitle ?? tab.kind.label]
-      .compactMap(\.self)
-      .joined(separator: " \u{00B7} ")
+    return [pane, tab.status.label, tab.subtitle ?? tab.kind.label].compactMap(\.self).joined(
+      separator: " \u{00B7} ")
   }
 
-  /// A row of the list was dragged to `destination`.
   func move(from source: IndexSet, to destination: Int) {
     if let move = Self.move(from: source, to: destination, visible: state.tabs, in: state.tabs) {
       actions.move(move.id, move.index)
     }
   }
 
-  /// Resolves where a dragged row in the filtered list lands in the full tab strip.
   static func move(
     from source: IndexSet, to destination: Int, visible: [TabItemState], in tabs: [TabItemState]
   ) -> (id: String, index: Int)? {
     guard let first = source.first, visible.indices.contains(first) else { return nil }
     let moved = visible[first]
-    // `destination` inserts before a row of the (filtered) list; find that row in the whole
-    // strip without the moved tab, which is the index the tab ends up at.
     let others = tabs.map(\.id).filter { $0 != moved.id }
     let index: Int
     if destination < visible.count {
@@ -111,7 +98,7 @@ public struct TabOverviewSheet {
   }
 }
 
-/// A tab-count button for widths without a strip.
+/// Tab-count toolbar button for widths without a visible tab strip.
 public struct TabSwitcherButton {
   private let state: TabsState
   private let actions: TabActions
@@ -122,13 +109,11 @@ public struct TabSwitcherButton {
     self.actions = actions
   }
 
-  /// Creates a button that opens this window’s tab overview.
+  /// Creates a button that opens this window's tab overview.
   public func makeView(in context: NativeViewContext = .init()) -> NativeView {
     let anchor = TabOverviewAnchor(frame: .zero)
-    let button = ContentAction(
-      label, symbol: symbol, iconOnly: true, in: context
-    ) { [weak anchor] in
-      anchor?.open()
+    let button = ContentAction(label, symbol: symbol, iconOnly: true, in: context) {
+      [weak anchor] in anchor?.open()
     }
     button.addSubview(anchor)
     button.identify("tab-switcher")
@@ -140,8 +125,8 @@ public struct TabSwitcherButton {
   /// Refreshes the count and overview actions.
   public func update(_ view: NativeView, in context: NativeViewContext) {
     guard let button = view as? ContentAction else { return }
-    let anchor = view.subviews.compactMap { $0 as? TabOverviewAnchor }.first
-    anchor?.show(state: state, actions: actions, in: context)
+    view.subviews.compactMap { $0 as? TabOverviewAnchor }.first?.show(
+      state: state, actions: actions, in: context)
     button.isEnabled = context.isEnabled
     button.setPresentation(symbol: symbol)
     button.configureAccessibility(label: label)
@@ -149,45 +134,38 @@ public struct TabSwitcherButton {
 
   private var label: String { "Tabs (\(state.tabs.count))" }
   private var symbol: String { Self.symbol(count: state.tabs.count) }
-
-  /// `3.square` for 1 to 50 tabs, else the generic tabs symbol.
   static func symbol(count: Int) -> String {
     (1...50).contains(count) ? "\(count).square" : "square.on.square"
   }
 }
 
-// MARK: - TabOverviewPresentation
-
-/// Opens a window's tab overview from any tab-count button in it. The window presents the
-/// overview above its tabs, so closing the tab whose button opened it keeps the overview open.
+/// Opens a window's tab overview above its tabs.
 @MainActor
 public final class TabOverviewPresenter {
-  /// Shows the overview; the window sets it.
+  /// Shows the overview; set by the owning window.
   public var open: (@MainActor () -> Void)?
-
-  /// Creates a presenter.
+  /// Creates a tab overview presenter.
   public init() {}
 }
 
 extension NativeViewContext {
-  /// The window's tab overview; `nil` lets ``TabSwitcherButton`` present its own.
+  /// Window tab overview presenter, or `nil` to present locally from a switcher button.
   public var tabOverviewPresenter: TabOverviewPresenter? {
     get { self[TabOverviewPresenterOption.self] }
     set { self[TabOverviewPresenterOption.self] = newValue }
   }
-
   private enum TabOverviewPresenterOption: NativeContextKey {
     static let defaultValue: TabOverviewPresenter? = nil
   }
 }
 
-/// A window-owned anchor keeps the overview open when the tab that opened it closes.
+/// Window-owned presentation anchor that keeps the tab overview open when tabs close.
 public struct TabOverviewPresentation {
   let isPresented: NativeValue<Bool>
   let state: TabsState
   let actions: TabActions
 
-  /// Binds presentation to the window’s state and current tab commands.
+  /// Binds presentation to the window's state and current tab commands.
   public init(isPresented: NativeValue<Bool>, state: TabsState, actions: TabActions) {
     self.isPresented = isPresented
     self.state = state
@@ -218,9 +196,7 @@ final class TabOverviewAnchor: NativeSlot {
     show(.init(isPresented: local, state: state, actions: actions), in: context)
   }
 
-  func open() {
-    if let open = presenter?.open { open() } else { local.value = true }
-  }
+  func open() { if let open = presenter?.open { open() } else { local.value = true } }
 
   func show(_ model: TabOverviewPresentation, in context: NativeViewContext) {
     observation.bind {
@@ -236,29 +212,21 @@ final class TabOverviewAnchor: NativeSlot {
   }
 }
 
-// MARK: - TabOverviewSearch
-
-/// Matching keeps the strip's order and lets each token match a separate field.
 nonisolated struct TabOverviewQuery {
   private let tokens: [[Character]]
-
   init(_ query: String) {
     tokens = query.split(whereSeparator: \.isWhitespace).map { QuickPickField.fold(String($0)) }
   }
-
   var isEmpty: Bool { tokens.isEmpty }
-
   func matches(_ fields: [QuickPickField]) -> Bool {
     tokens.allSatisfy { token in fields.contains { $0.match(token) != nil } }
   }
-
   static func fields(for tab: TabItemState) -> [QuickPickField] {
     [tab.displayTitle, tab.subtitle, tab.link?.absoluteString, tab.kind.label]
       .compactMap(\.self).map { QuickPickField($0, weight: 1, strategy: .fuzzy) }
   }
 }
 
-/// The open overview folds its search fields once, on the first nonempty query for a set of tabs.
 struct TabOverviewSearchIndex {
   private var tabs: [TabItemState] = []
   private var fields: [[QuickPickField]] = []
@@ -276,36 +244,29 @@ struct TabOverviewSearchIndex {
   }
 }
 
-// MARK: - TabGridLayout
-
-/// How the tab overview's grid fills its width, as Safari does: two columns on iPhone, three or
-/// four on iPad, each card as wide as its share of the row within a minimum and a maximum.
+/// Grid layout metrics for the mobile tab overview.
 nonisolated public enum TabGridLayout {
   /// Space around the grid and between its cards.
   public static let spacing: CGFloat = 16
-  /// The narrowest a card may get before a row drops a column.
+  /// Minimum card width before dropping a column.
   public static let minimumCardWidth: CGFloat = 240
-  /// The widest a card may get; wider windows center the grid.
+  /// Maximum card width before centering the grid.
   public static let maximumCardWidth: CGFloat = 400
-  /// Columns kept however narrow or wide the window.
+  /// Allowed column count range.
   public static let columnRange: ClosedRange<Int> = 2...4
 
   /// Returns the column count (2 to 4) for a grid of `width` points.
   public static func columns(width: CGFloat) -> Int {
-    let usable = width - spacing
-    let fitting = Int((usable / (minimumCardWidth + spacing)).rounded(.down))
+    let fitting = Int(((width - spacing) / (minimumCardWidth + spacing)).rounded(.down))
     return min(columnRange.upperBound, max(columnRange.lowerBound, fitting))
   }
 
   /// Returns each card's width in a grid of `width` points, capped at ``maximumCardWidth``.
   public static func cardWidth(width: CGFloat) -> CGFloat {
     let count = CGFloat(columns(width: width))
-    let share = (width - spacing * (count + 1)) / count
-    return max(0, min(maximumCardWidth, share))
+    return max(0, min(maximumCardWidth, (width - spacing * (count + 1)) / count))
   }
 }
-
-// MARK: - Platform Overview Presentation & Rows
 
 #if os(macOS)
   extension TabOverviewSheet {
@@ -331,7 +292,6 @@ nonisolated public enum TabGridLayout {
     }
   }
 
-  /// The window's Show All Tabs sheet, backed directly by its searchable AppKit collection.
   final class MacTabOverviewPanel: NSPanel {
     let coordinator: MacTabOverviewCollection.Coordinator
     let overview: MacOverviewSheetContent
@@ -339,15 +299,13 @@ nonisolated public enum TabGridLayout {
     init(_ source: MacTabOverviewCollection) {
       coordinator = source.makeCoordinator()
       overview = source.makeContent(coordinator: coordinator)
-      let size = NSSize(width: 470, height: 420)
       super.init(
-        contentRect: NSRect(origin: .zero, size: size), styleMask: [.titled, .docModalWindow],
-        backing: .buffered, defer: false)
+        contentRect: NSRect(origin: .zero, size: NSSize(width: 470, height: 420)),
+        styleMask: [.titled, .docModalWindow], backing: .buffered, defer: false)
       isReleasedWhenClosed = false
       isRestorable = false
       contentView = overview
-      // The first collection snapshot needs the viewport width to lay out its cards.
-      overview.layoutSubtreeIfNeeded()
+      overview.layoutNow()
       defaultButtonCell = overview.done.cell as? NSButtonCell
       initialFirstResponder = overview.search
     }
@@ -356,13 +314,7 @@ nonisolated public enum TabGridLayout {
   }
 
   enum MacTabOverviewRow: Hashable {
-    enum ID: Hashable, Sendable {
-      case tab(String)
-      case newTab, heading
-      case closed(String)
-      case reopen
-    }
-
+    enum ID: Hashable, Sendable { case tab(String), newTab, heading, closed(String), reopen }
     case tab(TabItemState)
     case newTab, heading
     case closed(TabItemState)
@@ -402,7 +354,6 @@ nonisolated public enum TabGridLayout {
       rows.append(.newTab)
       if canReopen, !closed.isEmpty {
         rows.append(.heading)
-        // Restored histories can repeat an ID. Reopen resolves its newest occurrence.
         var seen: Set<String> = []
         for tab in closed where seen.insert(tab.id).inserted {
           rows.append(.closed(tab))
@@ -413,8 +364,7 @@ nonisolated public enum TabGridLayout {
       return rows
     }
 
-    @MainActor
-    func activate(with actions: TabActions, dismiss: () -> Void) {
+    @MainActor func activate(with actions: TabActions, dismiss: () -> Void) {
       switch self {
       case .tab(let tab): actions.select(tab.id)
       case .newTab: actions.newTab()
@@ -443,15 +393,17 @@ nonisolated public enum TabGridLayout {
     ) {
       let fallback = (platformFallback as? TabPreviewCapture) ?? TabPreviewCapture()
       platformFallback = fallback
-      let overview = TabGridOverview(state: model.state, actions: model.actions, dismiss: dismiss)
-      mount(MobileTabOverviewPresentation(overview: overview, fallback: fallback), in: context)
+      mount(
+        MobileTabOverviewPresentation(
+          overview: TabGridOverview(state: model.state, actions: model.actions, dismiss: dismiss),
+          fallback: fallback),
+        in: context)
     }
   }
 
   extension TabGridOverview: NativeControlConfiguration {
     typealias Coordinator = Void
     typealias Control = MobileTabOverviewController
-
     func makeControl(context: Context) -> Control { Control() }
     func refresh(_ control: Control, context: Context) {
       control.show(self, environment: context.environment)

@@ -1,9 +1,4 @@
 //! Creating an accounts-mode account.
-//!
-//! The first administrator uses `POST /auth/setup`, open only while the server has no password
-//! account; an invited user uses `POST /auth/register` with the token from the admin's invite
-//! link. Both answer like `POST /auth/login` (`{token, expires_in, user: {id}}`), decoded by
-//! [`super::accounts::credential_from_login`].
 
 use serde_json::json;
 use url::Url;
@@ -13,23 +8,19 @@ use super::endpoint::ServerEndpoint;
 use super::errors::HostedAuthError;
 use super::mode::{check_json_response, error_text};
 use crate::http::{HttpHeader, HttpRequest, HttpResponse};
+use crate::macros::pub_enums;
 
-/// The account to create.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum AccountCreation {
-    /// The first administrator, on a server that reported `needs_setup`.
-    FirstAdmin,
-    /// An invited user, with the invite token.
-    Invited {
-        /// The token from the invite link (`/register?invite=<token>`).
-        invite: String,
-    },
+pub_enums! {
+    /// The account to create.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub enum AccountCreation {
+        FirstAdmin => "The first administrator, on a server that reported `needs_setup`.",
+        Invited { invite: String => "The token from the invite link (`/register?invite=<token>`)." } => "An invited user, with the invite token.",
+    }
 }
 
 /// `POST /auth/setup` or `POST /auth/register` with the JSON body the server expects.
-///
 /// # Errors
-///
 /// See [`ServerEndpoint::request_with`].
 pub fn creation_request(
     endpoint: &ServerEndpoint,
@@ -55,13 +46,9 @@ pub fn creation_request(
     Ok(request)
 }
 
-/// Checks a creation response. The server refuses with `400` (an invalid username or invite) or
-/// `409` (the name is taken, or setup already happened) and an `error` text the user should see.
-///
+/// Checks a creation response.
 /// # Errors
-///
-/// [`HostedAuthError::AccountRefused`] for `400` and `409`, otherwise those of
-/// [`check_json_response`].
+/// [`HostedAuthError::AccountRefused`] for `400` and `409`, otherwise those of [`check_json_response`].
 pub fn check_creation_response(response: &HttpResponse) -> Result<(), HostedAuthError> {
     if matches!(response.status, 400 | 409) {
         return Err(HostedAuthError::AccountRefused {
@@ -72,8 +59,7 @@ pub fn check_creation_response(response: &HttpResponse) -> Result<(), HostedAuth
     check_json_response(response, false)
 }
 
-/// The invite token in what the user pasted: an invite link (`…/register?invite=<token>`) or the
-/// bare token. `None` when it is neither.
+/// The invite token in what the user pasted: an invite link (`…/register?invite=<token>`) or the bare token.
 #[must_use]
 #[cfg_attr(feature = "uniffi", uniffi::export(name = "invite_token_from_link"))]
 pub fn invite_token(text: &str) -> Option<String> {
@@ -91,7 +77,6 @@ pub fn invite_token(text: &str) -> Option<String> {
         .filter(|token| is_token(token))
 }
 
-/// The server mints `secrets.token_urlsafe(32)` and accepts up to 128 characters.
 fn is_token(text: &str) -> bool {
     (1..=128).contains(&text.len())
         && text

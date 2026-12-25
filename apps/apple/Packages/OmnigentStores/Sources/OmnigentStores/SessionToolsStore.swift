@@ -2,8 +2,7 @@ public import Observation
 public import OmnigentCoreFFI
 
 /// One conversation's Add menu tools through the core.
-@Observable
-public final class SessionToolsStore {
+@Observable public final class SessionToolsStore: CoreBackedStore {
   /// The session.
   public let sessionID: String
   /// The goal, once read; `nil` when there is none.
@@ -18,16 +17,15 @@ public final class SessionToolsStore {
   public private(set) var agentTree: AgentTree?
   /// Why the latest spawn tree read failed; the last good tree stays shown.
   public private(set) var agentTreeError: CoreError?
-
-  private let core: ClientCore
-  private var isReadingAgentTree = false
   /// Most recent timestamped terminal observation, including a confirmed clear.
   public private(set) var lastGoalObservation: SessionGoalObservation?
+  let core: ClientCore
+  private var isReadingAgentTree = false
   @ObservationIgnored var goalChanged: ((SessionListStore.OpenGoal?) -> Void)?
   private var goalScope = SessionGoalScope.unknown
   private var goalRevision: UInt64 = 0
   private var goalReadSequence: UInt64 = 0
-
+  init(sessionID: String, core: ClientCore) { (self.sessionID, self.core) = (sessionID, core) }
   func scopeGoal(to next: SessionGoalScope) {
     guard next != .unknown, next != goalScope else { return }
     let previous = goalScope
@@ -36,17 +34,13 @@ public final class SessionToolsStore {
     if previous == .unknown, lastGoalObservation.map({ next.accepts($0.source) }) ?? !isGoalLoaded {
       return
     }
-    lastGoalObservation = nil
-    goal = nil
-    isGoalLoaded = false
+    (lastGoalObservation, goal, isGoalLoaded) = (nil, nil, false)
     goalChanged?(nil)
   }
-
   /// Whether a sidebar or transcript observation belongs to this conversation's current terminal.
   public func acceptsGoal(_ observation: SessionGoalObservation?) -> Bool {
     observation.map { goalScope.accepts($0.source) } ?? false
   }
-
   /// Applies only newer observations. A sparse snapshot leaves the last known goal intact.
   public func observeGoal(_ observation: SessionGoalObservation?) {
     guard let observation, acceptsGoal(observation),
@@ -56,18 +50,10 @@ public final class SessionToolsStore {
     goalRevision &+= 1
     setGoal(observation.goal)
   }
-
-  init(sessionID: String, core: ClientCore) {
-    self.sessionID = sessionID
-    self.core = core
-  }
-
   /// Reads the goal.
   public func loadGoal() async { await refreshGoal(quietly: false) }
-
   /// Reads the live Codex goal without taking the mutation lock.
-  @discardableResult
-  public func refreshGoal(quietly: Bool) async -> Bool {
+  @discardableResult public func refreshGoal(quietly: Bool) async -> Bool {
     guard !isBusy else { return false }
     goalReadSequence &+= 1
     let sequence = goalReadSequence
@@ -86,76 +72,64 @@ public final class SessionToolsStore {
       return false
     }
   }
-
   /// Sets the goal's objective and token cap (`nil` clears it).
-  @discardableResult
-  public func saveGoal(objective: String, tokenBudget: UInt64?, activate: Bool) async -> Bool {
-    await changeGoal { core in
-      try await core.setSessionGoal(
+  @discardableResult public func saveGoal(
+    objective: String, tokenBudget: UInt64?, activate: Bool
+  ) async -> Bool {
+    await changeGoal {
+      try await $0.setSessionGoal(
         sessionId: sessionID, objective: objective, tokenBudget: tokenBudget,
         active: activate ? true : nil)
     }
   }
-
   /// Pauses or resumes the goal.
   public func setGoalActive(_ active: Bool) async {
-    await changeGoal { core in
-      try await core.setSessionGoalActive(sessionId: sessionID, active: active)
-    }
+    await changeGoal { try await $0.setSessionGoalActive(sessionId: sessionID, active: active) }
   }
-
   /// Clears the goal.
   public func clearGoal() async {
-    await changeGoal { core in
-      _ = try await core.clearSessionGoal(sessionId: sessionID)
+    await changeGoal {
+      _ = try await $0.clearSessionGoal(sessionId: sessionID)
       return nil
     }
   }
-
   /// Turns Codex plan mode on or off; the session's sections report the result.
   public func setPlanMode(_ enabled: Bool) async {
-    await run { core in _ = try await core.setPlanMode(sessionId: sessionID, on: enabled) }
+    await run { _ = try await $0.setPlanMode(sessionId: sessionID, on: enabled) }
   }
-
   /// Sends a new side chat's first message the way this session's `harness` takes it.
   public func startSideChat(
     text: String, harness: String?, model: String? = nil, effort: String? = nil
   ) async throws(CoreError) -> StartedSideChat {
-    try await mapCoreError {
-      try await core.startSideChat(
+    try await coreCall {
+      try await $0.startSideChat(
         sessionId: sessionID, harness: harness, text: text, modelOverride: model,
         reasoningEffort: effort)
     }
   }
-
   /// Reads the spawn tree. A read already in flight is not repeated.
   public func loadAgentTree() async {
     guard !isReadingAgentTree else { return }
     isReadingAgentTree = true
     defer { isReadingAgentTree = false }
-    do {
-      let tree = try await core.agentTree(sessionId: sessionID)
+    await runCatching(error: \.agentTreeError) {
+      let tree = try await $0.agentTree(sessionId: sessionID)
       if tree != agentTree { agentTree = tree }
-      if agentTreeError != nil { agentTreeError = nil }
-    } catch {
-      agentTreeError = coreError(error)
     }
   }
-
   /// Clears ``lastError`` after the user has seen it.
   public func dismissError() { if lastError != nil { lastError = nil } }
-
-  @discardableResult
-  private func changeGoal(_ write: (ClientCore) async throws -> SessionGoal?) async -> Bool {
+  @discardableResult private func changeGoal(
+    _ write: (ClientCore) async throws -> SessionGoal?
+  ) async -> Bool {
     guard !isBusy else { return false }
     goalRevision &+= 1
     let revision = goalRevision
-    return await run { core in
-      let result = try await write(core)
+    return await run {
+      let result = try await write($0)
       if revision == goalRevision { setGoal(result) }
     }
   }
-
   private func setGoal(_ goal: SessionGoal?) {
     if goal != self.goal { self.goal = goal }
     if !isGoalLoaded { isGoalLoaded = true }
@@ -164,11 +138,7 @@ public final class SessionToolsStore {
         goal: goal, reportedAt: lastGoalObservation?.reportedAt ?? .min,
         source: lastGoalObservation?.source ?? goalScope.source))
   }
-
-  @discardableResult
-  private func run(_ body: (ClientCore) async throws -> Void) async -> Bool {
-    await performSaving(on: self, busy: \.isBusy, error: \.lastError, rejectIfBusy: true) {
-      try await body(core)
-    } != nil
+  @discardableResult private func run(_ body: (ClientCore) async throws -> Void) async -> Bool {
+    await performSaving(busy: \.isBusy, error: \.lastError, rejectIfBusy: true, body) != nil
   }
 }

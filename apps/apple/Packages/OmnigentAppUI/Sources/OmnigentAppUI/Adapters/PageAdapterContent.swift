@@ -3,6 +3,7 @@ import OmnigentCoreFFI
 import OmnigentPlatform
 import OmnigentStores
 import OmnigentUIComponents
+import UniformTypeIdentifiers
 
 #if os(macOS)
   import AppKit
@@ -33,6 +34,7 @@ extension ConversationScreen: PageContent {}
 extension ImportReviewView: PageContent {}
 extension TabSplitView: PageContent {}
 extension AppShell: PageContent {}
+extension SideChatTabView: PageContent {}
 extension ConnectedServerView: PageContent {}
 func asyncAction<R>(_ body: @escaping @MainActor () async -> R) -> @MainActor () -> Void {
   { Task { _ = await body() } }
@@ -45,11 +47,35 @@ func asyncAction<A, B, R>(
 ) -> @MainActor (A, B) -> Void {
   { first, second in Task { _ = await body(first, second) } }
 }
+func asyncAction<A, B, C, R>(
+  _ body: @escaping @MainActor (A, B, C) async -> R
+) -> @MainActor (A, B, C) -> Void {
+  { first, second, third in Task { _ = await body(first, second, third) } }
+}
+func callbackAction<A, R>(
+  _ body: @escaping @MainActor (A) async -> R
+) -> @MainActor (A, @escaping @MainActor (R) -> Void) -> Void {
+  { arg, done in Task { done(await body(arg)) } }
+}
+func callbackAction<A, B, R>(
+  _ body: @escaping @MainActor (A, B) async -> R
+) -> @MainActor (A, B, @escaping @MainActor (R) -> Void) -> Void {
+  { first, second, done in Task { done(await body(first, second)) } }
+}
 nonisolated extension Int64 {
   var unixDate: Date { Date(timeIntervalSince1970: TimeInterval(self)) }
 }
 nonisolated extension UInt64 {
   var unixDate: Date { Date(timeIntervalSince1970: TimeInterval(self)) }
+}
+nonisolated extension Double {
+  var unixDate: Date { Date(timeIntervalSince1970: self) }
+}
+nonisolated extension Result where Failure == CoreError {
+  var errorMessage: String? {
+    if case .failure(let error) = self { return error.message }
+    return nil
+  }
 }
 nonisolated extension String {
   var trimmedNonEmpty: String? {
@@ -61,16 +87,81 @@ nonisolated extension Sequence {
   func keyed<Key: Hashable>(by key: (Element) -> Key) -> [Key: Element] {
     Dictionary(map { (key($0), $0) }, uniquingKeysWith: { first, _ in first })
   }
-}
-extension NativeView {
-  var isCompactHorizontal: Bool {
-    #if os(iOS)
-      traitCollection.horizontalSizeClass == .compact
-    #else
-      false
-    #endif
+  func keyed<Key: Hashable, Value>(
+    by key: (Element) -> Key, value: (Element) -> Value
+  ) -> [Key: Value] {
+    Dictionary(map { (key($0), value($0)) }, uniquingKeysWith: { first, _ in first })
   }
 }
+nonisolated extension Sequence where Element == OmnigentCoreFFI.SessionSummary {
+  var sortedNewestFirst: [Element] {
+    sorted { $0.updatedAt == $1.updatedAt ? $0.id < $1.id : $0.updatedAt > $1.updatedAt }
+  }
+}
+nonisolated extension Sequence where Element == UInt8 {
+  var lowerHexString: String {
+    map { $0 < 16 ? "0\(String($0, radix: 16))" : String($0, radix: 16) }.joined()
+  }
+}
+extension NativeValue {
+  static func bind<Root: AnyObject>(
+    _ root: Root, _ keyPath: ReferenceWritableKeyPath<Root, Value>
+  ) -> Self { Self(get: { root[keyPath: keyPath] }, set: { root[keyPath: keyPath] = $0 }) }
+}
+extension OmnigentCoreFFI.EventSection {
+  func detail(_ id: String) -> String? { details.first { $0.id == id }?.text }
+}
+extension ContentAction { func setEnabled(_ flag: Bool) { isEnabled = flag } }
+extension NativeColor { static var errorRed: NativeColor { .systemRed } }
+extension NativeViewContext {
+  func enabled(_ flag: Bool) -> Self { setting(\.isEnabled, isEnabled && flag) }
+}
+#if os(macOS)
+  extension NativeView { var isCompactHorizontal: Bool { false } }
+  extension NativeListView { func dismissKeyboardOnDrag() {} }
+  extension NativeViewContext {
+    mutating func setWorkspaceComposerOwner(_ owner: AnyObject?) { workspaceComposerOwner = owner }
+  }
+  func toggleApplicationSidebar(_ sidebarToggle: SidebarToggle) {
+    // The split view's own toggle, as View > Show Sidebar sends it.
+    NSApp.sendAction(#selector(NSSplitViewController.toggleSidebar(_:)), to: nil, from: nil)
+  }
+  func saveExportedData(
+    _ data: Data, name: String, type: UTType, from view: NativeView,
+    finished: @escaping @MainActor (Result<URL, any Error>) -> Void
+  ) { MessageTextExport.save(data, name: name, type: type, from: view, finished: finished) }
+  func observeMemoryWarning(_ target: AnyObject, action: Selector) {}
+  func configureTabPreviewCapture(_ context: inout NativeViewContext, previews: TabPreviewCapture) {
+  }
+  private func styleDialogButtons(_ cancel: ContentAction, _ save: ContentAction) {
+    for action in [cancel, save] { (action.isBordered, action.bezelStyle) = (true, .push) }
+    (cancel.keyEquivalent, save.keyEquivalent) = ("\u{1b}", "\r")
+  }
+#else
+  extension NativeView {
+    var isCompactHorizontal: Bool { traitCollection.horizontalSizeClass == .compact }
+  }
+  extension NativeListView {
+    func dismissKeyboardOnDrag() { tableView.keyboardDismissMode = .onDrag }
+  }
+  extension NativeViewContext { mutating func setWorkspaceComposerOwner(_ owner: AnyObject?) {} }
+  func toggleApplicationSidebar(_ sidebarToggle: SidebarToggle) { sidebarToggle() }
+  func saveExportedData(
+    _ data: Data, name: String, type: UTType, from view: NativeView,
+    finished: @escaping @MainActor (Result<URL, any Error>) -> Void
+  ) {
+    do { try view.exportDocument(data, filename: name) } catch { finished(.failure(error)) }
+  }
+  func observeMemoryWarning(_ target: AnyObject, action: Selector) {
+    NotificationCenter.default.addObserver(
+      target, selector: action, name: UIApplication.didReceiveMemoryWarningNotification, object: nil
+    )
+  }
+  func configureTabPreviewCapture(_ context: inout NativeViewContext, previews: TabPreviewCapture) {
+    context.tabPreviewCapture = previews
+  }
+  private func styleDialogButtons(_ cancel: ContentAction, _ save: ContentAction) {}
+#endif
 extension NativeSlot {
   func mount<Screen: PageContent>(_ screen: Screen, in context: NativeViewContext) {
     if let view = content {
@@ -84,14 +175,7 @@ extension NativeStack {
   static func dialogButtonBar(
     cancel: ContentAction, save: ContentAction, spacing: CGFloat = 12
   ) -> NativeStack {
-    #if os(macOS)
-      for action in [cancel, save] {
-        action.isBordered = true
-        action.bezelStyle = .push
-      }
-      cancel.keyEquivalent = "\u{1b}"
-      save.keyEquivalent = "\r"
-    #endif
+    styleDialogButtons(cancel, save)
     let controls = NativeStack(.horizontal, spacing: spacing, alignment: .center)
     controls.appendSpace()
     controls.append(cancel)
@@ -100,6 +184,7 @@ extension NativeStack {
   }
 }
 extension ConnectionStore {
+  var accountKey: String? { connectedServer.map { $0.baseUrl + "\n" + $0.userId } }
   var accountStorageScope: String {
     "\(connectedServer?.baseUrl ?? "").\(connectedServer?.userId ?? "")"
   }
@@ -293,19 +378,22 @@ final class PageAdapterContent<Model: PageAdapter>: NativeSlot {
       }
     }
   }
-  func show<Screen: PageContent>(_ screen: Screen, id: AnyHashable? = nil, retain: Bool = false) {
+  func show<Screen: PageContent>(
+    _ screen: Screen, id: AnyHashable? = nil, retain: Bool = false,
+    in override: NativeViewContext? = nil
+  ) {
+    let values = override ?? context
     let type = ObjectIdentifier(Screen.self)
     if pageType == type, pageID == id, let mounted = main.content {
-      screen.update(mounted, in: context)
+      screen.update(mounted, in: values)
       return
     }
-    pageType = type
-    pageID = id
+    (pageType, pageID) = (type, id)
     if retain, let saved = retained[type] {
-      screen.update(saved, in: context)
+      screen.update(saved, in: values)
       main.content = saved
     } else {
-      let view = screen.makeView(in: context)
+      let view = screen.makeView(in: values)
       main.content = view
       if retain { retained[type] = view }
     }
@@ -327,12 +415,14 @@ final class PageAdapterContent<Model: PageAdapter>: NativeSlot {
   ) {
     let column = NativeStack(spacing: 12, insets: .init(24), alignment: .center)
     column.appendSpace()
-    column.append(contentIcon(symbol, size: 34))
-    column.append(contentLabel(title, font: context.font(.headline)))
+    var rows: [NativeView] = [
+      contentIcon(symbol, size: 34), contentLabel(title, font: context.font(.headline)),
+    ]
     if let message {
-      column.append(contentLabel(message, font: context.font(.body), color: .secondaryText))
+      rows.append(contentLabel(message, font: context.font(.body), color: .secondaryText))
     }
-    if !actions.isEmpty { column.append(NativeStack(.horizontal, spacing: 8, views: actions)) }
+    if !actions.isEmpty { rows.append(NativeStack(.horizontal, spacing: 8, views: actions)) }
+    for row in rows { column.append(row) }
     column.appendSpace()
     column.identify(identifier)
     show(column)
@@ -380,7 +470,6 @@ final class PageAdapterSheet {
   func dismiss() { sheet?.dismiss() }
 }
 
-// MARK: - Canvas Adapter
 struct CanvasAdapter: PageAdapter {
   let connection: ConnectionStore
   let open: (String) -> Void
@@ -511,10 +600,7 @@ enum CanvasMapping {
     let rows = list.sessionsByID.values.filter {
       isCanvasSession(session: $0, viewerId: list.viewerID)
     }
-    let newest = rows.sorted {
-      $0.updatedAt != $1.updatedAt ? $0.updatedAt > $1.updatedAt : $0.id < $1.id
-    }
-    return Array(newest.prefix(previewLimit))
+    return Array(rows.sortedNewestFirst.prefix(previewLimit))
   }
   static func project(of board: String, canvas: CanvasStore, list: SessionListStore)
     -> SessionProject?
@@ -558,7 +644,6 @@ enum CanvasMapping {
   }
 }
 
-// MARK: - Usage Adapter
 struct UsageAdapter: PageAdapter {
   let connection: ConnectionStore
   let open: (String) -> Void
@@ -608,10 +693,7 @@ enum UsageMapping {
   }
   private static func localDay(_ date: Date) -> String {
     let parts = Calendar.current.dateComponents([.year, .month, .day], from: date)
-    let pad = { (value: Int?) -> String in
-      let number = value ?? 1
-      return number < 10 ? "0\(number)" : "\(number)"
-    }
+    let pad = { (value: Int?) in (value ?? 1) < 10 ? "0\(value ?? 1)" : "\(value ?? 1)" }
     return "\(parts.year ?? 1970)-\(pad(parts.month))-\(pad(parts.day))"
   }
 }

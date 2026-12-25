@@ -17,25 +17,14 @@ nonisolated extension SandboxLaunch {
   public var label: String { sandboxLaunchLabel(stage: stage) }
   /// Launch standing derived from ``stage``.
   public var standing: Standing {
-    switch stage {
-    case .failed: .failed
-    case .actionRequired: .waiting
-    default: .progress
-    }
+    stage == .failed ? .failed : stage == .actionRequired ? .waiting : .progress
   }
   /// Action details or failure reason.
-  public var note: String? {
-    switch stage {
-    case .failed: error
-    case .actionRequired: details
-    default: nil
-    }
-  }
+  public var note: String? { stage == .failed ? error : stage == .actionRequired ? details : nil }
   /// Stage label with ellipsis while progressing, or note when waiting/failed.
   public var line: String {
     if standing == .progress { return "\(label)\u{2026}" }
-    guard let note, !note.isEmpty else { return label }
-    return "\(label): \(note)"
+    return note?.nilIfEmpty.map { "\(label): \($0)" } ?? label
   }
 }
 /// Session liveness derived from runner, host, and sandbox signals.
@@ -78,23 +67,16 @@ nonisolated public enum SessionLiveness: Hashable, Sendable {
       return .launching(launch)
     }
     if signals.runnerOnline == true { return .online }
-    let hasHost = !(signals.hostID ?? "").isEmpty
+    let active: Self = signals.isTurnActive ? .starting : .asleep
+    let hasHost = signals.hostID?.isEmpty == false
     if hasHost, signals.hostOnline == false {
-      if signals.hostResumable { return signals.isTurnActive ? .starting : .asleep }
-      return .hostOffline(isOwner: signals.isOwner)
+      return signals.hostResumable ? active : .hostOffline(isOwner: signals.isOwner)
     }
     guard signals.runnerOnline == false else { return .unknown }
-    if signals.hostOnline == true || signals.isSubagent {
-      return signals.isTurnActive ? .starting : .asleep
-    }
-    return hasHost ? .unknown : .stranded
+    return signals.hostOnline == true || signals.isSubagent
+      ? active : hasHost ? .unknown : .stranded
   }
-  var isUnreachable: Bool {
-    switch self {
-    case .hostOffline, .stranded: true
-    default: false
-    }
-  }
+  var isUnreachable: Bool { if case .hostOffline = self { true } else { self == .stranded } }
 }
 /// Composer liveness line and reconnect sheet copy.
 nonisolated public struct SessionLivenessNotice: Hashable, Sendable {
@@ -110,25 +92,21 @@ nonisolated public struct SessionLivenessNotice: Hashable, Sendable {
     harness: String?
   ) {
     self.liveness = liveness
-    command =
-      switch liveness {
-      case .hostOffline(let isOwner): isOwner ? Self.hostCommand(serverURL: serverURL) : nil
-      case .stranded:
-        Self.resumeCommand(
-          sessionID: sessionID, serverURL: serverURL,
-          agent: Self.nativeAgent(wrapper: wrapper, harness: harness))
-      default: nil
-      }
+    if case .hostOffline(true) = liveness {
+      command = Self.hostCommand(serverURL: serverURL)
+    } else if liveness == .stranded {
+      command = Self.resumeCommand(
+        sessionID: sessionID, serverURL: serverURL,
+        agent: Self.nativeAgent(wrapper: wrapper, harness: harness))
+    }
   }
   /// Passive status line under the composer, or `nil` when online or unreachable.
   public var line: String? {
     if let failedLaunch, !liveness.isUnreachable { return failedLaunch.line }
-    return switch liveness {
-    case .launching(let launch): launch.line
-    case .starting: "Connecting\u{2026}"
-    case .asleep: "Agent is asleep \u{2014} send a message to reconnect"
-    default: nil
-    }
+    if case .launching(let launch) = liveness { return launch.line }
+    return liveness == .starting
+      ? "Connecting\u{2026}"
+      : liveness == .asleep ? "Agent is asleep \u{2014} send a message to reconnect" : nil
   }
   /// Reconnect sheet title.
   public var title: String {
@@ -139,14 +117,11 @@ nonisolated public struct SessionLivenessNotice: Hashable, Sendable {
   /// User-facing recovery advice, prefixed by any failed sandbox launch.
   public var message: String {
     let advice =
-      switch liveness {
-      case .hostOffline(isOwner: true):
-        "This session\u{2019}s host is offline. Run the command below from the host machine to reconnect."
-      case .hostOffline(isOwner: false):
-        "This session\u{2019}s host is offline. Only its owner can reconnect it. Fork the session to continue in a copy you own."
-      default:
-        "Run the command below from the machine where you started this session to reconnect."
-      }
+      liveness == .hostOffline(isOwner: true)
+      ? "This session\u{2019}s host is offline. Run the command below from the host machine to reconnect."
+      : liveness == .hostOffline(isOwner: false)
+        ? "This session\u{2019}s host is offline. Only its owner can reconnect it. Fork the session to continue in a copy you own."
+        : "Run the command below from the machine where you started this session to reconnect."
     return failedLaunch.map { "\($0.line). \(advice)" } ?? advice
   }
   static let nativeAgents = [
@@ -226,8 +201,6 @@ public final class SessionLivenessSheets {
   /// Creates a presenter with no sheet open.
   public init() {}
 }
-
-// MARK: - HostMove
 /// Host or new-sandbox destination offered in Switch Host and Resume sheets.
 nonisolated public struct HostMoveTarget: Hashable, Sendable, Identifiable {
   /// Host id or synthetic sandbox row id.
@@ -331,13 +304,11 @@ nonisolated public enum HostMoveRules {
   public static func targets(_ hosts: [HostMoveTarget], kind: HostMoveKind, stranded: Bool)
     -> [HostMoveTarget]
   {
-    let offered = hosts.filter { host in
+    hosts.filter { host in
       guard host.isOnline else { return false }
       guard case .switchHost(let current) = kind else { return host.sandboxProvider == nil }
       return stranded || host.id != current
-    }
-    return offered.filter { $0.sandboxProvider != nil }
-      + offered.filter { $0.sandboxProvider == nil }
+    }.partitioned { $0.sandboxProvider != nil }
   }
   static func defaultHost(_ targets: [HostMoveTarget], kind: HostMoveKind) -> String? {
     if case .resume(let preferred?, _) = kind, targets.contains(where: { $0.id == preferred }) {
@@ -377,8 +348,6 @@ nonisolated public enum HostMoveRules {
     return path
   }
 }
-
-// MARK: - ExecutionContext
 // swiftlint:disable discouraged_optional_boolean
 /// Execution context displayed in the composer footer row.
 nonisolated public struct ExecutionContext: Hashable, Sendable {
@@ -421,13 +390,12 @@ nonisolated public struct ExecutionContext: Hashable, Sendable {
   }
   /// Formatted `repository / branch` label, or either component alone.
   public var workspace: String? {
-    let parts = [repository, branch?.trimmedNonEmpty].compactMap(\.self)
-    return parts.isEmpty ? nil : parts.joined(separator: " / ")
+    [repository, branch?.trimmedNonEmpty].joinedNonNil(" / ").nilIfEmpty
   }
   /// Joined `agent · host · workspace` summary line.
   public func summary() -> String {
-    let parts = [agent?.trimmedNonEmpty, host?.trimmedNonEmpty, workspace].compactMap(\.self)
-    return parts.isEmpty ? "Execution context" : parts.joined(separator: " \u{00B7} ")
+    [agent?.trimmedNonEmpty, host?.trimmedNonEmpty, workspace].joinedNonNil().nilIfEmpty
+      ?? "Execution context"
   }
   /// Server display name, showing "This Mac" for loopback addresses on macOS.
   public static func serverDisplayName(name: String?, baseURL: String?) -> String {
@@ -448,12 +416,10 @@ nonisolated public struct ExecutionContext: Hashable, Sendable {
   }
   static func isLoopback(_ host: String) -> Bool {
     let bare = host.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
-    if bare == "localhost" || bare.hasSuffix(".localhost") || bare == "::1" || bare == "0.0.0.0" {
-      return true
-    }
     let octets = bare.split(separator: ".", omittingEmptySubsequences: false)
-    return octets.count == 4 && octets.first == "127"
-      && octets.allSatisfy { !$0.isEmpty && $0.allSatisfy(\.isNumber) }
+    return ["localhost", "::1", "0.0.0.0"].contains(bare) || bare.hasSuffix(".localhost")
+      || (octets.count == 4 && octets.first == "127"
+        && octets.allSatisfy { !$0.isEmpty && $0.allSatisfy(\.isNumber) })
   }
   private static var thisMachine: String? {
     #if os(macOS)

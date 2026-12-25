@@ -9,32 +9,28 @@ import os
   public import UIKit
 #endif
 
-/// One session's split Terminal view (`splittable_terminal_view_ui`), kept on this device per
-/// session as the web keeps it per browser. Shared by the toolbar's split actions and the view.
+/// Persisted per-session split Terminal state shared by the toolbar and terminal view.
 @Observable
 public final class TerminalSplitPanes {
-  /// The session.
+  /// Owning session identifier.
   public let sessionID: String
-  /// The split; `nil` shows the unsplit view.
+  /// Current split state, or `nil` when unsplit.
   public private(set) var state: TerminalSplitState?
-  /// The shell pane whose Close Pane waits for "Close shell?".
+  /// Shell pane awaiting close confirmation.
   public var closingShell: String?
 
   @ObservationIgnored private let defaults: UserDefaults
-  /// Shells seen in the list since it was last empty: one that leaves the list is gone.
   @ObservationIgnored private var seenShells: Set<String> = []
-
-  /// The `UserDefaults` key prefix; the session id follows it.
   static let keyPrefix = "omnigent:terminal-split:"
+  private static let logger = Logger(subsystem: "ai.omnigent.app", category: "terminal-split")
 
-  /// The session's split as this device left it.
+  /// Restores the saved split state for `sessionID`.
   public init(sessionID: String, defaults: UserDefaults = .standard) {
     self.sessionID = sessionID
     self.defaults = defaults
     state = Self.restore(defaults.data(forKey: Self.keyPrefix + sessionID))
   }
 
-  /// A malformed or invalid saved split restores as unsplit, as on the web.
   private static func restore(_ data: Data?) -> TerminalSplitState? {
     guard let data else { return nil }
     do {
@@ -47,34 +43,26 @@ public final class TerminalSplitPanes {
     }
   }
 
-  private static let logger = Logger(subsystem: "ai.omnigent.app", category: "terminal-split")
-
-  /// Splits the focused pane with a new shell, which takes the focus.
+  /// Splits the focused pane with `shellID` along `axis`.
   public func split(with shellID: String, axis: TerminalSplitAxis) {
     update(TerminalSplitState.splitting(state, with: shellID, axis: axis))
   }
 
-  /// Drops a pane; its sibling takes the space.
-  public func remove(_ key: TerminalPaneKey) {
-    update(state?.removing(key))
-  }
+  /// Removes `key`'s pane.
+  public func remove(_ key: TerminalPaneKey) { update(state?.removing(key)) }
 
   /// Resizes the split at `path`.
   public func resize(at path: [Int], to ratio: Double) {
     update(state?.resizing(at: path, to: ratio))
   }
 
-  /// Focuses a pane, as clicking into it does.
-  public func focus(_ key: TerminalPaneKey) {
-    update(state?.focusing(key))
-  }
+  /// Focuses `key`'s pane.
+  public func focus(_ key: TerminalPaneKey) { update(state?.focusing(key)) }
 
-  /// Focuses the next pane (`step` 1) or the previous one (-1), wrapping.
-  public func cycle(by step: Int) {
-    update(state?.cycling(by: step))
-  }
+  /// Cycles focus by `step` panes in reading order.
+  public func cycle(by step: Int) { update(state?.cycling(by: step)) }
 
-  /// Follows the session's terminal list, dropping shell panes that previously appeared and left.
+  /// Reconciles shell panes against the session's live terminal list.
   public func follow(listedTerminalIDs: Set<String>) {
     if listedTerminalIDs.isEmpty {
       seenShells = []
@@ -85,7 +73,7 @@ public final class TerminalSplitPanes {
     seenShells.formUnion(listedTerminalIDs)
   }
 
-  /// Drops the shell panes an authoritative read of the list doesn't hold.
+  /// Drops shell panes absent from an authoritative list of `terminalIDs`.
   public func prune(keeping terminalIDs: Set<String>) {
     update(state?.reconciled(liveShellIDs: terminalIDs) { _ in true })
     seenShells.formUnion(terminalIDs)
@@ -102,29 +90,24 @@ public final class TerminalSplitPanes {
     do {
       defaults.set(try JSONEncoder().encode(next), forKey: key)
     } catch {
-      // The split lasts until the app quits; the last saved one stays.
       Self.logger.error(
         "Could not save a terminal split: \(String(describing: error), privacy: .public)")
     }
   }
 }
 
-/// Every session's ``TerminalSplitPanes``, one per session for the app's lifetime, so a
-/// window's toolbar and its chat share a session's split.
+/// Process-wide registry mapping session IDs to their ``TerminalSplitPanes``.
 public final class TerminalSplitRegistry {
-  /// The app's.
+  /// Shared registry instance.
   public static let shared = TerminalSplitRegistry()
-
   private var panes: [String: TerminalSplitPanes] = [:]
-  /// Where the splits are kept, and the remembered shell (``PreferredTerminal``).
+  /// Backing defaults store for persisted splits.
   public let defaults: UserDefaults
 
-  /// A registry over `defaults`.
-  public init(defaults: UserDefaults = .standard) {
-    self.defaults = defaults
-  }
+  /// Creates a registry backed by `defaults`.
+  public init(defaults: UserDefaults = .standard) { self.defaults = defaults }
 
-  /// The session's split.
+  /// Returns or creates the split state for `sessionID`.
   public func panes(of sessionID: String) -> TerminalSplitPanes {
     if let existing = panes[sessionID] { return existing }
     let created = TerminalSplitPanes(sessionID: sessionID, defaults: defaults)
@@ -133,24 +116,20 @@ public final class TerminalSplitRegistry {
   }
 }
 
-// MARK: - TerminalSplitControls
-
-/// What a session's split Terminal view offers its owner (`splittable_terminal_view_ui`): Split
-/// Right and Split Down with a shell the agent declares, and Close Pane.
+/// Actions and state exposed by a session's split Terminal toolbar and menus.
 public struct TerminalSplitControls {
-  /// The session's split.
+  /// The session's split state.
   public let panes: TerminalSplitPanes
-  /// The shells a split can start, the default (the remembered one) first.
+  /// Available shell names, default first.
   public var shells: [String]
-  /// A shell is being created or closed, so the split actions wait.
+  /// Whether a shell operation is in progress.
   public var isBusy: Bool
-  /// Starts `shell` and splits the focused pane with it along `axis`.
+  /// Splits the focused pane with the given axis and shell.
   public var split: @MainActor (TerminalSplitAxis, String) -> Void
-  /// Closes a shell pane: asks before ending a running shell, and drops a pane whose shell is
-  /// gone.
+  /// Closes the specified shell pane.
   public var close: @MainActor (TerminalPaneKey) -> Void
 
-  /// Creates the controls.
+  /// Creates split terminal controls.
   public init(
     panes: TerminalSplitPanes, shells: [String], isBusy: Bool,
     split: @escaping @MainActor (TerminalSplitAxis, String) -> Void,
@@ -163,7 +142,7 @@ public struct TerminalSplitControls {
     self.close = close
   }
 
-  /// Adds the Conversation menu's split items while the session offers splitting.
+  /// Registers split terminal items on `actions` while the terminal is shown.
   public func addCommands(to actions: inout SessionCommandActions, isShown: Bool) {
     actions.offersTerminalSplit = true
     guard isShown else { return }
@@ -182,12 +161,8 @@ public struct TerminalSplitControls {
   }
 }
 
-/// The Terminal view's toolbar items: Split Right and Split Down, each a menu of the shells
-/// with the default first, and Close Pane while a shell pane has the focus.
 struct TerminalSplitToolbarItems {
   let controls: TerminalSplitControls
-
-  /// The toolbar widths the items take, in button widths.
   static let width = 3
 
   func makeView(in context: NativeViewContext) -> NativeView {
@@ -197,9 +172,7 @@ struct TerminalSplitToolbarItems {
     if let focused = controls.panes.state?.focused, focused != .agent {
       let close = ContentAction(
         "Close Pane", symbol: "xmark.rectangle", iconOnly: true, in: context
-      ) {
-        controls.close(focused)
-      }
+      ) { controls.close(focused) }
       close.explain("Close the focused shell pane")
       stack.append(close.named("terminal-close-pane"))
     }
@@ -223,11 +196,7 @@ struct TerminalSplitToolbarItems {
   }
 }
 
-// MARK: - TerminalSplitView
-
-/// A session's Terminal view, split into panes by a ``TerminalSplitState`` or showing the
-/// agent's pane alone. Panes stay one flat list keyed by pane, so a split never rebuilds a live
-/// terminal. Unfocused panes dim, as a Mac terminal's splits do.
+/// Renders a session's single or split terminal panes with interactive dividers.
 public struct TerminalSplitView {
   let state: TerminalSplitState?
   let resize: @MainActor ([Int], Double) -> Void
@@ -354,11 +323,12 @@ private final class TerminalPaneContainer: NativeLayoutView {
 
 private final class TerminalPaneSlot: NativeLayoutView {
   private(set) var terminal: NativeView?
-  private let dimmer = TerminalPaneShade(frame: .zero)
+  private let dimmer = NativeLayoutView(frame: .zero)
 
   func mount(_ view: NativeView) {
     terminal = view
     clipsToBounds = true
+    dimmer.hitTestBehavior = .ignoreAll
     addSubview(view)
     addSubview(dimmer)
   }
@@ -367,8 +337,4 @@ private final class TerminalPaneSlot: NativeLayoutView {
     dimmer.isHidden = focused
     dimmer.setSurface(background: NativeColor(white: dark ? 0.04 : 1, alpha: 0.35))
   }
-}
-
-private final class TerminalPaneShade: PassthroughLayoutView {
-  override var passesAllHits: Bool { true }
 }

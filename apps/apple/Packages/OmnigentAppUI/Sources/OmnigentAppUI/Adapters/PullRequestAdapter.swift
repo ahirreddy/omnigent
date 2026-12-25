@@ -70,9 +70,8 @@ enum PullRequestAdapter {
     }
   }
   private static func checked(_ pullRequest: SessionPullRequest, now: Date) -> String? {
-    guard let seconds = pullRequest.stateCheckedAt else { return nil }
-    let date = Date(timeIntervalSince1970: seconds)
-    guard now.timeIntervalSince(date) >= freshness else { return nil }
+    guard let date = pullRequest.stateCheckedAt?.unixDate, now.timeIntervalSince(date) >= freshness
+    else { return nil }
     let relative = RelativeDateTimeFormatter()
     relative.unitsStyle = .short
     return "Checked \(relative.localizedString(for: date, relativeTo: now))"
@@ -113,9 +112,8 @@ enum PullRequestAdapter {
     }
   }
   static func storedHint(_ pullRequest: SessionPullRequest, sandbox: PullRequestSandbox) -> String {
-    let synced = pullRequest.stateCheckedAt.map { seconds in
-      let date = Date(timeIntervalSince1970: seconds)
-      return "Last sync time: \(date.formatted(date: .abbreviated, time: .shortened)). "
+    let synced = pullRequest.stateCheckedAt.map {
+      "Last sync time: \($0.unixDate.formatted(date: .abbreviated, time: .shortened)). "
     }
     let next =
       switch sandbox {
@@ -144,7 +142,6 @@ enum PullRequestAdapter {
   }
 }
 
-// MARK: - Detail
 enum PullRequestDetailAdapter {
   static func content(
     _ panel: SessionPanelStore, canEdit: Bool, sandbox: PullRequestSandbox = .awake
@@ -154,23 +151,18 @@ enum PullRequestDetailAdapter {
     if let stored = stored(panel, sandbox: sandbox) { return stored }
     let content = content(detail: panel.detail, files: panel.files.value, canEdit: canEdit)
     guard case .ready(var state) = content else { return content }
+    let serves = panel.servesPullRequestMethod
     if let listed = panel.changes.value, listed.available { state.fileCount = listed.files.count }
-    state.canAttach = state.canAttach && panel.servesPullRequestMethod("UploadAttachment")
-    state.canEditDetails =
-      state.canEditDetails && panel.servesPullRequestMethod("UpdatePullRequestDetails")
-    state.canEditLabels =
-      state.canEditLabels && panel.servesPullRequestMethod("ListLabels")
-      && panel.servesPullRequestMethod("UpdateLabels")
+    state.canAttach = state.canAttach && serves("UploadAttachment")
+    state.canEditDetails = state.canEditDetails && serves("UpdatePullRequestDetails")
+    state.canEditLabels = state.canEditLabels && serves("ListLabels") && serves("UpdateLabels")
     state.canEditReviewers =
-      state.canEditReviewers && panel.servesPullRequestMethod("ListReviewerCandidates")
-      && panel.servesPullRequestMethod("UpdateReviewers")
-    state.canComment = state.canComment && panel.servesPullRequestMethod("CreateComment")
-    if !panel.servesPullRequestMethod("MergePullRequestAsAccount") { state.mergeAccounts = [] }
+      state.canEditReviewers && serves("ListReviewerCandidates") && serves("UpdateReviewers")
+    state.canComment = state.canComment && serves("CreateComment")
+    if !serves("MergePullRequestAsAccount") { state.mergeAccounts = [] }
     if case .autoMerge = state.merge {
-      if !panel.servesPullRequestMethod("DisableAutoMerge") { state.merge = nil }
-    } else if !panel.servesPullRequestMethod("GetMergeOptions")
-      || !panel.servesPullRequestMethod("MergePullRequest")
-    {
+      if !serves("DisableAutoMerge") { state.merge = nil }
+    } else if !serves("GetMergeOptions") || !serves("MergePullRequest") {
       state.merge = nil
     }
     return .ready(state)

@@ -1,5 +1,4 @@
-//! Connection identity, timers, public connection state and failure classification, shared by
-//! the SSE and WebSocket machines.
+//! Connection identity, timers, public connection state and failure classification, shared by the SSE and WebSocket machines.
 
 use thiserror::Error;
 
@@ -7,7 +6,7 @@ use super::host::ConnectionFailure;
 use crate::http::TransportError;
 use crate::sse::SseError;
 
-/// Identifies one connection attempt. Inputs carrying an older id are dropped.
+/// Identifies one connection attempt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct AttemptId(pub u64);
 
@@ -20,7 +19,7 @@ pub enum TimerKind {
     Watchdog,
 }
 
-/// Identifies one scheduled timer. A fired token the machine no longer expects is dropped.
+/// Identifies one scheduled timer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct TimerToken {
     /// What the timer is for.
@@ -29,7 +28,6 @@ pub struct TimerToken {
     pub id: u64,
 }
 
-/// Allocates attempt ids and timer tokens.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Ids {
     next_attempt: u64,
@@ -51,34 +49,29 @@ impl Ids {
     }
 }
 
-/// The user-visible state of one realtime connection. It maps to `NativeLab`'s
-/// `LiveConnectionState`.
+/// The user-visible state of one realtime connection.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConnectionState {
     /// Never started.
     Idle,
     /// The first attempt since `Start` is in flight.
     Connecting,
-    /// The server proved the connection live: the ready heartbeat (SSE) or the first snapshot
-    /// (WS).
+    /// The server proved the connection live: the ready heartbeat (SSE) or the first snapshot (WS).
     Live,
     /// The connection was lost and another attempt is pending or in flight.
     Reconnecting {
         /// Why the last attempt ended.
         reason: LinkError,
-        /// Consecutive failed attempts. It is 0 after a healthy connection, which reconnects at
-        /// once.
+        /// Consecutive failed attempts.
         failures: u32,
         /// The wait before the next attempt, in ms.
         delay_ms: u64,
     },
-    /// SSE only: the server closed the stream on purpose with `[DONE]`. Nothing reconnects
-    /// until the caller starts again, for example on returning to the foreground.
+    /// SSE only: the server closed the stream on purpose with `[DONE]`.
     Closed,
     /// The caller stopped the connection.
     Stopped,
-    /// A failure that retrying cannot fix. The connection stays down until the caller starts it
-    /// again. See [`LinkError::requires_sign_in`].
+    /// A failure that retrying cannot fix.
     Failed {
         /// The failure.
         error: LinkError,
@@ -86,7 +79,6 @@ pub enum ConnectionState {
 }
 
 /// A snapshot (`GET /v1/sessions/{id}`) or history read failed during the hydration handoff.
-/// The wave-1 handoff maps its REST error to this.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum HydrationFailure {
     /// The server answered with a non-success status.
@@ -98,8 +90,7 @@ pub enum HydrationFailure {
     /// No response.
     #[error("snapshot request failed: {0}")]
     Connection(ConnectionFailure),
-    /// The response could not be decoded. Retrying would read the same bytes, so this is
-    /// terminal, as in `NativeLab` (`malformedResponse` does not reconnect).
+    /// The response could not be decoded.
     #[error("snapshot response is malformed: {message}")]
     Malformed {
         /// Decoder detail.
@@ -110,46 +101,40 @@ pub enum HydrationFailure {
 /// Why a connection attempt ended.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum LinkError {
-    /// The SSE open or the WS upgrade got this HTTP status. 3xx, 401 and 403 are terminal; 404
-    /// is retried a bounded number of times; everything else is retried.
+    /// The SSE open or the WS upgrade got this HTTP status.
     #[error("server answered HTTP {status}")]
     HttpStatus {
         /// That status.
         status: u16,
     },
-    /// SSE: a 2xx response that is not `text/event-stream`, for example a login page served by
-    /// an auth proxy. It is retried with backoff.
+    /// SSE: a 2xx response that is not `text/event-stream`, for example a login page served by an auth proxy.
     #[error("stream response has content type {content_type:?}, not text/event-stream")]
     UnexpectedContentType {
         /// The `Content-Type` header, if any.
         content_type: Option<String>,
     },
-    /// No response, or the connection broke. TLS failures, cancellation by the platform and auth
-    /// challenges are terminal; the rest are retried.
+    /// No response, or the connection broke.
     #[error("connection failed: {0}")]
     Connection(ConnectionFailure),
-    /// SSE: the body ended without `[DONE]`. That is a shutdown, a subscriber overflow or a
-    /// proxy recycle, so it reconnects.
+    /// SSE: the body ended without `[DONE]`.
     #[error("stream ended without [DONE]")]
     EndOfStream,
-    /// No bytes (SSE) or frames (WS) arrived within the watchdog window. It reconnects.
+    /// No bytes (SSE) or frames (WS) arrived within the watchdog window.
     #[error("no data for {silent_ms} ms")]
     Stalled {
         /// How long the connection was silent.
         silent_ms: u64,
     },
-    /// SSE: the byte stream could not be framed. It reconnects with backoff.
+    /// SSE: the byte stream could not be framed.
     #[error("event stream is malformed: {0}")]
     Sse(SseError),
-    /// SSE: a frame's `data` was not a JSON object with a string `type`. It reconnects with
-    /// backoff.
+    /// SSE: a frame's `data` was not a JSON object with a string `type`.
     #[error("stream event is malformed: {message}")]
     MalformedEvent {
         /// Detail, including the decoder's message.
         message: String,
     },
-    /// WS: the server sent a close frame. 1008 (policy violation, sent for an unauthenticated
-    /// socket) is terminal; other codes reconnect.
+    /// WS: the server sent a close frame.
     #[error("socket closed by server with code {code}: {reason}")]
     SocketClosed {
         /// The close code.
@@ -157,20 +142,19 @@ pub enum LinkError {
         /// The close reason.
         reason: String,
     },
-    /// WS: an inbound frame could not be decoded. It reconnects with backoff.
+    /// WS: an inbound frame could not be decoded.
     #[error("session-updates frame is malformed: {message}")]
     MalformedFrame {
         /// Detail, including the decoder's message.
         message: String,
     },
-    /// WS: sending a frame failed. It reconnects.
+    /// WS: sending a frame failed.
     #[error("sending on socket failed: {0}")]
     SendFailed(TransportError),
-    /// SSE: the hydration handoff failed while the stream was open. Classified by its cause.
+    /// SSE: the hydration handoff failed while the stream was open.
     #[error("hydration failed: {0}")]
     Hydration(HydrationFailure),
-    /// The host broke the sink contract, for example by finishing without a response head. This
-    /// is a bug, so it is terminal.
+    /// The host broke the sink contract, for example by finishing without a response head.
     #[error("host transport contract violated: {message}")]
     HostContract {
         /// What happened.
@@ -178,10 +162,8 @@ pub enum LinkError {
     },
 }
 
-/// WebSocket close code the server uses for an unauthenticated socket.
 pub(crate) const POLICY_VIOLATION: u16 = 1008;
 
-/// How a [`LinkError`] affects reconnecting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Disposition {
     Retry,
@@ -190,8 +172,7 @@ pub(crate) enum Disposition {
 }
 
 impl LinkError {
-    /// Whether this failure means the credentials were rejected and the user must sign in again:
-    /// 401, 403, an auth challenge, or WS close 1008. Each is also terminal.
+    /// Whether this failure means the credentials were rejected and the user must sign in again: 401, 403, an auth challenge, or WS close 1008.
     #[must_use]
     pub const fn requires_sign_in(&self) -> bool {
         match self {
@@ -208,8 +189,7 @@ impl LinkError {
         }
     }
 
-    /// Whether the machine reconnects after this failure. The exception is a run of 404s that
-    /// outlives [`super::RetryConfig::max_not_found_retries`].
+    /// Whether the machine reconnects after this failure.
     #[must_use]
     pub const fn is_retryable(&self) -> bool {
         !matches!(self.disposition(), Disposition::GiveUp)

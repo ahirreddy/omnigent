@@ -3,17 +3,16 @@
   import OmnigentCoreFFI
   import OmnigentPlatform
 
-  /// Recorded activity and compaction share a lazily mounted detail body.
-  final class MacDetailedActivity: NSView, MacActivityDisclosure {
+  final class MacDetailedActivity: TranscriptFlippedView, MacActivityDisclosure {
     private let style: TranscriptTableTextStyle
     private let disclosures: TranscriptDisclosures
-    private let title = NSTextField(wrappingLabelWithString: "")
-    private let subtitle = NSTextField(labelWithString: "")
-    private let status = NSTextField(labelWithString: "")
-    private let icon = NSImageView()
-    private let progress = NSImageView()
-    private let chevron = NSImageView()
-    let toggle = TranscriptMessageActionButton()
+    private let title = NativeLabel("", secondary: true, lines: 2)
+    private let subtitle = NativeLabel("", secondary: true, lines: 1)
+    private let status = NativeLabel("", secondary: true, lines: 1)
+    private let icon = NativeIcon()
+    private let progress = NativeIcon()
+    private let chevron = NativeIcon(tintColor: .tertiaryLabel)
+    let toggle = TranscriptOverlayToggle.makeOverlayToggle()
     private var row: Row?
     private var key = ""
     private var width: CGFloat = 0
@@ -22,36 +21,22 @@
     private var observingWrap = false
     private(set) var height: CGFloat = 0
     var changed: (() -> Void)?
-    override var isFlipped: Bool { true }
-
     init(style: TranscriptTableTextStyle, disclosures: TranscriptDisclosures) {
-      self.style = style
-      self.disclosures = disclosures
+      (self.style, self.disclosures) = (style, disclosures)
       super.init(frame: .zero)
-      setAccessibilityElement(true)
+      configureAccessibility(isElement: true)
       title.cell?.truncatesLastVisibleLine = true
-      title.maximumNumberOfLines = 2
-      subtitle.lineBreakMode = .byTruncatingTail
-      status.lineBreakMode = .byTruncatingTail
       chevron.image = TranscriptTableFoldButton.chevronImage
-      chevron.contentTintColor = .tertiaryLabelColor
       chevron.wantsLayer = true
       for view in [title, subtitle, status, progress, icon, chevron] as [NSView] {
-        view.setAccessibilityElement(false)
+        view.configureAccessibility(isElement: false)
         addSubview(view)
       }
-      toggle.title = ""
-      toggle.isBordered = false
-      toggle.target = self
-      toggle.action = #selector(disclose)
+      toggle.setPrimaryAction(target: self, action: #selector(disclose))
       addSubview(toggle)
     }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
-
+    required init?(coder: NSCoder) { nil }
     private var unsupported: Bool { row?.activity?.kind == .unknown }
-
     func show(_ source: Row, width: CGFloat) {
       guard let values = style.environment.values else { return }
       let row = supportedPresentation(source)
@@ -63,30 +48,23 @@
       let expanded = enabled && disclosures.madeChoice(key) == true
       let refresh = self.row != row || serial != style.serial || expanded != (body != nil)
       guard refresh || self.width != width else { return }
-      if self.row?.id != row.id || !expanded {
-        body?.removeFromSuperview()
-        body = nil
-      }
-      self.row = row
-      self.key = key
-      self.width = width
-      serial = style.serial
+      if self.row?.id != row.id || !expanded { detachView(&body) }
+      (self.row, self.key, self.width, serial) = (row, key, width, style.serial)
       if refresh {
         configure(activity, row: row, values: values, expanded: expanded)
-        setAccessibilityIdentifier(key)
+        identify(key)
         toggle.isHidden = !enabled
         toggle.isEnabled = enabled && values.isEnabled
         toggle.hoverColor = compaction ? nil : style.palette?.hover
-        toggle.setAccessibilityIdentifier(enabled ? "\(prefix)-toggle-\(row.id)" : "")
-        toggle.setAccessibilityLabel(activity.title)
+        toggle.configureAccessibility(
+          id: enabled ? "\(prefix)-toggle-\(row.id)" : "", label: activity.title,
+          value: expanded ? "Expanded" : "Collapsed",
+          help: String(localized: "Shows details", locale: values.locale))
         toggle.setAccessibilityExpanded(expanded)
-        toggle.setAccessibilityValue(expanded ? "Expanded" : "Collapsed")
-        toggle.setAccessibilityHelp(String(localized: "Shows details", locale: values.locale))
         if expanded { showBody(row, activity: activity, values: values) }
       }
       place()
     }
-
     private func supportedPresentation(_ row: Row) -> Row {
       if let activity = row.activity, activity.kind != .unknown { return row }
       var presented = row
@@ -98,73 +76,60 @@
         status: "Unsupported", details: raw.details)
       return presented
     }
-
     private func configure(
       _ activity: Activity, row: Row, values: NativeViewContext, expanded: Bool
     ) {
       let compact = activity.kind == .compaction
-      let font = compact ? Theme.Typography.section : Theme.Typography.label
       let rtl = values.layoutDirection == .rightToLeft
-      title.font = font
-      title.stringValue = activity.title
-      subtitle.stringValue = expanded || activity.details.isEmpty ? activity.summary : ""
-      subtitle.isHidden = compact || subtitle.stringValue.isEmpty
-      let subtitleFont = activity.kind == .command ? Theme.codeFont : values.font(.caption1)
-      subtitle.font = subtitleFont
-      let statusFont = values.font(.caption1, weight: unsupported ? .medium : nil)
-      status.font = statusFont
-      status.stringValue =
-        activity.status?.replacingOccurrences(of: "_", with: " ").capitalized ?? ""
-      status.isHidden = compact || activity.isFailure || status.stringValue.isEmpty
-      for label in [title, subtitle, status] {
-        label.textColor = .secondaryLabelColor
-        label.alignment = rtl ? .right : .left
-      }
-      icon.image = NSImage(
-        systemSymbolName: activity.kind.systemImage, accessibilityDescription: nil)
+      title.font = compact ? Theme.Typography.section : Theme.Typography.label
+      title.value = activity.title
+      subtitle.value = expanded || activity.details.isEmpty ? activity.summary : ""
+      subtitle.isHidden = compact || subtitle.value.isEmpty
+      subtitle.font = activity.kind == .command ? Theme.codeFont : values.font(.caption1)
+      status.font = values.font(.caption1, weight: unsupported ? .medium : nil)
+      status.value = activity.status?.replacingOccurrences(of: "_", with: " ").capitalized ?? ""
+      status.isHidden = compact || activity.isFailure || status.value.isEmpty
+      for label in [title, subtitle, status] { label.align(rtl ? .right : .left) }
+      icon.image = NativeImage.symbol(activity.kind.systemImage)
       icon.contentTintColor = tint(activity, values: values)
       let state = ActivityStatusView(isRunning: row.isStreaming, isFailure: activity.isFailure)
         .state
       progress.isHidden = compact || unsupported || !(row.isStreaming || activity.isFailure)
-      progress.image = NSImage(systemSymbolName: state.symbol, accessibilityDescription: nil)
+      progress.image = NativeImage.symbol(state.symbol)
       progress.contentTintColor =
-        state == .failed ? Theme.failure.resolve(in: values) : .secondaryLabelColor
+        state == .failed ? Theme.failure.resolve(in: values) : .secondaryLabel
       chevron.isHidden = compact || activity.details.isEmpty
       chevron.frameCenterRotation = expanded ? -90 : (rtl ? 180 : 0)
-      setAccessibilityRole(compact || !activity.details.isEmpty ? .group : .staticText)
-      var spoken = [title, subtitle, status].filter { !$0.isHidden }.map(\.stringValue)
+      let isGroup = compact || !activity.details.isEmpty
+      configureAccessibility(role: isGroup ? .group : .staticText)
+      var spoken = [title, subtitle, status].filter { !$0.isHidden }.map(\.value)
       if !progress.isHidden {
         var label = state.label
         label.locale = values.locale
         spoken.append(String(localized: label))
       }
-      setAccessibilityLabel(
-        compact || !activity.details.isEmpty ? nil : spoken.joined(separator: ", "))
+      setAccessibilityLabelOptional(isGroup ? nil : spoken.joined(separator: ", "))
     }
-
     private func tint(_ activity: Activity, values: NativeViewContext) -> NSColor {
-      if activity.kind == .compaction { return .secondaryLabelColor }
+      if activity.kind == .compaction { return .secondaryLabel }
       if activity.isFailure { return Theme.failure.resolve(in: values) }
       switch activity.kind {
       case .policy: return Theme.warning.resolve(in: values)
       case .routing: return .systemPurple
-      default: return .secondaryLabelColor
+      default: return .secondaryLabel
       }
     }
-
     @objc private func disclose() {
       guard toggle.isEnabled, let row else { return }
       disclosures.choice(key).isExpanded = body == nil
       show(row, width: width)
       changed?()
     }
-
     private func showBody(_ row: Row, activity: Activity, values: NativeViewContext) {
-      let content = body ?? Body()
-      if body == nil {
-        addSubview(content)
-        body = content
-        content.changed = { [weak self] in self?.refresh() }
+      let content = mount(&body) {
+        let view = Body()
+        view.changed = { [weak self] in self?.refresh() }
+        return view
       }
       content.show(row, activity: activity, style: style, values: values)
       if !observingWrap && activity.details.contains(where: \.isCode) {
@@ -180,7 +145,6 @@
         }
       }
     }
-
     private func refresh() {
       let previous = height
       place()
@@ -200,9 +164,8 @@
         body.frame = CGRect(x: 0, y: height, width: width, height: size)
         height += size
       }
-      needsDisplay = true
+      setNeedsRedraw()
     }
-
     private func header(rtl: Bool) -> CGFloat {
       let gap = min(Theme.Spacing.small, width / 15)
       let side = min(Theme.Control.icon, width / 9)
@@ -211,8 +174,8 @@
       func place(
         _ view: NSView, _ start: CGFloat, _ length: CGFloat, _ offset: CGFloat, _ size: CGFloat
       ) {
-        view.frame = CGRect(
-          x: rtl ? width - start - length : start, y: offset, width: length, height: size)
+        view.frame = CGRect.rtl(
+          leading: start, top: offset, width: length, height: size, in: width, rtl: rtl)
       }
       place(icon, gap, side, top + (line - side) / 2, side)
       var trailing = width - gap
@@ -234,18 +197,18 @@
         ceil(subtitle.intrinsicContentSize.height))
       return subtitle.frame.maxY + top
     }
-
     private func compactionHeader(rtl: Bool) -> CGFloat {
       let side = min(Theme.Control.icon, width / 3)
       let gap = min(Theme.Spacing.small, width / 6)
       let label = min(width - side - gap, ceil(title.cell?.cellSize.width ?? 0))
       let height = max(side, MacToolDetailStyle.height(title, width: label))
       let left = (width - side - gap - label) / 2
-      icon.frame = CGRect(x: rtl ? width - left - side : left, y: 0, width: side, height: height)
-      title.frame = CGRect(x: rtl ? left : left + side + gap, y: 0, width: label, height: height)
+      icon.frame = CGRect.rtl(
+        leading: left, top: 0, width: side, height: height, in: width, rtl: rtl)
+      title.frame = CGRect.rtl(
+        leading: left + side + gap, top: 0, width: label, height: height, in: width, rtl: rtl)
       return height
     }
-
     private func drawUnsupported() {
       let badge = status.frame.insetBy(dx: -min(7, width / 30), dy: -2.5)
       let radius = badge.height / 2
@@ -263,7 +226,6 @@
       context.strokePath()
       context.restoreGState()
     }
-
     override func draw(_ dirtyRect: NSRect) {
       if unsupported { drawUnsupported() }
       guard row?.activity?.kind == .compaction else { return }
@@ -277,49 +239,35 @@
   }
 
   extension MacDetailedActivity {
-    private final class Body: NSView {
+    private final class Body: TranscriptFlippedView {
       private let sections = MacToolRawSections()
       private var note: MacRecordedActivityNote?
       private var files: (any TranscriptTableAccessorySurface)?
       private var placing = false
       var changed: (() -> Void)?
-      override var isFlipped: Bool { true }
-
       override init(frame: CGRect) {
         super.init(frame: frame)
         addSubview(sections)
       }
-
-      @available(*, unavailable)
-      required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
-
+      required init?(coder: NSCoder) { nil }
       func show(
         _ row: Row, activity: Activity, style: TranscriptTableTextStyle, values: NativeViewContext
       ) {
         let compact = activity.kind == .compaction
-        wantsLayer = compact
-        if compact {
-          layer?.cornerRadius = Theme.Radius.medium
-          layer?.cornerCurve = .continuous
-          layer?.backgroundColor = ThemeColor.surface.resolve(in: values).cgColor
-          layer?.borderColor = ThemeColor.border.resolve(in: values).cgColor
-          layer?.borderWidth = values.colorSchemeContrast == .increased ? 1.5 : 0.5
-        }
+        if compact { applyCardSurface(in: values) } else { wantsLayer = false }
         if activity.kind == .browser || activity.kind == .clientTask {
           if note == nil {
             let message = MacRecordedActivityNote()
-            addSubview(message, positioned: .below, relativeTo: sections)
+            insert(message, below: sections)
             note = message
           }
         } else {
-          note?.removeFromSuperview()
-          note = nil
+          detachView(&note)
         }
         sections.show(
           activity.details, row: row.id,
           style: MacToolDetailStyle(values, wrap: style.environment.toolCodeWrapBinding))
       }
-
       func place(row: Row, width: CGFloat, style: TranscriptTableTextStyle) -> CGFloat {
         placing = true
         defer { placing = false }
@@ -331,8 +279,7 @@
           let size = note.show(
             String(
               localized: "Recorded activity only. Nothing runs on this device.",
-              locale: values.locale),
-            font: .caption1, width: available, values: values)
+              locale: values.locale), font: .caption1, width: available, values: values)
           note.frame = CGRect(x: inset, y: top, width: available, height: size)
           top += size + Theme.Spacing.small
         }
@@ -362,18 +309,13 @@
     }
   }
 
-  // MARK: - MacWorkedProse
-
-  /// A thinking paragraph has the same selectable field, line height and link handling as the chat.
-  final class MacWorkedProse: NSView, MacMarkdownLinkOwner {
+  final class MacWorkedProse: TranscriptFlippedView, MacMarkdownLinkOwner {
     let source: String
     let style: MessageTextStyle
     let openURL: ((URL) -> Void)?
     private var paragraphs: [(field: MacMarkdownLinkField, gap: CGFloat)] = []
     private var lastWidth: CGFloat?
     private var height: CGFloat = 0
-    override var isFlipped: Bool { true }
-
     init?(_ source: String, palette: MessageTextPalette, environment: TranscriptTableEnvironment) {
       let ramp = palette.style.ramp
       let split = MessageTextSplits.shared.split(source, ramp: ramp)
@@ -399,8 +341,7 @@
       paragraph.maximumLineHeight = ramp.bodyLineHeight
       for (index, text) in texts.enumerated() {
         let content = NSMutableAttributedString(
-          attributedString: builder.inline(
-            text, size: ramp.body, color: palette.secondary))
+          attributedString: builder.inline(text, size: ramp.body, color: palette.secondary))
         content.addAttribute(
           .paragraphStyle, value: paragraph, range: NSRange(location: 0, length: content.length))
         for link in MessageTextDocument.links(in: content) {
@@ -420,14 +361,10 @@
         paragraphs.append((field, gap))
       }
     }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
-
+    required init?(coder: NSCoder) { nil }
     func place(width: CGFloat, top: CGFloat) -> CGFloat {
       if lastWidth != width {
-        lastWidth = width
-        height = 0
+        (lastWidth, height) = (width, 0)
         for (field, gap) in paragraphs {
           height += gap
           let insets = field.alignmentRectInsets
@@ -437,7 +374,6 @@
           field.frame = NSRect(x: -insets.left, y: height, width: fieldWidth, height: row)
           height += row
         }
-        // Match the streaming text view by rounding once across all paragraphs.
         height = ceil(height)
       }
       frame = CGRect(x: Theme.Spacing.section, y: top, width: width, height: height)
@@ -445,15 +381,12 @@
     }
   }
 
-  // MARK: - MacMessageAnnotation
-
-  /// The subject below a design request or the disclosure for a message part the app can't show.
-  final class MacMessageAnnotation: NSView, TranscriptTableAccessorySurface {
+  final class MacMessageAnnotation: TranscriptFlippedView, TranscriptTableAccessorySurface {
     private let style: TranscriptTableTextStyle
-    private let icon = NSImageView()
-    private let title = NSTextField(wrappingLabelWithString: "")
-    private let note = NSTextField(wrappingLabelWithString: "")
-    private let arrow = NSImageView()
+    private let icon = NativeIcon(tintColor: .secondaryLabel)
+    private let title = NativeLabel("", secondary: true)
+    private let note = NativeLabel("", secondary: true)
+    private let arrow = NativeIcon(tintColor: .secondaryLabel)
     private let toggle = TranscriptLinkButton()
     private var details: MacToolRawSections?
     private var observingWrap = false
@@ -466,38 +399,25 @@
     private(set) var accessory: TranscriptTableAccessory?
     private(set) var idealSize = CGSize.zero
     override var intrinsicContentSize: CGSize { idealSize }
-    override var isFlipped: Bool { true }
     var onToggle: (@MainActor () -> Void)?
     var sizeChanged: (() -> Void)?
-
     init(style: TranscriptTableTextStyle) {
       self.style = style
       super.init(frame: .zero)
-      setAccessibilityElement(true)
-      for field in [title, note] {
-        field.isSelectable = false
-        field.textColor = .secondaryLabelColor
-      }
-      for image in [icon, arrow] {
-        image.imageScaling = .scaleProportionallyDown
-        image.contentTintColor = .secondaryLabelColor
-      }
+      configureAccessibility(isElement: true)
+      for image in [icon, arrow] { image.imageScaling = .scaleProportionallyDown }
       for view in [icon, title, arrow, note] as [NSView] {
-        view.setAccessibilityElement(false)
+        view.configureAccessibility(isElement: false)
         addSubview(view)
       }
       toggle.title = ""
       toggle.isBordered = false
-      toggle.setAccessibilityElement(true)
+      toggle.configureAccessibility(isElement: true)
       toggle.cell?.setAccessibilityElement(false)
-      toggle.target = self
-      toggle.action = #selector(disclose)
+      toggle.setPrimaryAction(target: self, action: #selector(disclose))
       addSubview(toggle)
     }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
-
+    required init?(coder: NSCoder) { nil }
     func show(_ accessory: TranscriptTableAccessory, rowID: String, width: CGFloat) {
       let changed = self.accessory != accessory || self.rowID != rowID || serial != style.serial
       let previousKey = key
@@ -520,45 +440,42 @@
         toggle.cancelPress()
         removeDetails()
       }
-      self.accessory = accessory
-      self.rowID = rowID
-      serial = style.serial
-      offeredWidth = max(0, width)
+      (self.accessory, self.rowID, serial, offeredWidth) = (
+        accessory, rowID, style.serial, max(0, width)
+      )
       if changed || expanded != (details != nil) { configure(values, expanded: expanded) }
       place()
     }
-
     private func configure(_ values: NativeViewContext, expanded: Bool) {
-      let context = values
       rightToLeft = values.layoutDirection == .rightToLeft
-      for field in [title, note] { field.alignment = rightToLeft ? .right : .left }
+      for field in [title, note] { field.align(rightToLeft ? .right : .left) }
       toggle.isHidden = key == nil
       let image: String
       let font: NSFont
       switch accessory {
       case .designSubject(let request):
         toggle.isEnabled = false
-        toggle.setAccessibilityIdentifier(nil)
+        toggle.identify(nil)
         arrow.isHidden = true
         image = request.kind == .element ? "cursorarrow.click.2" : "pencil.and.scribble"
-        font = context.font(.callout)
-        title.stringValue = request.subject
+        font = values.font(.callout)
+        title.value = request.subject
         note.isHidden = !request.noScreenshot
-        note.font = context.font(.caption1)
-        note.stringValue = request.noScreenshot ? DesignRequest.noScreenshotNote : ""
-        setAccessibilityRole(.staticText)
-        setAccessibilityIdentifier("design-request-subject")
-        setAccessibilityLabel(
-          [title.stringValue, note.stringValue].filter { !$0.isEmpty }.joined(separator: ", "))
+        note.font = values.font(.caption1)
+        note.value = request.noScreenshot ? DesignRequest.noScreenshotNote : ""
+        configureAccessibility(
+          id: "design-request-subject",
+          label: [title.value, note.value].filter { !$0.isEmpty }.joined(separator: ", "),
+          role: .staticText)
       case .unsupported(let activity):
         note.isHidden = true
-        note.stringValue = ""
+        note.value = ""
         image = "eye.slash"
-        font = context.font(.footnote)
-        title.stringValue = UnsupportedContentView.title(activity.title)
-        setAccessibilityRole(.group)
-        setAccessibilityIdentifier(nil)
-        setAccessibilityLabel(nil)
+        font = values.font(.footnote)
+        title.value = UnsupportedContentView.title(activity.title)
+        configureAccessibility(role: .group)
+        identify(nil)
+        setAccessibilityLabelOptional(nil)
         configureDisclosure(activity, values: values, expanded: expanded)
       default: return
       }
@@ -566,45 +483,32 @@
       symbol = TranscriptTableCaptionLabel(symbol: image, font: font)
       icon.image = symbol?.image
     }
-
     private func configureDisclosure(
       _ activity: Activity, values: NativeViewContext, expanded: Bool
     ) {
       let canExpand = !activity.details.isEmpty
       toggle.isEnabled = values.isEnabled && canExpand
-      toggle.setAccessibilityIdentifier("unsupported-content-\(rowID)")
-      toggle.setAccessibilityLabel(title.stringValue)
-      toggle.setAccessibilityExpanded(expanded)
       var state: LocalizedStringResource = expanded ? "Expanded" : "Collapsed"
       state.locale = values.locale
-      toggle.setAccessibilityValue(canExpand ? String(localized: state) : "")
+      toggle.configureAccessibility(
+        id: "unsupported-content-\(rowID)", label: title.value,
+        value: canExpand ? String(localized: state) : "")
+      toggle.setAccessibilityExpanded(expanded)
       arrow.isHidden = !canExpand
-      let font = values.font(.caption2)
-      arrow.image = NSImage(
-        systemSymbolName: expanded
-          ? "chevron.down" : (rightToLeft ? "chevron.left" : "chevron.right"),
-        accessibilityDescription: nil)?.withSymbolConfiguration(
-          .init(pointSize: font.pointSize, weight: .semibold))
+      arrow.showSymbol(
+        TranscriptChevron.symbol(expanded: expanded, rtl: rightToLeft),
+        pointSize: values.font(.caption2).pointSize, weight: .semibold)
       guard expanded else {
         removeDetails()
         return
       }
-      let body = details ?? MacToolRawSections()
-      if details == nil {
-        details = body
-        addSubview(body)
-      }
+      let body = mount(&details) { MacToolRawSections() }
       body.show(
         activity.details, row: rowID,
         style: MacToolDetailStyle(values, wrap: style.environment.toolCodeWrapBinding))
       if activity.details.contains(where: \.isCode) { observeWrap() }
     }
-
-    private func removeDetails() {
-      details?.removeFromSuperview()
-      details = nil
-    }
-
+    private func removeDetails() { detachView(&details) }
     private func observeWrap() {
       guard !observingWrap else { return }
       observingWrap = true
@@ -614,7 +518,6 @@
         if self.details != nil { self.refresh(expanded: true) }
       }
     }
-
     @objc private func disclose() {
       guard toggle.isEnabled, let key else { return }
       let expanded = details == nil
@@ -623,7 +526,6 @@
       refresh(expanded: expanded)
       store?.changed()
     }
-
     private func refresh(expanded: Bool) {
       guard let values = style.environment.values else { return }
       let previous = idealSize
@@ -639,7 +541,7 @@
       let spacing = key == nil ? Theme.Spacing.small : Theme.Spacing.extraSmall
       let gap = min(spacing, offeredWidth / 8)
       let iconWidth = min(symbol.imageFrame.width, offeredWidth / 4)
-      let arrowWidth = arrow.isHidden ? 0 : min(arrow.image?.size.width ?? 0, offeredWidth / 5)
+      let arrowWidth = arrow.isHidden ? 0 : min(arrow.symbolSize.width, offeredWidth / 5)
       let leading = iconWidth + gap
       let trailing = arrow.isHidden ? 0 : arrowWidth + gap
       let titleWidth = min(
@@ -655,7 +557,8 @@
         ? ceil(max(symbol.height, symbol.textTop + textHeight))
         : max(textHeight, symbol.imageFrame.height)
       func frame(_ offset: CGFloat, _ span: CGFloat, _ top: CGFloat, _ length: CGFloat) -> CGRect {
-        CGRect(x: rightToLeft ? width - offset - span : offset, y: top, width: span, height: length)
+        CGRect.rtl(
+          leading: offset, top: top, width: span, height: length, in: width, rtl: rightToLeft)
       }
       let textTop = key == nil ? symbol.textTop : (height - textHeight) / 2
       title.frame = frame(leading, titleWidth, textTop, textHeight).insetBy(dx: -inset, dy: 0)
@@ -678,12 +581,10 @@
         bottom = details.frame.maxY
       }
       idealSize = CGSize(width: width, height: bottom)
-      needsLayout = true
+      requestLayout()
     }
-
     override func layout() {
       super.layout()
-      // Assistant messages offer the entire text column, even to a short disclosure.
       toggle.frame = CGRect(x: 0, y: 0, width: bounds.width, height: toggle.frame.height)
       if rightToLeft && bounds.width > 0 {
         let offset = bounds.width - icon.frame.maxX

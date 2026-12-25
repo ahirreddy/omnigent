@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import Observation
 import OmnigentCoreFFI
@@ -9,23 +10,14 @@ import OmnigentUIComponents
 import OmnigentWorkspaceUI
 import UniformTypeIdentifiers
 
-#if os(macOS)
-  import AppKit
-#else
-  import UIKit
-#endif
-
 @Observable
 final class ConversationFailures {
   var messages: [String] = []
 }
-
 struct TranscriptExport: Sendable {
   static let contentType = UTType(filenameExtension: "jsonl") ?? .json
-
   let text: String
   var fileContents: Data { Data(text.utf8) }
-
   @MainActor
   static func read(
     _ conversation: ConversationStore, into take: @escaping @MainActor (Self) -> Void,
@@ -39,14 +31,12 @@ struct TranscriptExport: Sendable {
       }
     }
   }
-
   @MainActor
   static func finished(_ result: Result<URL, any Error>, report: @MainActor (String) -> Void) {
     if case .failure(let error) = result {
       report("Could not save the transcript: \(error.localizedDescription)")
     }
   }
-
   @MainActor
   func save(
     _ name: String, in context: NativeViewContext,
@@ -56,23 +46,15 @@ struct TranscriptExport: Sendable {
       finished(.failure(CocoaError(.fileWriteUnknown)))
       return
     }
-    #if os(macOS)
-      MessageTextExport.save(
-        fileContents, name: name, type: Self.contentType, from: view, finished: finished)
-    #else
-      do { try view.exportDocument(fileContents, filename: name) } catch {
-        finished(.failure(error))
-      }
-    #endif
+    saveExportedData(
+      fileContents, name: name, type: Self.contentType, from: view, finished: finished)
   }
 }
-
 extension ConversationContainer {
   var failures: [String] {
     get { failureList.messages }
     nonmutating set { failureList.messages = newValue }
   }
-
   static func mentionSearch(_ workspace: WorkspaceBrowserModel)
     -> @MainActor (String) async throws -> [String]
   {
@@ -86,16 +68,12 @@ extension ConversationContainer {
         let matches = filter.isEmpty ? [] : try await source.searchPaths(query).entries
         return ComposerStore.mentionRows(
           query: query, listing: listing.map(mentionEntry), matches: matches.map(mentionEntry))
-      } catch {
-        throw CoreError.InvalidState(message: error.message)
-      }
+      } catch { throw CoreError.InvalidState(message: error.message) }
     }
   }
-
   private static func mentionEntry(_ entry: OmnigentWorkspaceUI.WorkspaceEntry) -> MentionEntry {
     MentionEntry(path: entry.path, name: entry.name, isDirectory: entry.kind == .directory)
   }
-
   static func messageURL(_ row: OmnigentUIComponents.Row, in session: URL?) -> URL? {
     guard let session, !row.isEphemeral,
       var components = URLComponents(url: session, resolvingAgainstBaseURL: false)
@@ -106,7 +84,6 @@ extension ConversationContainer {
       + [URLQueryItem(name: "message", value: id)]
     return components.url
   }
-
   static func menuContext(
     _ list: SessionListStore, session: OmnigentCoreFFI.SessionSummary?,
     sideChatOf source: String? = nil
@@ -128,11 +105,9 @@ extension ConversationContainer {
       createdBy: ref(session.createdBySessionId), parent: ref(list.parent(of: session.id)),
       branch: session.configuration?.gitBranch)
   }
-
   var state: ConversationViewState {
     adorned(ConversationAdapter.screenState(conversation, summary: summary))
   }
-
   func adorned(_ state: ConversationViewState) -> ConversationViewState {
     var state = state
     nameRequesters?(&state.decisions)
@@ -152,7 +127,6 @@ extension ConversationContainer {
     state.agentInfo = conversation.agentInfo
     return state
   }
-
   func share(over shareStore: ShareStore?) -> (state: ShareViewState, actions: ShareActions)? {
     guard offersShare, let shareStore else { return nil }
     let link = SidebarAdapter.webURL(server: server, sessionID: conversation.sessionID)
@@ -167,18 +141,15 @@ extension ConversationContainer {
     }
     return (ShareAdapter.state(shareStore, link: link), actions)
   }
-
   func exportTranscript() {
     TranscriptExport.read(conversation, into: { export = $0 }, report: { failures.append($0) })
   }
-
   var workspaceSlots: WorkspaceSlots {
     guard tabRoutes?.windowPanel != nil else { return workspaceSlots(routes: toolRoutes) }
     var slots = WorkspaceSlots()
     slots.showsWorkspaceFiles = showsWorkspaceFiles
     return slots
   }
-
   func workspaceSlots(routes: SessionToolsAdapter.Routes) -> WorkspaceSlots {
     let adapter = AgentTreePanelHost(conversation: conversation, open: routes.openSession)
     let agents =
@@ -200,7 +171,6 @@ extension ConversationContainer {
       views: workspaceViews
     ).slots
   }
-
   private var fileSandbox: WorkspaceListSandbox {
     if let launch = SandboxAdapter.launchNote(conversation.header?.sandboxLaunch) {
       return launch.standing == .progress ? .starting : .available
@@ -211,7 +181,6 @@ extension ConversationContainer {
     case .starting: .starting
     }
   }
-
   func tasksSlot(report: @escaping @MainActor (String) -> Void) -> TasksSlot {
     let (tasks, conversation, summary, workflows) = (tasks, conversation, summary, workflows)
     let (focus, sessionID) = (transcriptFocus, conversation.sessionID)
@@ -227,13 +196,10 @@ extension ConversationContainer {
         return content
       })
   }
-
   var taskMarkerLinks: TaskMarkerLinks {
     TasksAdapter.point(markerLinks, tasks: tasks, conversation: conversation, showTasks: showTasks)
   }
-
   var windowLoadsPanel: Bool { tabRoutes?.windowPanel?.isSessionChat == true }
-
   func makeBaseExtras(
     sessionActions: SessionListActions, slots: WorkspaceSlots, shareStore: ShareStore?,
     forkActions: @escaping @MainActor () -> ForkActions,
@@ -245,14 +211,13 @@ extension ConversationContainer {
       sessionActions: sessionActions, slots: slots, sandbox: sandboxActions,
       share: share(over: shareStore), forkActions: forkActions, navigation: navigation,
       menuContext: menuContext, exportTranscript: exportTranscript,
-      shareOpened: { Task { await shareStore?.load() } })
+      shareOpened: asyncAction { await shareStore?.load() })
     extras.agentCosts = AgentTreeAdapter.costSource(conversation)
     extras.overviewChanges = slots.showsWorkspaceFiles ? workspace?.changes : nil
     extras.chooseBrowserTarget = BrowserTargetAdapter.chooser(panel, report: report)
     extras.terminalSplit = terminalSplitControls(isRegularWidth: isRegularWidth, report: report)
     return extras
   }
-
   func extras(sharing shareStore: ShareStore?) -> ConversationExtras {
     var extras = makeBaseExtras(
       sessionActions: forkable(sessionActions), slots: workspaceSlots, shareStore: shareStore,
@@ -260,8 +225,9 @@ extension ConversationContainer {
       isRegularWidth: isRegularWidth, report: { failures.append($0) })
     var liveness = SessionLivenessActions()
     addHostMoves(to: &liveness, sheets: livenessSheets)
-    extras.switchHost = liveness.switchHost
-    extras.executionLogs = ExecutionLogsAdapter.source(conversation)
+    (extras.switchHost, extras.executionLogs) = (
+      liveness.switchHost, ExecutionLogsAdapter.source(conversation)
+    )
     extras.tasksPreview = { [tasks, conversation, summary] in
       TasksAdapter.preview(tasks: tasks, conversation: conversation, summary: summary)
     }
@@ -272,13 +238,10 @@ extension ConversationContainer {
     }
     return extras
   }
-
   var forkActions: ForkActions {
     forkFlow.actions(open: tabRoutes?.openSession ?? openSession) { failures.append($0) }
   }
-
   func beginFork(_ context: ForkContext) { Task { await openFork(context) } }
-
   func openFork(_ context: ForkContext) async {
     guard let makeForkStore else { return }
     await forkFlow.begin(
@@ -287,14 +250,12 @@ extension ConversationContainer {
         open: tabRoutes?.openSession ?? openSession, report: { failures.append($0) }),
       makeStore: makeForkStore)
   }
-
   var forkSource: OmnigentCoreFFI.SessionSummary? {
     guard makeForkStore != nil, let summary, forkUnavailableReason(source: summary) == nil else {
       return nil
     }
     return summary
   }
-
   func forkable(_ actions: ConversationActions) -> ConversationActions {
     var actions = actions
     addRecoveryFork(to: &actions)
@@ -312,7 +273,6 @@ extension ConversationContainer {
     }
     return actions
   }
-
   func switchHarness(to agentID: String) {
     let composer = conversation.composer
     if let reason = composer.harnessOptions.first(where: { $0.id == agentID })?.unavailableReason {
@@ -321,33 +281,26 @@ extension ConversationContainer {
     }
     Task { await composer.switchHarness(to: agentID) }
   }
-
   var forkSession: (@MainActor () -> Void)? {
     guard let source = forkSource else { return nil }
     return { beginFork(ForkContext(source: source, upToResponseID: nil, kind: .session)) }
   }
-
   func open(_ url: URL, with opener: ExternalURLOpener) {
     openURLAction(with: opener, report: { failures.append($0) })(url)
   }
-
   func openURLAction(
     with opener: ExternalURLOpener? = nil, report: @escaping @MainActor (String) -> Void
   ) -> @MainActor (URL) -> Void {
     let opener = opener ?? self.opener
-    return { url in
-      Task { if !(await opener.open(url)) { report("Could not open \(url.absoluteString).") } }
+    return asyncAction { url in
+      if !(await opener.open(url)) { report("Could not open \(url.absoluteString).") }
     }
   }
 }
-
-// MARK: - Mode & Panel Routes
-
 @Observable
 final class ConversationModeRoute {
   private var stored: SessionViewMode = .chat
   @ObservationIgnored var remembered: SessionViewChoice?
-
   var mode: SessionViewMode {
     get { remembered.map { $0.mode ?? .chat } ?? stored }
     set {
@@ -358,7 +311,6 @@ final class ConversationModeRoute {
       }
     }
   }
-
   func mode(
     _ remembered: SessionViewChoice?, _ source: NativeValue<ConversationModeRoute>
   ) -> NativeValue<SessionViewMode> {
@@ -366,7 +318,6 @@ final class ConversationModeRoute {
     return source.mode
   }
 }
-
 @Observable
 final class ConversationPanelRoute {
   var choice: WorkspacePanelDefault? {
@@ -376,7 +327,6 @@ final class ConversationPanelRoute {
   @ObservationIgnored var preferredWidth: CGFloat? {
     didSet { if preferredWidth != oldValue { savePanel() } }
   }
-
   func remember(
     sessionID: String, account: TabRestorationBinding.Scope, defaults: UserDefaults
   ) {
@@ -389,21 +339,17 @@ final class ConversationPanelRoute {
     storage = (defaults, key)
     if (saved?["shown"] as? Bool) != isShown { savePanel() }
   }
-
   private func savePanel() {
     guard let storage else { return }
     var record: [String: Any] = ["shown": isShown]
     if let preferredWidth { record["width"] = Double(preferredWidth) }
     storage.defaults.set(record, forKey: storage.key)
   }
-
   private(set) var showsByDefault = false
-
   var isShown: Bool {
     get { choice.map { $0 == .open } ?? showsByDefault }
     set { if newValue != isShown { choice = newValue ? .open : .collapsed } }
   }
-
   func isShown(
     default preference: WorkspacePanelDefault, isSheet: Bool,
     _ source: NativeValue<ConversationPanelRoute>
@@ -411,14 +357,10 @@ final class ConversationPanelRoute {
     startsShown(preference.showsPanel(isSheet: isSheet))
     return source.isShown
   }
-
   func startsShown(_ shows: Bool) {
     if storage == nil, showsByDefault != shows { showsByDefault = shows }
   }
 }
-
-// MARK: - Panel Effects
-
 final class ConversationPanelEffects {
   private let reader = WorkspacePanelReader()
   private let defaults = WorkspacePanelDefaults()
@@ -428,15 +370,11 @@ final class ConversationPanelEffects {
   private let browser = ConversationRead<ObjectIdentifier>()
   private var wasRunning = false
   private weak var store: ConversationStore?
-
   func update(_ chat: ConversationContainer?, kept: SessionChromeState? = nil) {
     if store !== chat?.conversation { stop() }
     guard let chat else { return }
     store = chat.conversation
-    let choice =
-      kept?.panelChoice
-      ?? NativeValue<WorkspacePanelDefault?>(
-        get: { chat.local.panelRoute.choice }, set: { chat.local.panelRoute.choice = $0 })
+    let choice = kept?.panelChoice ?? NativeValue.bind(chat.local.panelRoute, \.choice)
     reader.update(chat: chat, kept: kept)
     workspaces.bind {
       chat.showsWorkspaceFiles
@@ -463,7 +401,6 @@ final class ConversationPanelEffects {
       wasRunning = running
     }
   }
-
   func stop() {
     reader.stop()
     files.stop()
@@ -471,17 +408,12 @@ final class ConversationPanelEffects {
     workspaces.cancel()
     browser.stop()
     turns.cancel()
-    wasRunning = false
-    store = nil
+    (wasRunning, store) = (false, nil)
   }
 }
-
-// MARK: - Composer Preferences & Text Source
-
 nonisolated struct StoredComposerPreferences: Equatable {
   var submitWithCommandReturn: Bool
   var alwaysSteer: Bool
-
   @MainActor
   static func stored(in defaults: UserDefaults = .standard) -> Self {
     Self(
@@ -490,11 +422,9 @@ nonisolated struct StoredComposerPreferences: Equatable {
       alwaysSteer: defaults.object(forKey: ComposerPreferences.alwaysSteerKey) as? Bool ?? true)
   }
 }
-
 @MainActor
 final class ComposerPreferencesReader {
   private let monitor = SettingsDefaultsMonitor()
-
   init(preferences: NativeValue<StoredComposerPreferences>, defaults: UserDefaults = .standard) {
     func refresh() {
       let stored = StoredComposerPreferences.stored(in: defaults)
@@ -504,31 +434,24 @@ final class ComposerPreferencesReader {
     refresh()
   }
 }
-
 @Observable
 final class ComposerTextSource {
   @ObservationIgnored private var composer: ComposerStore?
-
   var text: String {
     get { composer?.text ?? "" }
     set { if composer?.text != newValue { composer?.text = newValue } }
   }
-
   func draft(_ composer: ComposerStore, _ source: NativeValue<ComposerTextSource>) -> ComposerDraft
   {
     self.composer = composer
     return ComposerDraft { source.text }
   }
 }
-
-// MARK: - Changed Files Follower
-
 final class ChangedFilesFollower {
   private let changes = NativeObservation()
   private let refresh = ConversationRead<Int>()
   private weak var current: WorkspaceBrowserModel?
   private var previous: Int?
-
   func update(revision: @escaping @MainActor () -> Int, workspace: WorkspaceBrowserModel?) {
     if workspace !== current { stop() }
     guard let workspace else { return }
@@ -541,28 +464,21 @@ final class ChangedFilesFollower {
       }
     }
   }
-
   func stop() {
     changes.cancel()
     refresh.stop()
-    previous = nil
-    current = nil
+    (previous, current) = (nil, nil)
   }
 }
-
-// MARK: - Perf Conversation Hooks
-
 #if DEBUG
   struct PerfConversationHooks {
     let showPanel: @MainActor (InspectorTab?) -> Void
     let openBrowser: (@MainActor () -> Void)?
     var openSideChat: (@MainActor (String, Bool) -> Void)?
-
     static var names: [String] {
       ["panel.close", "browser", "sidechat.open", "sidechat.ask"]
         + InspectorTab.allCases.map { "panel.\($0.rawValue)" }
     }
-
     static func showingPanel(
       window: SessionChromeState?, ownPanel: NativeValue<Bool>, ownTab: NativeValue<InspectorTab>
     ) -> @MainActor (InspectorTab?) -> Void {
@@ -576,7 +492,6 @@ final class ChangedFilesFollower {
         }
       }
     }
-
     func perform(_ hook: String) {
       switch hook {
       case "panel.close": showPanel(nil)
@@ -591,13 +506,9 @@ final class ChangedFilesFollower {
     }
   }
 #endif
-
-// MARK: - Chat Pull Request Info Reader
-
 struct ChatPullRequestInfoReader {
   let conversation: ConversationStore
   let panel: SessionPanelStore?
-
   var needsInfo: Bool {
     guard let panel, panel.referenceInfo == nil else { return false }
     if ComposerAdapter.quickAnswer(conversation)?.answer.contains("#") == true { return true }
@@ -606,7 +517,6 @@ struct ChatPullRequestInfoReader {
     }
   }
 }
-
 extension PullRequestAdapter {
   static func chatReferences(_ panel: SessionPanelStore?) -> ChatPullRequestReferences {
     let linked = panel?.pullRequests.value?.pullRequests ?? panel?.referenceInfo?.linked ?? []
@@ -615,11 +525,9 @@ extension PullRequestAdapter {
       links: linked.filter(\.hashReferences).map { ($0.number, $0.url) })
   }
 }
-
 final class ChatPullRequestEnvironment {
   private let changes = NativeObservation()
   private let loading = ConversationRead<ObjectIdentifier>()
-
   func update(panel: SessionPanelStore?, conversation: ConversationStore) {
     let reader = ChatPullRequestInfoReader(conversation: conversation, panel: panel)
     changes.bind {
@@ -630,7 +538,6 @@ final class ChatPullRequestEnvironment {
       }
     }
   }
-
   func stop() {
     changes.cancel()
     loading.stop()

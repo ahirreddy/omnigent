@@ -7,43 +7,37 @@ import OmnigentPlatform
   import UIKit
 #endif
 
-struct AutomationCardRegion {
-  let rows: [AutomationRow]
-  let actions: (AutomationRow) -> AutomationRowView.Actions
-
-  private func rowsHeight(_ height: CGFloat) -> CGFloat {
-    CGFloat(rows.count) * height + CGFloat(max(0, rows.count - 1)) * Theme.Spacing.small
-  }
-}
-
-extension AutomationCardRegion: NativeControlConfiguration {
+struct AutomationCardRegion: NativeControlConfiguration {
   typealias Coordinator = Void
   typealias Control = AutomationCards
+  let rows: [AutomationRow]
+  let actions: (AutomationRow) -> AutomationCardActions
+
   func makeControl(context: Context) -> AutomationCards { AutomationCards(frame: .zero) }
-
-  func measure(_ proposal: ControlSizeLimit, control view: AutomationCards, context: Context)
-    -> CGSize?
-  {
-    guard let width = proposal.width else { return nil }
-    return CGSize(width: width, height: rowsHeight(AutomationCardView.height))
-  }
-
   func refresh(_ view: AutomationCards, context: Context) {
     view.show(self, environment: context.environment)
   }
+  func measure(_ proposal: ControlSizeLimit, control view: AutomationCards, context: Context)
+    -> CGSize?
+  {
+    proposal.width.map {
+      CGSize(
+        width: $0,
+        height: CGFloat(rows.count) * AutomationCardView.height
+          + CGFloat(max(0, rows.count - 1)) * Theme.Spacing.small)
+    }
+  }
 }
 
-/// Reuses card hosts at fixed document positions within the page's single scroll view.
 final class AutomationCards: NativeLayoutView {
   private var region: AutomationCardRegion?
   private var environment = NativeViewContext()
-  private var hosts: [String: AutomationCardHost] = [:]
+  private var hosts: [String: AutomationCardView] = [:]
   private var drawnRange: Range<Int>?
   private var drawnSize: CGSize = .zero
 
   func show(_ next: AutomationCardRegion, environment: NativeViewContext) {
-    region = next
-    self.environment = environment
+    (region, self.environment) = (next, environment)
     arrangeCards(refresh: true)
   }
 
@@ -59,7 +53,6 @@ final class AutomationCards: NativeLayoutView {
 
   #if os(macOS)
     private weak var clip: NSClipView?
-
     private func observeViewport() {
       let next = isAttachedToWindow ? enclosingScrollView?.contentView : nil
       guard next !== clip else { return }
@@ -75,14 +68,11 @@ final class AutomationCards: NativeLayoutView {
           object: next)
       }
     }
-
     @objc private func scrolled() { arrangeCards() }
-
     private var viewport: CGRect? { clip.map { convert($0.bounds, from: $0) } }
   #else
     private weak var scroll: UIScrollView?
     private var position: NSKeyValueObservation?
-
     private func observeViewport() {
       var ancestor = superview
       while let view = ancestor, !(view is UIScrollView) { ancestor = view.superview }
@@ -93,197 +83,127 @@ final class AutomationCards: NativeLayoutView {
         MainActor.assumeIsolated { self?.arrangeCards() }
       }
     }
-
     private var viewport: CGRect? { scroll.map { convert($0.bounds, from: $0) } }
   #endif
 
   private func arrangeCards(refresh: Bool = false) {
-    guard let region, !region.rows.isEmpty, let viewport,
-      bounds.width > 0, bounds.height > 0
+    guard let region, !region.rows.isEmpty, let viewport, bounds.width > 0, bounds.height > 0
     else { return }
     let gap = Theme.Spacing.small
     let pitch = (bounds.height + gap) / CGFloat(region.rows.count)
     let visible = viewport.intersection(bounds)
     let range: Range<Int>
     if environment.accessibilityVoiceOverEnabled || environment.accessibilitySwitchControlEnabled {
-      // Assistive clients must be able to discover cards beyond the current viewport.
       range = region.rows.indices
     } else if visible.isEmpty {
       range = 0..<0
     } else {
       let start = max(0, Int((visible.minY / pitch).rounded(.down)) - 1)
-      let end = min(region.rows.count, Int((visible.maxY / pitch).rounded(.up)) + 1)
-      range = start..<end
+      range = start..<min(region.rows.count, Int((visible.maxY / pitch).rounded(.up)) + 1)
     }
     guard refresh || range != drawnRange || drawnSize != bounds.size else { return }
-    drawnSize = bounds.size
-    drawnRange = range
+    (drawnSize, drawnRange) = (bounds.size, range)
     let wanted = Set(region.rows[range].map(\.id))
-    var spare: [AutomationCardHost] = []
+    var spare: [AutomationCardView] = []
     var indices = Array(range)
-    for (id, host) in hosts where !wanted.contains(id) {
-      if host.hasFocus, let index = region.rows.firstIndex(where: { $0.id == id }) {
+    for (id, card) in hosts where !wanted.contains(id) {
+      if card.containsFocusedResponder, let index = region.rows.firstIndex(where: { $0.id == id }) {
         indices.append(index)
       } else {
         hosts[id] = nil
-        spare.append(host)
+        spare.append(card)
       }
     }
     for index in indices {
       let row = region.rows[index]
       let existing = hosts[row.id]
-      let host = existing ?? spare.popLast() ?? makeHost()
+      let card = existing ?? spare.popLast() ?? addCard()
       if existing == nil || refresh {
-        let card = AutomationRowView(row: row, actions: region.actions(row))
-        card.update(host.view, in: environment)
+        card.show(row: row, actions: region.actions(row), rightToLeft: environment.isRightToLeft)
       }
-      host.view.place(
-        x: 0, y: CGFloat(index) * pitch, width: bounds.width, height: pitch - gap)
-      hosts[row.id] = host
+      card.place(x: 0, y: CGFloat(index) * pitch, width: bounds.width, height: pitch - gap)
+      hosts[row.id] = card
     }
-    for host in spare { host.view.removeFromSuperview() }
+    for card in spare { card.removeFromSuperview() }
   }
 
-  private func makeHost() -> AutomationCardHost {
-    let host = AutomationCardHost()
-    addSubview(host.view)
-    return host
-  }
-}
-
-@MainActor
-private final class AutomationCardHost {
-  let view = AutomationRowView.Card(frame: .zero)
-
-  var hasFocus: Bool {
-    #if os(macOS)
-      guard let responder = unsafe view.window?.firstResponder as? NSView else { return false }
-      return responder === view || responder.isDescendant(of: view)
-    #else
-      return view.containsResponder
-    #endif
+  private func addCard() -> AutomationCardView {
+    let view = AutomationCardView(frame: .zero)
+    addSubview(view)
+    return view
   }
 }
 
-#if os(iOS)
-  extension UIView {
-    fileprivate var containsResponder: Bool {
-      isFocused || isFirstResponder || subviews.contains { $0.containsResponder }
-    }
-  }
-#endif
+struct AutomationCardActions {
+  var edit: (@MainActor () -> Void)?
+  var togglePaused: (@MainActor () -> Void)?
+  var runNow: (@MainActor () -> Void)?
+  var delete: (@MainActor () -> Void)?
+  var share: (@MainActor () -> Void)?
+  var clone: (@MainActor () -> Void)?
+  var offersClone = false
+  var openLastRun: (@MainActor () -> Void)?
+  var open: (@MainActor () -> Void)?
 
-// MARK: - AutomationCardCommand
-
-/// The same menu drives the card’s action button and context menu on both platforms.
-struct AutomationCardCommand: Identifiable {
-  let id: String
-  let title: String
-  let symbol: String
-  let reason: String?
-  let perform: (@MainActor () -> Void)?
-
-  var destructive: Bool { id == "delete" }
-}
-
-extension AutomationRowView.Actions {
-  func commands(for row: AutomationRow) -> [AutomationCardCommand] {
-    var commands: [AutomationCardCommand] = []
-
+  func menuItems(for row: AutomationRow) -> [NativeMenuItem] {
+    var items: [NativeMenuItem] = []
     func append(
       _ id: String, _ title: String, _ symbol: String, _ action: (@MainActor () -> Void)?,
       ownerOnly: String, disabledReason: String? = nil
     ) {
       let reason = row.isReadOnly ? ownerOnly : disabledReason
       guard reason != nil || action != nil else { return }
-      commands.append(
-        AutomationCardCommand(
-          id: id, title: title, symbol: symbol, reason: reason,
-          perform: reason == nil ? action : nil))
+      let destructive = id == "delete"
+      items.append(
+        NativeMenuItem(
+          title: String(localized: String.LocalizationValue(title)), symbol: symbol,
+          identifier: "automation-\(id)", isEnabled: reason == nil && action != nil,
+          isDestructive: destructive, help: reason, separatorBefore: destructive,
+          perform: { if reason == nil { action?() } }))
     }
-
     if !row.isTrigger {
       append("run", "Run now", "play", runNow, ownerOnly: OwnerOnlyReason.runNow)
     }
     append("edit", "Edit", "pencil", edit, ownerOnly: OwnerOnlyReason.edit)
     append(
-      "share", "Share", "square.and.arrow.up", share,
-      ownerOnly: OwnerOnlyReason.share, disabledReason: row.shareDisabledReason)
+      "share", "Share", "square.and.arrow.up", share, ownerOnly: OwnerOnlyReason.share,
+      disabledReason: row.shareDisabledReason)
     if offersClone {
       append("clone", "Clone", "plus.square.on.square", clone, ownerOnly: OwnerOnlyReason.clone)
     }
-    if row.isPaused {
-      append("resume", "Resume", "play.circle", togglePaused, ownerOnly: OwnerOnlyReason.resume)
-    } else {
-      append("pause", "Pause", "pause", togglePaused, ownerOnly: OwnerOnlyReason.pause)
-    }
+    append(
+      row.isPaused ? "resume" : "pause", row.isPaused ? "Resume" : "Pause",
+      row.isPaused ? "play.circle" : "pause", togglePaused,
+      ownerOnly: row.isPaused ? OwnerOnlyReason.resume : OwnerOnlyReason.pause)
     if let openLastRun, !row.isReadOnly {
-      commands.append(
-        AutomationCardCommand(
-          id: "last", title: "Open last run",
-          symbol: "arrow.up.forward.app", reason: nil, perform: openLastRun))
+      items.append(
+        NativeMenuItem(
+          title: String(localized: "Open last run"), symbol: "arrow.up.forward.app",
+          identifier: "automation-last", perform: openLastRun))
     }
     append("delete", "Delete", "trash", delete, ownerOnly: OwnerOnlyReason.delete)
-    return commands
+    return items
   }
 }
 
-// MARK: - AutomationRowView
-
-/// Why each action on an automation shared with the caller is disabled (the web's
-/// `OWNER_ONLY_REASONS`).
 enum OwnerOnlyReason {
-  static let runNow = "Only the automation\u{2019}s owner can run it."
-  static let edit = "Only the automation\u{2019}s owner can edit it."
-  static let share = "Only the automation\u{2019}s owner can share it."
-  static let clone = "Only the automation\u{2019}s owner can clone it."
-  static let pause = "Only the automation\u{2019}s owner can pause it."
-  static let resume = "Only the automation\u{2019}s owner can resume it."
-  static let delete = "Only the automation\u{2019}s owner can delete it."
+  private static func owner(_ verb: String) -> String {
+    "Only the automation\u{2019}s owner can \(verb) it."
+  }
+  static let runNow = owner("run")
+  static let edit = owner("edit")
+  static let share = owner("share")
+  static let clone = owner("clone")
+  static let pause = owner("pause")
+  static let resume = owner("resume")
+  static let delete = owner("delete")
 }
-
-/// One automation card: name, failure warning, Paused pill, schedule and next run (or that a
-/// trigger runs when items match), and its menu. A shared one's actions show disabled.
-struct AutomationRowView {
-  struct Actions {
-    var edit: (@MainActor () -> Void)?
-    var togglePaused: (@MainActor () -> Void)?
-    var runNow: (@MainActor () -> Void)?
-    var delete: (@MainActor () -> Void)?
-    var share: (@MainActor () -> Void)?
-    var clone: (@MainActor () -> Void)?
-    /// The server clones automations: Clone shows, disabled on one shared with the caller.
-    var offersClone = false
-    var openLastRun: (@MainActor () -> Void)?
-    /// Opens the automation's page; without it a double click edits.
-    var open: (@MainActor () -> Void)?
-  }
-
-  let row: AutomationRow
-  let actions: Actions
-
-  typealias Card = AutomationCardView
-
-  func makeView(in context: NativeViewContext = .init()) -> Card {
-    let view = Card(frame: .zero)
-    update(view, in: context)
-    return view
-  }
-
-  func update(_ view: Card, in context: NativeViewContext) {
-    view.show(row: row, actions: actions, rightToLeft: context.isRightToLeft)
-  }
-}
-
-// MARK: - AutomationStyle
 
 enum AutomationStyle {
   static let cardRadius: CGFloat = 10
-
   static func gutter(_ layout: LayoutWidth) -> CGFloat {
     layout == .compact ? Theme.Spacing.large : Theme.Spacing.extraLarge
   }
-
   static func brandColor(_ source: String) -> NativeColor {
     switch source {
     case "jira": .systemBlue
@@ -293,60 +213,19 @@ enum AutomationStyle {
     default: .primaryText
     }
   }
-
   static func card(in context: NativeViewContext, highlighted: Bool = false) -> ThemeBackdrop {
     ThemeBackdrop(
-      .card(tint: highlighted ? .hover : nil, stroke: .border),
-      in: context, radius: cardRadius)
+      .card(tint: highlighted ? .hover : nil, stroke: .border), in: context, radius: cardRadius)
+  }
+  static func confirmDelete(
+    name: String, in context: NativeViewContext, action: @escaping @MainActor () -> Void
+  ) {
+    context.confirm(
+      "Delete this automation?", message: "“\(name)” stops running. Sessions it started stay.",
+      accept: "Delete", destructive: true, action: action)
   }
 }
 
-struct AutomationErrorBanner {
-  let message: String
-  var detail: String?
-  var actionTitle: String?
-  var action: (@MainActor () -> Void)?
-
-  func makeView(in context: NativeViewContext) -> NativeView {
-    let line = NativeStack(
-      .horizontal, spacing: Theme.Spacing.small, insets: .init(Theme.Spacing.medium))
-    line.backdrop = AutomationStyle.card(in: context)
-    line.append(contentIcon("exclamationmark.triangle.fill", color: .systemRed))
-    let text = NativeStack(
-      spacing: Theme.Spacing.tiny, views: [contentLabel(message, font: context.font(.body))])
-    if let detail {
-      text.append(
-        contentLabel(detail, font: context.font(.caption1), color: .secondaryText, lines: 2))
-    }
-    line.append(text, share: 1)
-    if let actionTitle, let action {
-      line.append(ContentAction(actionTitle, in: context, action: action))
-    }
-    return line
-  }
-}
-
-struct AutomationLoadingRow {
-  let title: String
-  var verticalPadding: CGFloat = 48
-
-  func makeView(in context: NativeViewContext) -> NativeView {
-    let row = NativeStack(
-      .horizontal, spacing: Theme.Spacing.small,
-      insets: .init(horizontal: 0, vertical: verticalPadding))
-    row.appendSpace()
-    row.append(NativeSpinner(size: .small))
-    row.append(contentLabel(title, font: context.font(.body), color: .secondaryText))
-    row.appendSpace()
-    row.describeContent(title)
-    return row
-  }
-}
-
-// MARK: - AutomationPaletteActions
-
-/// QuickPick actions from a listed or open automation. The action ID includes its pause state
-/// so an old “Pause” command cannot resume a task that changed while the palette was open.
 struct AutomationPaletteActions {
   let id: String
   let name: String
@@ -375,16 +254,17 @@ struct AutomationPaletteActions {
         paused ? "resume" : "pause", paused ? "Resume \(quoted)" : "Pause \(quoted)",
         paused ? "play.circle" : "pause.circle", togglePaused),
       command("delete", "Delete \(quoted)…", "trash", delete),
-    ].compactMap { $0 }
+    ].compactMap(\.self)
   }
 
   private func command(
     _ verb: String, _ title: String, _ symbol: String, _ action: (@MainActor () -> Void)?,
     reason: String? = nil, enabled: Bool = true
   ) -> PagePaletteAction? {
-    guard let action else { return nil }
-    return PagePaletteAction(
-      "\(verb)-\(id)", title, symbol: symbol, detail: reason ?? "Automation",
-      enabled: editable && enabled, run: action)
+    action.map {
+      PagePaletteAction(
+        "\(verb)-\(id)", title, symbol: symbol, detail: reason ?? "Automation",
+        enabled: editable && enabled, run: $0)
+    }
   }
 }

@@ -1,71 +1,41 @@
 //! Which sessions have activity the caller has not seen, and the `mark seen` write.
-//!
-//! The server keeps a per-viewer read state: list and update rows carry `viewer_last_seen` (Unix
-//! seconds, `null` when never seen) and `viewer_unread` (an explicit "marked unread"), and
-//! `PUT /v1/sessions/{id}/read-state` with `{last_seen, unread}` sets it (`204`). The rules match
-//! the web's `useUnseenConversations`:
-//! - A session is **unseen** when it is not running and its `updated_at` is past the baseline:
-//!   the newest of the server's `viewer_last_seen`, this device's own marks, and, when neither
-//!   exists, the `updated_at` it had when this device first saw it ("read as of first sight", so
-//!   a server that lost its state never lights up every row).
-//! - It is **unread** when unseen or explicitly marked unread.
-//! - **Mark seen** applies to an unread session and sets the baseline to the later of now and
-//!   `updated_at`. While the user only keeps looking ([`SeenReason::Viewing`]) an explicit unread
-//!   stays; opening the session ([`SeenReason::Opened`]) clears it.
-//!
-//! The write is [`crate::ClientCore::put_read_state`].
-//!
-//! **A muted session is never unread** for the caller: no dot, badge or Unread entry. It can still
-//! be marked seen (so unmuting doesn't light up what was read meanwhile), but not marked unread.
-//!
-//! **The server is authoritative.** Its baseline always counts, and its explicit flag wins once
-//! this device's last mark is settled: the server reported it back, or the write succeeded
-//! ([`ReadState::mark_written`]) and a later row arrived. Until then (the write is in flight,
-//! failed, or the row came from before it) the mark stands. Device-local marks are only a
-//! fallback for older servers, which receive no write, and for a server that lost its state.
-//! The host can save these marks per account and restore them before observing rows.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::client::projects::ProjectSummary;
 use crate::client::sessions::{SessionSummary, SummaryStatus};
+use crate::macros::pub_structs;
 
 /// Why a session is being marked seen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SeenReason {
     /// The user opened it: reading it clears an explicit unread.
     Opened,
-    /// It stays open and focused while it changes, or focus returned to it: an explicit unread
-    /// stays.
+    /// It stays open and focused while it changes, or focus returned to it: an explicit unread stays.
     Viewing,
 }
 
-/// The `PUT /v1/sessions/{id}/read-state` body for one session.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ReadMark {
-    /// The session.
-    pub session_id: String,
-    /// The new baseline, Unix seconds.
-    pub last_seen: i64,
-    /// The explicit unread flag to store.
-    pub unread: bool,
+pub_structs! {
+    /// The `PUT /v1/sessions/{id}/read-state` body for one session.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct ReadMark {
+        pub session_id: String => "The session.",
+        pub last_seen: i64 => "The new baseline, Unix seconds.",
+        pub unread: bool => "The explicit unread flag to store.",
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 enum Delivery {
-    /// No write was attempted because this server had no viewer read state.
     Local,
-    /// A write is in flight, failed, or could not be sent while offline.
     Pending,
     Written,
-    /// A live viewer row settled this write. Later cached rows are authoritative too.
     Observed,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct Pending {
     last_seen: i64,
-    /// The explicit unread flag the mark stores.
     unread: bool,
     delivery: Delivery,
 }
@@ -107,17 +77,12 @@ struct Mute {
 struct Entry {
     updated_at: i64,
     running: bool,
-    /// The server's report, when a row carried one.
     server_last_seen: Option<i64>,
     server_unread: bool,
-    /// This device's newest mark.
     local_mark: Option<i64>,
-    /// The last mark until the server settles it.
     pending: Option<Pending>,
-    /// `updated_at` at first sight, when no baseline existed anywhere.
     first_sight: Option<i64>,
     mute: Mute,
-    /// A filing can outlive the current page and needs rechecking when a project changes.
     owner: Option<String>,
     project_id: Option<String>,
     project_label: Option<String>,
@@ -135,8 +100,6 @@ impl Entry {
             .max()
     }
 
-    /// The server's explicit unread, unless this device's mark is not settled yet: then the
-    /// mark's.
     const fn explicitly_unread(&self) -> bool {
         match self.pending {
             Some(pending) => pending.unread,
@@ -144,7 +107,6 @@ impl Entry {
         }
     }
 
-    /// Unread as the read state alone has it, muted or not.
     fn is_unread(&self) -> bool {
         unseen(
             self.explicitly_unread(),
@@ -154,7 +116,6 @@ impl Entry {
         )
     }
 
-    /// Unread as the caller sees it: never while muted.
     fn shows_unread(&self) -> bool {
         !self.is_muted() && self.is_unread()
     }
@@ -322,8 +283,7 @@ impl ReadState {
         self.server_tracks_reads
     }
 
-    /// Whether `session_id` has activity the caller has not seen (false for an unknown or muted
-    /// session).
+    /// Whether `session_id` has activity the caller has not seen (false for an unknown or muted session).
     #[must_use]
     pub fn is_unread(&self, session_id: &str) -> bool {
         self.sessions
@@ -347,8 +307,7 @@ impl ReadState {
             .collect()
     }
 
-    /// Every muted session with activity the caller has not seen: it shows no unread, but can
-    /// still be marked read.
+    /// Every muted session with activity the caller has not seen: it shows no unread, but can still be marked read.
     #[must_use]
     pub fn muted_unseen_ids(&self) -> BTreeSet<String> {
         self.sessions
@@ -379,8 +338,7 @@ impl ReadState {
         }
     }
 
-    /// Marks `session_id` seen at `now_seconds` and returns the write to send, or `None` when
-    /// nothing changes: it is not unread, or it is explicitly unread and only being viewed.
+    /// Marks `session_id` seen at `now_seconds` and returns the write to send, or `None` when nothing changes: it is not unread, or it is explicitly unread and only being viewed.
     pub fn mark_seen(
         &mut self,
         session_id: &str,
@@ -418,9 +376,7 @@ impl ReadState {
         })
     }
 
-    /// Marks `session_id` unread explicitly (the row menu's "Mark as unread") and returns the
-    /// write, or `None` when it is already explicitly unread or muted. The baseline stays, so a
-    /// later "Mark as read" or opening the session clears it.
+    /// Marks `session_id` unread explicitly (the row menu's "Mark as unread") and returns the write, or `None` when it is already explicitly unread or muted.
     pub fn mark_unread(&mut self, session_id: &str) -> Option<ReadMark> {
         let entry = self.entry(session_id);
         if entry.explicitly_unread() || entry.is_muted() {

@@ -11,11 +11,8 @@ import QuartzCore
 
 /// Connection status line shown while reconnecting, unreachable, or freshly reconnected.
 nonisolated public enum ConnectionBannerState: Hashable, Sendable {
-  /// Connection dropped and is automatically restoring; optional detail explains why.
   case reconnecting(detail: String?)
-  /// Server could not be reached and Retry is offered.
   case unreachable(detail: String?)
-  /// Connection restored; shown briefly before hiding.
   case reconnected
 
   /// Banner headline.
@@ -145,8 +142,7 @@ private final class ConnectionLine: NativeSlot {
   }
 
   private func announce() {
-    guard let status else { return }
-    AccessibilityNotification.Announcement(status.announcement).post()
+    if let status { AccessibilityNotification.Announcement(status.announcement).post() }
   }
 }
 
@@ -214,7 +210,7 @@ final class TransientBannerPresenter: NativeSlot {
         observation.bind({ banner.value }, update: { [weak self] in self?.display($0) })
       } else {
         observation.cancel()
-        display(nil)
+        display(nil as TransientBanner?)
       }
     }
   }
@@ -248,17 +244,17 @@ final class TransientBannerPresenter: NativeSlot {
     row.append(contentIcon(current.symbol ?? symbol))
     row.append(contentLabel(current.message, font: context.font(.callout)), share: 1)
     if let title = current.actionTitle, let action {
-      let button = ContentAction(title, in: context) { [weak self] in
-        action(current)
-        self?.hide(current)
-      }
-      row.append(button.named("transient-banner-action"))
+      row.append(
+        ContentAction(title, in: context) { [weak self] in
+          action(current)
+          self?.hide(current)
+        }.named("transient-banner-action"))
     }
     if dismissible {
-      let close = ContentAction("Dismiss", symbol: "xmark", iconOnly: true, in: context) {
-        [weak self] in self?.hide(current)
-      }
-      row.append(close.named("transient-banner-dismiss"))
+      row.append(
+        ContentAction("Dismiss", symbol: "xmark", iconOnly: true, in: context) { [weak self] in
+          self?.hide(current)
+        }.named("transient-banner-dismiss"))
     }
     row.backdrop = ThemeBackdrop(.glass(), in: context, radius: 24)
     bar = row.named("transient-banner")
@@ -274,13 +270,9 @@ final class TransientBannerPresenter: NativeSlot {
   }
 
   private func animate(_ row: NativeStack) {
-    guard !context.accessibilityReduceMotion, Theme.Motion.feedback > 0 else { return }
-    #if os(macOS)
-      row.wantsLayer = true
-      guard let layer = row.layer else { return }
-    #else
-      let layer = row.layer
-    #endif
+    guard !context.accessibilityReduceMotion, Theme.Motion.feedback > 0,
+      let layer = row.backingLayer
+    else { return }
     let fade = CABasicAnimation(keyPath: "opacity")
     fade.fromValue = 0
     fade.toValue = 1
@@ -297,7 +289,7 @@ final class TransientBannerPresenter: NativeSlot {
   private func hide(_ current: TransientBanner) {
     guard banner.value?.id == current.id else { return }
     banner.value = nil
-    display(nil)
+    display(nil as TransientBanner?)
   }
 }
 
@@ -312,8 +304,7 @@ public struct CopyAction: Equatable {
   }
 
   func filePath(_ text: String) {
-    let accepted = Pasteboard.write(text)
-    presenter?.confirm?(accepted ? "Copied path" : "Couldn't copy the path")
+    presenter?.confirm?(Pasteboard.write(text) ? "Copied path" : "Couldn't copy the path")
   }
 
   /// Equal when backed by the same window presenter.

@@ -28,6 +28,7 @@ pub(crate) fn fixture_lines(relative: &str) -> Vec<Value> {
 #[derive(Debug, Clone)]
 pub(crate) struct RecordedFrame {
     pub(crate) event: String,
+    #[allow(dead_code, reason = "retained for debugging recorded SSE fixtures")]
     pub(crate) data: Value,
 }
 

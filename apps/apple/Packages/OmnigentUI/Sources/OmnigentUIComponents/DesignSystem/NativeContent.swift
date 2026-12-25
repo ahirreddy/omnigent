@@ -1,4 +1,5 @@
 public import OmnigentPlatform
+import QuartzCore
 
 #if os(macOS)
   public import AppKit
@@ -22,10 +23,7 @@ public func contentLabel(
 ) -> ContentLabel {
   let label = NativeLabel(text, font: font, lines: lines)
   label.textColor = color
-  #if os(macOS)
-    label.cell?.isScrollable = false
-    label.isSelectable = selectable
-  #endif
+  label.configureContentLabel(selectable: selectable)
   return label
 }
 
@@ -41,28 +39,7 @@ public func contentLabel(
   ) {
     invoke = action
     super.init(frame: .zero)
-    #if os(macOS)
-      isBordered = false
-      title = iconOnly ? "" : label
-      font = context.font(.body)
-      if let symbol {
-        image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
-        imagePosition = iconOnly ? .imageOnly : .imageLeading
-      }
-      contentTintColor = context.controlAccent
-      if iconOnly { toolTip = label }
-      target = self
-      self.action = #selector(pressed)
-    #else
-      var style = UIButton.Configuration.plain()
-      style.title = iconOnly ? nil : label
-      style.image = symbol.flatMap { UIImage(systemName: $0) }
-      style.imagePadding = 5
-      style.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: 6, bottom: 4, trailing: 6)
-      configuration = style
-      tintColor = context.controlAccent
-      addTarget(self, action: #selector(pressed), for: .primaryActionTriggered)
-    #endif
+    configurePlatformAction(label, symbol: symbol, iconOnly: iconOnly, in: context)
     configureAccessibility(label: label)
     isEnabled = context.isEnabled
   }
@@ -71,30 +48,15 @@ public func contentLabel(
   @available(*, unavailable)
   public required init?(coder: NSCoder) { nil }
 
-  @objc private func pressed() {
-    guard isEnabled else { return }
-    invoke()
+  @objc fileprivate func pressed() {
+    if isEnabled { invoke() }
   }
 
   public override var intrinsicContentSize: CGSize {
     let size = super.intrinsicContentSize
-    #if os(macOS)
-      let minimum: CGFloat = 22
-    #else
-      let minimum: CGFloat = 40
-    #endif
-    return CGSize(width: max(minimum, size.width), height: max(minimum, size.height))
-  }
-
-  func setPresentation(title: String? = nil, symbol: String? = nil) {
-    #if os(macOS)
-      if let title { self.title = title }
-      if let symbol { image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil) }
-    #else
-      if let title { configuration?.title = title }
-      if let symbol { configuration?.image = UIImage(systemName: symbol) }
-    #endif
-    (contentParent as? NativeLayoutView)?.invalidateMeasurement()
+    return CGSize(
+      width: max(Self.minimumIntrinsicSide, size.width),
+      height: max(Self.minimumIntrinsicSide, size.height))
   }
 }
 
@@ -168,37 +130,97 @@ extension NativeView {
     return self
   }
 
-  /// Supplies a tooltip on macOS or an accessibility hint on iOS.
-  public func explain(_ hint: String?) {
-    #if os(macOS)
-      toolTip = hint
-    #else
-      accessibilityHint = hint
-    #endif
-  }
-
   /// Immediate parent in the native view hierarchy.
-  public var contentParent: NativeView? {
-    #if os(macOS)
-      unsafe superview
-    #else
-      superview
-    #endif
-  }
+  public var contentParent: NativeView? { parentView }
 
   /// Whether the view currently belongs to a window.
   public var contentIsAttached: Bool { isAttachedToWindow }
+
+  func addSublayer(_ sublayer: CALayer, masksToBounds: Bool? = nil) {
+    backingLayer?.addSublayer(sublayer)
+    if let masksToBounds { backingLayer?.masksToBounds = masksToBounds }
+  }
+
+  func setLayerZPosition(_ value: CGFloat) { backingLayer?.zPosition = value }
+
+  func setLayerShadow(
+    opacity: Float, radius: CGFloat, offset: CGSize = CGSize(width: 0, height: 1),
+    path: CGPath? = nil
+  ) {
+    guard let target = backingLayer else { return }
+    target.shadowColor = NativeColor.black.cgColor
+    target.shadowOpacity = opacity
+    target.shadowRadius = radius
+    target.shadowOffset = offset
+    if let path { target.shadowPath = path }
+  }
 }
 
-extension ContentLabel {
-  /// Updates a label only when its text has changed.
-  public func setContent(_ text: String) {
-    #if os(macOS)
-      if stringValue != text { stringValue = text }
-    #else
-      if self.text != text { self.text = text }
-    #endif
+class InteractiveRowButton: ContentButton, NativeMeasuring {
+  var onPress: (@MainActor () -> Void)?
+  private(set) var isHovered = false
+
+  #if os(macOS)
+    override var isFlipped: Bool { true }
+    override func hitTest(_ point: NSPoint) -> NSView? { super.hitTest(point) == nil ? nil : self }
+    override func highlight(_ flag: Bool) {
+      super.highlight(flag)
+      updateHighlight()
+    }
+    override func layout() {
+      super.layout()
+      arrange(in: bounds)
+    }
+  #else
+    override var isHighlighted: Bool {
+      didSet { if oldValue != isHighlighted { updateHighlight() } }
+    }
+    override func layoutSubviews() {
+      super.layoutSubviews()
+      arrange(in: bounds)
+    }
+    override func sizeThatFits(_ size: CGSize) -> CGSize { preferredSize(in: .init(size)) }
+  #endif
+
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    configureInteractiveRowButton()
+    configureAccessibility(role: .button, isElement: true)
+    onHover { [weak self] inside in
+      self?.isHovered = inside
+      self?.updateHighlight()
+    }
   }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { nil }
+
+  func preferredSize(in limit: ControlSizeLimit) -> CGSize { .zero }
+  func arrange(in rect: CGRect) {}
+  func updateHighlight() {}
+
+  @objc fileprivate func pressed() {
+    if isEnabled { onPress?() }
+  }
+}
+
+@MainActor func contentErrorState(
+  symbol: String, symbolSize: CGFloat = 36, title: String, message: String,
+  retryTitle: String = "Retry", retryID: String? = nil, in context: NativeViewContext,
+  retry: (@MainActor () -> Void)? = nil
+) -> NativeView {
+  let stack = NativeStack(
+    spacing: Theme.Spacing.medium, insets: .init(Theme.Spacing.large), alignment: .center,
+    views: [
+      contentIcon(symbol, size: symbolSize), context.formHeading(title),
+      contentLabel(message, font: context.font(.body), color: .secondaryText),
+    ])
+  if let retry {
+    let button = ContentAction(retryTitle, in: context, action: retry)
+    if let retryID { button.identify(retryID) }
+    stack.append(button)
+  }
+  return NativeScrollPane(content: stack, centersShortContent: true)
 }
 
 /// Builds a menu button whose entries are evaluated when opened.
@@ -208,26 +230,7 @@ extension ContentLabel {
   entries: @escaping @MainActor () -> [TabMenuEntry]
 ) -> ContentAction {
   let button = ContentAction(title, symbol: symbol, iconOnly: iconOnly, in: context) {}
-  #if os(macOS)
-    button.setAccessibilityRole(.popUpButton)
-    button.cell?.setAccessibilityRole(.popUpButton)
-    button.invoke = { [weak button] in
-      guard let button else { return }
-      let menu = NSMenu(title: title)
-      MacTabMenu.append(entries(), to: menu)
-      if let sectionTitle, let index = menu.items.firstIndex(where: \.isSeparatorItem) {
-        menu.insertItem(.sectionHeader(title: sectionTitle), at: index + 1)
-      }
-      menu.popUp(positioning: nil, at: NSPoint(x: 0, y: button.bounds.maxY), in: button)
-    }
-  #else
-    button.showsMenuAsPrimaryAction = true
-    button.menu = UIMenu(children: [
-      UIDeferredMenuElement.uncached { complete in
-        MainActor.assumeIsolated { complete(MobileTabMenu.elements(entries())) }
-      }
-    ])
-  #endif
+  button.attachTabMenu(title: title, sectionTitle: sectionTitle, entries: entries)
   return button
 }
 
@@ -243,14 +246,7 @@ public final class PressableContent: NativeSlot {
     button = ContentAction(label, iconOnly: true, in: context, action: action)
     super.init(frame: .zero)
     content = view
-    #if os(macOS)
-      button.image = nil
-      button.title = ""
-      button.isTransparent = true
-    #else
-      button.configuration = nil
-      button.setTitle(nil, for: .normal)
-    #endif
+    button.makeTransparentOverlay()
     addSubview(button)
   }
 
@@ -272,19 +268,13 @@ public final class PressableContent: NativeSlot {
   ObservedContent(
     reading: { expanded.value },
     render: { open in
-      let stack = NativeStack(.vertical, spacing: Theme.Spacing.small)
       let button = ContentAction(
         title, symbol: open ? "chevron.down" : "chevron.right", in: context
       ) { expanded.value.toggle() }
-      #if os(macOS)
-        button.alignment = .left
-      #else
-        button.contentHorizontalAlignment = .leading
-      #endif
+      button.alignLeading()
       button.configureAccessibility(id: identifier, value: open ? "Expanded" : "Collapsed")
-      stack.append(button)
-      if open { stack.append(detail()) }
-      return stack
+      return NativeStack(
+        .vertical, spacing: Theme.Spacing.small, views: open ? [button, detail()] : [button])
     })
 }
 
@@ -329,6 +319,132 @@ public final class PressableContent: NativeSlot {
 }
 
 #if os(macOS)
+  extension NativeView {
+    /// Supplies a tooltip on macOS or an accessibility hint on iOS.
+    public func explain(_ hint: String?) { toolTip = hint }
+
+    var backingLayer: CALayer? {
+      wantsLayer = true
+      return layer
+    }
+    var currentGraphicsContext: CGContext? { NSGraphicsContext.current?.cgContext }
+    func setTransparentForRedraw() {}
+
+    func setCustomAccessibilityActions(
+      _ actions: [(name: String, perform: @MainActor () -> Bool)]
+    ) {
+      setAccessibilityCustomActions(
+        actions.map { item in
+          NSAccessibilityCustomAction(name: item.name) {
+            MainActor.assumeIsolated { item.perform() }
+          }
+        })
+    }
+  }
+
+  extension ContentLabel {
+    fileprivate func configureContentLabel(selectable: Bool) {
+      cell?.isScrollable = false
+      isSelectable = selectable
+    }
+
+    /// Updates a label only when its text has changed.
+    public func setContent(_ text: String) {
+      if stringValue != text { stringValue = text }
+    }
+  }
+
+  extension ContentButton {
+    func cancelButtonTracking() { cancelPress() }
+    func setKeyEquivalent(_ key: String) { keyEquivalent = key }
+  }
+
+  extension NativeButton {
+    func setAccentFill(_ color: NativeColor) { bezelColor = color }
+  }
+
+  extension NativeSegments {
+    func clearSelection() { selectedSegment = -1 }
+  }
+
+  extension ContentAction {
+    fileprivate static let minimumIntrinsicSide: CGFloat = 22
+
+    fileprivate func configurePlatformAction(
+      _ label: String, symbol: String?, iconOnly: Bool, in context: NativeViewContext
+    ) {
+      isBordered = false
+      title = iconOnly ? "" : label
+      font = context.font(.body)
+      if let symbol {
+        image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+        imagePosition = iconOnly ? .imageOnly : .imageLeading
+      }
+      contentTintColor = context.controlAccent
+      if iconOnly { toolTip = label }
+      target = self
+      action = #selector(pressed)
+    }
+
+    func setPresentation(title: String? = nil, symbol: String? = nil) {
+      if let title { self.title = title }
+      if let symbol { image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil) }
+      (parentView as? NativeLayoutView)?.invalidateMeasurement()
+    }
+
+    func setTintColor(_ color: NativeColor) { contentTintColor = color }
+    func setSelectedState(_ selected: Bool) { state = selected ? .on : .off }
+    func alignLeading() { alignment = .left }
+
+    func applyProminentChrome(primary: Bool, in context: NativeViewContext) {
+      isBordered = true
+      bezelStyle = .push
+      if primary { bezelColor = context.controlAccent }
+    }
+
+    func applyLinkStyle(
+      title: String? = nil, font: NativeFont, color: NativeColor, rtl: Bool? = nil
+    ) {
+      if let title { self.title = title }
+      self.font = font
+      alignment = rtl.map { $0 ? .right : .left } ?? .natural
+      lineBreakMode = .byTruncatingTail
+      cell?.lineBreakMode = .byTruncatingTail
+      contentTintColor = color
+    }
+
+    fileprivate func makeTransparentOverlay() {
+      image = nil
+      title = ""
+      isTransparent = true
+    }
+
+    fileprivate func attachTabMenu(
+      title: String, sectionTitle: String?, entries: @escaping @MainActor () -> [TabMenuEntry]
+    ) {
+      setAccessibilityRole(.popUpButton)
+      cell?.setAccessibilityRole(.popUpButton)
+      invoke = { [weak self] in
+        guard let self else { return }
+        let menu = NSMenu(title: title)
+        MacTabMenu.append(entries(), to: menu)
+        if let sectionTitle, let index = menu.items.firstIndex(where: \.isSeparatorItem) {
+          menu.insertItem(.sectionHeader(title: sectionTitle), at: index + 1)
+        }
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: bounds.maxY), in: self)
+      }
+    }
+  }
+
+  extension InteractiveRowButton {
+    fileprivate func configureInteractiveRowButton() {
+      title = ""
+      isBordered = false
+      target = self
+      action = #selector(pressed)
+    }
+  }
+
   /// Keeps the responder in place while tracking a press in a hosted view.
   public class MacPressButton: NSButton {
     final class AccessibleCell: NSButtonCell {
@@ -338,10 +454,7 @@ public final class PressableContent: NativeSlot {
     }
 
     private var trackingPress = false
-
-    public override var isEnabled: Bool {
-      didSet { if !isEnabled { cancelPress() } }
-    }
+    public override var isEnabled: Bool { didSet { if !isEnabled { cancelPress() } } }
 
     func cancelPress() {
       guard trackingPress else { return }
@@ -356,8 +469,7 @@ public final class PressableContent: NativeSlot {
     }
 
     public override func mouseDragged(with event: NSEvent) {
-      guard trackingPress else { return }
-      highlight(bounds.contains(convert(event.locationInWindow, from: nil)))
+      if trackingPress { highlight(bounds.contains(convert(event.locationInWindow, from: nil))) }
     }
 
     public override func mouseUp(with event: NSEvent) {
@@ -397,9 +509,121 @@ public final class PressableContent: NativeSlot {
       MacTabMenu.append(entries(), to: menu)
     }
   }
-
-  typealias MacTableRowChanges = NativeTableRowDiff
 #else
+  extension NativeView {
+    /// Supplies a tooltip on macOS or an accessibility hint on iOS.
+    public func explain(_ hint: String?) { accessibilityHint = hint }
+
+    var backingLayer: CALayer? { layer }
+    var currentGraphicsContext: CGContext? { UIGraphicsGetCurrentContext() }
+
+    func setTransparentForRedraw() {
+      isOpaque = false
+      contentMode = .redraw
+    }
+
+    func setCustomAccessibilityActions(
+      _ actions: [(name: String, perform: @MainActor () -> Bool)]
+    ) {
+      accessibilityCustomActions = actions.map { item in
+        UIAccessibilityCustomAction(name: item.name) { _ in item.perform() }
+      }
+    }
+  }
+
+  extension ContentLabel {
+    fileprivate func configureContentLabel(selectable: Bool) {}
+
+    /// Updates a label only when its text has changed.
+    public func setContent(_ text: String) {
+      if self.text != text { self.text = text }
+    }
+  }
+
+  extension ContentButton {
+    func cancelButtonTracking() { cancelTracking(with: nil) }
+    func setKeyEquivalent(_ key: String) {}
+  }
+
+  extension NativeButton {
+    func setAccentFill(_ color: NativeColor) { configuration?.baseBackgroundColor = color }
+  }
+
+  extension NativeSegments {
+    func clearSelection() { selectedSegmentIndex = -1 }
+  }
+
+  extension ContentAction {
+    fileprivate static let minimumIntrinsicSide: CGFloat = 40
+
+    fileprivate func configurePlatformAction(
+      _ label: String, symbol: String?, iconOnly: Bool, in context: NativeViewContext
+    ) {
+      var style = UIButton.Configuration.plain()
+      style.title = iconOnly ? nil : label
+      style.image = symbol.flatMap { UIImage(systemName: $0) }
+      style.imagePadding = 5
+      style.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: 6, bottom: 4, trailing: 6)
+      configuration = style
+      tintColor = context.controlAccent
+      addTarget(self, action: #selector(pressed), for: .primaryActionTriggered)
+    }
+
+    func setPresentation(title: String? = nil, symbol: String? = nil) {
+      if let title { configuration?.title = title }
+      if let symbol { configuration?.image = UIImage(systemName: symbol) }
+      (parentView as? NativeLayoutView)?.invalidateMeasurement()
+    }
+
+    func setTintColor(_ color: NativeColor) { tintColor = color }
+    func setSelectedState(_ selected: Bool) { isSelected = selected }
+    func alignLeading() { contentHorizontalAlignment = .leading }
+
+    func applyProminentChrome(primary: Bool, in context: NativeViewContext) {
+      var style = primary ? UIButton.Configuration.filled() : .bordered()
+      style.title = configuration?.title
+      style.image = configuration?.image
+      style.imagePadding = 6
+      configuration = style
+    }
+
+    func applyLinkStyle(
+      title: String? = nil, font: NativeFont, color: NativeColor, rtl: Bool? = nil
+    ) {
+      var config = configuration ?? .plain()
+      config.contentInsets = .zero
+      config.titleLineBreakMode = .byTruncatingTail
+      if let text = title ?? config.title {
+        config.attributedTitle = AttributedString(text, attributes: AttributeContainer().font(font))
+      }
+      configuration = config
+      contentHorizontalAlignment = rtl.map { $0 ? .right : .left } ?? .leading
+      tintColor = color
+    }
+
+    fileprivate func makeTransparentOverlay() {
+      configuration = nil
+      setTitle(nil, for: .normal)
+    }
+
+    fileprivate func attachTabMenu(
+      title: String, sectionTitle: String?, entries: @escaping @MainActor () -> [TabMenuEntry]
+    ) {
+      showsMenuAsPrimaryAction = true
+      menu = UIMenu(children: [
+        UIDeferredMenuElement.uncached { complete in
+          MainActor.assumeIsolated { complete(MobileTabMenu.elements(entries())) }
+        }
+      ])
+    }
+  }
+
+  extension InteractiveRowButton {
+    fileprivate func configureInteractiveRowButton() {
+      addTarget(self, action: #selector(pressed), for: .primaryActionTriggered)
+    }
+  }
+
   /// Routes VoiceOver activation to the same primary action as a tap.
   public class TouchPrimaryActionButton: UIButton {
     public override func accessibilityActivate() -> Bool {

@@ -7,70 +7,69 @@ public import OmnigentPlatform
   public import UIKit
 #endif
 
-/// One MCP server row in the create-agent form.
+/// MCP server row in the create-agent form.
 nonisolated public struct AgentMCPServerForm: Hashable, Sendable, Identifiable {
-  /// How the server runs.
-  public enum Transport: String, Hashable, Sendable, CaseIterable { case stdio, http }
+  /// Transport used by the MCP server.
+  public enum Transport: String, Hashable, Sendable, CaseIterable {
+    case stdio
+    case http
+  }
 
-  /// Row id.
+  /// Stable row identifier.
   public var id = UUID()
-  /// Tool name.
+  /// Server display name.
   public var name = ""
-  /// Transport.
+  /// Transport mode.
   public var transport = Transport.stdio
-  /// Executable (stdio).
+  /// Executable path or command (stdio).
   public var command = ""
   /// Space-separated arguments (stdio).
   public var arguments = ""
   /// `KEY=VALUE` lines (stdio).
   public var environment = ""
-  /// Endpoint (http).
+  /// Endpoint URL (http).
   public var url = ""
-  /// `Name: value` lines (http).
+  /// `Name: value` header lines (http).
   public var headers = ""
 
-  /// An empty row.
+  /// Creates an empty MCP server form row.
   public init() {}
 }
 
-/// The create-agent form, as typed.
+/// Editable custom-agent form state.
 nonisolated public struct AgentForm: Hashable, Sendable {
-  /// Name: letters, numbers, hyphens and underscores.
+  /// Agent identifier using letters, numbers, hyphens, and underscores.
   public var name = ""
-  /// Description.
+  /// Optional description.
   public var description = ""
-  /// Instructions (`AGENTS.md`).
+  /// Agent instructions (`AGENTS.md`).
   public var instructions = ""
-  /// Harness id.
+  /// Target harness identifier.
   public var harness: String
-  /// Model.
+  /// Optional model override.
   public var model = ""
-  /// MCP servers.
+  /// Configured MCP servers.
   public var mcpServers: [AgentMCPServerForm] = []
 
-  /// An empty form on `harness`.
-  public init(harness: String) {
-    self.harness = harness
-  }
+  /// Creates an empty form targeting `harness`.
+  public init(harness: String) { self.harness = harness }
 }
 
-/// A harness a custom agent can run on.
+/// Harness option available for custom agents.
 nonisolated public struct AgentHarnessOption: Hashable, Sendable, Identifiable {
-  /// Harness id.
+  /// Harness identifier.
   public let id: String
-  /// Label.
+  /// Display label.
   public let label: String
 
-  /// Creates an option.
+  /// Creates a harness option.
   public init(id: String, label: String) {
     self.id = id
     self.label = label
   }
 }
 
-/// The web's "Create custom agent" dialog: name, description, instructions, harness, model and
-/// MCP servers, with "Import Bundle…" for a `.tar.gz` made elsewhere. Settings reuses the form
-/// with its own title and save label.
+/// Custom-agent creation and edit sheet supporting MCP servers and bundle import.
 public struct CreateAgentSheet {
   private let harnesses: [AgentHarnessOption]
   private let title: String
@@ -122,15 +121,14 @@ public struct CreateAgentSheet {
           enabled: problem == nil, busy: current.isSaving, canCancelWhileBusy: true, reason: problem
         )
       }
-      page.fields.append(ObservedContent { input.value.notice.map { context.formDetail($0) } })
-      page.fields.append(
+      page.fields.setViews([
+        ObservedContent { input.value.notice.map { context.formDetail($0) } },
         ObservedContent(
           reading: { input.value.isSaving },
           render: { saving in
-            let values = context.setting(\.isEnabled, context.isEnabled && !saving)
-            return Self.fields(input, form: form, in: values)
-          }))
-      page.fields.append(
+            Self.fields(
+              input, form: form, in: context.setting(\.isEnabled, context.isEnabled && !saving))
+          }),
         ObservedContent {
           let current = input.value
           let problem = form.value.name.isEmpty ? nil : current.problem(form.value)
@@ -140,91 +138,86 @@ public struct CreateAgentSheet {
             message, symbol: "exclamationmark.triangle.fill", in: context,
             color: tint.resolve(in: context), selectable: true
           ).named("create-agent-error")
-        })
+        },
+      ])
       return page.named("create-agent-sheet")
     }
   }
 
-  /// Changes the saving state without clearing the form on a recoverable error.
+  /// Updates the saving state without clearing the form on a recoverable error.
   public func update(_ view: NativeView, in context: NativeViewContext) {
     (view as? ContentFormHost<Self>)?.input.value = self
   }
 
   private static func fields(
-    _ input: NativeValue<Self>, form: NativeValue<AgentForm>,
-    in context: NativeViewContext
+    _ input: NativeValue<Self>, form: NativeValue<AgentForm>, in context: NativeViewContext
   ) -> NativeView {
-    let fields = NativeStack(spacing: Theme.Spacing.medium)
-    fields.append(
-      context.formSection(views: [
-        ContentField("Name", text: form.name, in: context).named("create-agent-name"),
-        ContentField("Description (optional)", text: form.description, in: context),
+    NativeStack(
+      spacing: Theme.Spacing.medium,
+      views: [
+        context.formSection(views: [
+          ContentField("Name", text: form.name, in: context).named("create-agent-name"),
+          ContentField("Description (optional)", text: form.description, in: context),
+          ObservedContent(
+            reading: { input.value.harnesses },
+            render: { options in
+              context.formChoice(
+                "Harness", selection: form.harness, options: options.map { ($0.id, $0.label) },
+                identifier: "create-agent-harness")
+            }),
+          ContentField("Model", text: form.model, in: context).named("create-agent-model"),
+        ]),
+        context.formSection(
+          "Instructions",
+          views: [
+            ContentField("Instructions", text: form.instructions, lines: 4...12, in: context)
+              .named("create-agent-instructions")
+          ]),
+        serverFields(form: form, in: context),
         ObservedContent(
-          reading: { input.value.harnesses },
-          render: { options in
-            context.formChoice(
-              "Harness", selection: form.harness,
-              options: options.map { ($0.id, $0.label) }, identifier: "create-agent-harness")
+          reading: { input.value.importBundle != nil },
+          render: { enabled in
+            guard enabled else { return nil }
+            return ContentAction(
+              "Import Bundle\u{2026}", symbol: "square.and.arrow.down", in: context
+            ) { input.value.importBundle?() }.named("create-agent-import")
           }),
-        ContentField("Model", text: form.model, in: context).named("create-agent-model"),
-      ]))
-    fields.append(
-      context.formSection(
-        "Instructions",
-        views: [
-          ContentField("Instructions", text: form.instructions, lines: 4...12, in: context)
-            .named("create-agent-instructions")
-        ]))
-    fields.append(serverFields(form: form, in: context))
-    fields.append(
-      ObservedContent(
-        reading: { input.value.importBundle != nil },
-        render: { enabled in
-          guard enabled else { return nil }
-          return ContentAction(
-            "Import Bundle\u{2026}", symbol: "square.and.arrow.down", in: context
-          ) {
-            input.value.importBundle?()
-          }.named("create-agent-import")
-        }))
-    return fields
+      ])
   }
 
-  private static func serverFields(
-    form: NativeValue<AgentForm>, in context: NativeViewContext
-  ) -> NativeView {
-    let servers = context.formSection("MCP Servers")
-    servers.append(
-      ObservedContent(
-        reading: { form.value.mcpServers.map(\.id) },
-        render: { ids in
-          let rows = NativeStack(spacing: Theme.Spacing.medium)
-          for id in ids {
-            if let initial = form.value.mcpServers.first(where: { $0.id == id }) {
-              rows.append(serverRow(initial, form: form, in: context))
-            }
-          }
-          return rows
-        }))
-    servers.append(
-      ContentAction("Add MCP Server", symbol: "plus", in: context) {
-        form.value.mcpServers.append(AgentMCPServerForm())
-      }.named("create-agent-add-mcp"))
-    return servers
+  private static func serverFields(form: NativeValue<AgentForm>, in context: NativeViewContext)
+    -> NativeView
+  {
+    context.formSection(
+      "MCP Servers",
+      views: [
+        ObservedContent(
+          reading: { form.value.mcpServers.map(\.id) },
+          render: { ids in
+            NativeStack(
+              spacing: Theme.Spacing.medium,
+              views: ids.compactMap { id in
+                form.value.mcpServers.first(where: { $0.id == id }).map {
+                  serverRow($0, form: form, in: context)
+                }
+              })
+          }),
+        ContentAction("Add MCP Server", symbol: "plus", in: context) {
+          form.value.mcpServers.append(AgentMCPServerForm())
+        }.named("create-agent-add-mcp"),
+      ])
   }
 
   private static func serverRow(
-    _ initial: AgentMCPServerForm, form: NativeValue<AgentForm>,
-    in context: NativeViewContext
+    _ initial: AgentMCPServerForm, form: NativeValue<AgentForm>, in context: NativeViewContext
   ) -> NativeView {
     let id = initial.id
     let server = NativeValue(
-      get: {
-        form.value.mcpServers.first { $0.id == id } ?? initial
-      },
+      get: { form.value.mcpServers.first { $0.id == id } ?? initial },
       set: { value in
-        guard let index = form.value.mcpServers.firstIndex(where: { $0.id == id }) else { return }
-        form.value.mcpServers[index] = value
+        if let index = form.value.mcpServers.firstIndex(where: { $0.id == id }) {
+          form.value.mcpServers[index] = value
+        }
       })
     let row = NativeStack(.horizontal, spacing: Theme.Spacing.small)
     row.append(ContentField("Server name", text: server.name, in: context), share: 1)
@@ -238,22 +231,26 @@ public struct CreateAgentSheet {
     let details = ObservedContent(
       reading: { server.value.transport },
       render: { transport in
-        let stack = NativeStack(spacing: Theme.Spacing.small)
         switch transport {
         case .stdio:
-          stack.append(ContentField("Command", text: server.command, in: context))
-          stack.append(ContentField("Arguments", text: server.arguments, in: context))
-          stack.append(
-            ContentField(
-              "KEY=value, one per line", text: server.environment, lines: 1...5, in: context))
+          return NativeStack(
+            spacing: Theme.Spacing.small,
+            views: [
+              ContentField("Command", text: server.command, in: context),
+              ContentField("Arguments", text: server.arguments, in: context),
+              ContentField(
+                "KEY=value, one per line", text: server.environment, lines: 1...5, in: context),
+            ])
         case .http:
-          stack.append(ContentField("https://example.com/mcp", text: server.url, in: context))
-          stack.append(
-            ContentField(
-              "Authorization: Bearer …, one per line", text: server.headers,
-              lines: 1...5, in: context))
+          return NativeStack(
+            spacing: Theme.Spacing.small,
+            views: [
+              ContentField("https://example.com/mcp", text: server.url, in: context),
+              ContentField(
+                "Authorization: Bearer …, one per line", text: server.headers, lines: 1...5,
+                in: context),
+            ])
         }
-        return stack
       })
     return NativeStack(spacing: Theme.Spacing.small, views: [row, transport, details])
   }

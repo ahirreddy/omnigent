@@ -96,8 +96,7 @@ nonisolated public struct PullRequestViewedProgress: Hashable, Sendable {
   public var hideViewed: Bool
   /// Creates viewed progress state.
   public init(viewed: Int, total: Int, partial: Bool, hideViewed: Bool) {
-    (self.viewed, self.total, self.partial) = (viewed, total, partial)
-    self.hideViewed = hideViewed
+    (self.viewed, self.total, self.partial, self.hideViewed) = (viewed, total, partial, hideViewed)
   }
   /// Formatted progress label.
   public var label: String { "\(viewed) / \(total) files viewed\(partial ? " (partial)" : "")" }
@@ -265,8 +264,6 @@ public struct PullRequestChangesActions {
   /// Creates empty actions.
   public init() {}
 }
-
-// MARK: - PullRequestReviewState
 /// A comment inside an inline review conversation.
 public typealias PullRequestReviewCommentRow = OmnigentCoreFFI.ReviewComment
 nonisolated extension ReviewComment: @retroactive Identifiable, ProviderLinkDated {
@@ -297,8 +294,9 @@ nonisolated public struct PullRequestReviewThreadState: Hashable, Sendable, Iden
   /// Human-readable line range or file-conversation label.
   public var lineLabel: String {
     if let lineLabelOverride { return lineLabelOverride }
-    let line = thread.outdated ? thread.originalLine : thread.line
-    let start = thread.outdated ? thread.originalStartLine : thread.startLine
+    let (line, start) =
+      thread.outdated
+      ? (thread.originalLine, thread.originalStartLine) : (thread.line, thread.startLine)
     return Self.lineLabel(old: thread.side == .left, start: start, end: thread.onFile ? nil : line)
   }
   /// Thread comments, oldest first.

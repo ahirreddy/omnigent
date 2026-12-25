@@ -1,10 +1,3 @@
-//! Typed reads from JSON objects for the hand-written decoders in this package.
-//!
-//! The core has no `serde` derive of its own, so the session client, creation catalog,
-//! configuration codec and workspace store decode with these helpers. Each one distinguishes a
-//! missing key or `null` (`Ok(None)`) from a value of the wrong type (`Err`), so a malformed
-//! payload is never mistaken for an absent field.
-
 #![allow(
     clippy::redundant_pub_crate,
     reason = "crate-internal helpers of a private module; `pub` would trip rustc's unreachable_pub"
@@ -12,7 +5,6 @@
 
 use serde_json::{Map, Value};
 
-/// `object[key]` as a string.
 pub(crate) fn opt_str(object: &Map<String, Value>, key: &str) -> Result<Option<String>, String> {
     match object.get(key) {
         None | Some(Value::Null) => Ok(None),
@@ -21,12 +13,24 @@ pub(crate) fn opt_str(object: &Map<String, Value>, key: &str) -> Result<Option<S
     }
 }
 
-/// `object[key]` as a required string (it may be empty).
+pub(crate) fn opt_str_non_empty(
+    object: &Map<String, Value>,
+    key: &str,
+) -> Result<Option<String>, String> {
+    Ok(opt_str(object, key)?.filter(|value| !value.is_empty()))
+}
+
+pub(crate) fn opt_str_trimmed(
+    object: &Map<String, Value>,
+    key: &str,
+) -> Result<Option<String>, String> {
+    Ok(opt_str(object, key)?.filter(|value| !value.trim().is_empty()))
+}
+
 pub(crate) fn req_str(object: &Map<String, Value>, key: &str) -> Result<String, String> {
     opt_str(object, key)?.ok_or_else(|| format!("`{key}` is missing"))
 }
 
-/// `object[key]` as a boolean.
 pub(crate) fn opt_bool(object: &Map<String, Value>, key: &str) -> Result<Option<bool>, String> {
     match object.get(key) {
         None | Some(Value::Null) => Ok(None),
@@ -35,7 +39,14 @@ pub(crate) fn opt_bool(object: &Map<String, Value>, key: &str) -> Result<Option<
     }
 }
 
-/// `object[key]` as an unsigned integer.
+pub(crate) fn opt_bool_or(
+    object: &Map<String, Value>,
+    key: &str,
+    default: bool,
+) -> Result<bool, String> {
+    Ok(opt_bool(object, key)?.unwrap_or(default))
+}
+
 pub(crate) fn opt_u64(object: &Map<String, Value>, key: &str) -> Result<Option<u64>, String> {
     match object.get(key) {
         None | Some(Value::Null) => Ok(None),
@@ -46,7 +57,21 @@ pub(crate) fn opt_u64(object: &Map<String, Value>, key: &str) -> Result<Option<u
     }
 }
 
-/// `object[key]` as an array.
+pub(crate) fn req_u64(object: &Map<String, Value>, key: &str) -> Result<u64, String> {
+    opt_u64(object, key)?.ok_or_else(|| format!("`{key}` is missing"))
+}
+
+pub(crate) fn opt_f64(object: &Map<String, Value>, key: &str) -> Result<Option<f64>, String> {
+    match object.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Number(number)) => number
+            .as_f64()
+            .map(Some)
+            .ok_or_else(|| format!("`{key}` is not a number")),
+        Some(_) => Err(format!("`{key}` is not a number")),
+    }
+}
+
 pub(crate) fn opt_array<'a>(
     object: &'a Map<String, Value>,
     key: &str,
@@ -58,7 +83,37 @@ pub(crate) fn opt_array<'a>(
     }
 }
 
-/// `object[key]` as an object.
+pub(crate) fn req_array<'a>(
+    object: &'a Map<String, Value>,
+    key: &str,
+) -> Result<&'a Vec<Value>, String> {
+    opt_array(object, key)?.ok_or_else(|| format!("`{key}` is missing"))
+}
+
+pub(crate) fn opt_strings(object: &Map<String, Value>, key: &str) -> Result<Vec<String>, String> {
+    opt_array(object, key)?
+        .into_iter()
+        .flatten()
+        .map(|value| {
+            value
+                .as_str()
+                .map(str::to_owned)
+                .ok_or_else(|| format!("`{key}` holds a non-string"))
+        })
+        .collect()
+}
+
+pub(crate) fn opt_objects<'a>(
+    object: &'a Map<String, Value>,
+    key: &str,
+) -> Result<Vec<&'a Map<String, Value>>, String> {
+    opt_array(object, key)?
+        .into_iter()
+        .flatten()
+        .map(|value| as_object(value, key))
+        .collect()
+}
+
 pub(crate) fn opt_object<'a>(
     object: &'a Map<String, Value>,
     key: &str,
@@ -70,7 +125,17 @@ pub(crate) fn opt_object<'a>(
     }
 }
 
-/// `value` as an object.
+pub(crate) fn nested_str(
+    object: &Map<String, Value>,
+    outer: &str,
+    inner: &str,
+) -> Result<Option<String>, String> {
+    Ok(opt_object(object, outer)?
+        .map(|child| opt_str(child, inner))
+        .transpose()?
+        .flatten())
+}
+
 pub(crate) fn as_object<'a>(
     value: &'a Value,
     context: &str,
@@ -80,14 +145,12 @@ pub(crate) fn as_object<'a>(
         .ok_or_else(|| format!("{context} is not an object: {}", kind(value)))
 }
 
-/// Inserts `value` under `key` when it is `Some`.
 pub(crate) fn put_opt(object: &mut Map<String, Value>, key: &str, value: Option<Value>) {
     if let Some(value) = value {
         object.insert(key.to_owned(), value);
     }
 }
 
-/// A short name for the JSON type of `value`, for error messages that must not echo content.
 pub(crate) const fn kind(value: &Value) -> &'static str {
     match value {
         Value::Null => "null",

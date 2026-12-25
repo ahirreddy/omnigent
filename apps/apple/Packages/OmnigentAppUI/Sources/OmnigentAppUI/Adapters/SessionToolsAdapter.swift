@@ -1,14 +1,9 @@
+import CoreGraphics
 import Foundation
 import OmnigentCoreFFI
 import OmnigentPlatform
 import OmnigentStores
 import OmnigentUIComponents
-
-#if os(macOS)
-  import AppKit
-#else
-  import UIKit
-#endif
 
 enum SessionToolsAdapter {
   struct Routes {
@@ -59,13 +54,11 @@ enum SessionToolsAdapter {
     if let isOn = planMode(store)?.isOn {
       extras.isPlanOn = isOn
       if !readOnly {
-        extras.togglePlan = {
+        extras.togglePlan = asyncAction {
           guard !tools.isBusy else { return }
-          Task {
-            await tools.setPlanMode(!isOn)
-            if let error = tools.lastError {
-              routes.report("Could not \(isOn ? "exit" : "enter") Plan mode: \(error.message)")
-            }
+          await tools.setPlanMode(!isOn)
+          if let error = tools.lastError {
+            routes.report("Could not \(isOn ? "exit" : "enter") Plan mode: \(error.message)")
           }
         }
       }
@@ -221,12 +214,11 @@ enum SessionToolsAdapter {
       return actions
     }
     return GoalSheetActions(
-      submit: { objective, budget in
-        Task {
-          let isNew = tools.goal == nil
-          if await tools.saveGoal(objective: objective, tokenBudget: budget, activate: isNew) {
-            dismiss()
-          }
+      submit: asyncAction { objective, budget in
+        if await tools.saveGoal(
+          objective: objective, tokenBudget: budget, activate: tools.goal == nil)
+        {
+          dismiss()
         }
       },
       setActive: asyncAction(tools.setGoalActive),
@@ -241,7 +233,6 @@ enum SessionToolsAdapter {
   }
 }
 
-// MARK: - Session Goal Presenter
 struct SessionGoalPresenter {
   let conversation: ConversationStore
   let summary: OmnigentCoreFFI.SessionSummary?
@@ -340,14 +331,10 @@ final class SessionGoalObservation {
     presentation.dismiss()
     activity.update(nil, attached: false, in: .init())
     loading?.cancel()
-    loading = nil
-    read = nil
-    control = nil
-    owner = nil
+    (loading, read, control, owner) = (nil, nil, nil, nil)
   }
 }
 
-// MARK: - Rewind Adapter
 enum RewindAdapter {
   static func state(_ picker: RewindPicker) -> RewindPickerState {
     let phase: RewindPickerState.Phase =
@@ -372,13 +359,12 @@ enum RewindAdapter {
     report: @escaping @MainActor (String) -> Void
   ) -> RewindPickerActions {
     RewindPickerActions(
-      choose: { id in
-        guard let prompt = picker.prompts.first(where: { $0.itemId == id }) else { return }
-        Task {
-          guard let outcome = await composer.rewind(to: prompt) else { return }
-          open(outcome.sessionID)
-          if let warning = outcome.warning { report(warning) }
-        }
+      choose: asyncAction { id in
+        guard let prompt = picker.prompts.first(where: { $0.itemId == id }),
+          let outcome = await composer.rewind(to: prompt)
+        else { return }
+        open(outcome.sessionID)
+        if let warning = outcome.warning { report(warning) }
       },
       loadOlder: asyncAction(picker.loadOlder), dismiss: composer.dismissRewindPicker)
   }

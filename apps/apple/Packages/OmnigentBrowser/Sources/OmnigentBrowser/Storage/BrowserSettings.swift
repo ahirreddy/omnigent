@@ -12,34 +12,31 @@ public final class BrowserPersistentFile<Value: Codable> {
   public private(set) var lastError: BrowserError?
   /// Called when a debounced write fails.
   public var onError: ((BrowserError) -> Void)?
-
   private let debounce: Duration
   private var pending: Value?
   private var timer: Task<Void, Never>?
-
   private struct Envelope: Codable {
     let version: Int
     let value: Value
   }
-
-  private struct VersionOnly: Decodable {
-    let version: Int
-  }
-
+  private struct VersionOnly: Decodable { let version: Int }
   /// Creates the file handle; nothing is read or written yet.
   public init(url: URL, version: Int, debounce: Duration = .milliseconds(750)) {
-    self.url = url
-    self.version = version
-    self.debounce = debounce
+    (self.url, self.version, self.debounce) = (url, version, debounce)
   }
-
+  static func open(url: URL?, version: Int, debounce: Duration = .milliseconds(750))
+    -> (file: BrowserPersistentFile<Value>?, value: Value?, error: BrowserError?)
+  {
+    guard let url else { return (nil, nil, nil) }
+    let handle = BrowserPersistentFile(url: url, version: version, debounce: debounce)
+    let (value, error) = handle.loadMovingAsideIfDamaged()
+    return (handle, value, error)
+  }
   /// Reads the value, or nil when the file does not exist.
   public func load() throws(BrowserError) -> Value? {
     guard FileManager.default.fileExists(atPath: url.path) else { return nil }
     let data: Data
-    do {
-      data = try Data(contentsOf: url)
-    } catch {
+    do { data = try Data(contentsOf: url) } catch {
       throw .storageFailed("Could not read \(url.lastPathComponent): \(error.localizedDescription)")
     }
     let decoder = JSONDecoder()
@@ -47,24 +44,16 @@ public final class BrowserPersistentFile<Value: Codable> {
       let found = try decoder.decode(VersionOnly.self, from: data).version
       guard found <= version else { throw BrowserError.restoreStateUnsupported(version: found) }
       return try decoder.decode(Envelope.self, from: data).value
-    } catch let error as BrowserError {
-      throw error
-    } catch {
+    } catch let error as BrowserError { throw error } catch {
       throw .storageFailed("\(url.lastPathComponent) is damaged: \(error.localizedDescription)")
     }
   }
-
   /// Reads the stored value, quarantining corrupt files and returning any error.
   public func loadMovingAsideIfDamaged() -> (value: Value?, error: BrowserError?) {
-    do {
-      return (try load(), nil)
-    } catch {
-      let stamp = Int(Date().timeIntervalSince1970)
+    do { return (try load(), nil) } catch {
       let aside = url.deletingLastPathComponent().appending(
-        path: "\(url.lastPathComponent).damaged-\(stamp)")
-      do {
-        try FileManager.default.moveItem(at: url, to: aside)
-      } catch let moveError {
+        path: "\(url.lastPathComponent).damaged-\(Int(Date().timeIntervalSince1970))")
+      do { try FileManager.default.moveItem(at: url, to: aside) } catch let moveError {
         Logger.storage.error(
           "Could not move \(self.url.path, privacy: .public) aside: \(moveError.localizedDescription, privacy: .public)"
         )
@@ -74,19 +63,16 @@ public final class BrowserPersistentFile<Value: Codable> {
       return (nil, error)
     }
   }
-
   /// Writes the latest value now. A failed write stays pending for the next flush.
   public func write(_ value: Value) throws(BrowserError) {
     timer?.cancel()
-    timer = nil
-    pending = nil
+    (timer, pending) = (nil, nil)
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.sortedKeys]
     do {
       try FileManager.default.createDirectory(
         at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-      let data = try encoder.encode(Envelope(version: version, value: value))
-      try data.write(to: url, options: .atomic)
+      try encoder.encode(Envelope(version: version, value: value)).write(to: url, options: .atomic)
       lastError = nil
     } catch {
       pending = value
@@ -94,35 +80,22 @@ public final class BrowserPersistentFile<Value: Codable> {
         "Could not write \(url.lastPathComponent): \(error.localizedDescription)")
     }
   }
-
   /// Writes `value` after the debounce interval; later calls replace it.
   public func schedule(_ value: Value) {
     pending = value
     guard timer == nil else { return }
     timer = Task { [weak self, debounce] in
-      do {
-        try await Task.sleep(for: debounce)
-      } catch {
-        return  // Cancelled: a direct write superseded it.
-      }
+      do { try await Task.sleep(for: debounce) } catch { return }
       self?.timer = nil
       self?.flushReportingErrors()
     }
   }
-
   /// Writes a pending value now.
-  public func flush() throws(BrowserError) {
-    guard let pending else { return }
-    try write(pending)
-  }
-
+  public func flush() throws(BrowserError) { if let pending { try write(pending) } }
   /// Whether a value is waiting to be saved.
   public var hasPendingWrite: Bool { pending != nil }
-
   private func flushReportingErrors() {
-    do {
-      try flush()
-    } catch {
+    do { try flush() } catch {
       lastError = error
       Logger.storage.error(
         "Saving \(self.url.lastPathComponent, privacy: .public) failed: \(error.localizedDescription, privacy: .public)"
@@ -144,14 +117,10 @@ nonisolated public struct BrowserSearchEngine: Codable, Hashable, Identifiable, 
   public let name: String
   /// The search URL with `%s` for the query.
   public let template: String
-
   /// Creates an engine.
   public init(id: String, name: String, template: String) {
-    self.id = id
-    self.name = name
-    self.template = template
+    (self.id, self.name, self.template) = (id, name, template)
   }
-
   /// Google.
   public static let google = Self(
     id: "google", name: "Google", template: "https://www.google.com/search?q=%s")
@@ -169,20 +138,16 @@ nonisolated public struct BrowserSearchEngine: Codable, Hashable, Identifiable, 
   /// Ecosia.
   public static let ecosia = Self(
     id: "ecosia", name: "Ecosia", template: "https://www.ecosia.org/search?q=%s")
-
   /// The built-in engines, in picker order.
   public static let builtIn = [google, duckDuckGo, bing, brave, kagi, ecosia]
-
   /// Whether `template` is a usable search URL: http(s) with exactly one `%s`.
   public static func isValidTemplate(_ template: String) -> Bool {
     guard template.components(separatedBy: "%s").count == 2,
       let url = URL(string: template.replacingOccurrences(of: "%s", with: "q")),
-      let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http",
-      url.host() != nil
+      let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http"
     else { return false }
-    return true
+    return url.host() != nil
   }
-
   /// The results URL for `query`.
   public func url(for query: String) -> URL? {
     var allowed = CharacterSet.urlQueryAllowed
@@ -202,9 +167,7 @@ public final class BrowserSettings {
   private static let advancedAgentToolsKey = "ai.omnigent.browser.advancedAgentTools"
   /// Public so start-up code can read it before the settings exist.
   public static let agentDevToolsKey = "ai.omnigent.browser.agentDevTools"
-
   @ObservationIgnored private let defaults: UserDefaults
-
   /// The chosen engine's ID: one of `BrowserSearchEngine.builtIn`, or "custom".
   public var searchEngineID: String {
     didSet { defaults.set(searchEngineID, forKey: Self.searchEngineKey) }
@@ -225,12 +188,10 @@ public final class BrowserSettings {
   public var advancedAgentTools: Bool {
     didSet { defaults.set(advancedAgentTools, forKey: Self.advancedAgentToolsKey) }
   }
-
   /// Whether the app offers its authenticated DevTools browser to its owner.
   public var agentDevTools: Bool {
     didSet { defaults.set(agentDevTools, forKey: Self.agentDevToolsKey) }
   }
-
   /// Reads settings from `defaults`.
   public init(defaults: UserDefaults = .standard) {
     self.defaults = defaults
@@ -241,12 +202,10 @@ public final class BrowserSettings {
     advancedAgentTools = defaults.object(forKey: Self.advancedAgentToolsKey) as? Bool ?? true
     agentDevTools = Self.agentDevToolsEnabled(defaults)
   }
-
   /// The ``agentDevTools`` setting, for start-up code that runs before the settings exist.
   public static func agentDevToolsEnabled(_ defaults: UserDefaults) -> Bool {
     defaults.object(forKey: agentDevToolsKey) as? Bool ?? true
   }
-
   /// The engine queries go to. An invalid custom template falls back to Google.
   public var searchEngine: BrowserSearchEngine {
     if searchEngineID == "custom", BrowserSearchEngine.isValidTemplate(customSearchTemplate) {
@@ -263,49 +222,38 @@ public final class BrowserZoomStore {
   public static let levels: [Double] = [
     0.25, 0.33, 0.5, 0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5, 3, 4, 5,
   ]
-
   /// Zoom by host; hosts at 100% are absent.
   public private(set) var factors: [String: Double]
   /// The most recent load or save failure.
   public private(set) var lastError: BrowserError?
   @ObservationIgnored private let file: BrowserPersistentFile<[String: Double]>?
-
   /// Loads from `fileURL`, or keeps zoom in memory when nil.
   public init(fileURL: URL?) {
-    file = fileURL.map { BrowserPersistentFile(url: $0, version: 1) }
-    let (loaded, error) = file?.loadMovingAsideIfDamaged() ?? (nil, nil)
-    factors = loaded ?? [:]
-    lastError = error
-    file?.onError = { [weak self] error in self?.lastError = error }
+    let opened = BrowserPersistentFile<[String: Double]>.open(url: fileURL, version: 1)
+    (file, factors, lastError) = (opened.file, opened.value ?? [:], opened.error)
+    file?.onError = { [weak self] in self?.lastError = $0 }
   }
-
   /// The zoom for `url`'s host, 1 when none is stored.
   public func factor(for url: URL?) -> Double {
-    guard let host = url?.host(percentEncoded: false)?.lowercased() else { return 1 }
-    return factors[host] ?? 1
+    url?.host(percentEncoded: false).flatMap { factors[$0.lowercased()] } ?? 1
   }
-
   /// Remembers `factor` for `url`'s host.
   public func setFactor(_ factor: Double, for url: URL?) {
     guard let host = url?.host(percentEncoded: false)?.lowercased() else { return }
     factors[host] = abs(factor - 1) < 0.001 ? nil : factor
     file?.schedule(factors)
   }
-
   /// Forgets every site's zoom.
   public func removeAll() {
     factors = [:]
     file?.schedule(factors)
   }
-
   /// Writes pending changes.
   public func flush() throws(BrowserError) { try file?.flush() }
-
   /// The next step above (or below) `factor`.
   public static func step(from factor: Double, upward: Bool) -> Double {
-    if upward {
-      return levels.first { $0 > factor + 0.001 } ?? levels[levels.count - 1]
-    }
-    return levels.last { $0 < factor - 0.001 } ?? levels[0]
+    upward
+      ? (levels.first { $0 > factor + 0.001 } ?? levels[levels.count - 1])
+      : (levels.last { $0 < factor - 0.001 } ?? levels[0])
   }
 }

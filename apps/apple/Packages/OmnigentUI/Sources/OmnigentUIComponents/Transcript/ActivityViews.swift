@@ -33,7 +33,6 @@ nonisolated extension ActivityKind {
     case .answeredDecision: "checkmark.circle"
     }
   }
-
   var displayName: String {
     switch self {
     case .toolCall: "Tool call"
@@ -61,15 +60,12 @@ nonisolated extension ActivityKind {
   }
 }
 
-/// A tool's file and the session viewer that opens it.
 struct ToolFileAction {
   let verb: String
   let path: String
   let open: () -> Void
 }
 
-/// A header that toggles a detail area, with an icon, a title, trailing accessories and a
-/// rotating chevron.
 struct ExpandableHeader {
   let isExpanded: NativeValue<Bool>
   let systemImage: String
@@ -85,7 +81,6 @@ struct ExpandableHeader {
   var isEnabled = true
   var identifier: String?
   var accessory: NativeView?
-
   func makeView(in context: NativeViewContext) -> NativeView {
     let row = NativeStack(
       .horizontal, spacing: Theme.Spacing.small, insets: .init(Theme.Spacing.small),
@@ -114,11 +109,7 @@ struct ExpandableHeader {
       let file = ContentAction(fileAction.path, in: context, action: { fileAction.open() })
       file.describeContent("Open file \(fileAction.path)")
       file.explain(fileAction.path)
-      #if os(macOS)
-        file.cell?.lineBreakMode = .byTruncatingHead
-      #else
-        file.titleLabel?.lineBreakMode = .byTruncatingHead
-      #endif
+      file.setLineBreakMode(.byTruncatingHead)
       row.append(file, share: 1)
       let toggle = pressable(trailing, title: "\(fileAction.verb) \(fileAction.path)", in: context)
       toggle.button.identify(identifier)
@@ -135,7 +126,6 @@ struct ExpandableHeader {
     control.button.identify(identifier)
     return control
   }
-
   private func headingText(_ subtitleLabel: NativeView?, in context: NativeViewContext)
     -> NativeView
   {
@@ -154,7 +144,6 @@ struct ExpandableHeader {
     if let subtitleLabel { text.append(subtitleLabel) }
     return text
   }
-
   private func pressable(_ content: NativeView, title: String, in context: NativeViewContext)
     -> PressableContent
   {
@@ -169,7 +158,6 @@ struct ActivityStatusView {
   let isRunning: Bool
   let isFailure: Bool
   var status: String?
-
   var state: State {
     if isRunning { return .running }
     if isFailure { return .failed }
@@ -179,7 +167,6 @@ struct ActivityStatusView {
 
   enum State {
     case running, failed, cancelled, completed
-
     var symbol: String {
       switch self {
       case .running: "circle.dotted"
@@ -188,7 +175,6 @@ struct ActivityStatusView {
       case .completed: "checkmark.circle"
       }
     }
-
     var label: LocalizedStringResource {
       switch self {
       case .running: "Running"
@@ -198,7 +184,6 @@ struct ActivityStatusView {
       }
     }
   }
-
   func makeView(in context: NativeViewContext) -> NativeView {
     let color: NativeColor = state == .failed ? Theme.failure.resolve(in: context) : .secondaryText
     let icon = contentIcon(state.symbol, color: color)
@@ -213,7 +198,6 @@ struct DetailSectionsView {
   let rowID: String
   static let defaultLimit = 24
   var maxSections = Self.defaultLimit
-
   func makeView(in context: NativeViewContext) -> NativeView {
     let stack = NativeStack(.vertical, spacing: Theme.Spacing.medium)
     for section in sections.prefix(max(0, maxSections)) {
@@ -226,9 +210,7 @@ struct DetailSectionsView {
       if !section.isCode {
         header.append(
           ContentAction("Copy \(section.title)", symbol: "doc.on.doc", iconOnly: true, in: context)
-          {
-            context.copyWithConfirmation(section.text, confirmation: "Copied")
-          })
+          { context.copyWithConfirmation(section.text, confirmation: "Copied") })
       }
       box.append(header)
       if section.isCode {
@@ -253,11 +235,8 @@ struct DetailSectionsView {
   }
 }
 
-// MARK: - ActivityRowViews
-
 struct ActivityRowView: Equatable {
   let row: Row
-
   func makeView(in context: NativeViewContext) -> NativeView {
     if row.activity != nil, let step = TranscriptWorkedContent.Step(.activity(row)) {
       return TranscriptInlineStep(step, in: context)
@@ -281,7 +260,6 @@ struct ActivityRowView: Equatable {
       return recorded(activity, in: context)
     }
   }
-
   private func retry(_ activity: Activity, in context: NativeViewContext) -> NativeView {
     let label = NativeStack(.vertical, spacing: Theme.Spacing.tiny)
     label.append(contentLabel(activity.title, font: context.font(.callout, weight: .medium)))
@@ -295,7 +273,6 @@ struct ActivityRowView: Equatable {
       : contentIcon("arrow.clockwise", color: Theme.warning.resolve(in: context))
     return TurnStatusRow.make(glyph: icon, label: label).named("retry-\(row.id)")
   }
-
   private func terminal(_ activity: Activity, in context: NativeViewContext) -> NativeView {
     let input = activity.detail("input")
     let stdout = activity.detail("stdout")
@@ -344,7 +321,6 @@ struct ActivityRowView: Equatable {
       return items
     }.named("terminal-\(row.id)")
   }
-
   private func sideChat(_ activity: Activity, in context: NativeViewContext) -> NativeView {
     let box = NativeStack(
       .vertical, spacing: Theme.Spacing.small, insets: .init(Theme.Spacing.medium))
@@ -377,7 +353,6 @@ struct ActivityRowView: Equatable {
     group.append(box, share: 1)
     return group.named("sidechat-\(row.id)")
   }
-
   private func recorded(_ activity: Activity, in context: NativeViewContext) -> NativeView {
     let unknown = activity.kind == .unknown
     let compacted = activity.kind == .compaction
@@ -419,13 +394,10 @@ struct ActivityRowView: Equatable {
           isEnabled: !activity.details.isEmpty || !row.attachments.isEmpty,
           identifier: "\(prefix)-toggle-\(row.id)", accessory: tail
         ).makeView(in: context))
-      if disclosure.value {
-        stack.append(details(activity, in: context))
-      }
+      if disclosure.value { stack.append(details(activity, in: context)) }
       return stack.named(key)
     }
   }
-
   private func details(_ activity: Activity, in context: NativeViewContext) -> NativeView {
     let details = NativeStack(
       .vertical, spacing: Theme.Spacing.small, insets: .init(Theme.Spacing.medium))
@@ -445,19 +417,15 @@ struct ActivityRowView: Equatable {
 }
 
 nonisolated extension FailureRecovery {
-  /// The error row's recovery button, in both transcript styles.
   var title: String { self == .continue ? "Retry" : "Resume" }
   var help: String {
     self == .continue ? "Continue the turn from where it stopped" : "Restart the agent and continue"
   }
 }
 
-// MARK: - AnsweredDecisionRow
-
 struct AnsweredDecisionRow {
   let row: Row
   let activity: Activity
-
   func makeView(in context: NativeViewContext) -> NativeView {
     let stack = NativeStack(
       .vertical, spacing: Theme.Spacing.small, insets: .init(Theme.Spacing.medium))
@@ -469,9 +437,7 @@ struct AnsweredDecisionRow {
           contentDisclosure(
             detail.title, expanded: RowDisclosure(context).binding("answer-plan-\(row.id)"),
             in: context
-          ) {
-            MarkdownView(detail.text).makeView(in: context)
-          })
+          ) { MarkdownView(detail.text).makeView(in: context) })
       } else {
         stack.append(
           contentLabel(detail.title, font: context.font(.caption1), color: .secondaryText))
@@ -484,7 +450,6 @@ struct AnsweredDecisionRow {
     }
     return stack.named("answered-decision-\(row.id)")
   }
-
   func makeHeader(in context: NativeViewContext) -> NativeStack {
     let line = NativeStack(.horizontal, spacing: Theme.Spacing.small, alignment: .center)
     line.append(contentIcon(activity.status == "declined" ? "xmark.circle" : "checkmark.circle"))
@@ -498,12 +463,6 @@ struct AnsweredDecisionRow {
   }
 }
 
-// MARK: - ErrorRowView
-
-/// A failed turn's card, as the web's error block: the core's headline (the runner's title or
-/// the failure code's sentence), the message, why it failed and the next step, then the actions
-/// the failure allows (Retry or Resume, a fork for failures only a new session gets past, copying
-/// the recovery command). Notices and spent budgets read neutral instead of as failures.
 struct ErrorRowView {
   let row: Row
   let activity: Activity
@@ -514,26 +473,19 @@ struct ErrorRowView {
     default: nil
     }
   }
-
-  /// The workspace is gone: the fork continues in another directory.
   static func isWorkspaceMissing(_ activity: Activity) -> Bool {
     activity.detail("code") == "workspace_missing"
   }
-
   static func isNeutral(_ activity: Activity) -> Bool { activity.status == "info" }
   private var isNeutral: Bool { Self.isNeutral(activity) }
   private var tint: ThemeColor { isNeutral ? Theme.secondary : Theme.failure }
-  /// The message under the headline, unless the headline already says it.
   static func message(for activity: Activity) -> String? {
     activity.summary.isEmpty || activity.summary == activity.title ? nil : activity.summary
   }
-  /// The sections shown inline; the rest stay under Details.
   private static let inlineDetails: Set<String> = ["message", "cause", "remediation"]
-
   static func diagnostics(for activity: Activity) -> [DetailSection] {
     activity.details.filter { !inlineDetails.contains($0.id) }
   }
-
   func makeView(in context: NativeViewContext) -> NativeView {
     let box = NativeStack(
       .vertical, spacing: Theme.Spacing.small, insets: .init(Theme.Spacing.medium))
@@ -579,45 +531,31 @@ struct ErrorRowView {
         contentDisclosure(
           "View Diagnostics", expanded: RowDisclosure(context).binding("error-\(row.id)"),
           in: context
-        ) {
-          DetailSectionsView(sections: diagnostics, rowID: row.id).makeView(in: context)
-        })
+        ) { DetailSectionsView(sections: diagnostics, rowID: row.id).makeView(in: context) })
     }
     box.describeContent("\(isNeutral ? "Notice" : "Error"): \(activity.title)")
     return box.named("error-\(row.id)")
   }
 }
 
-// MARK: - ErrorSignInActions
-
-/// What asking the session's host for its live sign-in found.
+/// Result of attempting to open a pending sign-in link on the host.
 nonisolated public enum SignInOutcome: Hashable, Sendable {
-  /// The sign-in page opened; `code` is the one-time code it asks for, when there is one.
   case opened(code: String?)
-  /// The terminal no longer waits on a sign-in.
   case notPending
-  /// The host could not be reached.
   case failed(String)
 }
 
-/// A pending sign-in's actions on its error card (the web's `error-remediation-actions`): open
-/// the link the terminal shows now, fetched at click time because a saved one goes stale, then
-/// copy its one-time code.
 struct ErrorSignInActions {
   let rowID: String
   let openSignIn: @MainActor () async -> SignInOutcome
   static let pendingCodes: Set<String> = ["databricks_sign_in_pending"]
-
   func makeView(in context: NativeViewContext) -> NativeView {
     SignInPanel(model: self, context: context)
   }
-
   static func display(_ outcome: SignInOutcome, previousCode: String?) -> (String?, String?) {
     switch outcome {
-    case .opened(let code):
-      (code, nil)
+    case .opened(let code): (code, nil)
     case .notPending:
-      // A code fetched earlier belongs to a prompt that is gone.
       (nil, "No sign-in is pending in the terminal any more. Try sending your message again.")
     case .failed(let message):
       (previousCode, "Could not reach the host for a fresh link: \(message)")
@@ -625,26 +563,19 @@ struct ErrorSignInActions {
   }
 }
 
-/// The error card's sign-in link and fork, for the CLI transcript's error line, which shows
-/// Retry on its own.
 private final class SignInPanel: NativeSlot {
   private let model: ErrorSignInActions
   private let context: NativeViewContext
   private var request: Task<Void, Never>?
   private var code: String?
   private var note: String?
-
   init(model: ErrorSignInActions, context: NativeViewContext) {
-    self.model = model
-    self.context = context
+    (self.model, self.context) = (model, context)
     super.init(frame: .zero)
     refresh()
   }
-
-  @available(*, unavailable)
   required init?(coder: NSCoder) { nil }
   isolated deinit { request?.cancel() }
-
   private func refresh() {
     let box = NativeStack(.vertical, spacing: Theme.Spacing.small)
     let line = FlowLayout(spacing: Theme.Spacing.small)
@@ -669,7 +600,6 @@ private final class SignInPanel: NativeSlot {
     }
     content = box
   }
-
   private func fetch() {
     guard request == nil else { return }
     note = nil
@@ -687,7 +617,6 @@ private final class SignInPanel: NativeSlot {
 struct ErrorRecoveryLinks {
   let row: Row
   let activity: Activity
-
   func makeView(in context: NativeViewContext) -> NativeView {
     let actions = context.conversationActions
     let code = activity.detail("code")
@@ -706,11 +635,7 @@ struct ErrorRecoveryLinks {
   }
 }
 
-// MARK: - TranscriptMarkerViews
-
-/// What a marker row says, shared by the chat and CLI styles.
 nonisolated enum TranscriptMarker {
-  /// The symbol a `[System: …]` notice shows for its kind (the web's `SystemMessageView`).
   static func noticeSymbol(_ kind: String?) -> String {
     switch kind {
     case "task_completed": "checkmark.circle"
@@ -721,42 +646,28 @@ nonisolated enum TranscriptMarker {
     default: "info.circle"
     }
   }
-
   static let noticeLineLimit = 24
-
   static func noticeKey(_ rowID: String) -> String { "notice-\(rowID)" }
-
-  /// A notice's body, when it has one worth opening.
   static func noticeBody(_ activity: Activity) -> String? {
     guard let body = activity.detail("body"),
       !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     else { return nil }
     return body
   }
-
-  /// The session a sub-agent marker opens.
   static func childSession(_ activity: Activity) -> String? {
     guard activity.kind == .subagentMarker else { return nil }
     return activity.detail("session")
   }
-
-  /// A task marker that waits for the reader ("Waiting for you on …").
   static func waitsForReader(_ activity: Activity) -> Bool {
     activity.kind == .taskMarker && activity.status == "needs_input"
   }
-
-  /// A plan line ("Made a plan: …"), which opens the Tasks tab.
   static func isPlanLine(_ activity: Activity) -> Bool {
     activity.kind == .taskMarker && activity.status == "plan"
   }
-
-  /// The task a task marker is about.
   static func task(_ activity: Activity) -> String? {
     guard activity.kind == .taskMarker, !isPlanLine(activity) else { return nil }
     return activity.detail("task")
   }
-
-  /// The CLI style's Show in Tasks for a plan line or a task the tab still lists.
   @MainActor
   static func tasksAction(_ activity: Activity, rowID: String, links: TaskMarkerLinks?)
     -> CLIAction?
@@ -770,8 +681,6 @@ nonisolated enum TranscriptMarker {
       title: "Show in Tasks", systemImage: "checklist",
       identifier: "task-marker-open-\(rowID)", perform: { links.open(task) })
   }
-
-  /// Why a task marker links nowhere: its plan, or the agent's list, dropped the task.
   static func droppedNote(_ activity: Activity) -> String {
     let list = activity.detail("list") == "The agent's tasks" ? "task list" : "plan"
     let note = activity.detail("text").map { "\($0) \u{00B7} " } ?? ""
@@ -779,12 +688,9 @@ nonisolated enum TranscriptMarker {
   }
 }
 
-/// A runtime `[System: …]` notice, as the web's `SystemMessageView` shows it: centered and
-/// muted, its kind's symbol and "System: <label>", its body opening under it.
 struct SystemNoticeRowView {
   let row: Row
   let activity: Activity
-
   func makeView(in context: NativeViewContext) -> NativeView {
     let body = TranscriptMarker.noticeBody(activity)
     let expanded = RowDisclosure(context).binding(TranscriptMarker.noticeKey(row.id))
@@ -814,7 +720,6 @@ struct SystemNoticeRowView {
 struct ActivityMarkerRowView {
   let row: Row
   let activity: Activity
-
   func makeView(in context: NativeViewContext) -> NativeView {
     let links = context.taskMarkerLinks
     let actions = context.conversationActions

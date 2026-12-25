@@ -1,12 +1,4 @@
 //! Live stream event models (`ServerStreamEvent` union with an `Unknown` fallback).
-//!
-//! Ground truth: the `ServerStreamEvent` union in `omnigent/server/schemas.py`. Every event model
-//! ignores unknown fields, as the server's do. Decoding is strict about the type of every field
-//! and about the fields that carry an event's meaning (a delta's text, a status, an elicitation
-//! id), and lenient about presence of identity fields (`conversation_id`, `session_id`), which
-//! older servers and test mocks omit. An unknown `type` decodes to [`ServerStreamEvent::Unknown`];
-//! a known type with a broken shape is an error. `sequence_number` is not modelled: it is
-//! unreliable (sometimes null) and clients must not depend on it.
 
 use std::collections::BTreeMap;
 
@@ -17,128 +9,357 @@ use serde_json::{Map, Value};
 use crate::display;
 use crate::elicitation::{ElicitationRequest, ElicitationResolved};
 use crate::error::{DecodeError, FromWire, decode_as, serialized_object};
-use crate::field::{Field, null_as_default};
 use crate::items::{ConversationItem, ErrorSource};
 use crate::sessions::{
     BackgroundTaskInfo, ErrorDetail, McpServerStartup, ModelUsage, SandboxStage, SessionStatus,
 };
-use crate::wire_enum::wire_enum;
+use crate::wire_enum::{eq_structs, pub_structs, wire_enum, wire_structs};
 
 wire_enum! {
     /// `session.codex_approval_mode.approval_mode`.
     pub enum CodexApprovalMode {
-        /// `ask-for-approval`.
-        AskForApproval = "ask-for-approval",
-        /// `approve-for-me`.
-        ApproveForMe = "approve-for-me",
-        /// `full-access`.
-        FullAccess = "full-access",
-        /// `read-only`.
-        ReadOnly = "read-only",
+        AskForApproval = "ask-for-approval" => "`ask-for-approval`.",
+        ApproveForMe = "approve-for-me" => "`approve-for-me`.",
+        FullAccess = "full-access" => "`full-access`.",
+        ReadOnly = "read-only" => "`read-only`.",
     }
-}
-
-wire_enum! {
     /// `session.superseded.reason`.
     pub enum SupersededReason {
-        /// `clear`: the conversation was cleared into a new session.
-        Clear = "clear",
+        Clear = "clear" => "`clear`: the conversation was cleared into a new session.",
     }
-}
-
-wire_enum! {
     /// `ResponseObject.status`.
     pub enum ResponseStatus {
-        /// `queued`.
-        Queued = "queued",
-        /// `in_progress`.
-        InProgress = "in_progress",
-        /// `completed`.
-        Completed = "completed",
-        /// `failed`.
-        Failed = "failed",
-        /// `cancelled`.
-        Cancelled = "cancelled",
-        /// `incomplete`.
-        Incomplete = "incomplete",
+        Queued = "queued" => "`queued`.",
+        InProgress = "in_progress" => "`in_progress`.",
+        Completed = "completed" => "`completed`.",
+        Failed = "failed" => "`failed`.",
+        Cancelled = "cancelled" => "`cancelled`.",
+        Incomplete = "incomplete" => "`incomplete`.",
     }
-}
-
-wire_enum! {
     /// A native plan item's status.
     pub enum TodoStatus {
-        /// `pending`.
-        Pending = "pending",
-        /// `in_progress`.
-        InProgress = "in_progress",
-        /// `completed`.
-        Completed = "completed",
+        Pending = "pending" => "`pending`.",
+        InProgress = "in_progress" => "`in_progress`.",
+        Completed = "completed" => "`completed`.",
     }
 }
 
-/// `session.status`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SessionStatusEvent {
-    /// The session.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub conversation_id: Option<String>,
-    /// The new status.
-    pub status: SessionStatus,
-    /// The turn the status is about.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub response_id: Option<String>,
-    /// Why the session failed.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub error: Option<ErrorDetail>,
-    /// Running background shells. Absent keeps the known count; an explicit 0 clears it.
-    #[serde(default, skip_serializing_if = "Field::is_absent")]
-    pub background_task_count: Field<u64>,
-    /// Running background shell details.
-    #[serde(default, skip_serializing_if = "Field::is_absent")]
-    pub background_tasks: Field<Vec<BackgroundTaskInfo>>,
-    /// What a `waiting` session is blocked on.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub blocked_on: Option<String>,
+macro_rules! session_eq_events {
+    ( $( $(#[$meta:meta])* pub struct $name:ident { $($body:tt)* } )+ ) => {
+        $(
+            $crate::wire_enum::wire_struct! {
+                $(#[$meta])*
+                #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+                pub struct $name {
+                    opt conversation_id: String => "The session.",
+                    $($body)*
+                }
+            }
+        )+
+    };
 }
 
-/// `session.background_tasks`: a session's background tasks changed between its turns (a
-/// codex-native forwarder's background terminals). The count is authoritative; 0 clears it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SessionBackgroundTasksEvent {
-    /// The session.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub conversation_id: Option<String>,
-    /// Background tasks still running.
-    pub background_task_count: u64,
-    /// What each counted task is; it may name fewer tasks than the count.
-    #[serde(default, deserialize_with = "null_as_default")]
-    pub background_tasks: Vec<BackgroundTaskInfo>,
+session_eq_events! {
+    /// `session.status`.
+    pub struct SessionStatusEvent {
+        req status: SessionStatus => "The new status.",
+        opt response_id: String => "The turn the status is about.",
+        opt error: ErrorDetail => "Why the session failed.",
+        tri background_task_count: u64 => "Running background shells.",
+        tri background_tasks: Vec<BackgroundTaskInfo> => "Running background shell details.",
+        opt blocked_on: String => "What a `waiting` session is blocked on.",
+    }
+    /// `session.background_tasks`: a session's background tasks changed between its turns.
+    pub struct SessionBackgroundTasksEvent {
+        req background_task_count: u64 => "Background tasks still running.",
+        def background_tasks: Vec<BackgroundTaskInfo> => "What each counted task is.",
+    }
+    /// `session.journal.appended`: an entry was appended to the session's journal.
+    pub struct SessionJournalAppendedEvent { req entry: JournalEntryRef => "The new entry.", }
+    /// `session.model`.
+    pub struct SessionModelEvent { tri model: String => "The model, as reported.", }
+    /// `session.title`.
+    pub struct SessionTitleEvent { req title: String => "The new title.", }
+    /// `session.reasoning_effort`.
+    pub struct SessionReasoningEffortEvent {
+        tri reasoning_effort: String => "The effort.",
+        tri reported_reasoning_effort: crate::sessions::NativeReasoningEffort => "Bound terminal observation.",
+    }
+    /// `session.collaboration_mode`.
+    pub struct SessionCollaborationModeEvent { req mode: String => "The mode, as sent.", }
+    /// `session.permission_mode`.
+    pub struct SessionPermissionModeEvent { req permission_mode: String => "The mode, as sent.", }
+    /// `session.codex_approval_mode`.
+    pub struct SessionCodexApprovalModeEvent { req approval_mode: CodexApprovalMode => "The mode.", }
+    /// `session.agent_changed`.
+    pub struct SessionAgentChangedEvent {
+        req agent_id: String => "The new agent id.",
+        req agent_name: String => "The new agent name.",
+    }
+    /// `session.todos`: replaces the whole plan.
+    pub struct SessionTodosEvent { req todos: Vec<Value> => "Plan items as sent.", }
+    /// `session.terminal_pending`.
+    pub struct SessionTerminalPendingEvent { req pending: bool => "True while the runner auto-creates a terminal.", }
+    /// `session.sandbox_status`.
+    pub struct SessionSandboxStatusEvent {
+        req stage: SandboxStage => "Launch stage.",
+        opt error: String => "Failure message.",
+        opt provider: String => "Provider.",
+        opt details: String => "Extra detail.",
+    }
+    /// `session.mcp_startup`: replaces the whole server map.
+    pub struct SessionMcpStartupEvent { req servers: BTreeMap<String, McpServerStartup> => "Startup state by server name.", }
+    /// `session.model_options`: refetch the model options.
+    pub struct SessionModelOptionsEvent {}
+    /// `session.created`: a child session started (on the parent's stream).
+    pub struct SessionCreatedEvent {
+        req child_session_id: String => "The child.",
+        opt agent_id: String => "The child's agent.",
+        opt parent_session_id: String => "The child's parent.",
+    }
+    /// `session.superseded`: the conversation continues in another session.
+    pub struct SessionSupersededEvent {
+        req target_conversation_id: String => "The session to open instead.",
+        opt reason: SupersededReason => "Why.",
+    }
+    /// `session.btw_sidechat`: a side question and its answer.
+    pub struct SessionBtwSidechatEvent {
+        req question: String => "The question.",
+        req answer: String => "The answer.",
+        def truncated: bool => "The answer was cut.",
+    }
+    /// `session.presence`: replaces the viewer list.
+    pub struct SessionPresenceEvent { req viewers: Vec<PresenceViewer> => "Current viewers.", }
+    /// `session.child_session.updated`.
+    pub struct SessionChildSessionUpdatedEvent {
+        req child_session_id: String => "The child.",
+        req child: Map<String, Value> => "The child's changed fields, as sent.",
+    }
+    /// `response.policy_denied`.
+    pub struct PolicyDeniedEvent {
+        def reason: String => "Why.",
+        def phase: String => "Policy phase.",
+    }
 }
 
-/// `session.journal.appended`: an entry was appended to the session's journal. Transient; the
-/// journal is the source of truth.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SessionJournalAppendedEvent {
-    /// The session.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub conversation_id: Option<String>,
-    /// The new entry.
-    pub entry: JournalEntryRef,
+eq_structs! {
+    /// The identity of a `session.journal.appended` entry (`SessionJournalEntry`).
+    pub struct JournalEntryRef {
+        req id: String => "Entry id.",
+        req position: u64 => "The entry's place in the journal: 0, 1, 2, ...",
+        opt kind: String => "The entry kind, for example `plan` or `status`.",
+        /// The entry's other fields as sent.
+        #[serde(flatten)]
+        fields: Map<String, Value>,
+    }
+    /// A native harness set, changed or cleared this session's goal.
+    pub struct SessionGoalEvent {
+        req conversation_id: String => "The session whose harness reported this goal.",
+        /// The same timestamped observation served in session snapshots.
+        #[serde(flatten)]
+        observation: crate::goal::SessionGoalObservation,
+    }
+    /// The nested payload of `session.input.consumed`.
+    pub struct InputConsumed {
+        req item_id: String => "The persisted item id.",
+        /// The item type.
+        #[serde(rename = "type")]
+        item_type: String,
+        req data: Map<String, Value> => "The item data (nested shape).",
+        opt created_by: String => "The human author.",
+        opt cleared_pending_id: String => "Matches a POST acknowledgement's `pending_id`.",
+    }
+    /// `session.input.consumed`.
+    pub struct SessionInputConsumedEvent { req data: InputConsumed => "The consumed input.", }
+    /// The nested payload of `session.interrupted`.
+    pub struct Interrupted {
+        opt requested_at: i64 => "When the interrupt was requested (Unix seconds).",
+        opt response_id: String => "The interrupted turn.",
+    }
+    /// `session.interrupted`.
+    pub struct SessionInterruptedEvent {
+        opt data: Interrupted => "The nested payload.",
+        opt response_id: String => "A flat response id.",
+    }
+    /// One viewer of a session.
+    pub struct PresenceViewer {
+        req user_id: String => "The viewer.",
+        opt joined_at: String => "When they joined (ISO 8601).",
+        def idle: bool => "Idle.",
+    }
+    /// `session.resource.created`.
+    pub struct SessionResourceCreatedEvent { req resource: Map<String, Value> => "The resource object, as sent.", }
+    /// `session.resource.deleted`.
+    pub struct SessionResourceDeletedEvent {
+        req resource_id: String => "The resource id.",
+        opt resource_type: String => "The resource kind.",
+        opt session_id: String => "The owning session.",
+    }
+    /// `session.changed_files.invalidated`: refetch changed files for an environment.
+    pub struct SessionChangedFilesInvalidatedEvent {
+        opt session_id: String => "The session.",
+        opt environment_id: String => "The environment; `default` when absent.",
+    }
+    /// `session.terminal.activity`.
+    pub struct SessionTerminalActivityEvent {
+        opt session_id: String => "The session.",
+        req terminal_id: String => "The terminal resource.",
+    }
+    /// `session.heartbeat` (stream ready on connect, then every 15 s).
+    pub struct SessionHeartbeatEvent { opt server_time: String => "Server time.", }
+    /// `response.output_text.delta`.
+    pub struct OutputTextDeltaEvent {
+        req delta: String => "The text to append.",
+        opt message_id: String => "The live message (native turns).",
+        opt index: u64 => "Chunk index; repeats are no-ops.",
+        opt r#final: bool => "The last chunk of the message.",
+        opt response_id: String => "Not sent by the current server; kept for older mocks.",
+    }
+    /// `response.function_call_output.delta`.
+    pub struct ToolOutputDeltaEvent {
+        req call_id: String => "The tool call.",
+        req delta: String => "The output to append.",
+        opt index: u64 => "Chunk index, when sent.",
+    }
+    /// `response.reasoning.started`.
+    pub struct ReasoningStartedEvent { opt item_id: String => "The reasoning item, when sent.", }
+    /// `response.reasoning_text.delta` and `response.reasoning_summary_text.delta`.
+    pub struct ReasoningDeltaEvent {
+        req delta: String => "The text to append.",
+        opt item_id: String => "The reasoning item, when sent.",
+        opt index: u64 => "Chunk index, when sent.",
+        opt response_id: String => "Not sent by the current server; kept for older mocks.",
+    }
+    /// `response.output_item.done`: a persisted item, flat shape.
+    pub struct OutputItemDoneEvent { req item: ConversationItem => "The committed item.", }
+    /// `response.output_file.done`.
+    pub struct OutputFileDoneEvent {
+        req file_id: String => "The session file id.",
+        opt filename: String => "File name.",
+        opt content_type: String => "Media type.",
+    }
+    /// `response.heartbeat`.
+    pub struct ResponseHeartbeatEvent {
+        opt server_time: String => "Server time.",
+        opt last_event_seq: i64 => "Last event sequence number.",
+    }
+    /// `browser.action_request`: a desktop embedded-browser action.
+    pub struct BrowserActionRequestEvent {
+        req action_id: String => "Action id.",
+        req action: String => "Action name.",
+        def args: Map<String, Value> => "Action arguments, as sent.",
+    }
+    /// `ui.open_file`: an ignorable UI hint.
+    pub struct UiOpenFileEvent { req path: String => "The file path.", }
+    /// Why a response stopped early.
+    pub struct IncompleteDetails { req reason: String => "For example `user_interrupt` or `max_output_tokens`.", }
+    /// The error of `response.retry` and `response.error` (`RetryErrorDetail`).
+    pub struct StreamErrorDetail {
+        req code: String => "Stable classifier.",
+        req message: String => "Human-readable message.",
+        opt detail: Map<String, Value> => "Extra detail, as sent.",
+    }
+    /// `response.error`.
+    pub struct ErrorEvent {
+        opt source: ErrorSource => "Where it failed.",
+        opt tool_name: String => "The failing tool.",
+        req error: StreamErrorDetail => "The error.",
+    }
+    /// `response.compaction.in_progress`.
+    pub struct CompactionInProgressEvent { opt started_at: i64 => "Unix seconds.", }
+    /// `response.compaction.completed`.
+    pub struct CompactionCompletedEvent {
+        opt total_tokens: u64 => "Tokens in context after compaction.",
+        opt summary: String => "The summary.",
+        opt summary_model: String => "The summarising model.",
+    }
+    /// `response.compaction.failed` (no fields).
+    pub struct CompactionFailedEvent {}
+    /// `response.client_task.cancel`.
+    pub struct ClientTaskCancelEvent {
+        req task_id: String => "The client task.",
+        opt call_id: String => "The tool call it served.",
+    }
+    /// `turn.started`, `turn.completed` and `turn.cancelled`: lifecycle edges, never transcript items.
+    pub struct TurnEvent { opt session_id: String => "The session.", }
+    /// `turn.failed`.
+    pub struct TurnFailedEvent {
+        opt session_id: String => "The session.",
+        def error: Map<String, Value> => "The error, as sent.",
+    }
 }
 
-/// The identity of a `session.journal.appended` entry (`SessionJournalEntry`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct JournalEntryRef {
-    /// Entry id.
-    pub id: String,
-    /// The entry's place in the journal: 0, 1, 2, ...
-    pub position: u64,
-    /// The entry kind, for example `plan` or `status`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub kind: Option<String>,
-    /// The entry's other fields as sent (`created_at`, `step`, `content`, ...).
-    #[serde(flatten)]
-    pub fields: Map<String, Value>,
+wire_structs! {
+    /// `session.usage`.
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct SessionUsageEvent {
+        opt conversation_id: String => "The session.",
+        opt context_tokens: u64 => "Tokens in context.",
+        opt context_window: u64 => "Context window.",
+        opt total_cost_usd: f64 => "Cumulative cost in USD.",
+        opt usage_by_model: BTreeMap<String, ModelUsage> => "Per-model usage; replaces the known map.",
+        opt cost_hidden: bool => "The operator hides costs (`OMNIGENT_HIDE_COST`).",
+    }
+    /// Token usage of a response (`Usage`).
+    #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+    pub struct Usage {
+        opt input_tokens: u64 => "Input tokens.",
+        opt output_tokens: u64 => "Output tokens.",
+        opt total_tokens: u64 => "Total tokens.",
+        opt context_tokens: u64 => "Tokens in context after the response.",
+        opt cache_read_input_tokens: u64 => "Cache-read input tokens.",
+        opt cache_creation_input_tokens: u64 => "Cache-creation input tokens.",
+        opt model: String => "The model.",
+        opt cost_usd: f64 => "Cost in USD.",
+    }
+    /// A response (`ResponseObject`, or `FailedResponseObject` for failures before allocation).
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct ResponseObject {
+        opt id: String => "Response id; absent only on early failures.",
+        opt status: ResponseStatus => "Status.",
+        opt model: String => "Model.",
+        opt created_at: i64 => "Unix seconds.",
+        opt completed_at: i64 => "Unix seconds.",
+        def output: Vec<Value> => "Output items, as sent.",
+        opt usage: Usage => "Usage.",
+        opt previous_response_id: String => "The previous response in the conversation.",
+        opt error: ErrorDetail => "Failure details.",
+        opt incomplete_details: IncompleteDetails => "Why it stopped early.",
+    }
+    /// `response.created`, `queued`, `in_progress`, `completed`, `cancelled` and `incomplete`.
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct ResponseLifecycleEvent {
+        opt response: ResponseObject => "The response.",
+        opt response_id: String => "A flat response id.",
+    }
+    /// `response.failed`.
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct ResponseFailedEvent {
+        opt source: ErrorSource => "Where it failed.",
+        opt response: ResponseObject => "The response.",
+        opt response_id: String => "A flat response id.",
+    }
+    /// `response.retry`.
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct RetryEvent {
+        req source: ErrorSource => "`llm` or `tool`.",
+        opt tool_name: String => "The retried tool.",
+        req attempt: u64 => "This attempt (1-based).",
+        req max_attempts: u64 => "Attempt limit.",
+        req delay_seconds: f64 => "Delay before the retry.",
+        req error: StreamErrorDetail => "The error being retried.",
+    }
+}
+
+pub_structs! {
+    /// A native plan item.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+    pub struct Todo {
+        pub key: String => "The task's own id, else `task-<n>` by its place in the list.",
+        pub content: String => "The task text.",
+        pub status: TodoStatus => "The task status.",
+        pub active_form: Option<String> => "Present-tense label while in progress.",
+    }
 }
 
 impl JournalEntryRef {
@@ -153,140 +374,6 @@ impl JournalEntryRef {
         }
         Value::Object(entry)
     }
-}
-
-/// `session.usage`. Absent and null values leave the known value unchanged.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct SessionUsageEvent {
-    /// The session.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub conversation_id: Option<String>,
-    /// Tokens in context.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub context_tokens: Option<u64>,
-    /// Context window.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub context_window: Option<u64>,
-    /// Cumulative cost in USD.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub total_cost_usd: Option<f64>,
-    /// Per-model usage; replaces the known map.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub usage_by_model: Option<BTreeMap<String, ModelUsage>>,
-    /// The operator hides costs (`OMNIGENT_HIDE_COST`): a cost known before is dropped.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cost_hidden: Option<bool>,
-}
-
-/// `session.model`. A `null` model clears; an absent one is no change.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SessionModelEvent {
-    /// The session.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub conversation_id: Option<String>,
-    /// The model, as reported (unknown names are kept).
-    #[serde(default, skip_serializing_if = "Field::is_absent")]
-    pub model: Field<String>,
-}
-
-/// A native harness set, changed or cleared this session's goal.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SessionGoalEvent {
-    /// The session whose harness reported this goal.
-    pub conversation_id: String,
-    /// The same timestamped observation served in session snapshots.
-    #[serde(flatten)]
-    pub observation: crate::goal::SessionGoalObservation,
-}
-
-/// `session.title`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SessionTitleEvent {
-    /// The session.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub conversation_id: Option<String>,
-    /// The new title.
-    pub title: String,
-}
-
-/// `session.reasoning_effort`. A `null` effort clears; an absent one is no change.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SessionReasoningEffortEvent {
-    /// The session.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub conversation_id: Option<String>,
-    /// The effort.
-    #[serde(default, skip_serializing_if = "Field::is_absent")]
-    pub reasoning_effort: Field<String>,
-    /// Bound terminal observation, omitted for ordinary configured-effort updates.
-    #[serde(default, skip_serializing_if = "Field::is_absent")]
-    pub reported_reasoning_effort: Field<crate::sessions::NativeReasoningEffort>,
-}
-
-/// `session.collaboration_mode`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SessionCollaborationModeEvent {
-    /// The session.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub conversation_id: Option<String>,
-    /// The mode, as sent.
-    pub mode: String,
-}
-
-/// `session.permission_mode`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SessionPermissionModeEvent {
-    /// The session.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub conversation_id: Option<String>,
-    /// The mode, as sent.
-    pub permission_mode: String,
-}
-
-/// `session.codex_approval_mode`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SessionCodexApprovalModeEvent {
-    /// The session.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub conversation_id: Option<String>,
-    /// The mode.
-    pub approval_mode: CodexApprovalMode,
-}
-
-/// `session.agent_changed`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SessionAgentChangedEvent {
-    /// The session.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub conversation_id: Option<String>,
-    /// The new agent id.
-    pub agent_id: String,
-    /// The new agent name.
-    pub agent_name: String,
-}
-
-/// A native plan item.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct Todo {
-    /// The task's own id (Claude's task ids), else `task-<n>` by its place in the list, as the
-    /// server keys its task markers and the web's Tasks tab names it.
-    pub key: String,
-    /// The task text.
-    pub content: String,
-    /// The task status.
-    pub status: TodoStatus,
-    /// Present-tense label while in progress.
-    pub active_form: Option<String>,
-}
-
-/// `session.todos`: replaces the whole plan.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SessionTodosEvent {
-    /// The session.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub conversation_id: Option<String>,
-    /// Plan items as sent (the server does not validate their shape).
-    pub todos: Vec<Value>,
 }
 
 impl SessionTodosEvent {
@@ -322,76 +409,9 @@ impl SessionTodosEvent {
     }
 }
 
-/// `session.terminal_pending`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SessionTerminalPendingEvent {
-    /// The session.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub conversation_id: Option<String>,
-    /// True while the runner auto-creates a terminal.
-    pub pending: bool,
-}
-
-/// `session.sandbox_status`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SessionSandboxStatusEvent {
-    /// The session.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub conversation_id: Option<String>,
-    /// Launch stage.
-    pub stage: SandboxStage,
-    /// Failure message.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub error: Option<String>,
-    /// Provider.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub provider: Option<String>,
-    /// Extra detail.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub details: Option<String>,
-}
-
-/// `session.mcp_startup`: replaces the whole server map.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SessionMcpStartupEvent {
-    /// The session.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub conversation_id: Option<String>,
-    /// Startup state by server name.
-    pub servers: BTreeMap<String, McpServerStartup>,
-}
-
-/// `session.model_options`: refetch the model options.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SessionModelOptionsEvent {
-    /// The session.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub conversation_id: Option<String>,
-}
-
-/// The nested payload of `session.input.consumed`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct InputConsumed {
-    /// The persisted item id (matches a POST acknowledgement's `item_id`).
-    pub item_id: String,
-    /// The item type.
-    #[serde(rename = "type")]
-    pub item_type: String,
-    /// The item data (nested shape).
-    pub data: Map<String, Value>,
-    /// The human author.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub created_by: Option<String>,
-    /// Matches a POST acknowledgement's `pending_id`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cleared_pending_id: Option<String>,
-}
-
 impl InputConsumed {
     /// The consumed input as an item.
-    ///
     /// # Errors
-    ///
     /// The nested data does not decode as its item type.
     pub fn item(&self) -> Result<ConversationItem, DecodeError> {
         ConversationItem::from_parts(
@@ -403,36 +423,6 @@ impl InputConsumed {
     }
 }
 
-/// `session.input.consumed`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SessionInputConsumedEvent {
-    /// The consumed input.
-    pub data: InputConsumed,
-}
-
-/// The nested payload of `session.interrupted`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Interrupted {
-    /// When the interrupt was requested (Unix seconds).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub requested_at: Option<i64>,
-    /// The interrupted turn.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub response_id: Option<String>,
-}
-
-/// `session.interrupted`. The server nests the payload under `data`; a flat `response_id` from
-/// older payloads is also accepted.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SessionInterruptedEvent {
-    /// The nested payload.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub data: Option<Interrupted>,
-    /// A flat response id.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub response_id: Option<String>,
-}
-
 impl SessionInterruptedEvent {
     /// The interrupted turn: `data.response_id`, else the flat `response_id`.
     #[must_use]
@@ -442,80 +432,6 @@ impl SessionInterruptedEvent {
             .and_then(|data| data.response_id.as_deref())
             .or(self.response_id.as_deref())
     }
-}
-
-/// `session.created`: a child session started (on the parent's stream).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SessionCreatedEvent {
-    /// The parent session.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub conversation_id: Option<String>,
-    /// The child.
-    pub child_session_id: String,
-    /// The child's agent.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub agent_id: Option<String>,
-    /// The child's parent.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub parent_session_id: Option<String>,
-}
-
-/// `session.superseded`: the conversation continues in another session.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SessionSupersededEvent {
-    /// The superseded session.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub conversation_id: Option<String>,
-    /// The session to open instead.
-    pub target_conversation_id: String,
-    /// Why.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reason: Option<SupersededReason>,
-}
-
-/// `session.btw_sidechat`: a side question and its answer (an activity row, not a message).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SessionBtwSidechatEvent {
-    /// The session.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub conversation_id: Option<String>,
-    /// The question.
-    pub question: String,
-    /// The answer.
-    pub answer: String,
-    /// The answer was cut.
-    #[serde(default, deserialize_with = "null_as_default")]
-    pub truncated: bool,
-}
-
-/// One viewer of a session.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PresenceViewer {
-    /// The viewer.
-    pub user_id: String,
-    /// When they joined (ISO 8601).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub joined_at: Option<String>,
-    /// Idle.
-    #[serde(default, deserialize_with = "null_as_default")]
-    pub idle: bool,
-}
-
-/// `session.presence`: replaces the viewer list.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SessionPresenceEvent {
-    /// The session.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub conversation_id: Option<String>,
-    /// Current viewers.
-    pub viewers: Vec<PresenceViewer>,
-}
-
-/// `session.resource.created`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SessionResourceCreatedEvent {
-    /// The resource object, as sent.
-    pub resource: Map<String, Value>,
 }
 
 impl SessionResourceCreatedEvent {
@@ -532,42 +448,6 @@ impl SessionResourceCreatedEvent {
     }
 }
 
-/// `session.resource.deleted`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SessionResourceDeletedEvent {
-    /// The resource id.
-    pub resource_id: String,
-    /// The resource kind.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub resource_type: Option<String>,
-    /// The owning session.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub session_id: Option<String>,
-}
-
-/// `session.child_session.updated`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SessionChildSessionUpdatedEvent {
-    /// The parent session.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub conversation_id: Option<String>,
-    /// The child.
-    pub child_session_id: String,
-    /// The child's changed fields, as sent.
-    pub child: Map<String, Value>,
-}
-
-/// `session.changed_files.invalidated`: refetch changed files for an environment.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SessionChangedFilesInvalidatedEvent {
-    /// The session.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub session_id: Option<String>,
-    /// The environment; `default` when absent.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub environment_id: Option<String>,
-}
-
 impl SessionChangedFilesInvalidatedEvent {
     /// The environment id, defaulting to `default`.
     #[must_use]
@@ -576,371 +456,36 @@ impl SessionChangedFilesInvalidatedEvent {
     }
 }
 
-/// `session.terminal.activity`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SessionTerminalActivityEvent {
-    /// The session.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub session_id: Option<String>,
-    /// The terminal resource.
-    pub terminal_id: String,
-}
-
-/// `session.heartbeat` (stream ready on connect, then every 15 s).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SessionHeartbeatEvent {
-    /// Server time.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub server_time: Option<String>,
-}
-
-/// `response.output_text.delta`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct OutputTextDeltaEvent {
-    /// The text to append.
-    pub delta: String,
-    /// The live message (native turns).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub message_id: Option<String>,
-    /// Chunk index; a non-negative integer. Repeats are no-ops.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub index: Option<u64>,
-    /// The last chunk of the message.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub r#final: Option<bool>,
-    /// Not sent by the current server; kept for older mocks.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub response_id: Option<String>,
-}
-
-/// `response.function_call_output.delta`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ToolOutputDeltaEvent {
-    /// The tool call.
-    pub call_id: String,
-    /// The output to append.
-    pub delta: String,
-    /// Chunk index, when sent.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub index: Option<u64>,
-}
-
-/// `response.reasoning.started`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ReasoningStartedEvent {
-    /// The reasoning item, when sent.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub item_id: Option<String>,
-}
-
-/// `response.reasoning_text.delta` and `response.reasoning_summary_text.delta`.
-///
-/// Raw reasoning text is private: show only summary deltas.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ReasoningDeltaEvent {
-    /// The text to append.
-    pub delta: String,
-    /// The reasoning item, when sent.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub item_id: Option<String>,
-    /// Chunk index, when sent.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub index: Option<u64>,
-    /// Not sent by the current server; kept for older mocks.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub response_id: Option<String>,
-}
-
-/// `response.output_item.done`: a persisted item, flat shape.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct OutputItemDoneEvent {
-    /// The committed item.
-    pub item: ConversationItem,
-}
-
-/// `response.output_file.done`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct OutputFileDoneEvent {
-    /// The session file id.
-    pub file_id: String,
-    /// File name.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub filename: Option<String>,
-    /// Media type.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub content_type: Option<String>,
-}
-
-/// `response.heartbeat`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ResponseHeartbeatEvent {
-    /// Server time.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub server_time: Option<String>,
-    /// Last event sequence number.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_event_seq: Option<i64>,
-}
-
-/// `browser.action_request`: a desktop embedded-browser action (display only on mobile).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct BrowserActionRequestEvent {
-    /// Action id.
-    pub action_id: String,
-    /// Action name.
-    pub action: String,
-    /// Action arguments, as sent.
-    #[serde(default, deserialize_with = "null_as_default")]
-    pub args: Map<String, Value>,
-}
-
-/// `ui.open_file`: an ignorable UI hint.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct UiOpenFileEvent {
-    /// The file path.
-    pub path: String,
-}
-
-/// `response.policy_denied`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PolicyDeniedEvent {
-    /// The session.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub conversation_id: Option<String>,
-    /// Why.
-    #[serde(default, deserialize_with = "null_as_default")]
-    pub reason: String,
-    /// Policy phase.
-    #[serde(default, deserialize_with = "null_as_default")]
-    pub phase: String,
-}
-
-/// Token usage of a response (`Usage`).
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct Usage {
-    /// Input tokens.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub input_tokens: Option<u64>,
-    /// Output tokens.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub output_tokens: Option<u64>,
-    /// Total tokens.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub total_tokens: Option<u64>,
-    /// Tokens in context after the response.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub context_tokens: Option<u64>,
-    /// Cache-read input tokens.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cache_read_input_tokens: Option<u64>,
-    /// Cache-creation input tokens.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cache_creation_input_tokens: Option<u64>,
-    /// The model.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub model: Option<String>,
-    /// Cost in USD.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cost_usd: Option<f64>,
-}
-
-/// Why a response stopped early.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct IncompleteDetails {
-    /// For example `user_interrupt` or `max_output_tokens`.
-    pub reason: String,
-}
-
-/// A response (`ResponseObject`, or `FailedResponseObject` for failures before allocation).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct ResponseObject {
-    /// Response id; absent only on early failures.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub id: Option<String>,
-    /// Status.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub status: Option<ResponseStatus>,
-    /// Model.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub model: Option<String>,
-    /// Unix seconds.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub created_at: Option<i64>,
-    /// Unix seconds.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub completed_at: Option<i64>,
-    /// Output items, as sent (shapes vary by item type).
-    #[serde(default, deserialize_with = "null_as_default")]
-    pub output: Vec<Value>,
-    /// Usage.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub usage: Option<Usage>,
-    /// The previous response in the conversation.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub previous_response_id: Option<String>,
-    /// Failure details.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub error: Option<ErrorDetail>,
-    /// Why it stopped early.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub incomplete_details: Option<IncompleteDetails>,
-}
-
-/// `response.created`, `queued`, `in_progress`, `completed`, `cancelled` and `incomplete`.
-///
-/// The server always sends `response`; a flat `response_id` from older payloads is also accepted.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct ResponseLifecycleEvent {
-    /// The response.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub response: Option<ResponseObject>,
-    /// A flat response id.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub response_id: Option<String>,
+fn response_id_of<'a>(
+    response: Option<&'a ResponseObject>,
+    flat: Option<&'a str>,
+) -> Option<&'a str> {
+    response.and_then(|r| r.id.as_deref()).or(flat)
 }
 
 impl ResponseLifecycleEvent {
     /// `response.id`, else the flat `response_id`.
     #[must_use]
     pub fn response_id(&self) -> Option<&str> {
-        self.response
-            .as_ref()
-            .and_then(|response| response.id.as_deref())
-            .or(self.response_id.as_deref())
+        response_id_of(self.response.as_ref(), self.response_id.as_deref())
     }
-}
-
-/// `response.failed`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct ResponseFailedEvent {
-    /// Where it failed (the server defaults to `execution`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub source: Option<ErrorSource>,
-    /// The response.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub response: Option<ResponseObject>,
-    /// A flat response id.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub response_id: Option<String>,
 }
 
 impl ResponseFailedEvent {
     /// `response.id`, else the flat `response_id`.
     #[must_use]
     pub fn response_id(&self) -> Option<&str> {
-        self.response
-            .as_ref()
-            .and_then(|response| response.id.as_deref())
-            .or(self.response_id.as_deref())
+        response_id_of(self.response.as_ref(), self.response_id.as_deref())
     }
 }
 
-/// The error of `response.retry` and `response.error` (`RetryErrorDetail`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct StreamErrorDetail {
-    /// Stable classifier.
-    pub code: String,
-    /// Human-readable message.
-    pub message: String,
-    /// Extra detail, as sent.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub detail: Option<Map<String, Value>>,
-}
-
-/// `response.retry`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct RetryEvent {
-    /// `llm` or `tool`.
-    pub source: ErrorSource,
-    /// The retried tool.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tool_name: Option<String>,
-    /// This attempt (1-based).
-    pub attempt: u64,
-    /// Attempt limit.
-    pub max_attempts: u64,
-    /// Delay before the retry.
-    pub delay_seconds: f64,
-    /// The error being retried.
-    pub error: StreamErrorDetail,
-}
-
-/// `response.error`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ErrorEvent {
-    /// Where it failed.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub source: Option<ErrorSource>,
-    /// The failing tool.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tool_name: Option<String>,
-    /// The error.
-    pub error: StreamErrorDetail,
-}
-
-/// `response.compaction.in_progress`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CompactionInProgressEvent {
-    /// Unix seconds.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub started_at: Option<i64>,
-}
-
-/// `response.compaction.completed`. `compacted_messages` is not kept.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CompactionCompletedEvent {
-    /// Tokens in context after compaction.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub total_tokens: Option<u64>,
-    /// The summary.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub summary: Option<String>,
-    /// The summarising model.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub summary_model: Option<String>,
-}
-
-/// `response.compaction.failed` (no fields).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CompactionFailedEvent {}
-
-/// `response.client_task.cancel`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ClientTaskCancelEvent {
-    /// The client task.
-    pub task_id: String,
-    /// The tool call it served.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub call_id: Option<String>,
-}
-
-/// `turn.started`, `turn.completed` and `turn.cancelled`: lifecycle edges, never transcript items.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TurnEvent {
-    /// The session.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub session_id: Option<String>,
-}
-
-/// `turn.failed`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TurnFailedEvent {
-    /// The session.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub session_id: Option<String>,
-    /// The error, as sent.
-    #[serde(default, deserialize_with = "null_as_default")]
-    pub error: Map<String, Value>,
-}
-
 macro_rules! stream_events {
-    ( $( $(#[$doc:meta])* $variant:ident($payload:ty) = $wire:literal, )+ ) => {
+    ( $( $variant:ident($payload:ty) = $wire:literal => $doc:literal, )+ ) => {
         /// One live stream event, by its `type`.
         #[derive(Debug, Clone, PartialEq)]
         pub enum ServerStreamEvent {
-            $( $(#[$doc])* $variant($payload), )+
-            /// A type this client does not know. Show it as a bounded placeholder through
-            /// [`ServerStreamEvent::unknown_display_text`]; never drop it silently.
+            $( #[doc = $doc] $variant($payload), )+
+            /// A type this client does not know.
             Unknown {
                 /// The event `type`.
                 event_type: String,
@@ -962,7 +507,6 @@ macro_rules! stream_events {
                 }
             }
 
-            /// Decodes a known type; gives the value back for an unknown one.
             fn decode_known(
                 event_type: &str,
                 value: Value,
@@ -993,130 +537,67 @@ macro_rules! stream_events {
 }
 
 stream_events! {
-    /// `session.status`.
-    SessionStatus(SessionStatusEvent) = "session.status",
-    /// `session.background_tasks`.
-    SessionBackgroundTasks(SessionBackgroundTasksEvent) = "session.background_tasks",
-    /// `session.usage`.
-    SessionUsage(SessionUsageEvent) = "session.usage",
-    /// The native session goal changed.
-    SessionGoalUpdated(SessionGoalEvent) = "session.goal.updated",
-    /// `session.model`.
-    SessionModel(SessionModelEvent) = "session.model",
-    /// `session.title`.
-    SessionTitle(SessionTitleEvent) = "session.title",
-    /// `session.reasoning_effort`.
-    SessionReasoningEffort(SessionReasoningEffortEvent) = "session.reasoning_effort",
-    /// Effective reasoning effort from the running terminal.
-    SessionNativeReasoningEffort(SessionReasoningEffortEvent) = "session.native_reasoning_effort",
-    /// `session.collaboration_mode`.
-    SessionCollaborationMode(SessionCollaborationModeEvent) = "session.collaboration_mode",
-    /// `session.permission_mode`.
-    SessionPermissionMode(SessionPermissionModeEvent) = "session.permission_mode",
-    /// `session.codex_approval_mode`.
-    SessionCodexApprovalMode(SessionCodexApprovalModeEvent) = "session.codex_approval_mode",
-    /// `session.agent_changed`.
-    SessionAgentChanged(SessionAgentChangedEvent) = "session.agent_changed",
-    /// `session.todos`.
-    SessionTodos(SessionTodosEvent) = "session.todos",
-    /// `session.terminal_pending`.
-    SessionTerminalPending(SessionTerminalPendingEvent) = "session.terminal_pending",
-    /// `session.sandbox_status`.
-    SessionSandboxStatus(SessionSandboxStatusEvent) = "session.sandbox_status",
-    /// `session.mcp_startup`.
-    SessionMcpStartup(SessionMcpStartupEvent) = "session.mcp_startup",
-    /// `session.model_options`.
-    SessionModelOptions(SessionModelOptionsEvent) = "session.model_options",
-    /// `session.input.consumed`.
-    SessionInputConsumed(SessionInputConsumedEvent) = "session.input.consumed",
-    /// `session.interrupted`.
-    SessionInterrupted(SessionInterruptedEvent) = "session.interrupted",
-    /// `session.created`.
-    SessionCreated(SessionCreatedEvent) = "session.created",
-    /// `session.superseded`.
-    SessionSuperseded(SessionSupersededEvent) = "session.superseded",
-    /// `session.btw_sidechat`.
-    SessionBtwSidechat(SessionBtwSidechatEvent) = "session.btw_sidechat",
-    /// `session.presence`.
-    SessionPresence(SessionPresenceEvent) = "session.presence",
-    /// `session.resource.created`.
-    SessionResourceCreated(SessionResourceCreatedEvent) = "session.resource.created",
-    /// `session.resource.deleted`.
-    SessionResourceDeleted(SessionResourceDeletedEvent) = "session.resource.deleted",
-    /// `session.child_session.updated`.
-    SessionChildSessionUpdated(SessionChildSessionUpdatedEvent) = "session.child_session.updated",
-    /// `session.changed_files.invalidated`.
-    SessionChangedFilesInvalidated(SessionChangedFilesInvalidatedEvent) =
-        "session.changed_files.invalidated",
-    /// `session.terminal.activity`.
-    SessionTerminalActivity(SessionTerminalActivityEvent) = "session.terminal.activity",
-    /// `session.journal.appended`.
-    SessionJournalAppended(SessionJournalAppendedEvent) = "session.journal.appended",
-    /// `response.output_text.delta`.
-    OutputTextDelta(OutputTextDeltaEvent) = "response.output_text.delta",
-    /// `response.function_call_output.delta`.
-    ToolOutputDelta(ToolOutputDeltaEvent) = "response.function_call_output.delta",
-    /// `response.reasoning.started`.
-    ReasoningStarted(ReasoningStartedEvent) = "response.reasoning.started",
-    /// `response.reasoning_text.delta` (private: never shown).
-    ReasoningTextDelta(ReasoningDeltaEvent) = "response.reasoning_text.delta",
-    /// `response.reasoning_summary_text.delta`.
-    ReasoningSummaryTextDelta(ReasoningDeltaEvent) = "response.reasoning_summary_text.delta",
-    /// `response.output_item.done`.
-    OutputItemDone(OutputItemDoneEvent) = "response.output_item.done",
-    /// `response.output_file.done`.
-    OutputFileDone(OutputFileDoneEvent) = "response.output_file.done",
-    /// `response.heartbeat`.
-    ResponseHeartbeat(ResponseHeartbeatEvent) = "response.heartbeat",
-    /// `session.heartbeat`.
-    SessionHeartbeat(SessionHeartbeatEvent) = "session.heartbeat",
-    /// `response.elicitation_request`: a pending decision.
-    ElicitationRequest(ElicitationRequest) = "response.elicitation_request",
-    /// `response.elicitation_resolved`.
-    ElicitationResolved(ElicitationResolved) = "response.elicitation_resolved",
-    /// `browser.action_request`.
-    BrowserActionRequest(BrowserActionRequestEvent) = "browser.action_request",
-    /// `browser.devtools_request`: the agent's `DevTools` proxy asks the owner's Mac app about
-    /// its browser (same fields as `browser.action_request`).
-    BrowserDevtoolsRequest(BrowserActionRequestEvent) = "browser.devtools_request",
-    /// `ui.open_file`.
-    UiOpenFile(UiOpenFileEvent) = "ui.open_file",
-    /// `response.policy_denied`.
-    PolicyDenied(PolicyDeniedEvent) = "response.policy_denied",
-    /// `response.created`.
-    ResponseCreated(ResponseLifecycleEvent) = "response.created",
-    /// `response.queued`.
-    ResponseQueued(ResponseLifecycleEvent) = "response.queued",
-    /// `response.in_progress`.
-    ResponseInProgress(ResponseLifecycleEvent) = "response.in_progress",
-    /// `response.completed`.
-    ResponseCompleted(ResponseLifecycleEvent) = "response.completed",
-    /// `response.failed`.
-    ResponseFailed(ResponseFailedEvent) = "response.failed",
-    /// `response.cancelled`.
-    ResponseCancelled(ResponseLifecycleEvent) = "response.cancelled",
-    /// `response.incomplete`.
-    ResponseIncomplete(ResponseLifecycleEvent) = "response.incomplete",
-    /// `response.retry`.
-    Retry(RetryEvent) = "response.retry",
-    /// `response.error`.
-    Error(ErrorEvent) = "response.error",
-    /// `response.compaction.in_progress`.
-    CompactionInProgress(CompactionInProgressEvent) = "response.compaction.in_progress",
-    /// `response.compaction.completed`.
-    CompactionCompleted(CompactionCompletedEvent) = "response.compaction.completed",
-    /// `response.compaction.failed`.
-    CompactionFailed(CompactionFailedEvent) = "response.compaction.failed",
-    /// `response.client_task.cancel`.
-    ClientTaskCancel(ClientTaskCancelEvent) = "response.client_task.cancel",
-    /// `turn.started`.
-    TurnStarted(TurnEvent) = "turn.started",
-    /// `turn.completed`.
-    TurnCompleted(TurnEvent) = "turn.completed",
-    /// `turn.failed`.
-    TurnFailed(TurnFailedEvent) = "turn.failed",
-    /// `turn.cancelled`.
-    TurnCancelled(TurnEvent) = "turn.cancelled",
+    SessionStatus(SessionStatusEvent) = "session.status" => "`session.status`.",
+    SessionBackgroundTasks(SessionBackgroundTasksEvent) = "session.background_tasks" => "`session.background_tasks`.",
+    SessionUsage(SessionUsageEvent) = "session.usage" => "`session.usage`.",
+    SessionGoalUpdated(SessionGoalEvent) = "session.goal.updated" => "The native session goal changed.",
+    SessionModel(SessionModelEvent) = "session.model" => "`session.model`.",
+    SessionTitle(SessionTitleEvent) = "session.title" => "`session.title`.",
+    SessionReasoningEffort(SessionReasoningEffortEvent) = "session.reasoning_effort" => "`session.reasoning_effort`.",
+    SessionNativeReasoningEffort(SessionReasoningEffortEvent) = "session.native_reasoning_effort" => "Effective reasoning effort from the running terminal.",
+    SessionCollaborationMode(SessionCollaborationModeEvent) = "session.collaboration_mode" => "`session.collaboration_mode`.",
+    SessionPermissionMode(SessionPermissionModeEvent) = "session.permission_mode" => "`session.permission_mode`.",
+    SessionCodexApprovalMode(SessionCodexApprovalModeEvent) = "session.codex_approval_mode" => "`session.codex_approval_mode`.",
+    SessionAgentChanged(SessionAgentChangedEvent) = "session.agent_changed" => "`session.agent_changed`.",
+    SessionTodos(SessionTodosEvent) = "session.todos" => "`session.todos`.",
+    SessionTerminalPending(SessionTerminalPendingEvent) = "session.terminal_pending" => "`session.terminal_pending`.",
+    SessionSandboxStatus(SessionSandboxStatusEvent) = "session.sandbox_status" => "`session.sandbox_status`.",
+    SessionMcpStartup(SessionMcpStartupEvent) = "session.mcp_startup" => "`session.mcp_startup`.",
+    SessionModelOptions(SessionModelOptionsEvent) = "session.model_options" => "`session.model_options`.",
+    SessionInputConsumed(SessionInputConsumedEvent) = "session.input.consumed" => "`session.input.consumed`.",
+    SessionInterrupted(SessionInterruptedEvent) = "session.interrupted" => "`session.interrupted`.",
+    SessionCreated(SessionCreatedEvent) = "session.created" => "`session.created`.",
+    SessionSuperseded(SessionSupersededEvent) = "session.superseded" => "`session.superseded`.",
+    SessionBtwSidechat(SessionBtwSidechatEvent) = "session.btw_sidechat" => "`session.btw_sidechat`.",
+    SessionPresence(SessionPresenceEvent) = "session.presence" => "`session.presence`.",
+    SessionResourceCreated(SessionResourceCreatedEvent) = "session.resource.created" => "`session.resource.created`.",
+    SessionResourceDeleted(SessionResourceDeletedEvent) = "session.resource.deleted" => "`session.resource.deleted`.",
+    SessionChildSessionUpdated(SessionChildSessionUpdatedEvent) = "session.child_session.updated" => "`session.child_session.updated`.",
+    SessionChangedFilesInvalidated(SessionChangedFilesInvalidatedEvent) = "session.changed_files.invalidated" => "`session.changed_files.invalidated`.",
+    SessionTerminalActivity(SessionTerminalActivityEvent) = "session.terminal.activity" => "`session.terminal.activity`.",
+    SessionJournalAppended(SessionJournalAppendedEvent) = "session.journal.appended" => "`session.journal.appended`.",
+    OutputTextDelta(OutputTextDeltaEvent) = "response.output_text.delta" => "`response.output_text.delta`.",
+    ToolOutputDelta(ToolOutputDeltaEvent) = "response.function_call_output.delta" => "`response.function_call_output.delta`.",
+    ReasoningStarted(ReasoningStartedEvent) = "response.reasoning.started" => "`response.reasoning.started`.",
+    ReasoningTextDelta(ReasoningDeltaEvent) = "response.reasoning_text.delta" => "`response.reasoning_text.delta`.",
+    ReasoningSummaryTextDelta(ReasoningDeltaEvent) = "response.reasoning_summary_text.delta" => "`response.reasoning_summary_text.delta`.",
+    OutputItemDone(OutputItemDoneEvent) = "response.output_item.done" => "`response.output_item.done`.",
+    OutputFileDone(OutputFileDoneEvent) = "response.output_file.done" => "`response.output_file.done`.",
+    ResponseHeartbeat(ResponseHeartbeatEvent) = "response.heartbeat" => "`response.heartbeat`.",
+    SessionHeartbeat(SessionHeartbeatEvent) = "session.heartbeat" => "`session.heartbeat`.",
+    ElicitationRequest(ElicitationRequest) = "response.elicitation_request" => "`response.elicitation_request`.",
+    ElicitationResolved(ElicitationResolved) = "response.elicitation_resolved" => "`response.elicitation_resolved`.",
+    BrowserActionRequest(BrowserActionRequestEvent) = "browser.action_request" => "`browser.action_request`.",
+    BrowserDevtoolsRequest(BrowserActionRequestEvent) = "browser.devtools_request" => "`browser.devtools_request`.",
+    UiOpenFile(UiOpenFileEvent) = "ui.open_file" => "`ui.open_file`.",
+    PolicyDenied(PolicyDeniedEvent) = "response.policy_denied" => "`response.policy_denied`.",
+    ResponseCreated(ResponseLifecycleEvent) = "response.created" => "`response.created`.",
+    ResponseQueued(ResponseLifecycleEvent) = "response.queued" => "`response.queued`.",
+    ResponseInProgress(ResponseLifecycleEvent) = "response.in_progress" => "`response.in_progress`.",
+    ResponseCompleted(ResponseLifecycleEvent) = "response.completed" => "`response.completed`.",
+    ResponseFailed(ResponseFailedEvent) = "response.failed" => "`response.failed`.",
+    ResponseCancelled(ResponseLifecycleEvent) = "response.cancelled" => "`response.cancelled`.",
+    ResponseIncomplete(ResponseLifecycleEvent) = "response.incomplete" => "`response.incomplete`.",
+    Retry(RetryEvent) = "response.retry" => "`response.retry`.",
+    Error(ErrorEvent) = "response.error" => "`response.error`.",
+    CompactionInProgress(CompactionInProgressEvent) = "response.compaction.in_progress" => "`response.compaction.in_progress`.",
+    CompactionCompleted(CompactionCompletedEvent) = "response.compaction.completed" => "`response.compaction.completed`.",
+    CompactionFailed(CompactionFailedEvent) = "response.compaction.failed" => "`response.compaction.failed`.",
+    ClientTaskCancel(ClientTaskCancelEvent) = "response.client_task.cancel" => "`response.client_task.cancel`.",
+    TurnStarted(TurnEvent) = "turn.started" => "`turn.started`.",
+    TurnCompleted(TurnEvent) = "turn.completed" => "`turn.completed`.",
+    TurnFailed(TurnFailedEvent) = "turn.failed" => "`turn.failed`.",
+    TurnCancelled(TurnEvent) = "turn.cancelled" => "`turn.cancelled`.",
 }
 
 impl ServerStreamEvent {
@@ -1158,7 +639,6 @@ impl<'de> Deserialize<'de> for ServerStreamEvent {
     }
 }
 
-/// Serialises the wire shape: the payload fields plus `type`. An unknown event serialises as sent.
 impl Serialize for ServerStreamEvent {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         self.serialize_payload(serializer)

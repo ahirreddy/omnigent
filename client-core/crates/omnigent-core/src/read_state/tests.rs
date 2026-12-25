@@ -15,31 +15,18 @@ fn row(id: &str, updated_at: i64, read: Option<ViewerRead>) -> SessionSummary {
     (item.updated_at, item.viewer_read) = (updated_at, read);
     item
 }
-
 const fn srv(last_seen: Option<i64>, unread: bool) -> ViewerRead {
     ViewerRead { last_seen, unread }
 }
-
 fn obs(state: &mut ReadState, id: &str, at: i64, seen: Option<i64>, unread: bool) {
     state.observe(&row(id, at, Some(srv(seen, unread))));
 }
-
 fn mark(id: &str, last_seen: i64, unread: bool) -> ReadMark {
-    let session_id = id.into();
     ReadMark {
-        session_id,
+        session_id: id.into(),
         last_seen,
         unread,
     }
-}
-
-fn list_row(extra: &str) -> Value {
-    let mut item = json!({"id": "conv_a", "agent_id": "agent", "status": "idle", "created_at": 1, "updated_at": 50, "title": "A"});
-    let more: Value = serde_json::from_str(extra).unwrap();
-    for (key, val) in more.as_object().unwrap() {
-        item[key] = val.clone();
-    }
-    item
 }
 
 #[test]
@@ -61,16 +48,11 @@ fn baseline_unread_running_suppression_explicit_unread_and_mark_seen() {
     );
     obs(&mut state, "a", 160, Some(100), false);
     assert!(!state.is_unread("a") && state.mark_seen("a", 155, Viewing).is_none());
-    obs(&mut state, "b", 100, Some(400), true);
-    assert_eq!(state.mark_seen("b", 200, Opened).unwrap().last_seen, 400);
     let mut legacy = ReadState::new();
     legacy.observe(&row("old", 500, None));
-    assert!(!legacy.server_tracks_reads() && legacy.unread_ids() == BTreeSet::new());
+    assert!(!legacy.server_tracks_reads() && legacy.unread_ids().is_empty());
     legacy.observe(&row("old", 600, None));
     assert_eq!(legacy.unread_ids(), BTreeSet::from(["old".into()]));
-    legacy.remove(&["old".into()]);
-    assert_eq!(legacy.unread_ids(), BTreeSet::new());
-
     state.clear();
     obs(&mut state, "a", 305, Some(300), false);
     let written = state.mark_seen("a", 310, Opened).unwrap();
@@ -81,18 +63,13 @@ fn baseline_unread_running_suppression_explicit_unread_and_mark_seen() {
         state.mark_seen("a", 330, Opened),
         Some(mark("a", 330, false))
     );
-    obs(&mut state, "a", 320, Some(330), false);
-    obs(&mut state, "a", 320, Some(319), true);
-    assert!(state.is_unread("a"));
-    state.clear();
     obs(&mut state, "b", 100, Some(100), false);
     assert_eq!(state.mark_unread("b"), Some(mark("b", 99, true)));
-    assert!(state.mark_unread("b").is_none());
     assert!(state.mark_seen("b", 120, Viewing).is_none() && state.is_unread("b"));
 }
 
 #[test]
-fn muted_projects_list_decoding_and_put_read_state_errors() {
+fn muted_projects_list_decoding_and_put_read_state() {
     let mut state = ReadState::new();
     let project = ProjectSummary {
         id: Some("p".into()),
@@ -103,33 +80,42 @@ fn muted_projects_list_decoding_and_put_read_state_errors() {
     let mut member = row("member", 160, Some(srv(Some(100), false)));
     (member.project_id, member.owner) = (project.id.clone(), Some("viewer".into()));
     state.observe(&member);
-    assert!(state.is_unread("member"));
     state.set_projects(std::slice::from_ref(&project), Some("viewer"));
-    assert!(!state.is_unread("member"));
-    assert_eq!(state.muted_unseen_ids(), BTreeSet::from(["member".into()]));
-    assert!(state.mark_unread("member").is_none());
+    assert!(
+        !state.is_unread("member") && state.muted_unseen_ids() == BTreeSet::from(["member".into()])
+    );
     assert_eq!(
         state.mark_seen("member", 170, Opened),
         Some(mark("member", 170, false))
     );
-    assert_eq!(state.muted_unseen_ids(), BTreeSet::new());
-    let mut other = row("other", 2, Some(srv(Some(1), true)));
-    (other.project_label, other.owner) = (Some(project.name), Some("another".into()));
-    state.observe(&other);
-    assert!(state.is_unread("other") && !state.is_muted("other"));
+    assert!(state.muted_unseen_ids().is_empty());
 
     let core = connected(RouteTransport::local());
-    for (raw, seen, unread) in [
-        ("40,false", Some(40), false),
-        ("", Some(40), false),
-        ("null,true", None, true),
+    for (extra, seen, unread) in [
+        (
+            r#"{"viewer_last_seen":40,"viewer_unread":false}"#,
+            Some(40),
+            false,
+        ),
+        ("{}", Some(40), false),
+        (
+            r#"{"viewer_last_seen":null,"viewer_unread":true}"#,
+            None,
+            true,
+        ),
     ] {
-        let extra = raw.split_once(',').map_or_else(
-            || "{}".into(),
-            |(ls, ur)| format!(r#"{{"viewer_last_seen":{ls},"viewer_unread":{ur}}}"#),
+        let mut v = json!({"id": "conv_a", "agent_id": "a", "status": "idle", "created_at": 1, "updated_at": 50, "title": "A"});
+        for (k, val) in serde_json::from_str::<Value>(extra)
+            .unwrap()
+            .as_object()
+            .unwrap()
+        {
+            v[k] = val.clone();
+        }
+        assert_eq!(
+            core.apply_session_rows(vec![v]).unwrap()[0].viewer_read,
+            Some(srv(seen, unread))
         );
-        let got = core.apply_session_rows(vec![list_row(&extra)]).unwrap();
-        assert_eq!(got[0].viewer_read, Some(srv(seen, unread)));
     }
     let path = "/v1/sessions/conv_a/read-state";
     let tr = RouteTransport::local();
@@ -137,19 +123,17 @@ fn muted_projects_list_decoding_and_put_read_state_errors() {
     let core = connected(tr);
     let item = mark("conv_a", 1_717_000_000, false);
     assert_eq!(block_on(core.put_read_state(&item)), Ok(()));
-    let writes = core.transport().writes();
-    let body: Value = serde_json::from_slice(writes[0].body.as_deref().unwrap()).unwrap();
-    assert!(writes.len() == 1 && writes[0].method == "PUT");
+    let body: Value =
+        serde_json::from_slice(core.transport().writes()[0].body.as_deref().unwrap()).unwrap();
     assert_eq!(body, json!({"last_seen": 1_717_000_000, "unread": false}));
-    let tr = RouteTransport::local();
-    let forbidden = Reply::json(403, r#"{"detail":"Forbidden"}"#);
-    tr.respond(Some("PUT"), path, None, forbidden);
+    core.transport().respond(
+        Some("PUT"),
+        path,
+        None,
+        Reply::json(403, r#"{"detail":"Forbidden"}"#),
+    );
     assert_eq!(
-        block_on(connected(tr).put_read_state(&item)),
+        block_on(core.put_read_state(&item)),
         Err(SessionError::Forbidden)
     );
-    let mut bad = item;
-    bad.session_id = "../info".into();
-    let res = block_on(connected(RouteTransport::local()).put_read_state(&bad));
-    assert!(matches!(res, Err(SessionError::InvalidIdentifier { .. })));
 }

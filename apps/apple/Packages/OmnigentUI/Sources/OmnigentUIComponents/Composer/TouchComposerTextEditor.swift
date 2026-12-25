@@ -65,11 +65,7 @@
       private var lastModel: String?
       private var updating = false
       private var focusScheduled = false
-      private var lastStyle: ComposerDraftStyle?
-      private var lastSource: ComposerTokenSource?
-      private var lastAccent: NativeColor?
-      private var styledText: String?
-      private var hadTokens = false
+      private var styler = ComposerTextStyler()
 
       init(_ parent: TouchComposerTextEditor) { self.parent = parent }
 
@@ -91,8 +87,7 @@
         input.selectedRange = NSRange(location: draft.utf16.count, length: 0)
         input.undoManager?.removeAllActions()
         input.invalidateIntrinsicContentSize()
-        lastStyle = nil
-        styledText = nil
+        styler.invalidateAll()
         updating = false
       }
 
@@ -141,37 +136,21 @@
 
       private func applyStyle(_ input: Input, draft: String) {
         guard !input.composing, !updating else { return }
-        let style = parent.style
-        let typographyChanged = lastStyle != style
-        let styleChanged =
-          typographyChanged || lastSource != parent.source || lastAccent != parent.accent
-        guard styleChanged || styledText != draft else { return }
         updating = true
         defer { updating = false }
-        let base = style.cli?.text.platformColor ?? UIColor.label
-        if typographyChanged {
-          let font = style.nativeFont
-          let paragraph = NSMutableParagraphStyle()
-          paragraph.lineSpacing = style.leading
+        let storage = input.textStorage
+        styler.apply(
+          draft: draft, style: parent.style, source: parent.source, accent: parent.accent,
+          storage: storage
+        ) { font, base, paragraph in
           input.font = font
           input.textColor = base
           let attributes: [NSAttributedString.Key: Any] = [
             .font: font, .foregroundColor: base, .paragraphStyle: paragraph,
           ]
-          let storage = input.textStorage
           storage.addAttributes(attributes, range: NSRange(location: 0, length: storage.length))
           input.typingAttributes = attributes
         }
-        let tokens = ComposerTokens(draft: draft, source: parent.source).tokens
-        if hadTokens || !tokens.isEmpty || styleChanged {
-          ComposerTextTint.apply(
-            tokens, to: input.textStorage, accent: parent.accent, base: base)
-        }
-        hadTokens = !tokens.isEmpty
-        lastSource = parent.source
-        lastAccent = parent.accent
-        lastStyle = style
-        styledText = draft
       }
     }
   }
@@ -197,15 +176,8 @@
       func setPlaceholder(_ text: String, style: ComposerDraftStyle) {
         if placeholderLabel.text != text || placeholderStyle != style {
           placeholderStyle = style
-          let paragraph = NSMutableParagraphStyle()
-          paragraph.lineSpacing = style.leading
           placeholderLabel.attributedText = NSAttributedString(
-            string: text,
-            attributes: [
-              .font: style.nativeFont,
-              .foregroundColor: style.cli?.placeholder.platformColor ?? UIColor.secondaryLabel,
-              .paragraphStyle: paragraph,
-            ])
+            string: text, attributes: style.placeholderAttributes)
           setNeedsLayout()
         }
         updatePlaceholderVisibility()

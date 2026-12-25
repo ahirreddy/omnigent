@@ -1,50 +1,34 @@
+import CoreGraphics
 import Foundation
 import OmnigentCoreFFI
 import OmnigentPlatform
 
-#if os(macOS)
-  import AppKit
-#else
-  import UIKit
-#endif
-
-/// One step of the plan a tool call updates.
 nonisolated struct CLIPlanStep: Hashable, Sendable {
   enum Status: Hashable, Sendable {
     case pending
     case inProgress
     case completed
   }
-
   var text: String
   var status: Status
 }
 
-/// What a tool call does, read from its name and arguments the way the Codex CLI names it: a
-/// command it ran, a file it read, a search, a plan it updated, or a call to some other tool.
 nonisolated enum CLIToolCall: Hashable, Sendable {
-  /// A shell command: its script, one line or several.
   case command(String)
   case read(String)
   case list(String)
   case search(query: String, path: String?)
   case plan(note: String?, steps: [CLIPlanStep])
-  /// A file edit and the path its arguments name; its change is read apart (``ToolEditDiff``).
   case edit(String?)
-  /// Any other tool: `server.tool` and its arguments on one line.
   case other(name: String, arguments: String)
-
-  /// The longest one-line arguments a call shows.
   static let argumentCharacters = 160
   private static let pathKeys = [
     "file_path", "path", "filePath", "file", "filename", "notebook_path",
   ]
   private static let queryKeys = ["pattern", "query", "regex"]
   private static let scopeKeys = ["path", "glob", "directory"]
-
   init(tool: String, arguments: String) {
     let arguments = CLIToolArguments(arguments)
-    // Arguments with no fields (a bare command or path) are the subject themselves.
     let firstLine = arguments.bare.split(separator: "\n").first.map(String.init)
     let (server, base) = ToolTitle.split(tool)
     let name = base.isEmpty ? "tool" : base
@@ -71,9 +55,6 @@ nonisolated enum CLIToolCall: Hashable, Sendable {
         arguments: Self.oneLine(fields.isEmpty ? arguments.bare : fields))
     }
   }
-
-  /// The line an "Explored" cell shows for a call that only looks around: its verb and what
-  /// it looked at.
   var explored: (title: String, target: String)? {
     switch self {
     case .read(let path): ("Read", DecisionPath(path).name)
@@ -82,24 +63,17 @@ nonisolated enum CLIToolCall: Hashable, Sendable {
     case .command, .plan, .edit, .other: nil
     }
   }
-
-  /// A call whose output may be the diff it made: an edit, or a tool this app does not know.
   var reportsChanges: Bool {
     switch self {
     case .edit, .other: true
     case .command, .read, .list, .search, .plan: false
     }
   }
-
-  /// The script a shell call runs, without the login shell some harnesses wrap around it.
   static func script(_ command: String) -> String {
     let words = command.split(separator: "\n", maxSplits: 2, omittingEmptySubsequences: false)
-    // An argument list reads one word a line: the shell, `-lc`, then the script.
     if words.count == 3, ["-lc", "-c"].contains(words[1]) { return String(words[2]) }
     return ToolTitle.unwrappedShellCommand(command)
   }
-
-  /// The steps of a plan update or a todo list, from its listed objects.
   private static func steps(_ items: [[String: String]]) -> [CLIPlanStep] {
     items.compactMap { item in
       guard let text = item["step"] ?? item["content"] ?? item["title"] else { return nil }
@@ -112,8 +86,6 @@ nonisolated enum CLIToolCall: Hashable, Sendable {
       return CLIPlanStep(text: text, status: status)
     }
   }
-
-  /// Arguments on one line, cut at ``argumentCharacters``.
   static func oneLine(_ arguments: String) -> String {
     let line = arguments.split(whereSeparator: \.isWhitespace).joined(separator: " ")
     return line.count > argumentCharacters
@@ -121,15 +93,11 @@ nonisolated enum CLIToolCall: Hashable, Sendable {
   }
 }
 
-/// A tool call as the CLI draws it: what it does, the change it made and its output.
 nonisolated struct CLIToolStep: Hashable, Sendable, Identifiable {
   let entry: ToolEntry
   let call: CLIToolCall
-  /// The edit the call's arguments describe, else a diff in its output.
   let diff: DiffSummary?
-
   var id: String { entry.id }
-
   init(_ entry: ToolEntry) {
     self.entry = entry
     let activity = entry.call?.activity
@@ -141,15 +109,11 @@ nonisolated struct CLIToolStep: Hashable, Sendable, Identifiable {
     }
     diff = edit ?? (call.reportsChanges ? output.flatMap(DiffSummary.find(in:)) : nil)
   }
-
-  /// The result's output section, else its text; `nil` when there is none.
   var output: String? {
     let text = entry.result?.activity?.detail("output") ?? entry.result?.text ?? ""
     let trimmed = text.trimmingCharacters(in: .newlines)
     return trimmed.isEmpty ? nil : trimmed
   }
-
-  /// What Copy input copies: the command itself, else the arguments as recorded.
   var input: String {
     let recorded = entry.call?.activity?.summary ?? ""
     if case .command(let script) = call, !recorded.isEmpty { return script }
@@ -157,19 +121,15 @@ nonisolated struct CLIToolStep: Hashable, Sendable, Identifiable {
   }
 }
 
-/// A run of tool calls as the cells a terminal draws: calls that only look around share one
-/// "Explored" cell, every other call has its own.
 nonisolated enum CLIToolCell: Hashable, Sendable, Identifiable {
   case explored([CLIToolStep])
   case call(CLIToolStep)
-
   var id: String {
     switch self {
     case .explored(let steps): "explored:\(steps.first?.id ?? "")"
     case .call(let step): step.id
     }
   }
-
   static func cells(for entries: [ToolEntry]) -> [Self] {
     var cells: [Self] = []
     for step in entries.map(CLIToolStep.init) {
@@ -185,20 +145,15 @@ nonisolated enum CLIToolCell: Hashable, Sendable, Identifiable {
   }
 }
 
-/// One line under "Explored": a search, a listing, or the files read one after another.
 nonisolated struct CLIExploredLine: Hashable, Sendable, Identifiable {
   var steps: [CLIToolStep]
-
   var id: String { steps.first?.id ?? "" }
-
-  /// Reads that worked, which the next read joins.
   private var isReads: Bool {
     steps.allSatisfy { step in
       if case .read = step.call { return !step.entry.isFailure }
       return false
     }
   }
-
   static func lines(for steps: [CLIToolStep]) -> [Self] {
     var lines: [Self] = []
     for step in steps {
@@ -211,41 +166,25 @@ nonisolated struct CLIExploredLine: Hashable, Sendable, Identifiable {
     }
     return lines
   }
-
-  /// "Read", "List" or "Search".
   var title: String { steps.first?.call.explored?.title ?? "" }
-
-  /// The files' names, each once, or the listing's path or the search's query.
   var targets: [String] {
     var seen: Set<String> = []
     return steps.compactMap(\.call.explored?.target).filter { seen.insert($0).inserted }
   }
-
-  /// Where a search looked.
   var scope: String? {
     if case .search(_, let path) = steps.first?.call { return path }
     return nil
   }
 }
 
-// MARK: - CLIToolArguments
-
-/// A tool call's arguments as the core records them for display: one `key: value` line per
-/// field, keys sorted, a nested list's entries on the lines that follow. JSON arguments read
-/// the same way.
 nonisolated struct CLIToolArguments: Hashable, Sendable {
-  /// A field: its key, and its value with any lines that continue it.
   struct Field: Hashable, Sendable {
     var key: String
     var value: String
   }
-
-  /// The top-level fields, in order.
   let fields: [Field]
-  /// The arguments when they have no fields: a bare command, path or query.
   let bare: String
   private let text: String
-
   init(_ arguments: String) {
     let object = ToolTitle.object(arguments)
     guard object.isEmpty else {
@@ -256,7 +195,6 @@ nonisolated struct CLIToolArguments: Hashable, Sendable {
     }
     text = arguments
     let pairs = Self.pairs(text[...])
-    // Keys come sorted, so a line whose key does not sort later continues the last value.
     fields = pairs.reduce(into: []) { fields, pair in
       if let last = fields.last, pair.key <= last.key {
         fields[fields.count - 1].value += "\n\(pair.key): \(pair.value)"
@@ -266,16 +204,11 @@ nonisolated struct CLIToolArguments: Hashable, Sendable {
     }
     bare = pairs.isEmpty ? text.trimmingCharacters(in: .whitespacesAndNewlines) : ""
   }
-
-  /// The value of the first of `keys` that has one.
   func value(_ keys: [String]) -> String? {
     keys.lazy.compactMap { key in fields.first { $0.key == key }?.value }.first { !$0.isEmpty }
   }
-
-  /// The objects listed under `key`: each starts where the sorted keys start over.
   func items(_ key: String) -> [[String: String]] {
     let marker = "\(key): "
-    // The key opens a line: the text's first, or a later one.
     guard let open = text.range(of: text.hasPrefix(marker) ? marker : "\n" + marker)
     else { return [] }
     var items: [[Field]] = []
@@ -288,8 +221,6 @@ nonisolated struct CLIToolArguments: Hashable, Sendable {
     }
     return items.map { item in Dictionary(item.map { ($0.key, $0.value) }) { first, _ in first } }
   }
-
-  /// The `key: value` lines of `text`; a line that is not one continues the value before it.
   private static func pairs(_ text: Substring) -> [Field] {
     let line = /(?<key>[A-Za-z_\-][A-Za-z0-9_.\-]*): (?<value>.*)/
     var pairs: [Field] = []
@@ -302,8 +233,6 @@ nonisolated struct CLIToolArguments: Hashable, Sendable {
     }
     return pairs
   }
-
-  /// A JSON value as the core's display text writes it.
   private static func display(_ value: Any) -> String {
     switch value {
     case let text as String: text
@@ -315,14 +244,10 @@ nonisolated struct CLIToolArguments: Hashable, Sendable {
   }
 }
 
-// MARK: - CLIToolCells
-
-/// A command as the Codex CLI shows it: colored as shell, its first line beside "Ran".
 enum CLIShell {
   nonisolated static func lines(_ script: String) -> [String] {
     script.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
   }
-
   static func highlighted(_ text: String, _ palette: CLIPalette) -> AttributedString {
     CodeHighlighting.attributed(text, spans: CodeHighlighting.spans(text, language: "bash")) {
       CLICodeHighlightCache.color($0, palette).color
@@ -330,7 +255,6 @@ enum CLIShell {
   }
 }
 
-/// "(+3 -1)": added lines green, removed lines red.
 nonisolated enum CLIDiffCounts {
   static func append(
     to line: inout CLILineText, added: Int, removed: Int, _ palette: CLIPalette
@@ -346,7 +270,6 @@ nonisolated enum CLIDiffCounts {
 enum CLIDiffFiles {
   static let previewRows = 12
   static let maxRows = 400
-
   nonisolated static func rows(of files: [CLIDiffFile], limit: Int) -> [[CLIDiffFile.Row]] {
     var budget = limit
     return files.map { file in
@@ -359,7 +282,6 @@ enum CLIDiffFiles {
 
 struct CLIExploredCell {
   let steps: [CLIToolStep]
-
   func makeView(in context: NativeViewContext) -> NativeView {
     let running = steps.contains { $0.entry.isRunning }
     var header = CLILineText()
@@ -374,7 +296,6 @@ struct CLIExploredCell {
     }
     return stack
   }
-
   private func exploredRow(_ line: CLIExploredLine, isFirst: Bool, in context: NativeViewContext)
     -> NativeView
   {
@@ -402,7 +323,6 @@ struct CLIExploredCell {
 }
 
 extension CLIExploredLine {
-  /// "Read a.swift, b.swift", "Search query in path" or "List path"; a failure says so.
   nonisolated func text(_ palette: CLIPalette) -> CLILineText {
     var text = CLILineText()
     text.append(title, palette.marker)
@@ -419,11 +339,8 @@ extension CLIExploredLine {
   }
 }
 
-// MARK: - CLIToolViews
-
 struct CLIToolLines: Equatable {
   let entries: [ToolEntry]
-
   func makeView(in context: NativeViewContext) -> NativeView {
     let agents = entries.filter(CLIAgentTool.isAgent)
     let stack = NativeStack(.vertical, spacing: CLIMetrics.blockGap)
@@ -447,28 +364,23 @@ nonisolated enum CLIAgentTool {
   static let names: Set<String> = [
     "spawn_agent", "agent", "task", "subagent", "sub_agent", "delegate", "start_agent",
   ]
-
   static func isAgent(_ entry: ToolEntry) -> Bool {
     names.contains((entry.primary?.activity?.title ?? "").lowercased())
   }
 }
 
-/// "Started `/root/sample_list`" or "Completed `/root/sample_list`" for a sub-agent tool.
 struct CLIAgentLine {
   enum Phase {
     case started
     case finished
   }
-
   let entry: ToolEntry
   let phase: Phase
-
   private var subject: String {
     let summary = entry.call?.activity?.summary ?? entry.primary?.activity?.summary ?? ""
     let first = summary.split(separator: "\n", maxSplits: 1).first.map(String.init) ?? ""
     return first.isEmpty ? (entry.primary?.activity?.title ?? "agent") : first
   }
-
   func makeView(in context: NativeViewContext) -> NativeView {
     let palette = context.cliPalette
     var line = CLILineText()
@@ -480,7 +392,6 @@ struct CLIAgentLine {
     line.append(" ")
     line.append("`\(subject)`", palette.path)
     let output = entry.result?.activity?.detail("output") ?? ""
-    // Still while running: the turn's working line is its one live marker.
     return CLIBulletLine(
       line: line, marker: entry.isFailure && phase == .finished ? palette.failure : nil
     )
@@ -499,7 +410,6 @@ struct CLIAgentLine {
 }
 
 extension CLIToolStep {
-  /// Show output, Copy input and Copy output for the steps a cell or one of its lines holds.
   @MainActor
   static func actions(
     for steps: [Self], isExpanded: Bool, toggle: @escaping @MainActor () -> Void
@@ -530,27 +440,18 @@ extension CLIToolStep {
 }
 
 extension CLIToolStep {
-  /// An edit, by its call or the diff it made.
   nonisolated var isEdit: Bool {
     if case .edit = call { return true }
     return diff != nil
   }
-
-  /// The files its diff changes.
   nonisolated var files: [CLIDiffFile] { diff.map(CLIDiffFile.files(in:)) ?? [] }
-
-  /// The line's marker: a failed edit's cross, else the bullet.
   nonisolated var glyph: String { isEdit && entry.isFailure ? CLIBullet.failed : CLIBullet.glyph }
-
-  /// Red for a failure, pulsing while it runs, green for a command or call that worked.
   nonisolated func marker(_ palette: CLIPalette) -> SRGB? {
     if entry.isFailure { return palette.failure }
     if entry.isRunning { return palette.marker }
     if case .plan = call { return nil }
     return isEdit ? nil : palette.added
   }
-
-  /// "Ran git status", "Called server.tool(arguments)", "Updated Plan" or an edit's line.
   func line(_ files: [CLIDiffFile], palette: CLIPalette) -> CLILineText {
     var line = CLILineText()
     if isEdit {
@@ -560,7 +461,6 @@ extension CLIToolStep {
       line.append(" ")
       line.append(shell: CLIShell.lines(script).first ?? "", palette)
     } else if case .other(let name, let arguments) = call {
-      // A result whose call is not on screen has only its own title to show.
       let verb = entry.isRunning ? "Calling " : "Called "
       line.append(entry.call == nil ? "" : verb, bold: true)
       line.append(name, entry.call == nil ? nil : palette.marker)
@@ -572,8 +472,6 @@ extension CLIToolStep {
     }
     return line
   }
-
-  /// "Edited App.swift (+3 -1)", "Added notes.md (+2 -0)" or "Edited 2 files (+6 -1)".
   private nonisolated func editLine(
     _ line: inout CLILineText, _ files: [CLIDiffFile], palette: CLIPalette
   ) {
@@ -592,18 +490,11 @@ extension CLIToolStep {
   }
 }
 
-/// One tool call's cell: its header line, then what it left on the `└` branch: a command's
-/// first lines of output, an edit's changed lines, a plan's steps.
 struct CLIToolLine {
-  /// The output lines a cell shows before "… +N lines".
   static let previewLines = 3
-  /// The lines of a command after its first that a cell shows.
   static let commandLines = 2
-
   let step: CLIToolStep
-
   private var entry: ToolEntry { step.entry }
-
   func makeView(in context: NativeViewContext) -> NativeView {
     let expanded = RowDisclosure(context).binding("cli-tool-\(step.id)")
     let files = step.files
@@ -637,7 +528,6 @@ struct CLIToolLine {
       }
     ).named("tool-\(entry.id)")
   }
-
   private func appendDetails(
     _ files: [CLIDiffFile], expanded: NativeValue<Bool>, to stack: NativeStack,
     in context: NativeViewContext
@@ -675,7 +565,6 @@ struct CLIToolLine {
             action: step.id)))
     }
   }
-
   private func appendRich(to stack: NativeStack, in context: NativeViewContext) {
     if let diff = step.diff { stack.append(DiffView(diff: diff).makeView(in: context)) }
     for row in [entry.call, entry.result].compactMap(\.self) {
@@ -687,10 +576,6 @@ struct CLIToolLine {
   }
 }
 
-// MARK: - CLIDiffRows
-
-/// One file's change as the Codex CLI lists it under an edit: its lines numbered, each added,
-/// removed or unchanged, with a gap between two hunks.
 nonisolated struct CLIDiffFile: Hashable, Sendable {
   enum Change: Hashable, Sendable {
     case added
@@ -699,21 +584,16 @@ nonisolated struct CLIDiffFile: Hashable, Sendable {
   }
 
   struct Row: Hashable, Sendable {
-    /// `nil` for the gap between two hunks.
     var kind: DiffLineKind?
     var number: Int?
     var text: String
   }
-
   var path: String
   var change: Change
   var added = 0
   var removed = 0
-  /// A hunk header placed the lines, so they are a change inside the file.
   var hasHunks = false
   var rows: [Row] = []
-
-  /// "Added", "Deleted" or "Edited".
   var verb: String {
     switch change {
     case .added: "Added"
@@ -721,16 +601,11 @@ nonisolated struct CLIDiffFile: Hashable, Sendable {
     case .edited: "Edited"
     }
   }
-
-  /// The files of `diff`, in order. A change with no file header is one unnamed file.
   static func files(in diff: DiffSummary) -> [Self] {
-    // A write's unchanged content is listed as it is, with no column before each line.
     var reader = Reader(hasGutter: diff.added + diff.removed > 0)
     for line in diff.lines { reader.read(line) }
     return reader.files.map(\.settled)
   }
-
-  /// A file whose every line was added and has no hunk to place it is a new file.
   private var settled: Self {
     var file = self
     while file.rows.last?.kind == .context, file.rows.last?.text.isEmpty == true {
@@ -748,9 +623,7 @@ nonisolated struct CLIDiffFile: Hashable, Sendable {
     var files: [CLIDiffFile] = []
     var old: Int?
     var new: Int?
-    /// Past a patch's end: what follows is not part of any file.
     var isClosed = true
-
     mutating func read(_ line: DiffSummary.Line) {
       switch line.kind {
       case .header: header(line.text)
@@ -761,13 +634,11 @@ nonisolated struct CLIDiffFile: Hashable, Sendable {
         row(.context, hasColumn ? String(line.text.dropFirst()) : line.text)
       }
     }
-
     private mutating func header(_ text: String) {
       if let path = DiffSummary.filePath(text) {
         let change: Change =
           text.hasPrefix("*** Add") ? .added : text.hasPrefix("*** Delete") ? .deleted : .edited
         files.append(CLIDiffFile(path: path, change: change))
-        // A whole file's lines count from one; an edit's from its hunk headers.
         (old, new) = change == .edited ? (nil, nil) : (1, 1)
         isClosed = false
       } else if text.hasPrefix("@@") {
@@ -784,9 +655,6 @@ nonisolated struct CLIDiffFile: Hashable, Sendable {
         isClosed = true
       }
     }
-
-    /// Adds a line to the open file and steps the counters it moves; lines outside any file
-    /// are dropped.
     private mutating func row(_ kind: DiffLineKind, _ text: String) {
       guard !isClosed else { return }
       let last = files.count - 1
@@ -799,8 +667,6 @@ nonisolated struct CLIDiffFile: Hashable, Sendable {
   }
 }
 
-/// A file's changed lines under an edit: numbers dim, added lines green and removed lines red
-/// on a faint band, as the Codex CLI draws a patch.
 enum CLIDiffRows {
   nonisolated static func sign(_ kind: DiffLineKind?) -> String {
     switch kind {

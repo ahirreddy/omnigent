@@ -353,7 +353,7 @@ struct SettingsCrossPlatformLogicTests {
           store.object(forKey: ComposerPreferences.alwaysSteerKey) as? Bool == false
             && store.object(forKey: SessionSettingsSection.backgroundTitlesKey) as? Bool == false
             && store.object(forKey: InterfacePreferences.projectBoardKey) as? Bool == false
-            && store.bool(forKey: InterfacePreferences.openLinksInAppKey)
+            && store.object(forKey: InterfacePreferences.openLinksInAppKey) as? Bool == false
             && store.bool(forKey: InterfacePreferences.openSubagentsInPanelKey)
             && store.bool(forKey: InterfacePreferences.hideUnconfiguredHarnessesKey)
             && store.string(forKey: TranscriptViewDefault.key)

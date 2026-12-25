@@ -2,6 +2,7 @@
 
 use super::pull_request_edits::{Capped, ReviewCandidate, decode_candidates};
 use super::pull_requests::PullRequestStatus;
+use super::requests::invalid_input;
 use super::workspace_pull_requests::method_missing;
 use super::{ClientCore, SessionError};
 use crate::http::HttpTransport;
@@ -101,7 +102,6 @@ pub struct Completion {
 }
 
 impl<T: HttpTransport> ClientCore<T> {
-    #[allow(clippy::future_not_send, reason = "WASM transports are !Send")]
     async fn discovery(
         &self,
         session: &str,
@@ -113,12 +113,10 @@ impl<T: HttpTransport> ClientCore<T> {
             .ok_or_else(|| method_missing(method))
     }
 
-    /// The exact PRs the provider found for the workspace branch. Partial reads never select a PR automatically.
+    /// The exact PRs the provider found for the workspace branch.
     ///
     /// # Errors
-    ///
     /// The branch is invalid, the host does not offer discovery, or its response is unreadable.
-    #[allow(clippy::future_not_send, reason = "WASM transports are !Send")]
     pub async fn branch_pull_requests(
         &self,
         session: &str,
@@ -146,9 +144,7 @@ impl<T: HttpTransport> ClientCore<T> {
     /// Look up an explicit provider reference and verify its identity.
     ///
     /// # Errors
-    ///
     /// The host lacks the method, or the reference or returned identity is invalid.
-    #[allow(clippy::future_not_send, reason = "WASM transports are !Send")]
     pub async fn lookup_pull_request(
         &self,
         session: &str,
@@ -156,9 +152,7 @@ impl<T: HttpTransport> ClientCore<T> {
     ) -> Result<Candidate, SessionError> {
         let method = "LookupPullRequest";
         if identity(url).is_none() {
-            return Err(SessionError::InvalidInput {
-                reason: "Enter a complete pull request URL.".into(),
-            });
+            return Err(invalid_input("Enter a complete pull request URL."));
         }
         let value = self
             .discovery(session, method, &json!({"pr_url":url}))
@@ -175,9 +169,7 @@ impl<T: HttpTransport> ClientCore<T> {
     /// Gets diff sizes and update dates for a bounded group of PRs on the same host.
     ///
     /// # Errors
-    ///
     /// A request or response names an invalid PR or a different host.
-    #[allow(clippy::future_not_send, reason = "WASM transports are !Send")]
     pub async fn pull_request_list_stats(
         &self,
         session: &str,
@@ -192,9 +184,9 @@ impl<T: HttpTransport> ClientCore<T> {
             || hosts.len() != 1
             || urls.iter().any(|u| identity(u).is_none())
         {
-            return Err(SessionError::InvalidInput {
-                reason: "Choose up to 50 pull requests on one provider host.".into(),
-            });
+            return Err(invalid_input(
+                "Choose up to 50 pull requests on one provider host.",
+            ));
         }
         let value = self
             .discovery(session, method, &json!({"pr_urls":urls}))
@@ -217,9 +209,7 @@ impl<T: HttpTransport> ClientCore<T> {
     /// Searches PR references or mentionable people in the displayed PR’s repository.
     ///
     /// # Errors
-    ///
     /// The host is unavailable, the input is too long, or the response has the wrong kind.
-    #[allow(clippy::future_not_send, reason = "WASM transports are !Send")]
     pub async fn pull_request_completions(
         &self,
         session: &str,
@@ -229,9 +219,7 @@ impl<T: HttpTransport> ClientCore<T> {
     ) -> Result<Vec<Completion>, SessionError> {
         let method = "SearchCompletions";
         if query.chars().count() > 256 {
-            return Err(SessionError::InvalidInput {
-                reason: "The completion query is too long.".into(),
-            });
+            return Err(invalid_input("The completion query is too long."));
         }
         let (kind, list) = if references {
             ("REFERENCE", "pull_requests")
@@ -286,9 +274,7 @@ impl<T: HttpTransport> ClientCore<T> {
     /// Searches authorized repository users and teams for the active reviewer picker.
     ///
     /// # Errors
-    ///
     /// The search was rejected or did not return a valid list.
-    #[allow(clippy::future_not_send, reason = "WASM transports are !Send")]
     pub async fn search_pull_request_reviewers(
         &self,
         session: &str,
@@ -297,9 +283,9 @@ impl<T: HttpTransport> ClientCore<T> {
     ) -> Result<Capped<ReviewCandidate>, SessionError> {
         let method = "SearchReviewers";
         if text.chars().count() > 256 {
-            return Err(SessionError::InvalidInput {
-                reason: "Reviewer searches can contain up to 256 characters.".into(),
-            });
+            return Err(invalid_input(
+                "Reviewer searches can contain up to 256 characters.",
+            ));
         }
         let answer = self
             .discovery(

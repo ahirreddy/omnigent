@@ -71,10 +71,7 @@ nonisolated public struct DecisionCard: Hashable, Sendable, Identifiable, CoreRe
   }
   var needsBrowser: Bool { core.browserHandoff != nil }
   /// Creates a card directly from the core payload.
-  public init(_ core: OmnigentCoreFFI.DecisionCard) {
-    self.core = core
-    self.requesterName = nil
-  }
+  public init(_ core: OmnigentCoreFFI.DecisionCard) { self.core = core }
 }
 nonisolated extension DecisionResponse {
   /// Short past-tense description for the answered state and accessibility.
@@ -102,11 +99,9 @@ nonisolated extension DecisionResponse {
   }
   var changesStandingPermissions: Bool {
     switch self {
-    case .approveAllEdits, .approveAutoMode, .approveDirectories, .approveRemembering,
-      .approveCommandPolicy, .approvePersist, .approveSuggestions:
-      true
-    case .approvePlanMode(let mode): mode != .default && mode != .plan
     case .approve, .decline, .cancel, .answer, .form, .formWithNotes, .declineWithFeedback: false
+    case .approvePlanMode(let mode): mode != .default && mode != .plan
+    default: true
     }
   }
 }
@@ -116,6 +111,7 @@ nonisolated public enum DecisionPhase: Hashable, Sendable {
   case resolving
   case answered(summary: String, values: [String: ElicitationValue] = [:])
   case failed(message: String)
+  var isAnswered: Bool { if case .answered = self { true } else { false } }
 }
 nonisolated extension FormOption: @retroactive Identifiable {
   /// Option identity (its value).

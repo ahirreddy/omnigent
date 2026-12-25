@@ -1,16 +1,4 @@
-//! Session creation over REST: the host and agent catalog, the workspace picker, the host's
-//! model preview, and `POST /v1/sessions`.
-//!
-//! Port of `NativeLab`'s `LocalServerSessionCreation.swift`. Readiness and the model are
-//! re-checked against a fresh catalog immediately before the `POST`, so a host that went offline
-//! after the form opened blocks creation without a request.
-//!
-//! The create `POST` has no idempotency key, and the server persists the session row before it
-//! waits for the host launch, so only 400, 415 and 422 are definite rejections. Every other
-//! unclear outcome (a lost connection, a timeout, a 3xx, 403, 404, 409, 5xx, an HTML or
-//! malformed 201, an unusable id) is [`CreationError::Uncertain`] and is never retried. A usable
-//! id is the acknowledgement, even when the rest of the body is a snapshot shape this client
-//! cannot read.
+//! Session creation over REST: the host and agent catalog, the workspace picker, the host's model preview, and `POST /v1/sessions`.
 
 use std::collections::BTreeSet;
 
@@ -18,8 +6,8 @@ use omnigent_protocol::Page;
 use serde_json::Value;
 
 use super::events::MessageSent;
-use super::json::{as_object, opt_array, opt_bool, opt_str};
-use super::requests::{page_query, validate_identifier};
+use super::json::{as_object, opt_bool, opt_bool_or, opt_str, opt_str_non_empty, req_array};
+use super::requests::{host_path, invalid_identifier, malformed, page_query, validate_identifier};
 use super::sessions::decode_snapshot;
 use super::{ClientCore, ClientEvent, SessionError, lock};
 use crate::attachments::policy::is_identifier;
@@ -35,27 +23,16 @@ use crate::http::{HttpHeader, HttpTransport};
 use crate::reconcile::UNTITLED_SESSION;
 use crate::sandbox::{SandboxModelPreview, SandboxModelStatus};
 
-/// A model-options body at `path` this client cannot read.
-fn malformed(path: &str, detail: &str) -> SessionError {
-    SessionError::MalformedResponse {
-        detail: format!("{path}: {detail}"),
-    }
-}
-
-/// The usable `models` rows of a model-options body: rows with an id and, `by_value`, a value
-/// and not hidden; de-duplicated by value when `by_value`, else by id.
 fn model_rows(
     path: &str,
     object: &serde_json::Map<String, Value>,
     by_value: bool,
 ) -> Result<Vec<ModelChoice>, SessionError> {
-    let models = opt_array(object, "models")
-        .map_err(|detail| malformed(path, &detail))?
-        .ok_or_else(|| malformed(path, "`models` is missing"))?;
+    let models = req_array(object, "models").map_err(malformed(path))?;
     let mut seen = BTreeSet::new();
     let mut result = Vec::new();
     for model in models {
-        let choice = ModelChoice::from_value(model).map_err(|detail| malformed(path, &detail))?;
+        let choice = ModelChoice::from_value(model).map_err(malformed(path))?;
         let usable = !choice.id.is_empty()
             && (!by_value || (!choice.value().is_empty() && choice.hidden != Some(true)));
         let key = if by_value {
@@ -70,13 +47,40 @@ fn model_rows(
     Ok(result)
 }
 
-/// The largest page the catalog routes are asked for.
+fn dedup_hosts(rows: &[Value]) -> Result<Vec<CreationHost>, SessionError> {
+    let mut seen = BTreeSet::new();
+    let mut hosts = Vec::with_capacity(rows.len());
+    for row in rows {
+        let host = CreationHost::from_value(row)
+            .map_err(|detail| SessionError::MalformedResponse { detail })?;
+        if !host.host_id.is_empty() && seen.insert(host.host_id.clone()) {
+            hosts.push(host);
+        }
+    }
+    Ok(hosts)
+}
+
+fn validate_project_and_title<'a>(
+    project_id: Option<&str>,
+    title: &'a str,
+) -> Result<&'a str, SessionError> {
+    if let Some(project) = project_id {
+        validate_identifier(project)?;
+    }
+    let name = title.trim();
+    if name.chars().count() > MAX_TITLE_CHARS {
+        return Err(CreationError::Unavailable(
+            "Use a session name of 120 characters or fewer.".into(),
+        )
+        .into());
+    }
+    Ok(name)
+}
+
 const CATALOG_PAGE_LIMIT: u32 = 1000;
 
-/// The page size and the most agent names read from `GET /v1/agents?scope=user`.
 const USER_AGENT_LIMIT: usize = 50;
 
-/// The most `?scope=user` pages read: copies and repeats can fill a page without a new name.
 const USER_AGENT_PAGES: usize = 5;
 
 /// How the first message of a newly created session went.
@@ -84,8 +88,7 @@ const USER_AGENT_PAGES: usize = 5;
 pub enum FirstMessage {
     /// Sent.
     Sent(MessageSent),
-    /// Not sent, or its outcome is unknown. The session exists: retry the send to it, never the
-    /// creation.
+    /// Not sent, or its outcome is unknown.
     Failed(SessionError),
 }
 
@@ -98,7 +101,6 @@ pub struct CreatedSession {
     pub first_message: FirstMessage,
 }
 
-/// `{data, has_more, last_id}` with untyped rows.
 pub(crate) struct RawPage {
     pub(crate) data: Vec<Value>,
     pub(crate) has_more: bool,
@@ -106,24 +108,18 @@ pub(crate) struct RawPage {
 }
 
 pub(crate) fn raw_page(value: &Value, context: &str) -> Result<RawPage, SessionError> {
-    let malformed = |detail: String| SessionError::MalformedResponse {
-        detail: format!("{context}: {detail}"),
-    };
-    let object = as_object(value, "page").map_err(malformed)?;
+    let bad = malformed(context);
+    let object = as_object(value, "page").map_err(&bad)?;
     Ok(RawPage {
-        data: opt_array(object, "data")
-            .map_err(malformed)?
-            .ok_or_else(|| malformed("`data` is missing".into()))?
-            .clone(),
+        data: req_array(object, "data").map_err(&bad)?.clone(),
         has_more: opt_bool(object, "has_more")
-            .map_err(malformed)?
-            .ok_or_else(|| malformed("`has_more` is missing".into()))?,
-        last_id: opt_str(object, "last_id").map_err(malformed)?,
+            .map_err(&bad)?
+            .ok_or_else(|| bad("`has_more` is missing".into()))?,
+        last_id: opt_str(object, "last_id").map_err(&bad)?,
     })
 }
 
 impl RawPage {
-    /// The next `after` cursor, rejecting a missing or repeated one (also across pages).
     pub(crate) fn next_cursor(
         &self,
         after: Option<&str>,
@@ -150,34 +146,16 @@ impl RawPage {
 }
 
 impl<T: HttpTransport> ClientCore<T> {
-    /// Every `/v1/agents` row, following the cursor.
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     pub(crate) async fn agent_rows(&self) -> Result<Vec<Value>, SessionError> {
-        let mut rows = Vec::new();
-        let mut after: Option<String> = None;
-        let mut cursors = BTreeSet::new();
-        loop {
-            let query = page_query(after.as_deref(), CATALOG_PAGE_LIMIT)?;
-            let value = self.get_json("/v1/agents", &query).await?;
-            let page = raw_page(&value, "/v1/agents")?;
-            let next = page.next_cursor(after.as_deref(), &mut cursors)?;
-            rows.extend(page.data);
-            match next {
-                Some(cursor) => after = Some(cursor),
-                None => return Ok(rows),
-            }
-        }
+        let base = page_query(None, CATALOG_PAGE_LIMIT)?;
+        self.collect_pages("/v1/agents", &base, usize::MAX, |value, after| {
+            let page = raw_page(value, "/v1/agents")?;
+            let next = page.next_cursor(after, &mut BTreeSet::new())?;
+            Ok((page.data, next))
+        })
+        .await
     }
 
-    /// The caller's own agents, `GET /v1/agents?scope=user`: pages of 50 until 50 root names,
-    /// at most five pages (the web's `fetchUserAgents`).
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     pub(crate) async fn user_agent_rows(&self) -> Result<Vec<Value>, SessionError> {
         let mut rows = Vec::new();
         let mut names = BTreeSet::new();
@@ -214,11 +192,6 @@ impl<T: HttpTransport> ClientCore<T> {
         Ok(rows)
     }
 
-    /// The creation fields of `GET /v1/info`.
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     pub(crate) async fn creation_capabilities(&self) -> Result<CreationCapabilities, SessionError> {
         let value = self
             .server_info(super::requests::InfoReadMode::Share)
@@ -229,55 +202,37 @@ impl<T: HttpTransport> ClientCore<T> {
             .map_err(|detail| SessionError::MalformedResponse { detail })
     }
 
-    /// Every `/v1/hosts` row.
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     pub(crate) async fn host_rows(&self) -> Result<Vec<Value>, SessionError> {
         let value = self.get_json("/v1/hosts", &[]).await?;
         let object = as_object(&value, "/v1/hosts")
             .map_err(|detail| SessionError::MalformedResponse { detail })?;
-        opt_array(object, "hosts")
-            .map_err(|detail| SessionError::MalformedResponse { detail })?
-            .cloned()
-            .ok_or_else(|| SessionError::MalformedResponse {
-                detail: "/v1/hosts: `hosts` is missing".into(),
-            })
+        Ok(req_array(object, "hosts")
+            .map_err(malformed("/v1/hosts"))?
+            .clone())
+    }
+
+    pub(crate) async fn decoded_hosts<H>(
+        &self,
+        decode: impl Fn(&Value) -> Result<H, String>,
+    ) -> Result<Vec<H>, SessionError> {
+        self.host_rows()
+            .await?
+            .iter()
+            .map(decode)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(malformed("/v1/hosts"))
     }
 
     /// The server's hosts, de-duplicated by id (the sidebar's environment line).
     ///
     /// # Errors
-    ///
     /// The read errors and [`SessionError::MalformedResponse`].
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     pub async fn hosts(&self) -> Result<Vec<CreationHost>, SessionError> {
-        let result = self.host_rows().await.and_then(|rows| {
-            let mut seen = BTreeSet::new();
-            let mut hosts = Vec::with_capacity(rows.len());
-            for row in &rows {
-                let host = CreationHost::from_value(row)
-                    .map_err(|detail| SessionError::MalformedResponse { detail })?;
-                if !host.host_id.is_empty() && seen.insert(host.host_id.clone()) {
-                    hosts.push(host);
-                }
-            }
-            Ok(hosts)
-        });
+        let result = self.host_rows().await.and_then(|rows| dedup_hosts(&rows));
         self.dispatch();
         result
     }
 
-    /// The host's model preview for `harness`: rows with an id and a value, not hidden,
-    /// de-duplicated by value when `by_value` (creation) or by id (configuration).
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     pub(crate) async fn host_model_options(
         &self,
         host_id: &str,
@@ -290,12 +245,6 @@ impl<T: HttpTransport> ClientCore<T> {
         self.model_options(&path, &[], by_value).await
     }
 
-    /// The models a model-options read at `path` lists, as [`Self::host_model_options`] keeps
-    /// them.
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     async fn model_options(
         &self,
         path: &str,
@@ -303,29 +252,21 @@ impl<T: HttpTransport> ClientCore<T> {
         by_value: bool,
     ) -> Result<Vec<ModelChoice>, SessionError> {
         let value = self.get_json(path, query).await?;
-        let object =
-            as_object(&value, "model options").map_err(|detail| malformed(path, &detail))?;
+        let object = as_object(&value, "model options").map_err(malformed(path))?;
         model_rows(path, object, by_value)
     }
 
-    /// What a new sandbox of `provider` offers `harness` for `agent_id` (whose own provider
-    /// settings win), before one is provisioned: the web's `useSandboxModelOptions`.
+    /// What a new sandbox of `provider` offers `harness` for `agent_id` (whose own provider settings win), before one is provisioned: the web's `useSandboxModelOptions`.
     ///
     /// # Errors
-    ///
-    /// [`SessionError::InvalidIdentifier`], [`SessionError::MalformedResponse`] and the read
-    /// errors.
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
+    /// [`SessionError::InvalidIdentifier`], [`SessionError::MalformedResponse`] and the read errors.
     pub async fn sandbox_model_preview(
         &self,
         provider: &str,
         harness: &str,
         agent_id: &str,
     ) -> Result<SandboxModelPreview, SessionError> {
-        let result = async {
+        dispatched!(self, {
             validate_identifier(provider)?;
             validate_identifier(harness)?;
             validate_identifier(agent_id)?;
@@ -334,76 +275,51 @@ impl<T: HttpTransport> ClientCore<T> {
             let value = self
                 .get_json(&path, &[("agent_id", agent_id.to_owned())])
                 .await?;
-            let object =
-                as_object(&value, "model options").map_err(|detail| malformed(&path, &detail))?;
+            let bad = malformed(&path);
+            let object = as_object(&value, "model options").map_err(&bad)?;
             let models = model_rows(&path, object, true)?;
-            let wire = opt_str(object, "status").map_err(|detail| malformed(&path, &detail))?;
+            let wire = opt_str(object, "status").map_err(&bad)?;
             let status = SandboxModelStatus::from_wire(wire.as_deref(), !models.is_empty());
-            let configured = opt_bool(object, "configured")
-                .map_err(|detail| malformed(&path, &detail))?
-                .unwrap_or(false);
+            let configured = opt_bool_or(object, "configured", false).map_err(&bad)?;
             let error = opt_str(object, "error")
-                .map_err(|detail| malformed(&path, &detail))?
+                .map_err(&bad)?
                 .map(|error| error.trim().to_owned())
                 .filter(|error| !error.is_empty());
-            let models = if status == SandboxModelStatus::Ready {
-                models
-            } else {
-                Vec::new()
-            };
-            let configuration_revision = opt_str(object, "configuration_revision")
-                .map_err(|detail| malformed(&path, &detail))?
-                .filter(|revision| !revision.is_empty());
+            let configuration_revision =
+                opt_str_non_empty(object, "configuration_revision").map_err(&bad)?;
             Ok(SandboxModelPreview {
-                models,
+                models: if status == SandboxModelStatus::Ready {
+                    models
+                } else {
+                    Vec::new()
+                },
                 configured,
                 status,
                 error,
                 configuration_revision,
             })
-        }
-        .await;
-        self.dispatch();
-        result
+        })
     }
 
     /// The hosts and agents a session can be created with, de-duplicated by id.
     ///
     /// # Errors
-    ///
-    /// The read errors, [`SessionError::MalformedResponse`] and
-    /// [`SessionError::InvalidPagination`].
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
+    /// The read errors, [`SessionError::MalformedResponse`] and [`SessionError::InvalidPagination`].
     pub async fn creation_catalog(&self) -> Result<CreationCatalog, SessionError> {
         let result = self.catalog().await;
         self.dispatch();
         result
     }
 
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     pub(crate) async fn catalog(&self) -> Result<CreationCatalog, SessionError> {
-        let malformed = |detail: String| SessionError::MalformedResponse { detail };
         let capabilities = self.creation_capabilities().await?;
-        let hosts = self
-            .host_rows()
-            .await?
-            .iter()
-            .map(CreationHost::from_value)
-            .collect::<Result<Vec<_>, String>>()
-            .map_err(malformed)?;
+        let hosts = dedup_hosts(&self.host_rows().await?)?;
         let decode = |rows: Vec<Value>| {
             rows.iter()
                 .map(CreationAgent::from_value)
                 .collect::<Result<Vec<_>, String>>()
-                .map_err(malformed)
+                .map_err(|detail| SessionError::MalformedResponse { detail })
         };
-        let mut seen_hosts = BTreeSet::new();
         let mut seen_agents = BTreeSet::new();
         let mut agents: Vec<CreationAgent> = decode(self.agent_rows().await?)?
             .into_iter()
@@ -417,63 +333,37 @@ impl<T: HttpTransport> ClientCore<T> {
             agents.extend(merge_user_agents(&agents, user));
         }
         Ok(CreationCatalog {
-            hosts: hosts
-                .into_iter()
-                .filter(|host| !host.host_id.is_empty() && seen_hosts.insert(host.host_id.clone()))
-                .collect(),
+            hosts,
             agents: capabilities.curated(agents),
             capabilities,
         })
     }
 
     /// Directories on `host_id` to offer as workspaces (other absolute paths may be typed).
-    /// Pages by the last entry's path; files and relative paths are never offered.
     ///
     /// # Errors
-    ///
-    /// [`SessionError::InvalidIdentifier`] before any request; the read errors;
-    /// [`SessionError::InvalidPagination`] for a cursor that does not advance.
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
+    /// [`SessionError::InvalidIdentifier`] before any request; the read errors; [`SessionError::InvalidPagination`] for a cursor that does not advance.
     pub async fn creation_workspaces(
         &self,
         host_id: &str,
     ) -> Result<Vec<CreationWorkspace>, SessionError> {
-        let result = self.workspaces(host_id).await;
-        self.dispatch();
-        result
+        dispatched!(self, {
+            self.directories(&host_path(host_id, "/filesystem")?)
+                .await
+                .map(|(directories, _)| directories)
+        })
     }
 
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
-    async fn workspaces(&self, host_id: &str) -> Result<Vec<CreationWorkspace>, SessionError> {
-        validate_identifier(host_id)?;
-        self.directories(&format!("/v1/hosts/{host_id}/filesystem"))
-            .await
-            .map(|(directories, _)| directories)
-    }
-
-    /// The directories in `directory` on `host_id` (the host's home when `None`), for the folder
-    /// browser, with the listed path and its parent.
+    /// The directories in `directory` on `host_id` (the host's home when `None`), for the folder browser, with the listed path and its parent.
     ///
     /// # Errors
-    ///
-    /// [`SessionError::InvalidIdentifier`] before any request, also for a path that is not
-    /// absolute or cannot be sent; the read errors; [`SessionError::InvalidPagination`].
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
+    /// [`SessionError::InvalidIdentifier`] before any request, also for a path that is not absolute or cannot be sent; the read errors; [`SessionError::InvalidPagination`].
     pub async fn host_directory(
         &self,
         host_id: &str,
         directory: Option<&str>,
     ) -> Result<HostDirectoryListing, SessionError> {
-        let result = async {
+        dispatched!(self, {
             let route = filesystem_route(host_id, directory)?;
             let (directories, first_entry) = self.directories(&route).await?;
             let path = directory
@@ -491,19 +381,13 @@ impl<T: HttpTransport> ClientCore<T> {
                 path,
                 directories,
             })
-        }
-        .await;
-        self.dispatch();
-        result
+        })
     }
 
-    /// Verifies a directory without walking every page. The home route identifies its
-    /// directory by the first entry's parent, just like the folder browser.
+    /// Verifies a directory without walking every page.
     ///
     /// # Errors
-    ///
     /// The same path and listing errors as [`Self::host_directory`].
-    #[allow(clippy::future_not_send, reason = "WASM transports are !Send")]
     pub async fn probe_host_directory(
         &self,
         host_id: &str,
@@ -522,24 +406,17 @@ impl<T: HttpTransport> ClientCore<T> {
         }))
     }
 
-    /// The git worktrees of the repository at `path` on `host_id`, main first; empty when `path`
-    /// is not in a git repository (the server's 400).
+    /// The git worktrees of the repository at `path` on `host_id`, main first; empty when `path` is not in a git repository (the server's 400).
     ///
     /// # Errors
-    ///
     /// [`SessionError::InvalidIdentifier`] before any request; the other read errors.
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     pub async fn host_worktrees(
         &self,
         host_id: &str,
         path: &str,
     ) -> Result<Vec<HostWorktree>, SessionError> {
-        let result = async {
-            validate_identifier(host_id)?;
-            let route = format!("/v1/hosts/{host_id}/worktrees");
+        dispatched!(self, {
+            let route = host_path(host_id, "/worktrees")?;
             let value = match self
                 .get_json(&route, &[("path", path.trim().to_owned())])
                 .await
@@ -549,54 +426,32 @@ impl<T: HttpTransport> ClientCore<T> {
             };
             let page = as_object(&value, "worktrees")
                 .map_err(|detail| SessionError::MalformedResponse { detail })?;
-            opt_array(page, "data")
-                .map_err(|detail| SessionError::MalformedResponse { detail })?
-                .ok_or_else(|| SessionError::MalformedResponse {
-                    detail: format!("{route}: `data` is missing"),
-                })?
+            req_array(page, "data")
+                .map_err(malformed(&route))?
                 .iter()
                 .map(HostWorktree::from_value)
                 .collect::<Result<Vec<_>, String>>()
                 .map_err(|detail| SessionError::MalformedResponse { detail })
-        }
-        .await;
-        self.dispatch();
-        result
+        })
     }
 
-    /// The files and folders in the absolute `directory` on `host_id`, for the new-session `@`
-    /// menu before a session exists.
+    /// The files and folders in the absolute `directory` on `host_id`, for the new-session `@` menu before a session exists.
     ///
     /// # Errors
-    ///
-    /// [`SessionError::InvalidIdentifier`] before any request, also for a path that is not
-    /// absolute or cannot be sent; the read errors; [`SessionError::InvalidPagination`].
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
+    /// [`SessionError::InvalidIdentifier`] before any request, also for a path that is not absolute or cannot be sent; the read errors; [`SessionError::InvalidPagination`].
     pub async fn host_entries(
         &self,
         host_id: &str,
         directory: &str,
     ) -> Result<Vec<HostEntry>, SessionError> {
-        let result = async {
+        dispatched!(self, {
             let route = filesystem_route(host_id, Some(directory))?;
             self.filesystem_entries(&route)
                 .await
                 .map(|(entries, _)| entries)
-        }
-        .await;
-        self.dispatch();
-        result
+        })
     }
 
-    /// Every directory under the filesystem route `path`, following the cursor, and the first
-    /// entry's path (to find the listed directory of the home route).
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     async fn directories(
         &self,
         path: &str,
@@ -613,12 +468,6 @@ impl<T: HttpTransport> ClientCore<T> {
         Ok((directories, first_entry))
     }
 
-    /// Every entry with an absolute path under the filesystem route `path`, following the
-    /// cursor, and the first entry's path.
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     async fn filesystem_entries(
         &self,
         path: &str,
@@ -628,26 +477,18 @@ impl<T: HttpTransport> ClientCore<T> {
         let mut seen = BTreeSet::new();
         let mut cursors = BTreeSet::new();
         let mut after: Option<String> = None;
+        let bad = malformed(path);
         loop {
             let query = page_query(after.as_deref(), CATALOG_PAGE_LIMIT)?;
             let value = self.get_json(path, &query).await?;
-            let malformed = |detail: String| SessionError::MalformedResponse {
-                detail: format!("{path}: {detail}"),
-            };
-            let object = as_object(&value, "filesystem page").map_err(malformed)?;
-            let entries = opt_array(object, "data")
-                .map_err(malformed)?
-                .ok_or_else(|| malformed("`data` is missing".into()))?;
+            let object = as_object(&value, "filesystem page").map_err(&bad)?;
+            let entries = req_array(object, "data").map_err(&bad)?;
             let mut last_path = None;
             for entry in entries {
-                let entry = as_object(entry, "filesystem entry").map_err(malformed)?;
-                let name = opt_str(entry, "name")
-                    .map_err(malformed)?
-                    .unwrap_or_default();
-                let entry_path = opt_str(entry, "path")
-                    .map_err(malformed)?
-                    .unwrap_or_default();
-                let kind = opt_str(entry, "type").map_err(malformed)?;
+                let entry = as_object(entry, "filesystem entry").map_err(&bad)?;
+                let name = opt_str(entry, "name").map_err(&bad)?.unwrap_or_default();
+                let entry_path = opt_str(entry, "path").map_err(&bad)?.unwrap_or_default();
+                let kind = opt_str(entry, "type").map_err(&bad)?;
                 if first_entry.is_none() && entry_path.starts_with('/') {
                     first_entry = Some(entry_path.clone());
                 }
@@ -661,8 +502,8 @@ impl<T: HttpTransport> ClientCore<T> {
                 last_path = Some(entry_path);
             }
             let has_more = opt_bool(object, "has_more")
-                .map_err(malformed)?
-                .ok_or_else(|| malformed("`has_more` is missing".into()))?;
+                .map_err(&bad)?
+                .ok_or_else(|| bad("`has_more` is missing".into()))?;
             if !has_more {
                 return Ok((results, first_entry));
             }
@@ -675,23 +516,16 @@ impl<T: HttpTransport> ClientCore<T> {
         }
     }
 
-    /// The models the host advertises for `agent_id`'s harness; empty for harnesses without a
-    /// preview.
+    /// The models the host advertises for `agent_id`'s harness; empty for harnesses without a preview.
     ///
     /// # Errors
-    ///
-    /// [`SessionError::Creation`] when the agent cannot be created on the host, and the read
-    /// errors.
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
+    /// [`SessionError::Creation`] when the agent cannot be created on the host, and the read errors.
     pub async fn creation_models(
         &self,
         agent_id: &str,
         host_id: &str,
     ) -> Result<Vec<ModelChoice>, SessionError> {
-        let result = async {
+        dispatched!(self, {
             let catalog = self.catalog().await?;
             if let Some(reason) = catalog.unavailable_reason(agent_id, host_id) {
                 return Err(CreationError::Unavailable(reason).into());
@@ -700,29 +534,19 @@ impl<T: HttpTransport> ClientCore<T> {
                 .agent(agent_id)
                 .ok_or_else(|| CreationError::Unavailable("Choose a registered agent.".into()))?;
             self.models_for(agent, host_id).await
-        }
-        .await;
-        self.dispatch();
-        result
+        })
     }
 
-    /// The models `agent_id` can run on a new sandbox of `provider`, from the server's preview
-    /// for that provider: no host exists yet to ask. An agent with no model preview has none.
+    /// The models `agent_id` can run on a new sandbox of `provider`, from the server's preview for that provider: no host exists yet to ask.
     ///
     /// # Errors
-    ///
-    /// [`SessionError::InvalidIdentifier`]; [`SessionError::Creation`] for an agent the catalog
-    /// does not have; the read errors.
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
+    /// [`SessionError::InvalidIdentifier`]; [`SessionError::Creation`] for an agent the catalog does not have; the read errors.
     pub async fn sandbox_creation_models(
         &self,
         agent_id: &str,
         provider: &str,
     ) -> Result<Vec<ModelChoice>, SessionError> {
-        let result = async {
+        dispatched!(self, {
             validate_identifier(agent_id)?;
             validate_identifier(provider)?;
             let catalog = self.catalog().await?;
@@ -738,16 +562,9 @@ impl<T: HttpTransport> ClientCore<T> {
                 format!("/v1/sandbox-providers/{provider}/harnesses/{harness}/model-options");
             self.model_options(&path, &[("agent_id", agent_id.to_owned())], true)
                 .await
-        }
-        .await;
-        self.dispatch();
-        result
+        })
     }
 
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     pub(crate) async fn models_for(
         &self,
         agent: &CreationAgent,
@@ -760,19 +577,10 @@ impl<T: HttpTransport> ClientCore<T> {
             .await
     }
 
-    /// Creates an external-host session for `selection`, re-validating readiness and the model
-    /// against a fresh catalog first. Sends no first message.
+    /// Creates an external-host session for `selection`, re-validating readiness and the model against a fresh catalog first.
     ///
     /// # Errors
-    ///
-    /// [`SessionError::InvalidIdentifier`]; [`SessionError::Creation`] with
-    /// [`CreationError::Unavailable`] (nothing sent), [`CreationError::Rejected`] or
-    /// [`CreationError::Uncertain`]; [`SessionError::Unauthorized`] (the connection ends); the
-    /// catalog read errors.
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
+    /// [`SessionError::InvalidIdentifier`]; [`SessionError::Creation`] with [`CreationError::Unavailable`] (nothing sent), [`CreationError::Rejected`] or [`CreationError::Uncertain`]; [`SessionError::Unauthorized`] (the connection ends); the catalog read errors.
     pub async fn create_session(
         &self,
         selection: &CreationSelection,
@@ -783,17 +591,10 @@ impl<T: HttpTransport> ClientCore<T> {
         result
     }
 
-    /// Creates a session whose first message, `text`, the caller sends next (with attachments
-    /// uploaded to it in between). Otherwise as [`Self::create_session`]; Smart Routing picks
-    /// a native pane's model from `text` at creation.
+    /// Creates a session whose first message, `text`, the caller sends next (with attachments uploaded to it in between).
     ///
     /// # Errors
-    ///
     /// As [`Self::create_session`].
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     pub async fn create_session_for_message(
         &self,
         selection: &CreationSelection,
@@ -805,25 +606,17 @@ impl<T: HttpTransport> ClientCore<T> {
         result
     }
 
-    /// Creates a session, then sends `text` to it. Once the session exists the result is always
-    /// `Ok`: a failed first message is reported in [`CreatedSession::first_message`] so the
-    /// caller retries the send, never the creation. The first message does not wait for the new
-    /// session's live stream; hydration reconciles its echo.
+    /// Creates a session, then sends `text` to it.
     ///
     /// # Errors
-    ///
     /// As [`Self::create_session`].
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     pub async fn create_session_and_send(
         &self,
         selection: &CreationSelection,
         title: &str,
         text: &str,
     ) -> Result<CreatedSession, SessionError> {
-        let result = async {
+        dispatched!(self, {
             let receipt = self.create(selection, title, Some(text)).await?;
             self.title_from_first_message(&receipt.session_id, text);
             let first_message = match self.send(&receipt.session_id, text, false).await {
@@ -834,23 +627,13 @@ impl<T: HttpTransport> ClientCore<T> {
                 receipt,
                 first_message,
             })
-        }
-        .await;
-        self.dispatch();
-        result
+        })
     }
 
-    /// Sends the first message of a session this client just created, with the attachments
-    /// staged and uploaded to it, without waiting for its live stream (as
-    /// [`Self::create_session_and_send`] does). Never retried.
+    /// Sends the first message of a session this client just created, with the attachments staged and uploaded to it, without waiting for its live stream (as [`Self::create_session_and_send`] does).
     ///
     /// # Errors
-    ///
     /// As [`Self::send_message`] without `StreamNotReady`.
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     pub async fn send_first_message(
         &self,
         session_id: &str,
@@ -862,8 +645,6 @@ impl<T: HttpTransport> ClientCore<T> {
         result
     }
 
-    /// Shows a session created here under its first message until the server names it. The
-    /// title is never sent: one in the create would count as the user's own and stay for good.
     fn title_from_first_message(&self, session_id: &str, text: &str) {
         let Some(title) = first_message_title(text) else {
             return;
@@ -890,10 +671,6 @@ impl<T: HttpTransport> ClientCore<T> {
         }
     }
 
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     async fn create(
         &self,
         selection: &CreationSelection,
@@ -902,16 +679,7 @@ impl<T: HttpTransport> ClientCore<T> {
     ) -> Result<CreationReceipt, SessionError> {
         validate_identifier(&selection.host_id)?;
         validate_identifier(&selection.agent_id)?;
-        if let Some(project) = &selection.project_id {
-            validate_identifier(project)?;
-        }
-        let name = title.trim();
-        if name.chars().count() > MAX_TITLE_CHARS {
-            return Err(CreationError::Unavailable(
-                "Use a session name of 120 characters or fewer.".into(),
-            )
-            .into());
-        }
+        let name = validate_project_and_title(selection.project_id.as_deref(), title)?;
         let catalog = self.catalog().await?;
         if let Some(reason) = catalog.unavailable_reason(&selection.agent_id, &selection.host_id) {
             return Err(CreationError::Unavailable(reason).into());
@@ -930,38 +698,19 @@ impl<T: HttpTransport> ClientCore<T> {
         self.submit_creation(&body).await
     }
 
-    /// Creates a session for `selection`'s agent, effort and approval mode on a new sandbox the
-    /// server provisions (`host_type: "managed"`) as `target` describes. The call returns once
-    /// the session row exists; its host binds when the sandbox registers, and until then requests
-    /// route by the host it requested. `target.host_id` is sent only when the server asks clients
-    /// to name the sandbox host. Sends no message.
+    /// Creates a session for `selection`'s agent, effort and approval mode on a new sandbox the server provisions (`host_type: "managed"`) as `target` describes.
     ///
     /// # Errors
-    ///
-    /// As [`Self::create_session`]; [`CreationError::Unavailable`] for a provider the server
-    /// does not offer or repositories it would refuse.
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
+    /// As [`Self::create_session`]; [`CreationError::Unavailable`] for a provider the server does not offer or repositories it would refuse.
     pub async fn create_sandbox_session(
         &self,
         selection: &CreationSelection,
         target: &SandboxTarget,
         title: &str,
     ) -> Result<CreationReceipt, SessionError> {
-        let result = async {
+        dispatched!(self, {
             validate_identifier(&selection.agent_id)?;
-            if let Some(project) = &selection.project_id {
-                validate_identifier(project)?;
-            }
-            let name = title.trim();
-            if name.chars().count() > MAX_TITLE_CHARS {
-                return Err(CreationError::Unavailable(
-                    "Use a session name of 120 characters or fewer.".into(),
-                )
-                .into());
-            }
+            let name = validate_project_and_title(selection.project_id.as_deref(), title)?;
             let catalog = self.catalog().await?;
             catalog.validate_sandbox(selection, target)?;
             let agent = catalog
@@ -1000,21 +749,9 @@ impl<T: HttpTransport> ClientCore<T> {
                 Refusals::Sandbox,
             )
             .await
-        }
-        .await;
-        self.dispatch();
-        result
+        })
     }
 
-    /// The provider's harness configuration revision a sandbox launch pins, read again just before
-    /// it, as the web sends the one its model choices came from. A chosen model the provider no
-    /// longer offers stops the launch here; the server refuses a pinned revision that changed
-    /// since (`409 inference_configuration_changed`). A preview that can't be read pins nothing,
-    /// as on the web, and the server checks the model itself.
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     async fn sandbox_launch_revision(
         &self,
         selection: &CreationSelection,
@@ -1047,23 +784,11 @@ impl<T: HttpTransport> ClientCore<T> {
         Ok(preview.configuration_revision)
     }
 
-    /// Sends a `POST /v1/sessions` body and reads the receipt. Never retried: an unclear outcome
-    /// is [`CreationError::Uncertain`].
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     async fn submit_creation(&self, body: &Value) -> Result<CreationReceipt, SessionError> {
         let prepared = self.prepare("POST", "/v1/sessions", &[], Some(body))?;
         self.submit_prepared_creation(prepared).await
     }
 
-    /// Sends a prepared `POST /v1/sessions` (JSON or multipart) and reads the receipt: `id`, or
-    /// a multipart create's `session_id`. Never retried.
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     pub(crate) async fn submit_prepared_creation(
         &self,
         prepared: super::requests::Prepared,
@@ -1072,11 +797,6 @@ impl<T: HttpTransport> ClientCore<T> {
             .await
     }
 
-    /// As [`Self::submit_prepared_creation`], reading refusals as `refusals` says.
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     pub(crate) async fn submit_creation_refused_as(
         &self,
         prepared: super::requests::Prepared,
@@ -1155,15 +875,10 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 }
 
-/// Which answers to a create are refusals, and how they read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Refusals {
-    /// `400`, `415` and `422`, in the server's words.
     Ordinary,
-    /// Also `403` and `409`, which the server sends before it keeps a sibling.
     Nested,
-    /// Also `403` and `409`, which the server sends before it provisions a sandbox: a profile
-    /// it doesn't know or whose revision changed, a harness configuration that changed.
     Sandbox,
 }
 
@@ -1176,12 +891,6 @@ impl Refusals {
     }
 }
 
-/// The filesystem route for `directory` on `host_id` (the host's home when `None`).
-///
-/// # Errors
-///
-/// [`SessionError::InvalidIdentifier`] for a bad host id, or a path that is not absolute or
-/// cannot be sent.
 fn filesystem_route(host_id: &str, directory: Option<&str>) -> Result<String, SessionError> {
     validate_identifier(host_id)?;
     let Some(path) = directory else {
@@ -1194,9 +903,7 @@ fn filesystem_route(host_id: &str, directory: Option<&str>) -> Result<String, Se
         trimmed
     };
     if !trimmed.starts_with('/') || trimmed.contains(['\0', '?', '#', '%']) {
-        return Err(SessionError::InvalidIdentifier {
-            value: path.to_owned(),
-        });
+        return Err(invalid_identifier(path));
     }
     Ok(if trimmed == "/" {
         format!("/v1/hosts/{host_id}/filesystem/")
@@ -1205,12 +912,8 @@ fn filesystem_route(host_id: &str, directory: Option<&str>) -> Result<String, Se
     })
 }
 
-/// The longest title the server seeds from a first message.
 const FIRST_MESSAGE_TITLE_CHARS: usize = 60;
 
-/// The title the server seeds for a session whose first message is `text`: its lines without
-/// the attachment markers, on one line, cut to 60 characters with an ellipsis. `None` when
-/// nothing is left.
 pub(crate) fn first_message_title(text: &str) -> Option<String> {
     let collapsed = text
         .lines()
@@ -1231,8 +934,6 @@ pub(crate) fn first_message_title(text: &str) -> Option<String> {
     Some(format!("{}\u{2026}", kept.trim_end()))
 }
 
-/// A line the composer adds for an attachment: `[Attached: a.png]`, `[Attached file: a.txt]`
-/// or `[Attachment a.png could not be loaded]`.
 fn is_attachment_marker(line: &str) -> bool {
     let named = |prefix: &str| {
         line.strip_prefix(prefix)

@@ -21,9 +21,7 @@ final class StackedContextView: WorkspaceSurface {
     failure.setSelectable()
     failure.textColor = .systemRed
     failure.isHidden = true
-    addSubview(header)
-    addSubview(spinner)
-    addSubview(failure)
+    addSubviews([header, spinner, failure])
   }
 
   func show(_ row: StackedDiffRow, model: StackedDiffPage, context: NativeViewContext) {
@@ -35,20 +33,18 @@ final class StackedContextView: WorkspaceSurface {
     var identity: DiffExpansionButton.Gap?
     switch row {
     case .hunk(_, _, let title):
-      label = title
-      loading = false
-      issue = nil
-      next = []
-      expand = nil
+      (label, loading, issue, next, expand) = (title, false, nil, [], nil)
     case .gap(let path, let gap, let title, let hidden):
       let presentation = DiffGapPresentation(gap: gap, header: title, hidden: hidden)
-      label = presentation.label
       let state = model.content.context[path]
-      loading = state?.isLoading == true
-      issue = state?.failure
+      (label, loading, issue) = (presentation.label, state?.isLoading == true, state?.failure)
       next = loading || model.actions.expand == nil ? [] : presentation.expansions
       identity = .init(path: path, index: gap.index)
-      expand = model.actions.expand.map { action in { direction in action(path, gap, direction) } }
+      if let action = model.actions.expand {
+        expand = { action(path, gap, $0) }
+      } else {
+        expand = nil
+      }
     default: return
     }
     header.show(label, current: false, scheme: context.colorScheme, rightToLeft: rtl)
@@ -57,8 +53,7 @@ final class StackedContextView: WorkspaceSurface {
     running = loading
     spinner.isSpinning = loading
     spinner.isHidden = !loading
-    let failureText = issue ?? ""
-    failure.value = failureText
+    failure.value = issue ?? ""
     failure.isHidden = issue == nil
     failure.setToolTip(issue)
     requestLayout()
@@ -72,8 +67,7 @@ final class StackedContextView: WorkspaceSurface {
       for (direction, button) in buttons { button.isHidden = !next.contains(direction) }
       for direction in next where buttons[direction] == nil {
         let button = DiffExpansionButton(direction) { [weak self] in
-          guard let self, directions.contains(direction) else { return }
-          expand?(direction)
+          if let self, directions.contains(direction) { expand?(direction) }
         }
         addSubview(button)
         buttons[direction] = button
@@ -86,13 +80,10 @@ final class StackedContextView: WorkspaceSurface {
     }
   }
 
-  private var minimumRowHeight: CGFloat {
-    platformValue(mac: 22, touch: directions.isEmpty && !running ? 22 : 44)
-  }
-
   override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
-    CGSize(
-      width: limit.width ?? bounds.width, height: max(minimumRowHeight, WorkspaceTheme.lineHeight))
+    let minimum: CGFloat = platformValue(mac: 22, touch: directions.isEmpty && !running ? 22 : 44)
+    return CGSize(
+      width: limit.width ?? bounds.width, height: max(minimum, WorkspaceTheme.lineHeight))
   }
 
   override func placeContents() {
@@ -104,8 +95,8 @@ final class StackedContextView: WorkspaceSurface {
     for direction in directions {
       if let button = buttons[direction] {
         position(
-          button, leading: leading, top: floor((bounds.height - buttonSize) / 2),
-          width: buttonSize, height: buttonSize)
+          button, leading: leading, top: floor((bounds.height - buttonSize) / 2), width: buttonSize,
+          height: buttonSize)
       }
       leading += buttonStep
     }
@@ -122,8 +113,8 @@ final class StackedContextView: WorkspaceSurface {
       let warningWidth = min(size.width, max(available - header.textWidth, available / 2))
       let start = leading + min(header.textWidth, available - warningWidth) + 6
       position(
-        failure, leading: start, top: floor((bounds.height - size.height) / 2),
-        width: warningWidth, height: size.height)
+        failure, leading: start, top: floor((bounds.height - size.height) / 2), width: warningWidth,
+        height: size.height)
       trailing = max(trailing, width - start + 6)
     }
     header.trailingInset = trailing
@@ -139,10 +130,10 @@ final class DiffExpansionButton: NativeButtonBase {
   let direction: DiffExpansion
   var gap: Gap?
   private let performAction: @MainActor () -> Void
+  fileprivate var pressedGap: Gap?
 
   init(_ direction: DiffExpansion, perform: @escaping @MainActor () -> Void) {
-    self.direction = direction
-    performAction = perform
+    (self.direction, performAction) = (direction, perform)
     super.init(frame: .zero)
     configureAccessibility(
       label: direction.label, help: direction.help, role: .button, isElement: true)
@@ -150,54 +141,7 @@ final class DiffExpansionButton: NativeButtonBase {
   }
 
   @available(*, unavailable) required init?(coder: NSCoder) { nil }
-
-  @objc private func trigger() {
-    guard isEnabled, !isHidden else { return }
-    performAction()
-  }
-
-  #if os(macOS)
-    private var pressedGap: Gap?
-
-    private func configurePlatform() {
-      title = ""
-      isBordered = false
-      imagePosition = .imageOnly
-      image = NativeImage.symbol(direction.symbol, pointSize: 11)
-      toolTip = direction.help
-      target = self
-      action = #selector(trigger)
-    }
-
-    override func mouseDown(with event: NSEvent) {
-      pressedGap = isEnabled ? gap : nil
-      highlight(pressedGap != nil)
-    }
-
-    override func mouseUp(with event: NSEvent) {
-      defer {
-        pressedGap = nil
-        highlight(false)
-      }
-      guard let pressedGap, pressedGap == gap,
-        bounds.contains(convert(event.locationInWindow, from: nil))
-      else { return }
-      trigger()
-    }
-
-    override func accessibilityPerformPress() -> Bool {
-      guard isEnabled, !isHidden else { return false }
-      trigger()
-      return true
-    }
-  #else
-    private func configurePlatform() {
-      var style = UIButton.Configuration.plain()
-      style.image = NativeImage.symbol(direction.symbol, pointSize: 12)
-      configuration = style
-      addTarget(self, action: #selector(trigger), for: .primaryActionTriggered)
-    }
-  #endif
+  @objc fileprivate func trigger() { if isEnabled && !isHidden { performAction() } }
 }
 
 private final class StackedTopFileReporter {
@@ -218,8 +162,38 @@ private final class StackedTopFileReporter {
 }
 
 #if os(macOS)
+  typealias PlatformStackedDiffScroll = MacStackedDiffScroll
+
+  extension DiffExpansionButton {
+    fileprivate func configurePlatform() {
+      (title, isBordered, imagePosition, toolTip, target, action) = (
+        "", false, .imageOnly, direction.help, self, #selector(trigger)
+      )
+      image = NativeImage.symbol(direction.symbol, pointSize: 11)
+    }
+    override func mouseDown(with event: NSEvent) {
+      pressedGap = isEnabled ? gap : nil
+      highlight(pressedGap != nil)
+    }
+    override func mouseUp(with event: NSEvent) {
+      defer {
+        pressedGap = nil
+        highlight(false)
+      }
+      guard let pressedGap, pressedGap == gap,
+        bounds.contains(convert(event.locationInWindow, from: nil))
+      else { return }
+      trigger()
+    }
+    override func accessibilityPerformPress() -> Bool {
+      guard isEnabled, !isHidden else { return false }
+      trigger()
+      return true
+    }
+  }
+
   final class MacStackedDiffScroll: NSScrollView, NSTableViewDataSource, NSTableViewDelegate {
-    private let table = StackedPatchTable()
+    private let table = DiffPatchTable()
     private let column = NSTableColumn(identifier: .init("patch"))
     private let extent = StackedDiffWidth()
     private let reporter = StackedTopFileReporter()
@@ -229,6 +203,7 @@ private final class StackedTopFileReporter {
 
     override init(frame: NSRect) {
       super.init(frame: frame)
+      table.allowDescendantControls = true
       configureDiffTable(
         table, column: column, automaticHeights: true, dataSource: self, delegate: self)
       contentView.postsBoundsChangedNotifications = true
@@ -236,14 +211,14 @@ private final class StackedTopFileReporter {
         self, selector: #selector(scheduleReport), name: NSView.boundsDidChangeNotification,
         object: contentView)
     }
-
     @available(*, unavailable) required init?(coder: NSCoder) { nil }
 
     func show(_ next: StackedDiffPage, environment: NativeViewContext) {
       let previous = model
       self.environment = environment
-      let lineHeight = WorkspaceTheme.lineHeight
-      if table.rowHeight != lineHeight { table.rowHeight = lineHeight }
+      if table.rowHeight != WorkspaceTheme.lineHeight {
+        table.rowHeight = WorkspaceTheme.lineHeight
+      }
       model = next
       let switched = previous?.split != next.split
       let top = switched ? topFile(in: previous?.layout) : nil
@@ -260,7 +235,7 @@ private final class StackedTopFileReporter {
         }
       }
       table.enumerateAvailableRowViews { row, index in
-        if let cell = row.view(atColumn: 0) as? NSView { self.configure(cell, at: index) }
+        if let cell = row.view(atColumn: 0) as? MacStackedCell { self.configure(cell, at: index) }
       }
       if let request = next.content.scroll, previous?.content.scroll != request {
         pendingJump = request
@@ -292,9 +267,9 @@ private final class StackedTopFileReporter {
       table.scrollRowToVisible(index)
       table.layoutSubtreeIfNeeded()
       let row = table.rect(ofRow: index)
-      let targetY: CGFloat =
+      let offsetY: CGFloat =
         if case .line = target { row.midY - contentView.bounds.height / 2 } else { row.minY }
-      scrollDiff(toY: targetY, resetX: false, animated: false)
+      scrollDiff(toY: offsetY, resetX: false, animated: false)
     }
 
     @objc private func scheduleReport() {
@@ -315,38 +290,25 @@ private final class StackedTopFileReporter {
     func tableView(_ tableView: NSTableView, viewFor column: NSTableColumn?, row: Int) -> NSView? {
       guard let model, model.layout.rows.indices.contains(row) else { return nil }
       let kind = MacStackedCellKind(model.layout.rows[row].row)
-      let identifier = NSUserInterfaceItemIdentifier(kind.rawValue)
-      let cell = table.makeView(withIdentifier: identifier, owner: nil) ?? kind.makeView()
-      cell.identifier = identifier
+      let cell = reuseDiffCell(table, id: kind.rawValue) { MacStackedCell(kind: kind) }
       configure(cell, at: row)
       return cell
     }
 
-    private func configure(_ cell: NSView, at index: Int) {
+    private func configure(_ cell: MacStackedCell, at index: Int) {
       guard let model, model.layout.rows.indices.contains(index) else { return }
-      let entry = model.layout.rows[index]
-      if let code = cell as? MacStackedCodeCell {
-        code.show(entry.row, model: model, environment: environment)
-        if let width = code.sourceWidth, extent.includeVisible(width) {
-          DispatchQueue.main.async { [weak self] in self?.sizeColumn() }
-        }
-      } else if let host = cell as? MacStackedSurfaceCell {
-        host.show(entry, model: model, environment: environment)
+      cell.show(model.layout.rows[index], model: model, environment: environment)
+      if let width = cell.sourceWidth, extent.includeVisible(width) {
+        DispatchQueue.main.async { [weak self] in self?.sizeColumn() }
       }
     }
   }
 
-  private final class StackedPatchTable: NSTableView {
-    override func validateProposedFirstResponder(_ responder: NSResponder, for event: NSEvent?)
-      -> Bool
-    {
-      if let control = responder as? NSControl, control.isDescendant(of: self) { return true }
-      return super.validateProposedFirstResponder(responder, for: event)
-    }
-  }
-
   enum MacStackedCellKind: String {
-    case unified, split, context, review
+    case unified
+    case split
+    case context
+    case review
 
     init(_ row: StackedDiffRow) {
       switch row {
@@ -356,96 +318,89 @@ private final class StackedTopFileReporter {
       default: self = .review
       }
     }
-
-    func makeView() -> NSView {
-      switch self {
-      case .unified: MacStackedCodeCell(face: PatchLineView(frame: .zero))
-      case .split: MacStackedCodeCell(face: PatchPairView(frame: .zero))
-      case .context: MacStackedSurfaceCell(content: StackedContextView(frame: .zero))
-      case .review: MacStackedSurfaceCell(content: StackedReviewRow(frame: .zero))
-      }
-    }
   }
 
-  private final class MacStackedCodeCell: NSTableCellView {
-    private let face: NSView
+  private final class MacStackedCell: NSTableCellView {
+    private let hosted: NSView
+    private let isSurface: Bool
     private lazy var height = heightAnchor.constraint(equalToConstant: WorkspaceTheme.lineHeight)
+    private var viewport: CGFloat = 0
+    var sourceWidth: CGFloat? { (hosted as? PatchLineView)?.measuredSourceWidth }
 
-    var sourceWidth: CGFloat? { (face as? PatchLineView)?.measuredSourceWidth }
-
-    init(face: NSView) {
-      self.face = face
+    init(kind: MacStackedCellKind) {
+      let view: NSView =
+        switch kind {
+        case .unified: PatchLineView(frame: .zero)
+        case .split: PatchPairView(frame: .zero)
+        case .context: StackedContextView(frame: .zero)
+        case .review: StackedReviewRow(frame: .zero)
+        }
+      hosted = view
+      isSurface = view is WorkspaceSurface
       super.init(frame: .zero)
-      face.autoresizingMask = [.width, .height]
-      addSubview(face)
+      if !isSurface { view.autoresizingMask = [.width, .height] }
+      addSubview(view)
       height.isActive = true
+      (view as? WorkspaceSurface)?.sizeDidChange = { [weak self] in self?.measureSurface() }
     }
-
     @available(*, unavailable) required init?(coder: NSCoder) { nil }
 
-    func show(_ row: StackedDiffRow, model: StackedDiffPage, environment: NativeViewContext) {
-      let rtl = environment.isRightToLeft
-      let scheme = environment.colorScheme
-      switch row {
+    func show(_ entry: StackedDiffEntry, model: StackedDiffPage, environment: NativeViewContext) {
+      viewport = model.width
+      let (rtl, scheme) = (environment.isRightToLeft, environment.colorScheme)
+      switch entry.row {
       case .line(let path, let hunk, let line, let highlight):
-        guard let face = face as? PatchLineView else { return }
+        guard let face = hosted as? PatchLineView else { return }
         face.updateReview(model.review(line: line, path: path, hunk: hunk))
         face.show(
           .unified(line, compact: DiffGutter.isCompact(model.width)), highlight: highlight,
           scheme: scheme, rightToLeft: rtl)
       case .split(let path, let hunk, let left, let right, let highlight):
-        guard let pair = face as? PatchPairView else { return }
+        guard let pair = hosted as? PatchPairView else { return }
         pair.left.updateReview(model.review(left, side: .old, path: path, hunk: hunk))
         pair.right.updateReview(model.review(right, side: .new, path: path, hunk: hunk))
         pair.show(left, right, scheme: scheme, rightToLeft: rtl, highlight: highlight)
-      default: return
+      case .gap, .hunk:
+        (hosted as? StackedContextView)?.show(entry.row, model: model, context: environment)
+      default: (hosted as? StackedReviewRow)?.show(entry, model: model, context: environment)
       }
-      if height.constant != WorkspaceTheme.lineHeight {
-        height.constant = WorkspaceTheme.lineHeight
+      if isSurface {
+        measureSurface()
+      } else {
+        if height.constant != WorkspaceTheme.lineHeight {
+          height.constant = WorkspaceTheme.lineHeight
+        }
+        hosted.frame = bounds
       }
-      face.frame = bounds
-    }
-  }
-
-  private final class MacStackedSurfaceCell: NSTableCellView {
-    private let surface: WorkspaceSurface
-    private lazy var height = heightAnchor.constraint(equalToConstant: 22)
-    private var viewport: CGFloat = 0
-
-    init(content: WorkspaceSurface) {
-      surface = content
-      super.init(frame: .zero)
-      addSubview(content)
-      height.isActive = true
-      content.sizeDidChange = { [weak self] in self?.measure() }
     }
 
-    @available(*, unavailable) required init?(coder: NSCoder) { nil }
-
-    func show(_ entry: StackedDiffEntry, model: StackedDiffPage, environment: NativeViewContext) {
-      viewport = model.width
-      if let context = surface as? StackedContextView {
-        context.show(entry.row, model: model, context: environment)
-      } else if let review = surface as? StackedReviewRow {
-        review.show(entry, model: model, context: environment)
-      }
-      measure()
-    }
-
-    private func measure() {
-      let size = surface.preferredSize(in: .init(width: viewport))
-      if height.constant != size.height { height.constant = max(1, size.height) }
+    private func measureSurface() {
+      guard let surface = hosted as? WorkspaceSurface else { return }
+      let next = max(1, surface.preferredSize(in: .init(width: viewport)).height)
+      if height.constant != next { height.constant = next }
       needsLayout = true
     }
 
     override func layout() {
       super.layout()
+      guard let surface = hosted as? WorkspaceSurface else { return }
       let width = min(viewport, bounds.width)
       surface.place(
         x: surface.rtl ? bounds.width - width : 0, y: 0, width: width, height: bounds.height)
     }
   }
 #else
+  typealias PlatformStackedDiffScroll = MobileStackedDiffCollection
+
+  extension DiffExpansionButton {
+    fileprivate func configurePlatform() {
+      var style = UIButton.Configuration.plain()
+      style.image = NativeImage.symbol(direction.symbol, pointSize: 12)
+      configuration = style
+      addTarget(self, action: #selector(trigger), for: .primaryActionTriggered)
+    }
+  }
+
   final class MobileStackedDiffCollection: UICollectionView, UICollectionViewDataSource,
     UICollectionViewDelegate
   {
@@ -461,20 +416,9 @@ private final class StackedTopFileReporter {
 
     init() {
       super.init(frame: .zero, collectionViewLayout: geometry)
-      geometry.inset = 0
-      backgroundColor = .clear
-      contentInsetAdjustmentBehavior = .never
-      allowsSelection = false
-      allowsFocus = false
-      dataSource = self
-      delegate = self
-      register(MobileDiffCodeCell.self, forCellWithReuseIdentifier: "line")
-      register(MobileDiffCodeCell.self, forCellWithReuseIdentifier: "pair")
-      register(MobileDiffHunkCell.self, forCellWithReuseIdentifier: "hunk")
+      configureDiffCollection(geometry: geometry, dataSource: self, delegate: self)
       register(MobileStackedAccessoryCell.self, forCellWithReuseIdentifier: "accessory")
-      accessibilityLabel = String(localized: "File changes")
     }
-
     required init?(coder: NSCoder) { nil }
 
     func show(_ next: StackedDiffPage, environment: NativeViewContext) {
@@ -484,8 +428,7 @@ private final class StackedTopFileReporter {
       let top = topFile()
       let changed = previous?.layout !== next.layout
       let resized = next.width != previous?.width || WorkspaceTheme.lineHeight != lineHeight
-      self.environment = environment
-      model = next
+      (self.environment, model) = (environment, next)
       extent.prepare(next) { [weak self] in self?.updateWidth() }
       updateWidth()
       if resized || changed {
@@ -495,11 +438,11 @@ private final class StackedTopFileReporter {
       if changed && (reflow || previous?.layout.rows.map(\.id) != next.layout.rows.map(\.id)) {
         reloadData()
       } else {
-        for index in indexPathsForVisibleItems {
-          if let cell = cellForItem(at: index) { configure(cell, at: index) }
-        }
+        refreshVisibleDiffCells(configure)
       }
-      if reflow || directionChanged { move(to: bounds.minY, resetLeading: true) }
+      if reflow || directionChanged {
+        scrollDiff(top: bounds.minY, resetLeading: true, rightToLeft: environment.isRightToLeft)
+      }
       if let request = next.content.scroll, previous?.content.scroll != request {
         DispatchQueue.main.async { [weak self] in
           guard let self, model?.content.scroll == request else { return }
@@ -522,19 +465,15 @@ private final class StackedTopFileReporter {
 
     private func updateHeights(_ page: StackedDiffPage) {
       lineHeight = WorkspaceTheme.lineHeight
-      var edges: [CGFloat] = [0]
-      edges.reserveCapacity(page.layout.rows.count + 1)
-      var bottom: CGFloat = 0
-      for entry in page.layout.rows {
-        switch entry.row {
-        case .line, .split: bottom += lineHeight
-        case .hunk: bottom += max(22, lineHeight)
-        default: bottom += heights[entry.id] ?? 44
-        }
-        edges.append(bottom)
-      }
-      geometry.rowEdges = edges
-      geometry.invalidateLayout()
+      setDiffRowEdges(
+        geometry,
+        heights: page.layout.rows.map { entry in
+          switch entry.row {
+          case .line, .split: lineHeight
+          case .hunk: max(22, lineHeight)
+          default: heights[entry.id] ?? 44
+          }
+        })
     }
 
     private func measure(_ height: CGFloat, id: String) {
@@ -553,17 +492,12 @@ private final class StackedTopFileReporter {
         let offset = bounds.minY - geometry.rowEdges[anchor]
         updateWidth()
         updateHeights(model)
-        if !isDragging && !isDecelerating { move(to: geometry.rowEdges[anchor] + offset) }
+        if !isDragging && !isDecelerating {
+          scrollDiff(
+            top: geometry.rowEdges[anchor] + offset, resetLeading: false,
+            rightToLeft: environment.isRightToLeft)
+        }
       }
-    }
-
-    private func move(to top: CGFloat, resetLeading: Bool = false) {
-      layoutIfNeeded()
-      let leading = environment.isRightToLeft ? max(0, contentSize.width - bounds.width) : 0
-      let origin = CGPoint(
-        x: resetLeading ? leading : bounds.minX,
-        y: min(max(0, top), max(0, contentSize.height - bounds.height)))
-      if contentOffset != origin { setContentOffset(origin, animated: false) }
     }
 
     private func reveal(_ target: StackedDiffScroll.Target) {
@@ -571,11 +505,10 @@ private final class StackedTopFileReporter {
         let index = layout.paths[id]?.index
       else { return }
       let rowTop = geometry.rowEdges[index]
-      if case .line = target {
-        move(to: (rowTop + geometry.rowEdges[index + 1] - bounds.height) / 2)
-      } else {
-        move(to: rowTop)
-      }
+      let targetTop =
+        if case .line = target { (rowTop + geometry.rowEdges[index + 1] - bounds.height) / 2 } else
+        { rowTop }
+      scrollDiff(top: targetTop, resetLeading: false, rightToLeft: environment.isRightToLeft)
     }
 
     private func topFile() -> String? {
@@ -585,27 +518,24 @@ private final class StackedTopFileReporter {
     }
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) { scheduleReport() }
-
     private func scheduleReport() {
       reporter.schedule(model: model) { [weak self] in self?.topFile() }
     }
 
     func collectionView(_ collectionView: UICollectionView, numberOfItemsInSection section: Int)
       -> Int
-    {
-      model?.layout.rows.count ?? 0
-    }
+    { model?.layout.rows.count ?? 0 }
 
     func collectionView(_ collectionView: UICollectionView, cellForItemAt index: IndexPath)
       -> UICollectionViewCell
     {
-      let identifier: String
-      switch model?.layout.rows[index.item].row {
-      case .hunk: identifier = "hunk"
-      case .line: identifier = "line"
-      case .split: identifier = "pair"
-      default: identifier = "accessory"
-      }
+      let identifier =
+        switch model?.layout.rows[index.item].row {
+        case .hunk: "hunk"
+        case .line: "line"
+        case .split: "pair"
+        default: "accessory"
+        }
       let cell = dequeueReusableCell(withReuseIdentifier: identifier, for: index)
       configure(cell, at: index)
       return cell
@@ -614,8 +544,7 @@ private final class StackedTopFileReporter {
     private func configure(_ cell: UICollectionViewCell, at index: IndexPath) {
       guard let model, model.layout.rows.indices.contains(index.item) else { return }
       let entry = model.layout.rows[index.item]
-      let scheme = environment.colorScheme
-      let rtl = environment.isRightToLeft
+      let (scheme, rtl) = (environment.colorScheme, environment.isRightToLeft)
       switch entry.row {
       case .line(let path, let hunk, let line, let highlight):
         guard let cell = cell as? MobileDiffCodeCell else { return }
@@ -663,15 +592,12 @@ private final class StackedTopFileReporter {
 
     private func install(_ view: WorkspaceSurface) {
       guard view !== row else { return }
-      row?.removeFromSuperview()
-      row = view
-      contentView.addSubview(view)
+      contentView.installChild(&row, view)
       view.sizeDidChange = { [weak self] in self?.measure() }
     }
 
     private func measure() {
-      guard let row else { return }
-      measured?(max(1, ceil(row.preferredSize(in: .init(width: viewport)).height)))
+      if let row { measured?(max(1, ceil(row.preferredSize(in: .init(width: viewport)).height))) }
     }
 
     override func prepareForReuse() {

@@ -2,45 +2,37 @@ import Foundation
 public import Observation
 public import OmnigentCoreFFI
 
-/// File tree sort order: folders first, then the chosen key, breaking ties by path.
+/// File tree sort order placing folders first and breaking ties by path.
 nonisolated public enum FileTreeSort: String, CaseIterable, Identifiable, Sendable {
-  /// By name.
+  /// Sort alphabetically by filename.
   case name
-  /// Most recently edited first; entries without a time last.
+  /// Sort by most recently modified first.
   case lastEdited
-  /// Largest first; folders and entries without a size by name.
+  /// Sort by largest byte size first.
   case size
-  /// By extension.
+  /// Sort by file extension.
   case type
 
-  /// The raw value.
+  /// Raw identifier.
   public var id: String { rawValue }
+  /// Menu display title.
+  public var title: String { metadata.title }
+  /// Menu SF Symbol name.
+  public var symbol: String { metadata.symbol }
 
-  /// The menu title.
-  public var title: String {
+  private var metadata: (title: String, symbol: String) {
     switch self {
-    case .name: "Filename"
-    case .lastEdited: "Last edited"
-    case .size: "Size"
-    case .type: "Type"
+    case .name: ("Filename", "textformat")
+    case .lastEdited: ("Last edited", "clock")
+    case .size: ("Size", "arrow.up.arrow.down")
+    case .type: ("Type", "doc")
     }
   }
 
-  /// The menu symbol.
-  public var symbol: String {
-    switch self {
-    case .name: "textformat"
-    case .lastEdited: "clock"
-    case .size: "arrow.up.arrow.down"
-    case .type: "doc"
-    }
-  }
-
-  /// `entries` in this order.
+  /// Returns `entries` sorted in this order.
   public func sorted(_ entries: [WorkspaceEntry]) -> [WorkspaceEntry] {
     entries.sorted { left, right in
-      let leftIsFolder = left.kind.isDirectory
-      if leftIsFolder != right.kind.isDirectory { return leftIsFolder }
+      if left.kind.isDirectory != right.kind.isDirectory { return left.kind.isDirectory }
       return ascends(left, right)
     }
   }
@@ -52,8 +44,7 @@ nonisolated public enum FileTreeSort: String, CaseIterable, Identifiable, Sendab
     case .lastEdited: return Self.descending(left.modifiedAt, right.modifiedAt, otherwise: byPath)
     case .size: return Self.descending(left.size, right.size, otherwise: byPath)
     case .type:
-      let leftType = Self.fileExtension(left.name)
-      let rightType = Self.fileExtension(right.name)
+      let (leftType, rightType) = (Self.fileExtension(left.name), Self.fileExtension(right.name))
       return leftType == rightType ? byPath : leftType < rightType
     }
   }
@@ -75,39 +66,39 @@ nonisolated public enum FileTreeSort: String, CaseIterable, Identifiable, Sendab
   }
 }
 
-/// The file tree: directories load lazily, one page at a time, when first expanded.
+/// Lazily loaded workspace file tree with pagination, sorting, and filename search.
 @Observable
 public final class FileTreeModel {
-  /// What a visible row shows.
+  /// Visible row content variant.
   nonisolated public enum RowContent: Hashable, Sendable {
-    /// A file or directory.
+    /// File or directory entry.
     case entry(WorkspaceEntry, isExpanded: Bool)
-    /// The directory's first page is loading.
+    /// Initial directory page loading indicator.
     case loading
-    /// More entries can be loaded.
+    /// Load-more pagination trigger.
     case loadMore
-    /// The directory is empty.
+    /// Empty directory placeholder.
     case empty
-    /// The directory could not be read.
+    /// Directory read failure with retry action.
     case failure(WorkspaceFailure)
-    /// A search match, shown with its folder.
+    /// Filename search match entry.
     case match(WorkspaceEntry)
-    /// A note under the search results.
+    /// Informational search note.
     case note(String)
   }
 
-  /// One visible row.
+  /// Visible row in the flattened file tree.
   nonisolated public struct Row: Hashable, Sendable, Identifiable {
-    /// Unique among rows: the entry path, or the directory path plus a placeholder suffix.
+    /// Stable row identifier.
     public var id: String
-    /// The directory the row belongs to.
+    /// Parent directory path.
     public var directory: String
-    /// Indentation level; top-level entries are 0.
+    /// Nesting depth starting at 0.
     public var depth: Int
-    /// What it shows.
+    /// Row content payload.
     public var content: RowContent
 
-    /// The entry, for entry rows.
+    /// Underlying entry for entry and search-match rows.
     public var entry: WorkspaceEntry? {
       switch content {
       case .entry(let entry, _), .match(let entry): entry
@@ -131,83 +122,70 @@ public final class FileTreeModel {
   private var searchGeneration = 0
   private var pendingSearch: Task<Void, Never>?
 
-  /// The browsed folder, relative to the session workspace.
+  /// Current root folder path relative to the workspace.
   public private(set) var root = ""
-  /// The last viewed document still open in this workspace.
+  /// Path of the active open document.
   public internal(set) var activePath: String?
-  /// Expanded directories.
+  /// Currently expanded directory paths.
   public private(set) var expanded: Set<String> = []
-  /// The visible rows, in order.
+  /// Visible flattened tree rows.
   public private(set) var rows: [Row] = []
-  /// The selected entry path.
+  /// Selected row identifier.
   public var selection: String?
-  /// Called when a file is opened (return, double click).
+  /// Callback invoked when a file entry is opened.
   public var onOpen: ((WorkspaceEntry) -> Void)?
-  /// Shows entries whose name starts with a dot; hidden by default, as the web.
-  public var showsHidden = false {
-    didSet { if showsHidden != oldValue { rebuild() } }
-  }
-  /// Finds files whose name or path contains this text, anywhere in the workspace.
-  public var filter = "" {
-    didSet { if filter != oldValue { searchChanged() } }
-  }
-  /// Comma-separated globs a match must match ("files to include").
-  public var include = "" {
-    didSet { if include != oldValue { searchChanged() } }
-  }
-  /// Comma-separated globs a match must not match ("files to exclude").
-  public var exclude = "" {
-    didSet { if exclude != oldValue { searchChanged() } }
-  }
-  /// Whether the include and exclude fields are shown.
+  /// Shows dot-prefixed entries when true.
+  public var showsHidden = false { didSet { if showsHidden != oldValue { rebuild() } } }
+  /// Filename filter query.
+  public var filter = "" { didSet { if filter != oldValue { searchChanged() } } }
+  /// Comma-separated include glob patterns.
+  public var include = "" { didSet { if include != oldValue { searchChanged() } } }
+  /// Comma-separated exclude glob patterns.
+  public var exclude = "" { didSet { if exclude != oldValue { searchChanged() } } }
+  /// Shows include and exclude filter fields when true.
   public var showsSearchFilters = false
-  /// How entries are ordered.
-  public var sort = FileTreeSort.name {
-    didSet { if sort != oldValue { rebuild() } }
-  }
-  /// The last search of `filter`.
+  /// Active sort order.
+  public var sort = FileTreeSort.name { didSet { if sort != oldValue { rebuild() } } }
+  /// Filename search load state.
   public internal(set) var search: LoadState<PathSearchResult> = .idle
-  /// The pause after typing before searching.
+  /// Debounce delay before running filename search.
   public var searchDelay: Duration = .milliseconds(250)
 
-  /// A tree over `source`. Call `loadRoot()` to read the first page.
+  /// Creates a file tree model over `source` rooted at `root`.
   public init(source: any WorkspaceDataSource, root: String = "") {
     self.root = root
     self.source = source
     rebuild()
   }
 
-  /// A successful listing, including an empty directory.
+  /// Whether the root directory has completed at least one successful load.
   public var hasLoadedRoot: Bool { children[root] != nil }
 
-  /// The root failure, when the root could not be read.
+  /// Failure from loading the root directory, if any.
   public var rootFailure: WorkspaceFailure? {
-    if case .failed(let failure) = listings[root] { return failure }
-    return nil
+    if case .failed(let failure) = listings[root] { failure } else { nil }
   }
 
-  /// The selected entry.
+  /// Entry corresponding to `selection`, if any.
   public var selectedEntry: WorkspaceEntry? {
-    guard let selection else { return nil }
-    return rows.first { $0.id == selection }?.entry
+    selection.flatMap { selected in rows.first { $0.id == selected }?.entry }
   }
 
-  /// Reads the root's first page, once.
+  /// Whether a non-empty filename search query is active.
+  public var isSearching: Bool { !query.isEmpty }
+  private var query: String { filter.trimmingCharacters(in: .whitespaces) }
+
+  /// Loads the root directory's first page once.
   public func loadRoot() async {
-    guard listings[root] == nil else { return }
-    await load(root, after: nil)
+    if listings[root] == nil { await load(root, after: nil) }
   }
 
-  /// Expands or collapses `path`.
+  /// Toggles expansion of `path`.
   public func toggle(_ path: String) async {
-    if expanded.contains(path) {
-      collapse(path)
-    } else {
-      await expand(path)
-    }
+    if expanded.contains(path) { collapse(path) } else { await expand(path) }
   }
 
-  /// Expands `path`, reading its first page when it has none.
+  /// Expands `path`, loading its first page if needed.
   public func expand(_ path: String) async {
     expanded.insert(path)
     rebuild()
@@ -221,7 +199,7 @@ public final class FileTreeModel {
     rebuild()
   }
 
-  /// Reads the next page of `directory`.
+  /// Loads the next page of `directory`.
   public func loadMore(_ directory: String) async {
     guard let cursor = cursors[directory], !loadingMore.contains(directory) else { return }
     loadingMore.insert(directory)
@@ -229,13 +207,13 @@ public final class FileTreeModel {
     await load(directory, after: cursor)
   }
 
-  /// Retries a directory that failed.
+  /// Retries loading a failed `directory`.
   public func retry(_ directory: String) async {
     listings[directory] = nil
     await load(directory, after: nil)
   }
 
-  /// Reloads the root, expanded folders, and active search after workspace invalidation.
+  /// Reloads the root, expanded directories, and active search.
   public func refresh() async {
     let directories =
       [root] + expanded.filter { $0 != root && (root.isEmpty || $0.hasPrefix(root + "/")) }.sorted()
@@ -244,13 +222,11 @@ public final class FileTreeModel {
       cursors[directory] = nil
       listings[directory] = nil
     }
-    for directory in directories {
-      await load(directory, after: nil)
-    }
+    for directory in directories { await load(directory, after: nil) }
     if isSearching { await searchNow() }
   }
 
-  /// Moves the selection `offset` entry rows, clamped to the ends.
+  /// Moves selection by `offset` entry rows, clamped to the ends.
   public func moveSelection(by offset: Int) {
     let entries = rows.compactMap(\.entry)
     guard !entries.isEmpty else { return }
@@ -258,15 +234,13 @@ public final class FileTreeModel {
       self.selection = (offset >= 0 ? entries.first : entries.last)?.path
       return
     }
-    let target = min(max(index + offset, 0), entries.count - 1)
-    self.selection = entries[target].path
+    self.selection = entries[min(max(index + offset, 0), entries.count - 1)].path
   }
 
-  /// Right arrow: expands a collapsed directory, or steps into an expanded one.
+  /// Expands a collapsed selected directory or moves selection to its first child.
   public func stepIn() async {
     guard let entry = selectedEntry, entry.kind.isDirectory else { return }
     if expanded.contains(entry.path) {
-      // The first row shown: a hidden or unsorted entry would select nothing visible.
       if let first = rows.first(where: { $0.directory == entry.path && $0.entry != nil }) {
         selection = first.id
       }
@@ -275,7 +249,7 @@ public final class FileTreeModel {
     }
   }
 
-  /// Left arrow: collapses an expanded directory, or steps out to the parent.
+  /// Collapses an expanded selected directory or selects its parent directory.
   public func stepOut() {
     guard let selection else { return }
     if expanded.contains(selection) {
@@ -286,10 +260,140 @@ public final class FileTreeModel {
     if parent != root && !parent.isEmpty { self.selection = parent }
   }
 
-  /// Return: opens a file or toggles a directory; a folder found by a search is shown in the tree.
+  /// Activates the selected row (opening files or toggling/revealing directories).
   public func activateSelection(openFile: ((WorkspaceEntry) -> Void)? = nil) async {
-    guard let entry = selectedEntry else { return }
-    await activate(entry, openFile: openFile)
+    if let entry = selectedEntry { await activate(entry, openFile: openFile) }
+  }
+
+  /// Changes the tree root to `path`.
+  public func showFolder(_ path: String) async {
+    let path = location(for: path)
+    guard root != path, !path.hasPrefix("/") || source.canBrowseHost else { return }
+    root = path
+    selection = nil
+    pendingSearch?.cancel()
+    searchGeneration += 1
+    search = .idle
+    rebuild()
+    await loadRoot()
+    if root == path && isSearching { await searchNow() }
+  }
+
+  /// Expands every ancestor of `path` and selects it.
+  public func reveal(_ path: String, expandingFolder: Bool = false) async {
+    if isSearching {
+      filter = ""
+      await searchNow()
+    }
+    guard let path = await revealLocation(for: path) else { return }
+    let start = root
+    let tail = start.isEmpty ? path[...] : path.dropFirst(start == "/" ? 1 : start.count + 1)
+    var folder = start
+    await loadRoot()
+    for component in tail.split(separator: "/") {
+      let next =
+        folder.isEmpty ? String(component) : (folder == "/" ? "/" : folder + "/") + component
+      while children[folder]?.contains(where: { $0.path == next }) != true,
+        let cursor = cursors[folder], !loadingMore.contains(folder)
+      {
+        await loadMore(folder)
+        if cursors[folder] == cursor { break }
+      }
+      guard root == start, let entry = children[folder]?.first(where: { $0.path == next }) else {
+        return
+      }
+      if component.hasPrefix(".") { showsHidden = true }
+      if next != path || expandingFolder {
+        guard entry.kind.isDirectory else { return }
+        await expand(next)
+      }
+      folder = next
+    }
+    if root == start { selection = path }
+  }
+
+  /// Runs filename search immediately without waiting for debounce.
+  public func searchNow() async {
+    pendingSearch?.cancel()
+    pendingSearch = nil
+    searchGeneration += 1
+    let current = searchGeneration
+    let (query, include, exclude) = (query, include, exclude)
+    guard !query.isEmpty else {
+      search = .idle
+      rebuild()
+      return
+    }
+    if search.value == nil { search = .loading }
+    rebuild()
+    let result: LoadState<PathSearchResult>
+    do {
+      result = .loaded(
+        try await source.searchPaths(query, under: root, include: include, exclude: exclude))
+    } catch {
+      result = .failed(error)
+    }
+    guard current == searchGeneration else { return }
+    search = result
+    rebuild()
+  }
+
+  var parentFolder: String? {
+    if root == "/" { return nil }
+    if !root.isEmpty { return WorkspacePaths.directory(of: root) }
+    guard source.canBrowseHost, let folder = source.workingFolder, folder.hasPrefix("/"),
+      folder != "/"
+    else { return nil }
+    return WorkspacePaths.directory(of: folder)
+  }
+
+  func dismissHostFolders() async {
+    children = children.filter { !$0.key.hasPrefix("/") }
+    cursors = cursors.filter { !$0.key.hasPrefix("/") }
+    listings = listings.filter { !$0.key.hasPrefix("/") }
+    expanded = expanded.filter { !$0.hasPrefix("/") }
+    if root.hasPrefix("/") { await showFolder("") } else { rebuild() }
+  }
+
+  func activate(_ entry: WorkspaceEntry, openFile: ((WorkspaceEntry) -> Void)?) async {
+    if entry.kind.isDirectory, isSearching {
+      filter = ""
+      await reveal(entry.path)
+      await expand(entry.path)
+    } else if entry.kind.isDirectory {
+      await toggle(entry.path)
+    } else {
+      var file = entry
+      file.path = location(for: entry.path)
+      (openFile ?? onOpen)?(file)
+    }
+  }
+
+  func location(for path: String) -> String {
+    let normalized =
+      (path.hasPrefix("/") ? "/" : "")
+      + path.split(separator: "/").filter { $0 != "." }.joined(separator: "/")
+    guard normalized.hasPrefix("/"), let workspace = source.workingFolder else { return normalized }
+    if normalized == workspace { return "" }
+    let prefix = workspace == "/" ? "/" : workspace + "/"
+    return normalized.hasPrefix(prefix) ? String(normalized.dropFirst(prefix.count)) : normalized
+  }
+
+  private func revealLocation(for path: String) async -> String? {
+    var target = location(for: path)
+    if target.hasPrefix("/") && !source.canBrowseHost { return nil }
+    let prefix = root == "/" ? "/" : root + "/"
+    if root.hasPrefix("/"), !target.hasPrefix("/"),
+      let folder = source.workingFolder, folder.hasPrefix("/")
+    {
+      let absolute = (folder == "/" ? "" : folder) + "/" + target
+      if absolute.hasPrefix(prefix) { target = absolute }
+    }
+    let within = root.isEmpty ? !target.hasPrefix("/") : target.hasPrefix(prefix)
+    if !within {
+      await showFolder(target.hasPrefix("/") ? WorkspacePaths.directory(of: target) : "")
+    }
+    return target
   }
 
   private func load(_ directory: String, after cursor: String?) async {
@@ -370,158 +474,13 @@ public final class FileTreeModel {
         Row(id: directory + "#more", directory: directory, depth: depth, content: .loadMore))
     }
   }
-}
-
-extension FileTreeModel {
-  var parentFolder: String? {
-    if root == "/" { return nil }
-    if !root.isEmpty { return WorkspacePaths.directory(of: root) }
-    guard source.canBrowseHost, let folder = source.workingFolder, folder.hasPrefix("/"),
-      folder != "/"
-    else { return nil }
-    return WorkspacePaths.directory(of: folder)
-  }
-
-  func dismissHostFolders() async {
-    children = children.filter { !$0.key.hasPrefix("/") }
-    cursors = cursors.filter { !$0.key.hasPrefix("/") }
-    listings = listings.filter { !$0.key.hasPrefix("/") }
-    expanded = expanded.filter { !$0.hasPrefix("/") }
-    if root.hasPrefix("/") { await showFolder("") } else { rebuild() }
-  }
-
-  /// Shows a folder as the root of the tree and any filename search.
-  public func showFolder(_ path: String) async {
-    let path = location(for: path)
-    guard root != path, !path.hasPrefix("/") || source.canBrowseHost else { return }
-    root = path
-    selection = nil
-    pendingSearch?.cancel()
-    searchGeneration += 1
-    search = .idle
-    rebuild()
-    await loadRoot()
-    if root == path && isSearching { await searchNow() }
-  }
-
-  /// Expands every ancestor of `path` and selects it.
-  public func reveal(_ path: String, expandingFolder: Bool = false) async {
-    if isSearching {
-      filter = ""
-      await searchNow()
-    }
-    guard let path = await revealLocation(for: path) else { return }
-    let start = root
-    let tail = start.isEmpty ? path[...] : path.dropFirst(start == "/" ? 1 : start.count + 1)
-    var folder = start
-    await loadRoot()
-    for component in tail.split(separator: "/") {
-      let next =
-        folder.isEmpty ? String(component) : (folder == "/" ? "/" : folder + "/") + component
-      while children[folder]?.contains(where: { $0.path == next }) != true,
-        let cursor = cursors[folder], !loadingMore.contains(folder)
-      {
-        await loadMore(folder)
-        if cursors[folder] == cursor { break }
-      }
-      guard root == start, let entry = children[folder]?.first(where: { $0.path == next }) else {
-        return
-      }
-      if component.hasPrefix(".") { showsHidden = true }
-      if next != path || expandingFolder {
-        guard entry.kind.isDirectory else { return }
-        await expand(next)
-      }
-      folder = next
-    }
-    if root == start { selection = path }
-  }
-
-  func activate(_ entry: WorkspaceEntry, openFile: ((WorkspaceEntry) -> Void)?) async {
-    if entry.kind.isDirectory, isSearching {
-      filter = ""
-      await reveal(entry.path)
-      await expand(entry.path)
-    } else if entry.kind.isDirectory {
-      await toggle(entry.path)
-    } else {
-      var file = entry
-      file.path = location(for: entry.path)
-      (openFile ?? onOpen)?(file)
-    }
-  }
-
-  func location(for path: String) -> String {
-    // Drop redundant separators and "." while leaving traversal to the core's path validator.
-    let path =
-      (path.hasPrefix("/") ? "/" : "")
-      + path.split(separator: "/").filter { $0 != "." }.joined(separator: "/")
-    guard path.hasPrefix("/"), let workspace = source.workingFolder else { return path }
-    if path == workspace { return "" }
-    let prefix = workspace == "/" ? "/" : workspace + "/"
-    return path.hasPrefix(prefix) ? String(path.dropFirst(prefix.count)) : path
-  }
-
-  private func revealLocation(for path: String) async -> String? {
-    var target = location(for: path)
-    if target.hasPrefix("/") && !source.canBrowseHost { return nil }
-    let prefix = root == "/" ? "/" : root + "/"
-    if root.hasPrefix("/"), !target.hasPrefix("/"),
-      let folder = source.workingFolder, folder.hasPrefix("/")
-    {
-      let absolute = (folder == "/" ? "" : folder) + "/" + target
-      if absolute.hasPrefix(prefix) { target = absolute }
-    }
-    let within = root.isEmpty ? !target.hasPrefix("/") : target.hasPrefix(prefix)
-    if !within {
-      await showFolder(target.hasPrefix("/") ? WorkspacePaths.directory(of: target) : "")
-    }
-    return target
-  }
-}
-
-extension FileTreeModel {
-  /// Whether the filter has text, so the rows are search matches.
-  public var isSearching: Bool { !query.isEmpty }
-
-  private var query: String { filter.trimmingCharacters(in: .whitespaces) }
-
-  /// Searches the current filter now, skipping the pause.
-  public func searchNow() async {
-    pendingSearch?.cancel()
-    pendingSearch = nil
-    searchGeneration += 1
-    let current = searchGeneration
-    let (query, include, exclude) = (query, include, exclude)
-    guard !query.isEmpty else {
-      search = .idle
-      rebuild()
-      return
-    }
-    if search.value == nil { search = .loading }
-    rebuild()
-    let result: LoadState<PathSearchResult>
-    do {
-      result = .loaded(
-        try await source.searchPaths(query, under: root, include: include, exclude: exclude))
-    } catch {
-      result = .failed(error)
-    }
-    guard current == searchGeneration else { return }
-    search = result
-    rebuild()
-  }
 
   private func searchChanged() {
     pendingSearch?.cancel()
     searchGeneration += 1
     let delay = searchDelay
     pendingSearch = Task { [weak self] in
-      do {
-        try await Task.sleep(for: delay)
-      } catch {
-        return  // A newer keystroke replaced this search.
-      }
+      do { try await Task.sleep(for: delay) } catch { return }
       self?.pendingSearch = nil
       await self?.searchNow()
     }

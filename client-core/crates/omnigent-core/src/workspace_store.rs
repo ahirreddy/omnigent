@@ -1,14 +1,4 @@
-//! The offline sample workspace: its saved form, recovery after an interrupted run, and the
-//! host storage it is read from and written to.
-//!
-//! Port of `NativeLab`'s `LocalWorkspace.swift`. The workspace is the [`crate::demo`] server's
-//! state (each session's snapshot with its items and pending decisions, plus a revision) and the
-//! composer drafts, so a relaunch shows exactly what was there, drafts included byte for byte.
-//!
-//! Loading never writes: a corrupt file, a future `version`, or duplicate session ids fail with
-//! a [`WorkspaceError`] and the stored bytes stay untouched for the user to recover. A loaded
-//! workspace is recovered: a reply that was streaming when the app closed keeps its partial text
-//! with a note, stops streaming, and its session goes idle.
+//! The offline sample workspace: its saved form, recovery after an interrupted run, and the host storage it is read from and written to.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
@@ -18,6 +8,7 @@ use omnigent_protocol::{ContentPart, ItemData, ItemStatus, TextPartKind};
 use serde_json::{Map, Value};
 
 use crate::client::json::{as_object, opt_array, opt_object, opt_u64};
+use crate::macros::{pub_enums, pub_structs};
 
 /// The only workspace format this build reads and writes.
 pub const WORKSPACE_VERSION: u64 = 1;
@@ -25,24 +16,20 @@ pub const WORKSPACE_VERSION: u64 = 1;
 /// The note appended to a reply interrupted by the app closing.
 pub const INTERRUPTED_REPLY_NOTE: &str = "Sample reply interrupted when the app closed.";
 
-/// One saved session.
-#[derive(Debug, Clone, PartialEq)]
-pub struct WorkspaceSession {
-    /// Bumped by every change.
-    pub revision: u64,
-    /// The session as the demo server serves it, items and pending decisions included.
-    pub snapshot: SessionSnapshot,
-}
-
-/// The saved workspace.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Workspace {
-    /// The format version; only [`WORKSPACE_VERSION`] loads.
-    pub version: u64,
-    /// Sessions, in list order.
-    pub sessions: Vec<WorkspaceSession>,
-    /// Composer drafts by session id, exactly as typed.
-    pub drafts: BTreeMap<String, String>,
+pub_structs! {
+    /// One saved session.
+    #[derive(Debug, Clone, PartialEq)]
+    pub struct WorkspaceSession {
+        pub revision: u64 => "Bumped by every change.",
+        pub snapshot: SessionSnapshot => "The session as the demo server serves it, items and pending decisions included.",
+    }
+    /// The saved workspace.
+    #[derive(Debug, Clone, PartialEq)]
+    pub struct Workspace {
+        pub version: u64 => "The format version; only [`WORKSPACE_VERSION`] loads.",
+        pub sessions: Vec<WorkspaceSession> => "Sessions, in list order.",
+        pub drafts: BTreeMap<String, String> => "Composer drafts by session id, exactly as typed.",
+    }
 }
 
 impl Workspace {
@@ -56,9 +43,7 @@ impl Workspace {
         }
     }
 
-    /// The workspace with every reply that was still streaming finished: its partial text keeps
-    /// a note (or becomes the note), it stops streaming, its session goes idle, and that
-    /// session's revision is bumped. Applying it twice changes nothing more.
+    /// The workspace with every reply that was still streaming finished: its partial text keeps a note (or becomes the note), it stops streaming, its session goes idle, and that session's revision is bumped.
     #[must_use]
     pub fn recovering_interrupted_replies(mut self) -> Self {
         for session in &mut self.sessions {
@@ -79,12 +64,10 @@ impl Workspace {
     }
 }
 
-/// An assistant message still being written.
 pub(crate) fn is_streaming(item: &omnigent_protocol::ConversationItem) -> bool {
     item.status == Some(ItemStatus::InProgress) && matches!(item.data, ItemData::Message(_))
 }
 
-/// Appends `note` to a message's text: as the text when empty, else after a blank line.
 pub(crate) fn append_text(item: &mut omnigent_protocol::ConversationItem, note: &str) {
     let ItemData::Message(message) = &mut item.data else {
         return;
@@ -101,39 +84,16 @@ pub(crate) fn append_text(item: &mut omnigent_protocol::ConversationItem, note: 
     }];
 }
 
-/// Why a workspace could not be read or written.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum WorkspaceError {
-    /// The stored bytes are not a workspace.
-    #[error("the saved workspace is corrupt: {message}")]
-    Corrupt {
-        /// What was wrong.
-        message: String,
-    },
-    /// The workspace was written by a newer build.
-    #[error("the saved workspace has version {version}, which this build cannot read")]
-    UnsupportedVersion {
-        /// The stored version.
-        version: u64,
-    },
-    /// Two sessions share an id.
-    #[error("the saved workspace lists session {id} twice")]
-    DuplicateSession {
-        /// The repeated id.
-        id: String,
-    },
-    /// The workspace could not be encoded.
-    #[error("could not encode the workspace: {message}")]
-    Encode {
-        /// Encoder detail.
-        message: String,
-    },
-    /// The host storage failed.
-    #[error("workspace storage failed: {message}")]
-    Storage {
-        /// Host detail.
-        message: String,
-    },
+pub_enums! {
+    /// Why a workspace could not be read or written.
+    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+    pub enum WorkspaceError {
+        #[error("the saved workspace is corrupt: {message}")] Corrupt { message: String => "What was wrong." } => "The stored bytes are not a workspace.",
+        #[error("the saved workspace has version {version}, which this build cannot read")] UnsupportedVersion { version: u64 => "The stored version." } => "The workspace was written by a newer build.",
+        #[error("the saved workspace lists session {id} twice")] DuplicateSession { id: String => "The repeated id." } => "Two sessions share an id.",
+        #[error("could not encode the workspace: {message}")] Encode { message: String => "Encoder detail." } => "The workspace could not be encoded.",
+        #[error("workspace storage failed: {message}")] Storage { message: String => "Host detail." } => "The host storage failed.",
+    }
 }
 
 fn encode_error(error: &serde_json::Error) -> WorkspaceError {
@@ -143,9 +103,7 @@ fn encode_error(error: &serde_json::Error) -> WorkspaceError {
 }
 
 /// Encodes `workspace` as JSON.
-///
 /// # Errors
-///
 /// [`WorkspaceError::Encode`].
 pub fn encode(workspace: &Workspace) -> Result<Vec<u8>, WorkspaceError> {
     let sessions = workspace
@@ -178,11 +136,8 @@ pub fn encode(workspace: &Workspace) -> Result<Vec<u8>, WorkspaceError> {
 }
 
 /// Decodes [`encode`]'s output, without recovery.
-///
 /// # Errors
-///
-/// [`WorkspaceError::Corrupt`], [`WorkspaceError::UnsupportedVersion`] and
-/// [`WorkspaceError::DuplicateSession`].
+/// [`WorkspaceError::Corrupt`], [`WorkspaceError::UnsupportedVersion`] and [`WorkspaceError::DuplicateSession`].
 pub fn decode(bytes: &[u8]) -> Result<Workspace, WorkspaceError> {
     let corrupt = |message: String| WorkspaceError::Corrupt { message };
     let value: Value = serde_json::from_slice(bytes).map_err(|error| corrupt(error.to_string()))?;
@@ -237,8 +192,7 @@ pub fn decode(bytes: &[u8]) -> Result<Workspace, WorkspaceError> {
     })
 }
 
-/// The host's storage for the workspace file (on Apple, an atomic write with complete file
-/// protection unless open). `read` returns `None` when nothing was saved yet.
+/// The host's storage for the workspace file (on Apple, an atomic write with complete file protection unless open).
 pub trait WorkspaceStorage {
     /// The stored bytes.
     fn read(&self) -> impl Future<Output = Result<Option<Vec<u8>>, WorkspaceError>>;
@@ -263,10 +217,8 @@ impl<S: WorkspaceStorage> WorkspaceStore<S> {
         &self.storage
     }
 
-    /// The saved workspace, recovered, or `None` when nothing was saved. Never writes.
-    ///
+    /// The saved workspace, recovered, or `None` when nothing was saved.
     /// # Errors
-    ///
     /// The storage error, or see [`decode`].
     #[allow(
         clippy::future_not_send,
@@ -280,9 +232,7 @@ impl<S: WorkspaceStorage> WorkspaceStore<S> {
     }
 
     /// Saves `workspace`.
-    ///
     /// # Errors
-    ///
     /// [`WorkspaceError::Encode`] or the storage error.
     #[allow(
         clippy::future_not_send,

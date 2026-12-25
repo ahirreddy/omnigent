@@ -16,16 +16,13 @@ struct InboxChartView {
     column.append(InboxChartPlot(chart: chart, context: context), fixed: 192)
     if let source = chart.source {
       let label = "Source: \(source)"
-      if let url = chart.sourceURL {
-        column.append(ContentAction(label, in: context) { context.openURL(url) })
-      } else {
-        column.append(contentLabel(label, font: context.font(.caption1), color: .secondaryText))
-      }
+      column.append(
+        chart.sourceURL.map { url in ContentAction(label, in: context) { context.openURL(url) } }
+          ?? contentLabel(label, font: context.font(.caption1), color: .secondaryText))
     }
     return column.named("inbox-chart")
   }
 
-  /// A value with the chart's unit, as the web: `12 ms`, `40%`, `1.25`, at most two decimals.
   nonisolated static func format(_ value: Double, unit: String?) -> String {
     let text: String
     if value.rounded() == value, abs(value) < 1e15 {
@@ -41,7 +38,6 @@ struct InboxChartView {
   }
 }
 
-/// Uses separate positive and negative stacks so the zero line and both extrema are visible.
 nonisolated struct InboxPlotScale {
   struct Point {
     let index: Int
@@ -99,10 +95,7 @@ private final class InboxChartPlot: NativeLayoutView {
       }
       return ([chart.series[index].name] + series).joined(separator: ", ")
     }.joined(separator: ". ")
-    #if os(iOS)
-      contentMode = .redraw
-      isOpaque = false
-    #endif
+    setTransparentForRedraw()
     configureAccessibility(label: chart.title, value: values, role: .image, isElement: true)
   }
 
@@ -114,23 +107,18 @@ private final class InboxChartPlot: NativeLayoutView {
   }
 
   override func draw(_ rect: CGRect) {
-    #if os(macOS)
-      guard let drawing = NSGraphicsContext.current?.cgContext else { return }
-    #else
-      guard let drawing = UIGraphicsGetCurrentContext() else { return }
-    #endif
-    guard !chart.labels.isEmpty else { return }
+    guard let drawing = currentGraphicsContext, !chart.labels.isEmpty else { return }
     let ticks = (0...4).map { index in
-      let value = scale.lower + Double(index) * (scale.upper - scale.lower) / 4
-      return label(InboxChartView.format(value, unit: chart.unit))
+      label(
+        InboxChartView.format(
+          scale.lower + Double(index) * (scale.upper - scale.lower) / 4, unit: chart.unit))
     }
     let axis = min(bounds.width / 3, ticks.map { ceil($0.size().width) }.max() ?? 0)
     let line = font.lineHeight + 5
     let top = chart.markers.isEmpty ? line / 2 : line
     let bottom = chart.series.count > 1 ? 2 * line : line
     let plot = CGRect(
-      x: 0, y: top, width: bounds.width - axis - 8,
-      height: bounds.height - top - bottom)
+      x: 0, y: top, width: bounds.width - axis - 8, height: bounds.height - top - bottom)
     guard plot.width > 0, plot.height > 0 else { return }
     let step = plot.width / CGFloat(chart.labels.count)
     if let band = chart.highlight {
@@ -140,16 +128,13 @@ private final class InboxChartPlot: NativeLayoutView {
       drawing.fill(CGRect(x: start, y: top, width: max(0, end - start), height: plot.height))
     }
     drawTicks(ticks, in: plot, step: step, drawing: drawing)
-    for index in scale.series.indices {
-      drawSeries(index, in: plot, step: step, drawing: drawing)
-    }
+    for index in scale.series.indices { drawSeries(index, in: plot, step: step, drawing: drawing) }
     drawMarkers(in: plot, step: step, drawing: drawing)
     if chart.series.count > 1 { drawLegend(height: line) }
   }
 
   private func drawTicks(
-    _ ticks: [NSAttributedString], in plot: CGRect, step: CGFloat,
-    drawing: CGContext
+    _ ticks: [NSAttributedString], in plot: CGRect, step: CGFloat, drawing: CGContext
   ) {
     drawing.setLineWidth(0.5)
     drawing.setLineDash(phase: 0, lengths: [3, 3])
@@ -233,12 +218,9 @@ private final class InboxChartPlot: NativeLayoutView {
   private func drawLegend(height: CGFloat) {
     let width = bounds.width / CGFloat(chart.series.count)
     for (index, series) in chart.series.enumerated() {
-      let color = colors[index % colors.count]
-      let text = label("● \(series.name)", color: color)
-      text.draw(
-        in: CGRect(
-          x: CGFloat(index) * width, y: bounds.maxY - height,
-          width: width, height: height))
+      label("● \(series.name)", color: colors[index % colors.count]).draw(
+        in: CGRect(x: CGFloat(index) * width, y: bounds.maxY - height, width: width, height: height)
+      )
     }
   }
 }

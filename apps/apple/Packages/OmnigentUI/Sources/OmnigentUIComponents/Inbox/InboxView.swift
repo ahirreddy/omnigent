@@ -26,7 +26,9 @@ struct InboxFeed {
 }
 
 enum InboxItemAction {
-  case approve, open, markRead
+  case approve
+  case open
+  case markRead
 
   static func options(for item: InboxItem, actions: InboxActions) -> [Self] {
     var options: [Self] = []
@@ -40,8 +42,7 @@ enum InboxItemAction {
     switch self {
     case .open: actions.open?(item)
     case .markRead: actions.markRead?(item)
-    case .approve:
-      if let card = item.decision { actions.respond?(card, .approve) }
+    case .approve: if let card = item.decision { actions.respond?(card, .approve) }
     }
   }
 
@@ -52,6 +53,7 @@ enum InboxItemAction {
     case .markRead: "envelope.open"
     }
   }
+
   var swipeTitle: String {
     switch self {
     case .approve: String(localized: "Approve")
@@ -59,6 +61,7 @@ enum InboxItemAction {
     case .markRead: String(localized: "Mark read")
     }
   }
+
   func isAvailable(for item: InboxItem, enabled: Bool) -> Bool {
     enabled && (self != .open || item.reply != .sending)
   }
@@ -67,14 +70,12 @@ enum InboxItemAction {
     for item: InboxItem, actions: InboxActions, enabled: Bool,
     perform: @escaping @MainActor (Self) -> Void
   ) -> [NativeMenuItem] {
-    options(for: item, actions: actions)
-      .filter { $0 != .approve }
-      .map { option in
-        NativeMenuItem(
-          title: option.title(for: item), symbol: option.symbol,
-          isEnabled: option.isAvailable(for: item, enabled: enabled)
-        ) { perform(option) }
-      }
+    options(for: item, actions: actions).filter { $0 != .approve }.map { option in
+      NativeMenuItem(
+        title: option.title(for: item), symbol: option.symbol,
+        isEnabled: option.isAvailable(for: item, enabled: enabled)
+      ) { perform(option) }
+    }
   }
 
   func title(for item: InboxItem) -> String {
@@ -87,7 +88,6 @@ enum InboxItemAction {
   }
 }
 
-/// The card buttons offered by the Inbox, addressed by the card and its revision.
 enum InboxPaletteActions {
   static func commands(
     for item: InboxItem, actions: InboxActions, focusReply: @escaping @MainActor () -> Void
@@ -102,8 +102,7 @@ enum InboxPaletteActions {
       commands.append(
         PagePaletteAction(
           "open-\(key)", openTitle(item, name: name), symbol: "arrow.up.forward.app",
-          detail: "Inbox",
-          enabled: !sending
+          detail: "Inbox", enabled: !sending
         ) { open(item) })
     }
     if item.isUnread, let read = actions.markRead {
@@ -132,7 +131,6 @@ enum InboxPaletteActions {
   }
 }
 
-/// Presentation order and stable selection, independent of transport state.
 nonisolated enum InboxTriage {
   struct Group {
     let title: String
@@ -154,37 +152,33 @@ nonisolated enum InboxTriage {
     let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
     if query.isEmpty && filter == .all { return groups(items, now: now, calendar: calendar) }
     let visible = items.filter { item in
-      let matchesFilter: Bool
-      switch filter {
-      case .all: matchesFilter = true
-      case .unread: matchesFilter = item.isUnread && !item.isUnresolved
-      case .awaiting: matchesFilter = item.isUnresolved
-      case .advisor: matchesFilter = item.suggestion?.isAdvisor == true
-      }
+      let matchesFilter =
+        switch filter {
+        case .all: true
+        case .unread: item.isUnread && !item.isUnresolved
+        case .awaiting: item.isUnresolved
+        case .advisor: item.suggestion?.isAdvisor == true
+        }
       guard matchesFilter else { return false }
       guard !query.isEmpty else { return true }
-      let text = [
+      return [
         item.preview, item.sessionTitle, item.agentName, item.executionContext,
         item.decision?.title ?? "", item.comment?.author ?? "", item.comment?.path ?? "",
         item.comment?.body ?? "", item.suggestion?.title ?? "", item.suggestion?.body ?? "",
         item.automationFailure?.name ?? "", item.automationFailure?.reason ?? "",
-      ]
-      .joined(separator: " ")
-      return text.localizedStandardContains(query)
+      ].joined(separator: " ").localizedStandardContains(query)
     }
     return groups(visible, now: now, calendar: calendar)
   }
 
-  /// The count pill's description, as the web: "2 approvals · 1 comment · 3 unread · 1 failed
-  /// automation · 2 suggestions (1 unread)".
   static func summary(
     _ items: [InboxItem], unreadSuggestions: Int = 0, unreadSuggestionsCapped: Bool = false
   ) -> String {
-    let requests = items.filter { $0.kind == .approval || $0.kind == .question }.count
-    let comments = items.filter { $0.kind == .comment }.count
-    let unread = items.filter { $0.kind == .unread }.count
-    let failures = items.filter { $0.kind == .automationFailure }.count
-    let suggestions = items.filter { $0.kind == .suggestion }.count
+    let requests = items.count { $0.kind == .approval || $0.kind == .question }
+    let comments = items.count { $0.kind == .comment }
+    let unread = items.count { $0.kind == .unread }
+    let failures = items.count { $0.kind == .automationFailure }
+    let suggestions = items.count { $0.kind == .suggestion }
     var suggestionText: String?
     if suggestions > 0 {
       suggestionText = suggestions == 1 ? "1 suggestion" : "\(suggestions) suggestions"
@@ -201,12 +195,9 @@ nonisolated enum InboxTriage {
       failures > 0
         ? (failures == 1 ? "1 failed automation" : "\(failures) failed automations") : nil,
       suggestionText,
-    ]
-    .compactMap { $0 }.joined(separator: " \u{00B7} ")
+    ].compactMap { $0 }.joined(separator: " \u{00B7} ")
   }
 
-  /// Newest first under the web's recency headers: "Just now" (five minutes), "Earlier today",
-  /// "Yesterday", "This week" (six calendar days back) and "Older".
   static func groups(_ items: [InboxItem], now: Date = .now, calendar: Calendar = .current)
     -> [Group]
   {
@@ -221,11 +212,8 @@ nonisolated enum InboxTriage {
       return "Older"
     }
     var groups: [Group] = []
-    // A stable sort keeps same-time items in the adapter's order.
-    let order = items.indices.sorted { first, second in
-      let firstDate = items[first].date
-      let secondDate = items[second].date
-      return firstDate == secondDate ? first < second : firstDate > secondDate
+    let order = items.indices.sorted {
+      items[$0].date == items[$1].date ? $0 < $1 : items[$0].date > items[$1].date
     }
     for index in order {
       let item = items[index]
@@ -276,8 +264,7 @@ final class InboxPane: NativeLayoutView {
     spacing: Theme.Spacing.small, insets: .init(Theme.Spacing.medium))
   private let title = contentLabel("Inbox", font: NativeViewContext().font(.title2))
   private let count = contentLabel(
-    "", font: NativeViewContext().font(.callout),
-    color: .secondaryText, lines: 1)
+    "", font: NativeViewContext().font(.callout), color: .secondaryText, lines: 1)
   private let total = NativeStack(insets: .init(horizontal: Theme.Spacing.small, vertical: 2))
   private let mark = ContentAction("Mark All as Read", in: .init()) {}
   private let filter = NativeSlot(frame: .zero)
@@ -292,36 +279,27 @@ final class InboxPane: NativeLayoutView {
   init(_ source: InboxView, in environment: NativeViewContext) {
     controller = InboxController(source)
     super.init(frame: .zero)
-    addSubview(background)
-    addSubview(column)
-    addSubview(placeholder)
-    let first = NativeStack(.horizontal, spacing: Theme.Spacing.small)
-    first.append(title)
-    total.append(count)
-    first.append(total)
+    for child in [background, column, placeholder] as [NativeView] { addSubview(child) }
+    total.setViews([count])
+    let first = NativeStack(.horizontal, spacing: Theme.Spacing.small, views: [title, total])
     first.appendSpace()
     first.append(mark)
-    heading.append(first)
-    let second = NativeStack(.horizontal, spacing: Theme.Spacing.small)
-    #if os(macOS)
-      second.append(filter)
-    #else
-      second.append(filter, share: 1)
-    #endif
     title.configureAccessibility(role: .header)
-    second.append(needs)
-    heading.append(second)
-    heading.append(search)
-    heading.append(banners)
+    let second = NativeStack(.horizontal, spacing: Theme.Spacing.small)
+    heading.setViews([first, second, search, banners])
     column.append(heading)
     column.append(list, share: 1)
     #if os(macOS)
+      second.setViews([filter, needs])
       let hints = contentLabel(
         "J / K  Move    Return  Open    E or ⌘Return  Approve    E  Mark read    /  Search",
-        font: environment.font(.caption1), color: .secondaryText)
-      hints.identify("inbox-keyboard-hints")
+        font: environment.font(.caption1), color: .secondaryText
+      ).named("inbox-keyboard-hints")
       column.append(
         NativeStack(insets: .init(Theme.Spacing.small), alignment: .center, views: [hints]))
+    #else
+      second.append(filter, share: 1)
+      second.append(needs)
     #endif
     count.identify("inbox-count")
     mark.identify("inbox-mark-all-read")
@@ -341,8 +319,7 @@ final class InboxPane: NativeLayoutView {
     context.pagePaletteActions(on: self) { [weak controller] in
       guard let controller else { return [] }
       return controller.paletteActions(
-        for: controller.filtered,
-        markAll: controller.markAll(in: controller.filtered))
+        for: controller.filtered, markAll: controller.markAll(in: controller.filtered))
     }
     observation.bind { [controller] in
       Inputs(controller)
@@ -400,11 +377,10 @@ final class InboxPane: NativeLayoutView {
       RenderTally.count("inbox")
     #endif
     let feed = controller.feed()
-    let text = controller.value(\.search)
-    let query = SearchField(
-      "Search Inbox", text: text, identifier: "inbox-search",
-      isFocused: controller.value(\.searchFocused), submit: controller.focusList)
-    search.mount(query, in: context)
+    search.mount(
+      SearchField(
+        "Search Inbox", text: controller.value(\.search), identifier: "inbox-search",
+        isFocused: controller.value(\.searchFocused), submit: controller.focusList), in: context)
     showFilters()
     updateMarkButton()
     banners.content = InboxFeedBanners(
@@ -438,11 +414,7 @@ final class InboxPane: NativeLayoutView {
     mark.isHidden = markAll == nil
     mark.isEnabled = context.isEnabled && !controller.markingAll
     let label = controller.markAllTitle
-    #if os(macOS)
-      mark.title = label
-    #else
-      mark.configuration?.title = label
-    #endif
+    mark.setPresentation(title: label)
     mark.configureAccessibility(label: label)
   }
 
@@ -455,46 +427,38 @@ final class InboxPane: NativeLayoutView {
       return LoadingCaptionView(title: "Loading inbox…").named("inbox-loading")
     }
     guard state.failedSessionCount == 0 || searching else { return nil }
-    let message = NativeStack(
-      spacing: Theme.Spacing.small, insets: .init(Theme.Spacing.large),
-      alignment: .center)
-    message.append(contentIcon("tray", size: 28))
-    message.append(
-      contentLabel(
-        searching ? "No matching items" : controller.emptyTitle,
-        font: context.font(.headline)))
-    message.append(
-      contentLabel(
-        controller.emptyDescription, font: context.font(.body),
-        color: .secondaryText))
-    return message
+    return NativeStack(
+      spacing: Theme.Spacing.small, insets: .init(Theme.Spacing.large), alignment: .center,
+      views: [
+        contentIcon("tray", size: 28),
+        contentLabel(
+          searching ? "No matching items" : controller.emptyTitle, font: context.font(.headline)),
+        contentLabel(
+          controller.emptyDescription, font: context.font(.body), color: .secondaryText),
+      ])
   }
 
   override func arrange(in rect: CGRect) {
     background.place(in: rect)
     let width = min(rect.width, Theme.inboxWidth)
-    column.place(
-      in: CGRect(x: rect.midX - width / 2, y: rect.minY, width: width, height: rect.height))
+    column.place(x: rect.midX - width / 2, y: rect.minY, width: width, height: rect.height)
     if !placeholder.isHidden {
       let height = heading.contentSizeThatFits(width: width).height
       let body = rect.divided(atDistance: height, from: .minYEdge).remainder
-      let size = placeholder.contentSizeThatFits(width: width)
-      let labelHeight = min(body.height, max(60, size.height))
+      let labelHeight = min(
+        body.height, max(60, placeholder.contentSizeThatFits(width: width).height))
       placeholder.place(
-        in: CGRect(
-          x: rect.midX - width / 2, y: body.midY - labelHeight / 2,
-          width: width, height: labelHeight))
+        x: rect.midX - width / 2, y: body.midY - labelHeight / 2, width: width, height: labelHeight)
     }
   }
 }
 
-/// A keyboard and touch triage list, with read state separate from pending requests.
+/// Keyboard and touch triage list keeping read state separate from pending requests.
 public struct InboxView {
   let state: InboxViewState
   let actions: InboxActions
   let store: UserDefaults
 
-  /// The chosen filter, kept across visits and launches.
   static let filterKey = "omnigent.inbox.filter"
 
   /// Creates the Inbox from adapter state and supported actions.
@@ -504,12 +468,12 @@ public struct InboxView {
     self.store = store
   }
 
-  /// Creates the list, search and filter controls.
+  /// Creates the list, search, and filter controls.
   public func makeView(in context: NativeViewContext = .init()) -> NativeView {
     InboxPane(self, in: context)
   }
 
-  /// Applies new items while preserving filters, selection and reply drafts.
+  /// Applies new items while preserving filters, selection, and reply drafts.
   public func update(_ view: NativeView, in context: NativeViewContext) {
     (view as? InboxPane)?.show(self, in: context)
   }
@@ -546,14 +510,8 @@ final class InboxController {
     get { choice.value }
     set { choice.value = newValue }
   }
-
-  var shownFilter: InboxFilter {
-    InboxFilter.effective(filter, advisorTab: state.advisorTab)
-  }
-
-  var offered: [InboxFilter] {
-    InboxFilter.offered(advisorTab: state.advisorTab, chosen: filter)
-  }
+  var shownFilter: InboxFilter { InboxFilter.effective(filter, advisorTab: state.advisorTab) }
+  var offered: [InboxFilter] { InboxFilter.offered(advisorTab: state.advisorTab, chosen: filter) }
 
   func value<Value>(_ path: ReferenceWritableKeyPath<InboxController, Value>) -> NativeValue<Value>
   {
@@ -604,7 +562,6 @@ final class InboxController {
   }
 
   var emptyTitle: String {
-    // Older sessions may still hold items, as the web words it.
     if state.hasMoreSessions { return "Nothing waiting in these sessions" }
     if state.hasMoreSuggestions || state.hasMoreAutomations {
       return "Nothing waiting in the loaded items"
@@ -644,8 +601,7 @@ final class InboxController {
 
   private func row(_ item: InboxItem) -> InboxRow {
     InboxRow(
-      item: item, now: state.now, actions: actions,
-      isSelected: selection == item.id,
+      item: item, now: state.now, actions: actions, isSelected: selection == item.id,
       select: { [self] in
         selection = item.id
         focusList()
@@ -660,6 +616,7 @@ final class InboxController {
         set: { [self] value in replies[item.id] = value }),
       requestedReply: value(\.requestedReply))
   }
+
   var markAllTitle: String { search.isEmpty ? "Mark All as Read" : "Mark Matches as Read" }
 
   func markAll(in filtered: [InboxItem]) -> (@MainActor () -> Void)? {

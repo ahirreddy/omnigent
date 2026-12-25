@@ -6,11 +6,11 @@ public import OmnigentPlatform
 
 /// Fold state of the display hosting the current window.
 nonisolated public enum HingePosture: Equatable, Sendable {
-  /// The device has no hinge, or the OS does not report it.
+  /// The device has no hinge or does not report posture.
   case unavailable
   /// Folded shut.
   case closed
-  /// Partly open, for example tent or laptop posture.
+  /// Partly open.
   case partiallyOpen
   /// Flat.
   case fullyOpen
@@ -29,7 +29,6 @@ extension NativeViewContext {
 }
 
 #if os(iOS)
-  /// Fades scrolling text under the status cluster without masking the entire transcript.
   @MainActor final class StatusCornerShade {
     private var gradient: CAGradientLayer?
 
@@ -60,7 +59,6 @@ extension NativeViewContext {
   }
 
   extension UIView {
-    /// The status cluster only occupies a corner of the cover display.
     var topCornerOcclusions: [CGRect] {
       guard #available(iOS 27.1, *) else { return [] }
       return reservedRegions(kind: .occlusion).compactMap { region in
@@ -90,11 +88,11 @@ extension NativeViewContext {
       }?.frame
     }
 
-    /// Division margins at the edge of a pane, reported in the pane's coordinate space.
+    /// Division margins at the edge of a pane in local coordinates.
     public func hingeMargins() -> UIEdgeInsets {
       guard #available(iOS 27.1, *) else { return .zero }
-      let divisions = reservedRegions(kind: .division).filter(\.isActive)
-      return divisions.reduce(into: .zero) { result, region in
+      return reservedRegions(kind: .division).filter(\.isActive).reduce(into: .zero) {
+        result, region in
         result.top = max(result.top, region.margins.top)
         result.left = max(result.left, region.margins.left)
         result.bottom = max(result.bottom, region.margins.bottom)
@@ -102,28 +100,24 @@ extension NativeViewContext {
       }
     }
 
-    /// Only posture changes affect layout. Continuous angle updates require no view updates.
+    /// Reports discrete hinge posture changes for this view's display.
     public func trackHingePosture(_ receive: @escaping @MainActor (HingePosture) -> Void) {
       guard #available(iOS 27.1, *) else { return }
       var current = HingePosture.unavailable
-      let tracker = UIHingeInteraction { _, update in
-        let posture = HingePosture(update.hinge)
-        guard posture != .unavailable, current != posture else { return }
-        current = posture
-        receive(posture)
-      }
-      addInteraction(tracker)
+      addInteraction(
+        UIHingeInteraction { _, update in
+          let posture = HingePosture(update.hinge)
+          guard posture != .unavailable, current != posture else { return }
+          current = posture
+          receive(posture)
+        })
     }
   }
 
   @available(iOS 27.1, *)
   extension HingePosture {
     init(_ hinge: UIHinge?) {
-      guard let hinge else {
-        self = .unavailable
-        return
-      }
-      switch hinge.status {
+      switch hinge?.status {
       case .closed: self = .closed
       case .partiallyOpen: self = .partiallyOpen
       case .fullyOpen: self = .fullyOpen
@@ -131,5 +125,4 @@ extension NativeViewContext {
       }
     }
   }
-
 #endif

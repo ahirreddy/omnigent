@@ -1,17 +1,16 @@
 //! A session goal reported by its native harness.
 
+use crate::wire_enum::pub_structs;
 use serde::{Deserialize, Serialize};
 
-/// A harness-confirmed goal. A present observation with a null goal confirms a clear.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SessionGoalObservation {
-    /// The reporting harness.
-    pub source: String,
-    /// Observation time in microseconds.
-    pub reported_at: i64,
-    /// A missing field is malformed. Only an explicit null confirms a clear.
-    #[serde(deserialize_with = "Option::deserialize")]
-    pub goal: Option<SessionGoal>,
+pub_structs! {
+    /// A harness-confirmed goal. A present observation with a null goal confirms a clear.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct SessionGoalObservation {
+        pub source: String => "The reporting harness.",
+        pub reported_at: i64 => "Observation time in microseconds.",
+        #[serde(deserialize_with = "Option::deserialize")] pub goal: Option<SessionGoal> => "A missing field is malformed. Only an explicit null confirms a clear.",
+    }
 }
 
 impl SessionGoalObservation {
@@ -29,21 +28,16 @@ impl SessionGoalObservation {
     }
 }
 
-/// A session goal as the harness reports it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SessionGoal {
-    /// What the agent works toward.
-    pub objective: String,
-    /// The harness's status, for example `active`, `paused` or `budgetLimited`.
-    pub status: String,
-    /// The token cap, when set.
-    pub token_budget: Option<u64>,
-    /// Tokens spent on the goal.
-    #[serde(default, deserialize_with = "crate::field::null_as_default")]
-    pub tokens_used: u64,
-    /// Seconds spent on the goal.
-    #[serde(default, deserialize_with = "crate::field::null_as_default")]
-    pub time_used_seconds: u64,
+pub_structs! {
+    /// A session goal as the harness reports it.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct SessionGoal {
+        pub objective: String => "What the agent works toward.",
+        pub status: String => "The harness's status, for example `active`, `paused` or `budgetLimited`.",
+        pub token_budget: Option<u64> => "The token cap, when set.",
+        #[serde(default, deserialize_with = "crate::field::null_as_default")] pub tokens_used: u64 => "Tokens spent on the goal.",
+        #[serde(default, deserialize_with = "crate::field::null_as_default")] pub time_used_seconds: u64 => "Seconds spent on the goal.",
+    }
 }
 
 impl SessionGoal {

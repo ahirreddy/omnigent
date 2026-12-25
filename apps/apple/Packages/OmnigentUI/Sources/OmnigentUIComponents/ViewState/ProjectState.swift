@@ -18,12 +18,9 @@ nonisolated public enum ProjectMove: String, Hashable, Sendable, CaseIterable, I
   public var id: String { rawValue }
   /// Menu display title.
   public var title: String {
-    switch self {
-    case .upOne: "Move up"
-    case .downOne: "Move down"
-    case .top: "Move to top"
-    case .bottom: "Move to bottom"
-    }
+    self == .upOne
+      ? "Move up"
+      : self == .downOne ? "Move down" : self == .top ? "Move to top" : "Move to bottom"
   }
 }
 extension SessionProject {
@@ -80,9 +77,9 @@ nonisolated public struct ProjectSettingsDraft: Hashable, Sendable, CoreRecordWr
   /// Creates a draft from stored settings, applying `alwaysUseWorktree` when unset.
   public init(_ settings: ProjectSettings, alwaysUseWorktree: Bool = false) {
     var resolved = settings
-    resolved.workspace = settings.workspace ?? ""
-    resolved.useWorktree = settings.useWorktree ?? alwaysUseWorktree
-    resolved.baseBranch = settings.baseBranch ?? ""
+    (resolved.workspace, resolved.useWorktree, resolved.baseBranch) = (
+      settings.workspace ?? "", settings.useWorktree ?? alwaysUseWorktree, settings.baseBranch ?? ""
+    )
     self.settings = resolved
   }
   /// Creates an empty draft.
@@ -144,8 +141,6 @@ public struct ProjectSettingsActions {
     browse: (@MainActor (String, String?) async -> Result<FolderListing, FolderBrowseError>)? = nil
   ) { (self.browse, self.save, self.cancel) = (browse, save, cancel) }
 }
-
-// MARK: - ProjectBoardState
 /// One lane on a project board, left to right.
 public typealias ProjectBoardLane = BoardLane
 /// Load phase of a project board's sessions.
@@ -153,23 +148,19 @@ public typealias ProjectBoardPhase = SessionListPhase
 nonisolated extension BoardLane {
   /// All lanes in display order.
   public static let allCases: [Self] = [.draft, .needsAttention, .working, .unread, .done]
+  private static let info: [Self: (raw: String, symbol: String)] = [
+    .draft: ("draft", "pencil"), .needsAttention: ("needsAttention", "exclamationmark.bubble"),
+    .working: ("working", "circle.dotted.circle"), .unread: ("unread", "envelope.badge"),
+    .done: ("done", "checkmark.circle"),
+  ]
   /// The lane itself.
   public var id: Self { self }
   /// Stable identifier suffix.
-  public var rawValue: String { metadata.raw }
+  public var rawValue: String { Self.info[self]?.raw ?? "done" }
   /// Display title.
   public var title: String { boardLaneTitle(lane: self) }
   /// SF Symbol for the lane.
-  public var systemImage: String { metadata.symbol }
-  private var metadata: (raw: String, symbol: String) {
-    switch self {
-    case .draft: ("draft", "pencil")
-    case .needsAttention: ("needsAttention", "exclamationmark.bubble")
-    case .working: ("working", "circle.dotted.circle")
-    case .unread: ("unread", "envelope.badge")
-    case .done: ("done", "checkmark.circle")
-    }
-  }
+  public var systemImage: String { Self.info[self]?.symbol ?? "checkmark.circle" }
 }
 /// One card on a project board (a session or session family).
 nonisolated public struct ProjectBoardCard: Hashable, Sendable, Identifiable {
@@ -255,9 +246,7 @@ nonisolated public struct ProjectBoardViewState: Hashable, Sendable {
   public func card(_ id: String) -> ProjectBoardCard? {
     columns.lazy.flatMap(\.cards).first { $0.id == id }
   }
-  var openingLane: ProjectBoardLane {
-    columns.first { !$0.cards.isEmpty }?.lane ?? .draft
-  }
+  var openingLane: ProjectBoardLane { columns.first { !$0.cards.isEmpty }?.lane ?? .draft }
 }
 /// Actions for a project board; `nil` hides or disables the corresponding control.
 public struct ProjectBoardActions {
@@ -286,8 +275,6 @@ public struct ProjectBoardActions {
   /// Creates project board actions.
   public init(open: @escaping @MainActor (String) -> Void) { self.open = open }
 }
-
-// MARK: - TasksState
 /// Task step status.
 public typealias TaskState = OmnigentCoreFFI.StepState
 /// Task menu action verb.
@@ -303,18 +290,13 @@ public typealias TaskRowState = OmnigentCoreFFI.TaskRow
 /// Task list and summary for the Tasks tab.
 public typealias TaskListState = OmnigentCoreFFI.TasksView
 nonisolated extension TaskAction {
+  private static let rawValues: [Self: String] = [
+    .run: "run", .`continue`: "resume", .proceed: "proceed", .retry: "retry", .stop: "stop",
+  ]
   /// Continue a stopped task.
   public static var resume: Self { .`continue` }
   /// Stable identifier matching web action verbs.
-  public var rawValue: String {
-    switch self {
-    case .run: "run"
-    case .`continue`: "resume"
-    case .proceed: "proceed"
-    case .retry: "retry"
-    case .stop: "stop"
-    }
-  }
+  public var rawValue: String { Self.rawValues[self] ?? "stop" }
 }
 nonisolated extension TaskDetail {
   /// Plain detail text.
@@ -327,12 +309,8 @@ nonisolated extension TaskDetail {
 nonisolated extension TaskHistoryEntry: @retroactive Identifiable {
   /// Mapped task step state.
   public var state: TaskState {
-    switch status {
-    case .started: .running
-    case .done: .done
-    case .needsInput: .needsInput
-    case .failed: .failed
-    }
+    status == .started
+      ? .running : status == .done ? .done : status == .needsInput ? .needsInput : .failed
   }
   /// Timestamp when this history status was recorded.
   public var date: Date { createdAt.unixDate }
@@ -349,18 +327,12 @@ nonisolated extension TaskRow: @retroactive Identifiable {
   }
   var runningSince: Date? {
     get { countsUp ? startedAt?.unixDate : nil }
-    set {
-      startedAt = newValue?.unixSeconds
-      countsUp = newValue != nil
-    }
+    set { (startedAt, countsUp) = (newValue?.unixSeconds, newValue != nil) }
   }
   /// Primary menu item offered for this task.
   public var menuItem: TaskMenuItem? {
     get { action.flatMap { act in actionTitle.map { TaskMenuItem(kind: act, title: $0) } } }
-    set {
-      action = newValue?.kind
-      actionTitle = newValue?.title
-    }
+    set { (action, actionTitle) = (newValue?.kind, newValue?.title) }
   }
   var markerRowID: String? { markerId }
   var dependsOn: [String] { dependsOnNames }
@@ -428,8 +400,7 @@ public struct TasksPanelContent {
   public init(
     state: TasksPanelState, markerRows: [String: String]? = nil, taskToShow: String? = nil,
     perform: @escaping @MainActor (TaskMenuAction, TaskRowState) -> Void = { _, _ in },
-    stop: @escaping @MainActor () -> Void = {},
-    continuePlan: @escaping @MainActor () -> Void = {},
+    stop: @escaping @MainActor () -> Void = {}, continuePlan: @escaping @MainActor () -> Void = {},
     showInChat: @escaping @MainActor (String) -> Void = { _ in },
     retry: @escaping @MainActor () -> Void = {}, shown: @escaping @MainActor () -> Void = {}
   ) {
@@ -458,8 +429,7 @@ nonisolated public enum ListedTasks: Hashable, Sendable {
   public var isShown: Bool { self != .hidden }
   /// Whether `task` is currently listed.
   public func contains(_ task: String) -> Bool {
-    if case .shown(let tasks) = self { return tasks.contains(task) }
-    return false
+    if case .shown(let tasks) = self { tasks.contains(task) } else { false }
   }
 }
 /// Reference-stable link target connecting chat task markers to the Tasks tab.

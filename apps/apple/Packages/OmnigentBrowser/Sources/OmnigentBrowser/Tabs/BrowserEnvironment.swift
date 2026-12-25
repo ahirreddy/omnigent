@@ -6,12 +6,6 @@ public import OmnigentPlatform
 internal import UniformTypeIdentifiers
 internal import os
 
-#if os(macOS)
-  public import AppKit
-#else
-  public import UIKit
-#endif
-
 /// Why the browser asks the tab system to open a tab.
 public struct BrowserTabOpenContext {
   /// Where the page (or the user) wanted it.
@@ -50,89 +44,67 @@ public final class BrowserEnvironment {
   /// Sends a tab's Annotate or Draw design request to the owning session.
   @ObservationIgnored public var designRequestSender:
     ((BrowserDesignRequest, BrowserTabModel) throws(BrowserError) -> Void)?
-
   @ObservationIgnored let faviconLoader = BrowserFaviconLoader()
   @ObservationIgnored private var historyStores: [UUID: BrowserHistoryStore] = [:]
   @ObservationIgnored private var bookmarkStores: [UUID: BrowserBookmarkStore] = [:]
   @ObservationIgnored private var zoomStores: [UUID: BrowserZoomStore] = [:]
   @ObservationIgnored private let models = NSHashTable<BrowserTabModel>.weakObjects()
   @ObservationIgnored private var terminationObserver: (any NSObjectProtocol)?
-
   /// Creates an environment (`directory: nil` keeps all browser data in memory).
   public init(
     directory: URL?, provider: any BrowserEngineProvider, preferences: BrowserPreferences,
     presenter: BrowserPromptPresenter = BrowserPromptPresenter(),
     defaults: UserDefaults = .standard, extensions: BrowserExtensionStore? = nil
   ) {
-    self.directory = directory
-    self.provider = provider
-    self.preferences = preferences
-    self.presenter = presenter
-    self.extensions = extensions
+    (self.directory, self.provider, self.preferences, self.presenter, self.extensions) = (
+      directory, provider, preferences, presenter, extensions
+    )
     settings = BrowserSettings(defaults: defaults)
-    profiles = BrowserProfileStore(
-      fileURL: (directory
-        ?? FileManager.default.temporaryDirectory.appending(
-          path: "omnigent-browser-\(UUID().uuidString)")).appending(path: "profiles.json"))
+    let profileBase =
+      directory
+      ?? FileManager.default.temporaryDirectory.appending(
+        path: "omnigent-browser-\(UUID().uuidString)")
+    profiles = BrowserProfileStore(fileURL: profileBase.appending(path: "profiles.json"))
     recentlyClosed = BrowserRecentlyClosedStore(
       fileURL: directory?.appending(path: "recently-closed.json"))
     profiles.cleanUp = { [weak self] profile throws(BrowserError) in
       try await self?.deleteData(of: profile)
     }
-    presenter.onOpenPopup = { [weak self] popup in self?.open(popup) }
-    #if os(macOS)
-      terminationObserver = NotificationCenter.default.addObserver(
-        forName: NSApplication.willTerminateNotification, object: nil, queue: .main
-      ) { [weak self] _ in
-        MainActor.assumeIsolated { self?.flushLogging() }
-      }
-    #endif
+    presenter.onOpenPopup = { [weak self] in self?.open($0) }
+    terminationObserver = observeAppTermination { [weak self] in self?.flushLogging() }
   }
-
   /// `Application Support/<bundle id>/Browser`.
   public static var standardDirectory: URL {
-    let bundle = Bundle.main.bundleIdentifier ?? "ai.omnigent"
-    return URL.applicationSupportDirectory.appending(
-      path: "\(bundle)/Browser", directoryHint: .isDirectory)
+    URL.applicationSupportDirectory.appending(
+      path: "\(Bundle.main.bundleIdentifier ?? "ai.omnigent")/Browser", directoryHint: .isDirectory)
   }
-
   /// A profile's history.
   public func history(for profileID: UUID) -> BrowserHistoryStore {
-    if let store = historyStores[profileID] { return store }
-    let store = BrowserHistoryStore(fileURL: profileFile(profileID, "history.json"))
-    historyStores[profileID] = store
-    return store
+    store(for: profileID, in: &historyStores, file: "history.json", make: BrowserHistoryStore.init)
   }
-
   /// A profile's bookmarks.
   public func bookmarks(for profileID: UUID) -> BrowserBookmarkStore {
-    if let store = bookmarkStores[profileID] { return store }
-    let store = BrowserBookmarkStore(fileURL: profileFile(profileID, "bookmarks.json"))
-    bookmarkStores[profileID] = store
-    return store
+    store(
+      for: profileID, in: &bookmarkStores, file: "bookmarks.json", make: BrowserBookmarkStore.init)
   }
-
   /// A profile's per-site zoom.
   public func zoom(for profileID: UUID) -> BrowserZoomStore {
-    if let store = zoomStores[profileID] { return store }
-    let store = BrowserZoomStore(fileURL: profileFile(profileID, "zoom.json"))
-    zoomStores[profileID] = store
-    return store
+    store(for: profileID, in: &zoomStores, file: "zoom.json", make: BrowserZoomStore.init)
   }
-
+  private func store<Store>(
+    for profileID: UUID, in cache: inout [UUID: Store], file name: String,
+    make: (URL?) -> Store
+  ) -> Store {
+    if let existing = cache[profileID] { return existing }
+    let created = make(profileDirectory(profileID)?.appending(path: name))
+    cache[profileID] = created
+    return created
+  }
   private func profileDirectory(_ profileID: UUID) -> URL? {
     directory?.appending(path: "Profiles/\(profileID.uuidString)", directoryHint: .isDirectory)
   }
-
-  private func profileFile(_ profileID: UUID, _ name: String) -> URL? {
-    profileDirectory(profileID)?.appending(path: name)
-  }
-
   /// Every open tab model.
-  public var liveTabs: [BrowserTabModel] {
-    models.allObjects.filter { !$0.isClosed }
-  }
-
+  public var liveTabs: [BrowserTabModel] { models.allObjects.filter { !$0.isClosed } }
   /// Creates a tab in `profileID` (or default) at `url` (or `settings.newTabURL`).
   public func makeTab(
     profileID: UUID? = nil, url: URL? = nil, engine: BrowserEngineKind? = nil
@@ -143,21 +115,17 @@ public final class BrowserEnvironment {
     models.add(model)
     return model
   }
-
   /// A tab from saved state.
   public func restoreTab(_ state: BrowserTabRestoreState) -> BrowserTabModel {
     var state = state
     state.profileID = resolvedProfileID(state.profileID)
     let model = BrowserTabModel(
-      environment: self, id: state.id, profileID: state.profileID, url: state.url,
-      restoring: state)
+      environment: self, id: state.id, profileID: state.profileID, url: state.url, restoring: state)
     models.add(model)
     return model
   }
-
   /// Restores the most recently closed tab, or nil when there is none. Insert it in the strip.
   public func reopenClosedTab() -> BrowserTabModel? { recentlyClosed.popLast().map(restoreTab) }
-
   /// Opens `url` in a new tab of `profileID` via `onOpenTab`, optionally pinned to `engine`.
   @discardableResult
   public func openTab(
@@ -176,7 +144,6 @@ public final class BrowserEnvironment {
     }
     return model
   }
-
   /// Tabs the omnibox can switch to.
   public func openTabSummaries(excluding id: UUID? = nil) -> [BrowserOmniboxOpenTab] {
     liveTabs.compactMap { model in
@@ -187,20 +154,13 @@ public final class BrowserEnvironment {
         id: model.id, profileID: model.profileID, title: model.title, url: url)
     }
   }
-
   func didClose(_ model: BrowserTabModel, state: BrowserTabRestoreState) {
     models.remove(model)
     if state.url != nil { recentlyClosed.push(state) }
   }
-
   func pageClosed(_ model: BrowserTabModel) {
-    if let onCloseTab {
-      onCloseTab(model)
-    } else {
-      model.close()
-    }
+    if let onCloseTab { onCloseTab(model) } else { model.close() }
   }
-
   private func open(_ popup: BrowserPopup) {
     let opener = liveTabs.first { $0.tab === popup.opener }
     guard let onOpenTab else {
@@ -216,12 +176,10 @@ public final class BrowserEnvironment {
       BrowserTabOpenContext(
         disposition: popup.disposition, opener: opener, requestedSize: popup.requestedSize))
   }
-
   private func resolvedProfileID(_ id: UUID?) -> UUID {
     guard let id, profiles.profile(id: id) != nil else { return profiles.defaultProfileID }
     return id
   }
-
   /// Clears `types` of one profile's data changed since `since` (nil: all time).
   public func clearBrowsingData(
     profileID: UUID, types: BrowserDataTypes, since: Date?
@@ -244,15 +202,12 @@ public final class BrowserEnvironment {
     }
     if !types.isDisjoint(with: .engineData) {
       try await provider.removeData(
-        types.intersection(.engineData), for: profile.browserProfile, since: since,
-        origins: origins)
+        types.intersection(.engineData), for: profile.browserProfile, since: since, origins: origins
+      )
     }
   }
-
   private func deleteData(of profile: BrowserUserProfile) async throws(BrowserError) {
-    for model in liveTabs where model.profileID == profile.id {
-      if let onCloseTab { onCloseTab(model) } else { model.close() }
-    }
+    for model in liveTabs where model.profileID == profile.id { pageClosed(model) }
     historyStores[profile.id] = nil
     bookmarkStores[profile.id] = nil
     zoomStores[profile.id] = nil
@@ -261,15 +216,12 @@ public final class BrowserEnvironment {
     if let folder = profileDirectory(profile.id),
       FileManager.default.fileExists(atPath: folder.path)
     {
-      do {
-        try FileManager.default.removeItem(at: folder)
-      } catch {
+      do { try FileManager.default.removeItem(at: folder) } catch {
         throw .storageFailed("Could not delete \(folder.path): \(error.localizedDescription)")
       }
     }
     try await provider.deleteProfileData(profile.browserProfile)
   }
-
   /// Writes every pending history, zoom and closed-tab change.
   public func flush() throws(BrowserError) {
     for store in historyStores.values { try store.flush() }
@@ -277,11 +229,8 @@ public final class BrowserEnvironment {
     try recentlyClosed.flush()
     try extensions?.flush()
   }
-
   private func flushLogging() {
-    do {
-      try flush()
-    } catch {
+    do { try flush() } catch {
       Logger.tabs.error(
         "Saving browser data at quit failed: \(error.localizedDescription, privacy: .public)")
     }
@@ -292,13 +241,10 @@ public final class BrowserEnvironment {
 nonisolated public struct BrowserFavicon: Hashable, Sendable {
   /// The PNG bytes.
   public let pngData: Data
-
   /// Wraps PNG data.
   public init(pngData: Data) { self.pngData = pngData }
-
   /// The icon as a native image, or nil when the data does not decode.
-  @MainActor public var image: NativeImage? { NativeImage(data: pngData) }
-
+  @MainActor public var image: NativeImage? { NativeImage.decode(pngData)?.image }
   /// Decodes any ImageIO image and scales its largest frame to `size` pixels square.
   public static func normalized(_ data: Data, size: Int = 32) throws(BrowserError) -> Self {
     guard let source = CGImageSourceCreateWithData(data as CFData, nil),
@@ -307,16 +253,14 @@ nonisolated public struct BrowserFavicon: Hashable, Sendable {
       throw .snapshotFailed(
         "The icon is not an image ImageIO can read (SVG icons are not supported).")
     }
-    var best = 0
-    var bestWidth = 0
-    for index in 0..<CGImageSourceGetCount(source) {
-      let properties = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [CFString: Any]
-      let width = properties?[kCGImagePropertyPixelWidth] as? Int ?? 0
-      if width > bestWidth {
-        best = index
-        bestWidth = width
-      }
-    }
+    let best =
+      (0..<CGImageSourceGetCount(source)).max { lhs, rhs in
+        let width: (Int) -> Int = {
+          (CGImageSourceCopyPropertiesAtIndex(source, $0, nil) as? [CFString: Any])?[
+            kCGImagePropertyPixelWidth] as? Int ?? 0
+        }
+        return width(lhs) < width(rhs)
+      } ?? 0
     guard let image = CGImageSourceCreateImageAtIndex(source, best, nil),
       let context = CGContext(
         data: nil, width: size, height: size, bitsPerComponent: 8, bytesPerRow: 0,
@@ -325,15 +269,15 @@ nonisolated public struct BrowserFavicon: Hashable, Sendable {
     else { throw .snapshotFailed("The icon could not be decoded.") }
     context.interpolationQuality = .high
     context.draw(image, in: CGRect(x: 0, y: 0, width: size, height: size))
-    let failure = BrowserError.snapshotFailed("The icon could not be scaled.")
-    guard let scaled = context.makeImage() else { throw failure }
     let output = NSMutableData()
-    let bytes = output as CFMutableData
-    let type = UTType.png.identifier as CFString
-    guard let png = CGImageDestinationCreateWithData(bytes, type, 1, nil) else { throw failure }
+    guard let scaled = context.makeImage(),
+      let png = CGImageDestinationCreateWithData(
+        output as CFMutableData, UTType.png.identifier as CFString, 1, nil)
+    else { throw .snapshotFailed("The icon could not be scaled.") }
     CGImageDestinationAddImage(png, scaled, nil)
-    let unencoded = BrowserError.snapshotFailed("The icon could not be encoded.")
-    guard CGImageDestinationFinalize(png) else { throw unencoded }
+    guard CGImageDestinationFinalize(png) else {
+      throw .snapshotFailed("The icon could not be encoded.")
+    }
     return Self(pngData: output as Data)
   }
 }
@@ -343,7 +287,6 @@ public final class BrowserFaviconLoader {
   private var cache: [URL: BrowserFavicon] = [:]
   private var inFlight: [URL: Task<Result<BrowserFavicon, BrowserError>, Never>] = [:]
   private let session: URLSession
-
   /// Creates a loader.
   public init() {
     let configuration = URLSessionConfiguration.ephemeral
@@ -351,9 +294,7 @@ public final class BrowserFaviconLoader {
     configuration.httpCookieStorage = nil
     session = URLSession(configuration: configuration)
   }
-
   init(session: URLSession) { self.session = session }
-
   /// The icon at `url`, fetched once and cached for the session.
   public func favicon(at url: URL) async throws(BrowserError) -> BrowserFavicon {
     if let cached = cache[url] { return cached }
@@ -364,15 +305,12 @@ public final class BrowserFaviconLoader {
     cache[url] = favicon
     return favicon
   }
-
   private nonisolated static func fetch(_ url: URL, session: URLSession) async
     -> Result<BrowserFavicon, BrowserError>
   {
     let data: Data
     let response: URLResponse
-    do {
-      (data, response) = try await session.data(from: url)
-    } catch {
+    do { (data, response) = try await session.data(from: url) } catch {
       return .failure(
         .navigationFailed(
           url: url, code: (error as NSError).code, message: error.localizedDescription))
@@ -384,9 +322,7 @@ public final class BrowserFaviconLoader {
     guard data.count <= 1_000_000 else {
       return .failure(.snapshotFailed("The icon is larger than 1 MB."))
     }
-    do throws(BrowserError) {
-      return .success(try BrowserFavicon.normalized(data))
-    } catch {
+    do throws(BrowserError) { return .success(try BrowserFavicon.normalized(data)) } catch {
       return .failure(error)
     }
   }

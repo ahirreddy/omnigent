@@ -1,17 +1,11 @@
+import OmnigentPlatform
+
 #if os(macOS)
   import AppKit
   import QuartzCore
-#elseif os(iOS)
-  import UIKit
-#endif
 
-#if os(macOS)
   final class TurnRailMacScroll: NSScrollView {
-    private final class Page: NSView {
-      override var isFlipped: Bool { true }
-    }
-
-    private let page = Page()
+    private let page = TranscriptFlippedView(frame: .zero)
     private let ticks = TurnRailMacTicks.Document()
     private let fade = TurnRailFade()
     private var content: TurnRailContent?
@@ -20,7 +14,6 @@
     private var wheel = false
     private var positioning = false
     private var lastOffset: CGFloat = 0
-
     init() {
       super.init(frame: .zero)
       borderType = .noBorder
@@ -39,28 +32,22 @@
         object: contentView)
       center.addObserver(
         self, selector: #selector(startLive(_:)),
-        name: NSScrollView.willStartLiveScrollNotification,
-        object: self)
+        name: NSScrollView.willStartLiveScrollNotification, object: self)
       center.addObserver(
         self, selector: #selector(endLive(_:)), name: NSScrollView.didEndLiveScrollNotification,
         object: self)
     }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
-
+    required init?(coder: NSCoder) { nil }
     func show(_ next: TurnRailContent, enabled: Bool, reduceMotion _: Bool = false) {
       content = next
       ticks.show(next, enabled: enabled)
       positionDocument()
     }
-
     override func layout() {
       super.layout()
       fade.fit(bounds)
       positionDocument()
     }
-
     private func positionDocument() {
       guard let content, !positioning else { return }
       let viewport = contentView.bounds
@@ -81,16 +68,13 @@
         reflectScrolledClipView(contentView)
       }
     }
-
     override func scrollWheel(with event: NSEvent) {
       wheel = true
       super.scrollWheel(with: event)
       wheel = false
     }
-
     @objc private func startLive(_ notification: Notification) { live = true }
     @objc private func endLive(_ notification: Notification) { live = false }
-
     @objc private func moved(_ notification: Notification) {
       let offset = contentView.bounds.minY
       guard lastOffset != offset else { return }
@@ -99,9 +83,7 @@
       if !positioning, live || wheel, offset < 40 { content?.loadOlder() }
     }
   }
-  // MARK: - TurnRailMacTicks
 
-  /// The rail document keeps the visible turns in real buttons at their fixed positions.
   enum TurnRailMacTicks {
     final class Document: NSView {
       private var turns: [TranscriptTurn] = []
@@ -119,7 +101,6 @@
       private var accessibleTurns: [String: AccessibleTurn] = [:]
       private var accessibleOrder: [AccessibleTurn] = []
       override var isFlipped: Bool { true }
-
       func show(_ content: TurnRailContent, enabled: Bool) {
         jump = content.jump
         let changed = turns != content.turns
@@ -132,7 +113,6 @@
         else { return }
         if changed {
           if content.turns.first?.id != turns.first?.id {
-            // Keep retained buttons at their local coordinates as older turns arrive.
             if content.turns.count > turns.count, let first = turns.first,
               let nextIndex = content.indices[first.id]
             {
@@ -161,25 +141,21 @@
           }
         }
       }
-
       func fit(to rect: NSRect) {
         if frame != rect { frame = rect }
         if bounds.origin.y != firstTickY { setBoundsOrigin(NSPoint(x: 0, y: firstTickY)) }
       }
-
       override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         bindClip()
         drawnRange = nil
         needsLayout = true
       }
-
       override func layout() {
         super.layout()
         bindClip()
         tile()
       }
-
       private func bindClip() {
         let next = unsafe window == nil ? nil : enclosingScrollView?.contentView
         guard next !== clip else { return }
@@ -195,9 +171,7 @@
             object: next)
         }
       }
-
       @objc private func clipChanged(_ notification: Notification) { tile() }
-
       private func tile() {
         guard let clip else { return }
         let viewport = convert(clip.bounds, from: clip).offsetBy(dx: 0, dy: -bounds.minY)
@@ -228,8 +202,6 @@
           if spare.count < 2 * Self.overscan { spare.append(button) }
         }
       }
-
-      /// Keep the keyboard target attached while the viewport moves past it.
       private func inactiveButtons(excluding wanted: Set<String>) -> [Tick] {
         var reusable: [Tick] = []
         let focused = unsafe window?.firstResponder as? Tick
@@ -246,17 +218,14 @@
         }
         return reusable
       }
-
       private func frame(at index: Int) -> NSRect {
         NSRect(
           x: 0, y: bounds.minY + CGFloat(index) * TurnRail.pitch, width: TurnRail.tickWidth,
           height: TurnRail.pitch)
       }
-
       @objc private func press(_ sender: Tick) {
         if let id = sender.turn?.id { jump(id) }
       }
-
       override func isAccessibilityElement() -> Bool { true }
       override func accessibilityRole() -> NSAccessibility.Role? { .group }
       override func accessibilityChildren() -> [Any] {
@@ -268,18 +237,15 @@
           updated[turn.id] = element
           return element
         }
-        accessibleTurns = updated
-        accessibleOrder = children
+        (accessibleTurns, accessibleOrder) = (updated, children)
         return children
       }
-
       fileprivate func moveFocus(from turn: TranscriptTurn, backwards: Bool) -> Bool {
         guard let index = indices[turn.id] else { return false }
         let next = backwards ? index - 1 : index + 1
         guard turns.indices.contains(next) else { return false }
         return focus(turns[next].id)
       }
-
       @discardableResult
       private func focus(_ id: String) -> Bool {
         guard buttonsEnabled, let index = indices[id],
@@ -290,9 +256,7 @@
         guard let button = buttons[id] else { return false }
         return window.makeFirstResponder(button)
       }
-
     }
-
   }
 
   extension TurnRailMacTicks {
@@ -303,30 +267,25 @@
       @objc dynamic var markWidth: CGFloat = TurnRail.restingTickWidth {
         didSet { needsDisplay = true }
       }
-
       override static func defaultAnimation(forKey key: NSAnimatablePropertyKey) -> Any? {
         if key == #keyPath(markWidth) { return CABasicAnimation() }
         return super.defaultAnimation(forKey: key)
       }
-
       override init(frame: NSRect) {
         super.init(frame: frame)
         title = ""
         isBordered = false
         focusRingType = .exterior
-        // Expose the labelled button itself in the hosting view's accessibility tree.
         setAccessibilityElement(true)
         cell?.setAccessibilityElement(false)
       }
-
       @available(*, unavailable)
       required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
-
       func show(_ turn: TranscriptTurn, active: Bool, hovered: Bool) {
         if self.turn != turn {
           self.turn = turn
-          setAccessibilityLabel(TurnRailContent.label(turn.text))
-          setAccessibilityIdentifier(TurnRailContent.identifier(turn.id))
+          configureAccessibility(
+            id: TurnRailContent.identifier(turn.id), label: TurnRailContent.label(turn.text))
         }
         if self.active != active { setAccessibilitySelected(active) }
         if self.hovered != hovered {
@@ -347,8 +306,6 @@
           needsDisplay = true
         }
       }
-
-      // Recycled buttons have no stable AppKit key-view order as the visible range shifts.
       override func keyDown(with event: NSEvent) {
         if event.keyCode == 48,
           event.modifierFlags.isDisjoint(with: [.command, .control, .option]),
@@ -359,13 +316,11 @@
         }
         super.keyDown(with: event)
       }
-
       override func becomeFirstResponder() -> Bool {
         guard super.becomeFirstResponder() else { return false }
         scrollToVisible(bounds)
         return true
       }
-
       override func draw(_ dirtyRect: NSRect) {
         let tint =
           active || hovered
@@ -376,28 +331,22 @@
           x: rtl ? bounds.maxX - markWidth : 0, y: bounds.midY - 1, width: markWidth, height: 2)
         NSBezierPath(roundedRect: line, xRadius: 1, yRadius: 1).fill()
       }
-
       override func accessibilityRole() -> NSAccessibility.Role? { .button }
-
       override func accessibilityPerformPress() -> Bool {
         guard isEnabled, let action else { return false }
         return sendAction(action, to: target)
       }
-
       override var focusRingMaskBounds: NSRect { bounds }
-
       override func drawFocusRingMask() {
         NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 2, yRadius: 2).fill()
       }
     }
   }
   extension TurnRailMacTicks.Document {
-    // An assistive client can retain a turn while its visual button is reused for another.
     fileprivate nonisolated final class AccessibleTurn: NSAccessibilityElement {
       let id: String
       private weak var owner: TurnRailMacTicks.Document?
       private var text: String?
-
       init(id: String, owner: TurnRailMacTicks.Document) {
         self.id = id
         self.owner = owner
@@ -405,13 +354,11 @@
         setAccessibilityRole(.button)
         setAccessibilityIdentifier(TurnRailContent.identifier(id))
       }
-
       func show(_ text: String) {
         guard self.text != text else { return }
         self.text = text
         setAccessibilityLabel(TurnRailContent.label(text))
       }
-
       override func accessibilityParent() -> Any? { owner }
       override func isAccessibilityElement() -> Bool { true }
       override func isAccessibilitySelected() -> Bool {
@@ -431,13 +378,11 @@
       }
       override func accessibilityPerformPress() -> Bool {
         MainActor.assumeIsolated { [owner, id] in
-          guard let owner, owner.buttonsEnabled, owner.indices[id] != nil
-          else { return false }
+          guard let owner, owner.buttonsEnabled, owner.indices[id] != nil else { return false }
           owner.jump(id)
           return true
         }
       }
-
       override func accessibilityFrame() -> NSRect {
         MainActor.assumeIsolated { [owner, id] in
           guard let owner, let window = unsafe owner.window,
@@ -450,8 +395,7 @@
     }
   }
 #else
-
-  // MARK: - TurnRailMobileScroll
+  import UIKit
 
   final class TurnRailMobileScroll: UIView, UIScrollViewDelegate {
     private let scroll = UIScrollView()
@@ -460,7 +404,6 @@
     private var follow = TurnRailFollow()
     private var positioning = false
     private var lastOffset: CGFloat = 0
-
     init() {
       super.init(frame: .zero)
       scroll.contentInsetAdjustmentBehavior = .never
@@ -473,22 +416,17 @@
       scroll.addSubview(ticks)
       layer.mask = fade.layer
     }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
-
+    required init?(coder: NSCoder) { nil }
     func show(_ next: TurnRailContent, enabled: Bool, reduceMotion: Bool) {
       ticks.show(next, enabled: enabled, reduceMotion: reduceMotion)
       positionDocument()
     }
-
     override func layoutSubviews() {
       super.layoutSubviews()
       if scroll.frame != bounds { scroll.frame = bounds }
       fade.fit(bounds)
       positionDocument()
     }
-
     private func positionDocument() {
       guard !positioning, let content = ticks.content, !scroll.bounds.isEmpty else { return }
       positioning = true
@@ -505,7 +443,6 @@
       positioning = false
       ticks.tile(in: scroll.bounds)
     }
-
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
       let offset = scrollView.contentOffset.y
       guard offset != lastOffset else { return }
@@ -516,7 +453,6 @@
       if scrollView.isTracking || scrollView.isDragging, offset < 40 { ticks.content?.loadOlder() }
     }
   }
-  // MARK: - TurnRailMobileTick
 
   final class TurnRailMobileTick: UIButton {
     private let mark = UIView()
@@ -524,19 +460,14 @@
     private var turn: TranscriptTurn?
     private var showsHover = false
     private var active = false
-
     override init(frame: CGRect) {
       super.init(frame: frame)
-      // The document exposes stable accessibility elements even when these buttons are reused.
-      isAccessibilityElement = false
-      mark.isUserInteractionEnabled = false
-      mark.layer.cornerRadius = 1
+      configureAccessibility(isElement: false)
+      mark.setInteractionEnabled(false)
+      mark.setSurface(cornerRadius: 1, continuous: false)
       addSubview(mark)
     }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
-
+    required init?(coder: NSCoder) { nil }
     func show(
       _ turn: TranscriptTurn, key: TurnRailMobileTicks.Key, content: TurnRailContent,
       enabled: Bool, reduceMotion: Bool
@@ -548,12 +479,11 @@
         !sameTurn || self.turn != turn || self.active != active || self.showsHover != hovered
           || isEnabled != enabled
       else { return }
-      self.key = key
-      self.active = active
+      (self.key, self.active) = (key, active)
       if self.turn != turn {
         self.turn = turn
-        accessibilityIdentifier = TurnRailContent.identifier(turn.id)
-        accessibilityLabel = TurnRailContent.label(turn.text)
+        configureAccessibility(
+          id: TurnRailContent.identifier(turn.id), label: TurnRailContent.label(turn.text))
       }
       if isEnabled != enabled { isEnabled = enabled }
       mark.backgroundColor =
@@ -563,25 +493,20 @@
       if sameTurn, Theme.Motion.isEnabled, !reduceMotion {
         UIView.animate(
           withDuration: 0.15, delay: 0, options: [.beginFromCurrentState, .curveEaseOut]
-        ) {
-          self.placeMark()
-        }
+        ) { self.placeMark() }
       } else {
         mark.layer.removeAllAnimations()
         placeMark()
       }
     }
-
     func retire() {
       key = nil
       isEnabled = false
     }
-
     override func layoutSubviews() {
       super.layoutSubviews()
       placeMark()
     }
-
     private func placeMark() {
       let width = showsHover ? TurnRail.tickWidth : TurnRail.restingTickWidth
       let rtl = effectiveUserInterfaceLayoutDirection == .rightToLeft
@@ -593,7 +518,6 @@
   final class TurnRailMobileElement: UIAccessibilityElement {
     let key: TurnRailMobileTicks.Key
     private(set) weak var document: TurnRailMobileTicks?
-
     init(key: TurnRailMobileTicks.Key, document: TurnRailMobileTicks) {
       self.key = key
       self.document = document
@@ -601,7 +525,6 @@
       isAccessibilityElement = true
       accessibilityIdentifier = TurnRailContent.identifier(key.id)
     }
-
     override var accessibilityLabel: String? {
       get {
         guard let document, let index = document.index(of: key), let content = document.content
@@ -610,7 +533,6 @@
       }
       set { super.accessibilityLabel = newValue }
     }
-
     override var accessibilityTraits: UIAccessibilityTraits {
       get {
         var traits: UIAccessibilityTraits = [.button]
@@ -620,7 +542,6 @@
       }
       set { super.accessibilityTraits = newValue }
     }
-
     override var accessibilityFrameInContainerSpace: CGRect {
       get {
         guard let document, let index = document.index(of: key) else { return .null }
@@ -628,9 +549,7 @@
       }
       set { super.accessibilityFrameInContainerSpace = newValue }
     }
-
     override func accessibilityActivate() -> Bool { document?.activate(key) == true }
-
     override func accessibilityElementDidBecomeFocused() {
       super.accessibilityElementDidBecomeFocused()
       guard let document, let scroll = document.superview as? UIScrollView,
@@ -639,14 +558,12 @@
       scroll.scrollRectToVisible(document.rect(at: index), animated: false)
     }
   }
-  // MARK: - TurnRailMobileTicks
 
   final class TurnRailMobileTicks: UIView {
     struct Key: Hashable {
       let id: String
       let occurrence: Int
     }
-
     private(set) var content: TurnRailContent?
     private(set) var buttonsEnabled = true
     private var reduceMotion = false
@@ -658,16 +575,12 @@
     private var drawnRange: Range<Int>?
     private var lastRTL = false
     private static let overscan = 4
-
     override init(frame: CGRect) {
       super.init(frame: frame)
       isAccessibilityElement = false
       accessibilityContainerType = .list
     }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
-
+    required init?(coder: NSCoder) { nil }
     func show(_ next: TurnRailContent, enabled: Bool, reduceMotion: Bool) {
       let changed = next.turns != content?.turns
       if changed || next.markedID != content?.markedID || next.hoveredID != content?.hoveredID
@@ -676,14 +589,12 @@
         drawnRange = nil
       }
       content = next
-      buttonsEnabled = enabled
-      self.reduceMotion = reduceMotion
+      (buttonsEnabled, self.reduceMotion) = (enabled, reduceMotion)
       if changed {
         indexRepeatedTurns(in: next)
         if !accessible.isEmpty { accessible = accessible.filter { index(of: $0.key) != nil } }
       }
     }
-
     private func indexRepeatedTurns(in content: TurnRailContent) {
       repeats.removeAll(keepingCapacity: true)
       repeatIndices.removeAll(keepingCapacity: true)
@@ -696,22 +607,18 @@
         repeatIndices[key] = index
       }
     }
-
     private func key(at index: Int, in content: TurnRailContent) -> Key {
       repeats[index] ?? Key(id: content.turns[index].id, occurrence: 0)
     }
-
     func index(of key: Key) -> Int? {
       key.occurrence == 0 ? content?.indices[key.id] : repeatIndices[key]
     }
-
     func rect(at index: Int) -> CGRect {
       CGRect(
         x: effectiveUserInterfaceLayoutDirection == .rightToLeft ? 0 : Theme.Spacing.small,
         y: TurnRail.fade + CGFloat(index) * TurnRail.pitch, width: TurnRail.tickWidth,
         height: TurnRail.pitch)
     }
-
     func tile(in viewport: CGRect) {
       guard let content else { return }
       let range = TurnRailContent.visibleRange(
@@ -719,8 +626,7 @@
         overscan: Self.overscan)
       let rtl = effectiveUserInterfaceLayoutDirection == .rightToLeft
       guard drawnRange != range || lastRTL != rtl else { return }
-      drawnRange = range
-      lastRTL = rtl
+      (drawnRange, lastRTL) = (range, rtl)
       let visible = Set(range.map { key(at: $0, in: content) })
       for key in buttons.keys.filter({ !visible.contains($0) }) {
         guard let button = buttons[key] else { continue }
@@ -750,25 +656,20 @@
           reduceMotion: reduceMotion)
       }
     }
-
     private func makeButton() -> TurnRailMobileTick {
       let button = TurnRailMobileTick(frame: .zero)
       button.addTarget(self, action: #selector(press(_:)), for: .primaryActionTriggered)
       return button
     }
-
     @objc private func press(_ sender: TurnRailMobileTick) {
       if let key = sender.key { _ = activate(key) }
     }
-
     func activate(_ key: Key) -> Bool {
       guard buttonsEnabled, index(of: key) != nil, let content else { return false }
       content.jump(key.id)
       return true
     }
-
     override func accessibilityElementCount() -> Int { content?.turns.count ?? 0 }
-
     override func accessibilityElement(at index: Int) -> Any? {
       guard let content, content.turns.indices.contains(index) else { return nil }
       let key = key(at: index, in: content)
@@ -777,7 +678,6 @@
       accessible[key] = element
       return element
     }
-
     override func index(ofAccessibilityElement element: Any) -> Int {
       guard let element = element as? TurnRailMobileElement, element.document === self else {
         return NSNotFound

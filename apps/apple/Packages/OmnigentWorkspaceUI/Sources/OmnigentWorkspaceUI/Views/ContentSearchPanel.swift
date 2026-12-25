@@ -19,16 +19,9 @@ public struct ContentSearchPanel: WorkspaceScreen {
   public init(
     model: ContentSearchModel, source: any WorkspaceDataSource, actions: WorkspaceActions,
     onOpen: @escaping (ContentMatch) -> Void
-  ) {
-    self.model = model
-    self.source = source
-    self.actions = actions
-    self.onOpen = onOpen
-  }
-
+  ) { (self.model, self.source, self.actions, self.onOpen) = (model, source, actions, onOpen) }
   /// Creates the native content search panel.
   public func makeView() -> NativeView { makeBoundView(ContentSearchView(frame: .zero)) }
-
   /// Updates an existing content search panel in place.
   public func update(_ view: NativeView, context: NativeViewContext?) {
     updateBoundView(view, as: ContentSearchView.self, context: context) { panel in
@@ -48,20 +41,16 @@ struct ContentSearchStatus: Equatable {
   init(_ model: ContentSearchModel) {
     switch model.state {
     case .idle:
-      symbol = "text.magnifyingglass"
-      title = "Search File Contents"
-      message = "Find text across the session's workspace."
-    case .loading:
-      busy = true
-      title = "Searching"
+      (symbol, title, message) = (
+        "text.magnifyingglass", "Search File Contents", "Find text across the session's workspace."
+      )
+    case .loading: (busy, title) = (true, "Searching")
     case .failed(let error):
-      symbol = error.symbol
-      title = error.presentationTitle
-      message = error.displayMessage
-      selectable = true
+      (symbol, title, message, selectable) = (
+        error.symbol, error.presentationTitle, error.displayMessage, true
+      )
     case .loaded(let result):
-      symbol = "magnifyingglass"
-      title = "No Matches"
+      (symbol, title) = ("magnifyingglass", "No Matches")
       message =
         result.truncated
         ? "The search stopped early, so a match may still exist."
@@ -83,8 +72,8 @@ public final class ContentSearchView: WorkspaceSurface {
   private let matchCase = WorkspaceButton("Aa", id: "workspace.search.case")
   private let regex = WorkspaceButton(".*", id: "workspace.search.regex")
   private let filters = WorkspaceButton(
-    "Filter files", symbol: "line.3.horizontal.decrease.circle",
-    id: "workspace.search.filters", iconOnly: true)
+    "Filter files", symbol: "line.3.horizontal.decrease.circle", id: "workspace.search.filters",
+    iconOnly: true)
   private let divider = NativeRule()
   private let status = WorkspaceStatus(frame: .zero)
   private let count = WorkspaceLabel(style: .caption, secondary: true, lines: 1)
@@ -93,6 +82,7 @@ public final class ContentSearchView: WorkspaceSurface {
   private var model: ContentSearchModel?
   private var mode: ContentSearchStatus?
 
+  /// Creates the content search view.
   public override init(frame: CGRect) {
     super.init(frame: frame)
     configureAccessibility(id: "workspace.search", role: .group, isElement: true)
@@ -101,15 +91,8 @@ public final class ContentSearchView: WorkspaceSurface {
     regex.identify("workspace.search.regex", label: "Use regular expression")
     regex.setHelp("Use regular expression")
     filters.setHelp("Filter files")
-    #if os(macOS)
-      for button in [matchCase, regex, filters] {
-        button.setButtonType(.toggle)
-        button.controlSize = .small
-      }
-      matchCase.font = .systemFont(ofSize: 11, weight: .semibold)
-      regex.font = .monospaced(size: 11, weight: .semibold)
-      for field in [query, include, exclude] { field.font = .systemFont(ofSize: 12) }
-    #endif
+    styleSearchControls(
+      matchCase: matchCase, regex: regex, filters: filters, fields: [query, include, exclude])
     matchCase.invoke = { [weak self] in self?.model?.query.caseSensitive.toggle() }
     regex.invoke = { [weak self] in self?.model?.query.regex.toggle() }
     filters.invoke = { [weak self] in self?.model?.showsFilters.toggle() }
@@ -127,12 +110,10 @@ public final class ContentSearchView: WorkspaceSurface {
         if let model = self?.model { Task { await model.search() } }
       }
     }
-    for child in [query, matchCase, regex, filters, divider] as [NativeView] { addSubview(child) }
+    addSubviews([query, matchCase, regex, filters, divider])
   }
-
-  public override func attached(_ visible: Bool) {
-    if visible { refresh() }
-  }
+  /// Refreshes the view when attached to a window.
+  public override func attached(_ visible: Bool) { if visible { refresh() } }
 
   func show(
     model: ContentSearchModel, source: any WorkspaceDataSource, actions: WorkspaceActions,
@@ -164,10 +145,9 @@ public final class ContentSearchView: WorkspaceSurface {
     mode = nil
     status.removeFromSuperview()
     let table = results ?? SearchResultsTable(frame: .zero)
-    results = table
-    display(table, when: true)
+    installChild(&results, table)
     table.update(
-      .init(result: result, model: model, source: source, actions: actions, onOpen: onOpen),
+      result: result, model: model, source: source, actions: actions, onOpen: onOpen,
       environment: environment)
     count.value = "\(result.matchCount) results in \(result.files.count) files"
     display(count, when: true)
@@ -175,10 +155,8 @@ public final class ContentSearchView: WorkspaceSurface {
     if let notice { warning.show(notice) }
     display(warning, when: notice != nil)
   }
-
   private func showStatus(_ state: ContentSearchStatus) {
-    results?.removeFromSuperview()
-    results = nil
+    installChild(&results, nil)
     count.removeFromSuperview()
     warning.removeFromSuperview()
     display(status, when: true)
@@ -191,36 +169,22 @@ public final class ContentSearchView: WorkspaceSurface {
         state.title, symbol: state.symbol, detail: state.message, selectable: state.selectable)
     }
   }
-
   override func placeContents() {
-    let width = bounds.width
-    let inner = max(0, width - 20)
-    #if os(macOS)
-      let fieldHeight: CGFloat = 22
-      let gap: CGFloat = 6
-      let caseWidth: CGFloat = min(30, inner / 5)
-      let regexWidth: CGFloat = min(28, inner / 5)
-      let filtersWidth: CGFloat = min(19, inner / 5)
-      let actionsWidth = caseWidth + regexWidth + filtersWidth + 3 * gap
-      let separate = false
-      let searchWidth = max(0, inner - actionsWidth)
-      let buttons: [(NativeView, CGFloat)] = [
-        (matchCase, caseWidth), (regex, regexWidth), (filters, filtersWidth),
-      ]
-    #else
-      let fieldHeight = max(38, ceil(query.intrinsicContentSize.height))
-      let gap: CGFloat = 0
-      let actionWidth = min(44, inner / 3)
-      let separate = inner - 3 * actionWidth < 100
-      let searchWidth = max(0, inner - (separate ? 0 : 3 * actionWidth))
-      let buttons: [(NativeView, CGFloat)] = [
-        (matchCase, actionWidth), (regex, actionWidth), (filters, actionWidth),
-      ]
-    #endif
+    let (width, inner) = (bounds.width, max(0, bounds.width - 20))
+    let fieldHeight = platformValue(
+      mac: CGFloat(22), touch: max(38, ceil(query.intrinsicContentSize.height)))
+    let gap: CGFloat = platformValue(mac: 6, touch: 0)
+    let touchAction = min(44, inner / 3)
+    let widths: [CGFloat] = platformValue(
+      mac: [min(30, inner / 5), min(28, inner / 5), min(19, inner / 5)],
+      touch: [touchAction, touchAction, touchAction])
+    let actionsWidth = widths.reduce(0, +) + 3 * gap
+    let separate = platformValue(mac: false, touch: inner - actionsWidth < 100)
+    let searchWidth = max(0, inner - (separate ? 0 : actionsWidth))
     position(query, leading: 10, top: 10, width: searchWidth, height: fieldHeight)
     let rowTop = separate ? 10 + fieldHeight : 10
     var cursor = 10 + (separate ? 0 : searchWidth + gap)
-    for (button, span) in buttons {
+    for (button, span) in zip([matchCase, regex, filters], widths) {
       position(button, leading: cursor, top: rowTop, width: span, height: fieldHeight)
       cursor += span + gap
     }

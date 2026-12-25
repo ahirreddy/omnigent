@@ -8,6 +8,7 @@ use super::pending_pull_request_review::Event;
 use super::pull_request_detail::github_resource;
 use super::pull_request_detail::reviews::review_comment_problem;
 use super::pull_request_edits::MergeMethod;
+use super::requests::{invalid_input, uncertain};
 use super::{ClientCore, SessionError};
 use crate::http::HttpTransport;
 
@@ -35,7 +36,7 @@ pub struct Reaction {
     pub viewer_reacted: Option<bool>,
 }
 
-/// The host's exact comment ID and explicit viewer rights. Missing rights never grant an edit.
+/// The host's exact comment ID and explicit viewer rights.
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CommentPublication {
@@ -106,12 +107,6 @@ pub enum Change<'a> {
     Review(Event, &'a str, &'a str),
 }
 
-fn invalid(reason: &str) -> SessionError {
-    SessionError::InvalidInput {
-        reason: reason.to_owned(),
-    }
-}
-
 impl Change<'_> {
     fn request(&self, url: &str) -> Result<(&'static str, Value), SessionError> {
         let kind = |inline: bool| if inline { "review" } else { "issue" };
@@ -131,7 +126,7 @@ impl Change<'_> {
                 body,
             } if *number > 0 && !body.trim().is_empty() => {
                 if let Some(problem) = review_comment_problem(body) {
-                    return Err(invalid(&problem));
+                    return Err(invalid_input(problem));
                 }
                 (
                     "edit",
@@ -157,7 +152,7 @@ impl Change<'_> {
                 if !body.is_empty()
                     && let Some(problem) = review_comment_problem(body)
                 {
-                    return Err(invalid(&problem));
+                    return Err(invalid_input(problem));
                 }
                 (
                     if matches!(event, Event::Comment) {
@@ -169,7 +164,7 @@ impl Change<'_> {
                 )
             }
             _ => {
-                return Err(invalid(
+                return Err(invalid_input(
                     "The selected pull request change has incomplete input.",
                 ));
             }
@@ -192,7 +187,7 @@ pub(super) fn auto_refusal(request: &Value, answer: &Value) -> Option<SessionErr
     let only = auto_result(request, answer)?;
     let error = only.get("error")?.as_str()?.to_owned();
     Some(if only["unconfirmed"] == true {
-        SessionError::DeliveryUncertain { detail: error }
+        uncertain(error)
     } else {
         SessionError::Rejected {
             status: 422,
@@ -254,9 +249,7 @@ impl<T: HttpTransport> ClientCore<T> {
     /// Sends exactly one published PR operation to the scope in which it was offered.
     ///
     /// # Errors
-    ///
     /// Reports lack of permission, refused or invalid input, and uncertain delivery distinctly.
-    #[allow(clippy::future_not_send, reason = "WASM transports are !Send")]
     pub async fn publish_pull_request_change(
         &self,
         session: &str,

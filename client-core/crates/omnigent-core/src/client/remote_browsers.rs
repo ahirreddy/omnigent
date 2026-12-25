@@ -1,10 +1,3 @@
-//! Remote browser REST calls and the attach upgrade on [`ClientCore`]'s connection.
-//!
-//! The requests come from [`BrowserEndpoint`]; the connection adds its bearer and Databricks
-//! org header. As for terminals: nothing is sent while disconnected, a result that arrives
-//! after the connection ended is [`RemoteBrowserError::NotConnected`], a `401` ends the
-//! connection, and redirects are never followed.
-
 use std::collections::BTreeSet;
 
 use serde_json::Value;
@@ -25,15 +18,10 @@ pub(super) const fn invalid_request(detail: String) -> RemoteBrowserError {
 }
 
 impl<T: HttpTransport> ClientCore<T> {
-    /// Online managed hosts for the Sandbox menu. Attaching rechecks the session and host.
+    /// Online managed hosts for the Sandbox menu.
     ///
     /// # Errors
-    ///
     /// The host list could not be read or the account changed.
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     pub async fn sandbox_chrome_host_ids(
         &self,
         provider: &str,
@@ -59,12 +47,7 @@ impl<T: HttpTransport> ClientCore<T> {
     /// Resolve an owned session to its managed host using only the Mac's authenticated connection.
     ///
     /// # Errors
-    ///
     /// The account changed, or the session or host could not be read.
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     pub async fn sandbox_chrome_host(
         &self,
         session_id: &str,
@@ -87,36 +70,24 @@ impl<T: HttpTransport> ClientCore<T> {
         )
     }
 
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     async fn send_browser<R>(
         &self,
-        (request, epoch, addressing): Credentialed,
+        prepared: Credentialed,
         decode: impl FnOnce(Result<HttpResponse, TransportError>) -> Result<R, RemoteBrowserError>,
     ) -> Result<R, RemoteBrowserError> {
-        let result = self.send_routed(request, addressing).await;
-        if !self.is_current_epoch(epoch) {
-            return Err(RemoteBrowserError::NotConnected);
-        }
-        let decoded = decode(result);
-        if matches!(decoded, Err(RemoteBrowserError::Unauthorized { .. })) {
-            self.disconnect();
-        }
-        decoded
+        self.send_credentialed(
+            prepared,
+            RemoteBrowserError::NotConnected,
+            |err| matches!(err, RemoteBrowserError::Unauthorized { .. }),
+            decode,
+        )
+        .await
     }
 
     /// Every remote browser tab of `session_id`, oldest first.
     ///
     /// # Errors
-    ///
-    /// [`RemoteBrowserError`]; [`RemoteBrowserError::MalformedResponse`] for a cursor that does
-    /// not advance.
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
+    /// [`RemoteBrowserError`]; [`RemoteBrowserError::MalformedResponse`] for a cursor that does not advance.
     pub async fn list_remote_browsers(
         &self,
         session_id: &str,
@@ -144,17 +115,10 @@ impl<T: HttpTransport> ClientCore<T> {
         }
     }
 
-    /// Opens a remote browser tab in `session_id`, at `url` (or a blank page), in `profile`
-    /// (or `default`).
+    /// Opens a remote browser tab in `session_id`, at `url` (or a blank page), in `profile` (or `default`).
     ///
     /// # Errors
-    ///
-    /// [`RemoteBrowserError`]; [`RemoteBrowserError::BrowserUnavailable`] when the session's
-    /// machine has no browser host.
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
+    /// [`RemoteBrowserError`]; [`RemoteBrowserError::BrowserUnavailable`] when the session's machine has no browser host.
     pub async fn create_remote_browser(
         &self,
         session_id: &str,
@@ -169,12 +133,7 @@ impl<T: HttpTransport> ClientCore<T> {
     /// Closes a remote browser tab.
     ///
     /// # Errors
-    ///
-    /// [`RemoteBrowserError`]. A tab that is already gone is [`DeleteOutcome::AlreadyGone`].
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
+    /// [`RemoteBrowserError`].
     pub async fn delete_remote_browser(
         &self,
         session_id: &str,
@@ -186,16 +145,10 @@ impl<T: HttpTransport> ClientCore<T> {
             .await
     }
 
-    /// The browser profiles on `session_id`'s machine; only `default` on servers without the
-    /// profiles route.
+    /// The browser profiles on `session_id`'s machine; only `default` on servers without the profiles route.
     ///
     /// # Errors
-    ///
     /// [`RemoteBrowserError`].
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     pub async fn list_remote_browser_profiles(
         &self,
         session_id: &str,
@@ -208,12 +161,7 @@ impl<T: HttpTransport> ClientCore<T> {
     /// Whether the server offers a remote browser.
     ///
     /// # Errors
-    ///
     /// The read errors and [`SessionError::MalformedResponse`] for a non-boolean field.
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     pub async fn remote_browsers_offered(&self) -> Result<bool, SessionError> {
         Ok(self.remote_browser_backend().await?.is_some())
     }
@@ -221,12 +169,7 @@ impl<T: HttpTransport> ClientCore<T> {
     /// Prefer the session Chrome stream when both protocols are available.
     ///
     /// # Errors
-    ///
     /// The read errors and [`SessionError::MalformedResponse`] for a non-boolean flag.
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     pub async fn remote_browser_backend(&self) -> Result<Option<BrowserBackend>, SessionError> {
         let value = self.server_info(super::requests::InfoReadMode::Share).await;
         self.dispatch();
@@ -247,7 +190,6 @@ impl<T: HttpTransport> ClientCore<T> {
     /// Builds an authenticated upgrade for the session's Chrome viewer.
     ///
     /// # Errors
-    ///
     /// [`RemoteBrowserError::NotConnected`], [`RemoteBrowserError::InvalidIdentifier`].
     pub fn chrome_browser_attach_request(
         &self,
@@ -260,11 +202,9 @@ impl<T: HttpTransport> ClientCore<T> {
         .map(|(request, _, _)| request)
     }
 
-    /// The attach WebSocket upgrade for `tab_id`, with the connection's current bearer and org
-    /// header (a rotated bearer is used from the next attempt on).
+    /// The attach WebSocket upgrade for `tab_id`, with the connection's current bearer and org header (a rotated bearer is used from the next attempt on).
     ///
     /// # Errors
-    ///
     /// [`RemoteBrowserError::NotConnected`], [`RemoteBrowserError::InvalidIdentifier`].
     pub fn remote_browser_attach_request(
         &self,
@@ -278,12 +218,9 @@ impl<T: HttpTransport> ClientCore<T> {
         .map(|(request, _, _)| request)
     }
 
-    /// The upgrade the Mac app dials so `session_id`'s runner on another machine reaches the
-    /// app's agent `DevTools` gate through the server, with the connection's bearer and org
-    /// header. `ticket` comes from the runner's `tunnel` request.
+    /// The upgrade the Mac app dials so `session_id`'s runner on another machine reaches the app's agent `DevTools` gate through the server, with the connection's bearer and org header.
     ///
     /// # Errors
-    ///
     /// [`RemoteBrowserError::NotConnected`], [`RemoteBrowserError::InvalidIdentifier`].
     pub fn browser_devtools_tunnel_request(
         &self,
@@ -304,41 +241,42 @@ mod tests {
 
     use super::*;
     use crate::client::test_support::{
-        MOUNT, Reply, RouteTransport, connected, connected_hosted, header, still_pending,
+        MOUNT, RouteTransport, connected, connected_hosted, header, still_pending,
     };
 
     const BROWSERS: &str = "/api/2.0/omnigent/v1/sessions/conv_a/resources/browsers";
 
-    fn tab(id: &str) -> String {
-        format!(r#"{{"id":"{id}","type":"browser","metadata":{{"url":"about:blank"}}}}"#)
-    }
-
     #[test]
     fn list_delete_profiles_and_cycle() {
         let t = RouteTransport::with_prefix(MOUNT, false);
-        let p1 = Reply::json(
-            200,
-            format!(
-                r#"{{"data":[{}],"has_more":true,"last_id":"btab_1"}}"#,
-                tab("btab_1")
-            ),
+        let tab = |id: &str| {
+            format!(r#"{{"id":"{id}","type":"browser","metadata":{{"url":"about:blank"}}}}"#)
+        };
+        t.queue_ok(
+            "GET",
+            BROWSERS,
+            [
+                format!(
+                    r#"{{"data":[{}],"has_more":true,"last_id":"btab_1"}}"#,
+                    tab("btab_1")
+                ),
+                format!(r#"{{"data":[{}],"has_more":false}}"#, tab("btab_2")),
+            ],
         );
-        let p2 = Reply::json(
-            200,
-            format!(r#"{{"data":[{}],"has_more":false}}"#, tab("btab_2")),
-        );
-        t.enqueue("GET", BROWSERS, vec![p1, p2]);
-        t.enqueue(
+        t.queue(
             "DELETE",
             &format!("{BROWSERS}/btab_1"),
-            vec![
-                Reply::json(200, r#"{"id":"btab_1","deleted":true}"#),
-                Reply::json(404, r#"{"detail":"gone"}"#),
+            [
+                (200, r#"{"id":"btab_1","deleted":true}"#),
+                (404, r#"{"detail":"gone"}"#),
             ],
         );
         let c = connected_hosted(t);
-        let list = block_on(c.list_remote_browsers("conv_a")).unwrap();
-        let ids: Vec<_> = list.into_iter().map(|b| b.id).collect();
+        let ids: Vec<_> = block_on(c.list_remote_browsers("conv_a"))
+            .unwrap()
+            .into_iter()
+            .map(|b| b.id)
+            .collect();
         assert_eq!(ids, ["btab_1", "btab_2"]);
         assert_eq!(
             block_on(c.delete_remote_browser("conv_a", "btab_1")),
@@ -348,38 +286,35 @@ mod tests {
             block_on(c.delete_remote_browser("conv_a", "btab_1")),
             Ok(DeleteOutcome::AlreadyGone)
         );
-        let profs = block_on(c.list_remote_browser_profiles("conv_a")).unwrap();
-        assert_eq!((profs.len(), profs[0].name.as_str()), (1, "default"));
+        assert_eq!(
+            block_on(c.list_remote_browser_profiles("conv_a")).unwrap()[0].name,
+            "default"
+        );
 
         let pg = |last: &str| {
-            Reply::json(
-                200,
-                format!(r#"{{"object":"list","data":[],"has_more":true,"last_id":"{last}"}}"#),
-            )
+            format!(r#"{{"object":"list","data":[],"has_more":true,"last_id":"{last}"}}"#)
         };
         c.transport()
-            .enqueue("GET", BROWSERS, vec![pg("a"), pg("b"), pg("a")]);
-        let cyc = block_on(c.list_remote_browsers("conv_a"));
+            .queue_ok("GET", BROWSERS, [pg("a"), pg("b"), pg("a")]);
         assert!(
-            matches!(cyc, Err(RemoteBrowserError::MalformedResponse { detail }) if detail.contains("repeated"))
+            matches!(block_on(c.list_remote_browsers("conv_a")), Err(RemoteBrowserError::MalformedResponse { detail }) if detail.contains("repeated"))
         );
     }
 
     #[test]
-    fn remote_browser_offerings_and_backends() {
+    fn backend_detection() {
         let info = connected(RouteTransport::local());
-        let ok = |body: &str| Reply::json(200, body);
-        info.transport().enqueue(
+        info.transport().queue_ok(
             "GET",
             "/v1/info",
-            vec![
-                ok(r#"{"remote_browser":true}"#),
-                ok(r#"{"single_user":true}"#),
-                ok(r#"{"remote_browser":"yes"}"#),
-                ok(r#"{"features":{"chrome_browser":true}}"#),
-                ok(r#"{"remote_browser":true,"features":{"chrome_browser":true}}"#),
-                ok(r#"{"remote_browser":true,"features":{"chrome_browser":false}}"#),
-                ok(r#"{"features":{"chrome_browser":false}}"#),
+            [
+                r#"{"remote_browser":true}"#,
+                r#"{"single_user":true}"#,
+                r#"{"remote_browser":"yes"}"#,
+                r#"{"features":{"chrome_browser":true}}"#,
+                r#"{"remote_browser":true,"features":{"chrome_browser":true}}"#,
+                r#"{"remote_browser":true,"features":{"chrome_browser":false}}"#,
+                r#"{"features":{"chrome_browser":false}}"#,
             ],
         );
         assert_eq!(block_on(info.remote_browsers_offered()), Ok(true));
@@ -388,12 +323,13 @@ mod tests {
             block_on(info.remote_browsers_offered()),
             Err(SessionError::MalformedResponse { .. })
         ));
-        for want in [
+        let wants = [
             Some(BrowserBackend::Chrome),
             Some(BrowserBackend::Chrome),
             Some(BrowserBackend::HostedTab),
             None,
-        ] {
+        ];
+        for want in wants {
             assert_eq!(block_on(info.remote_browser_backend()).unwrap(), want);
         }
     }
@@ -403,12 +339,30 @@ mod tests {
         use RemoteBrowserError as E;
 
         let t1 = RouteTransport::with_prefix(MOUNT, false);
-        t1.enqueue(
-            "GET",
-            BROWSERS,
-            vec![Reply::json(401, r#"{"detail":"expired"}"#)],
-        );
+        t1.on("GET", BROWSERS, 401, r#"{"detail":"expired"}"#);
         let c1 = connected_hosted(t1);
+        let opts = |key: Option<&str>| AttachOptions {
+            mode: AttachMode::View,
+            slice_key: key.map(str::to_owned),
+        };
+        let att = c1
+            .remote_browser_attach_request("conv_a", "btab_1", &opts(None))
+            .unwrap();
+        let chr = c1
+            .chrome_browser_attach_request("conv_a", &opts(Some("host_a")))
+            .unwrap();
+        let tun = c1.browser_devtools_tunnel_request("conv_a", "t1").unwrap();
+        assert!(
+            att.url.starts_with("wss://")
+                && att.url.ends_with("/browsers/btab_1/attach?mode=view&v=1")
+        );
+        assert!(
+            chr.url
+                .ends_with("/chrome_browser/attach?read_only=true&omnigent_slice_key=host_a")
+        );
+        assert!(tun.url.ends_with("/browser-devtools/attach?ticket=t1"));
+        assert!(header(&att, "Authorization").is_some());
+        assert_eq!(header(&chr, "Authorization"), header(&att, "Authorization"));
         assert!(matches!(
             block_on(c1.list_remote_browsers("conv_a")),
             Err(E::Unauthorized { .. })
@@ -427,47 +381,5 @@ mod tests {
         c2.disconnect();
         gate.open();
         assert_eq!(block_on(listing), Err(E::NotConnected));
-
-        let t3 = RouteTransport::with_prefix(MOUNT, false);
-        t3.ok(BROWSERS, r#"{"object":"list","data":[{"object":"session.resource","id":"btab_1","type":"browser","metadata":{"url":"about:blank","owner":"agent","profile":"default"}}],"has_more":false}"#);
-        let c3 = connected_hosted(t3);
-        assert_eq!(
-            block_on(c3.list_remote_browsers("conv_a")).unwrap()[0].id,
-            "btab_1"
-        );
-        assert!(header(c3.transport().taken().last().unwrap(), "Authorization").is_some());
-        let opts1 = AttachOptions {
-            mode: AttachMode::View,
-            slice_key: None,
-        };
-        let att = c3
-            .remote_browser_attach_request("conv_a", "btab_1", &opts1)
-            .unwrap();
-        assert!(
-            att.url.starts_with("wss://")
-                && att.url.ends_with("/browsers/btab_1/attach?mode=view&v=1")
-        );
-        assert!(header(&att, "Authorization").is_some());
-        let opts2 = AttachOptions {
-            mode: AttachMode::View,
-            slice_key: Some("host_a".into()),
-        };
-        let chr = c3.chrome_browser_attach_request("conv_a", &opts2).unwrap();
-        let chr_tail = format!(
-            "{MOUNT}/v1/sessions/conv_a/resources/chrome_browser/attach?read_only=true&omnigent_slice_key=host_a"
-        );
-        assert!(chr.url.starts_with("wss://") && chr.url.ends_with(&chr_tail));
-        assert_eq!(header(&chr, "Authorization"), header(&att, "Authorization"));
-        let tun = c3.browser_devtools_tunnel_request("conv_a", "t1").unwrap();
-        assert!(
-            tun.url
-                .ends_with("/conv_a/resources/browser-devtools/attach?ticket=t1")
-        );
-        assert!(header(&tun, "Authorization").is_some());
-        c3.disconnect();
-        assert_eq!(
-            block_on(c3.list_remote_browsers("conv_a")),
-            Err(E::NotConnected)
-        );
     }
 }

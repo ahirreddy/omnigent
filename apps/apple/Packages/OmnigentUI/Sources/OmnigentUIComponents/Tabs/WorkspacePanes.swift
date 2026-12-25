@@ -5,15 +5,14 @@ import QuartzCore
 
 #if os(macOS)
   import AppKit
-  typealias WorkspaceDividerGripBase = NativeLayoutView
+  class WorkspaceDividerGripBase: NativeLayoutView {
+    override func arrange(in rect: CGRect) {}
+  }
 #else
   import UIKit
   typealias WorkspaceDividerGripBase = UIControl
 #endif
 
-// MARK: - WorkspaceDividerLayer
-
-/// Interactive resize divider overlay shared by workspace split views and split terminals.
 final class WorkspaceDividerLayer: PassthroughLayoutView {
   fileprivate var model: WorkspaceDividerLayout?
   private var source: WorkspaceDividerLayout?
@@ -26,9 +25,7 @@ final class WorkspaceDividerLayer: PassthroughLayoutView {
 
   override init(frame: CGRect) {
     super.init(frame: frame)
-    attachmentDidChange = { [weak self] attached in
-      if !attached { self?.cancel?() }
-    }
+    attachmentDidChange = { [weak self] attached in if !attached { self?.cancel?() } }
   }
 
   func show(
@@ -76,13 +73,10 @@ final class WorkspaceDividerLayer: PassthroughLayoutView {
       }
       grip.show(placement, color: color)
     }
-    setAccessibleChildren(placements.compactMap { $0.isLocked ? nil : grips[$0.divider.path] })
+    setAccessibleElements(placements.compactMap { $0.isLocked ? nil : grips[$0.divider.path] })
   }
 }
 
-// MARK: - WorkspaceDividerGrip
-
-/// Draggable, keyboard- and accessibility-adjustable hairline divider between adjacent panes.
 final class WorkspaceDividerGrip: WorkspaceDividerGripBase {
   private let line = CALayer()
   fileprivate var placement: WorkspaceDividerGeometry?
@@ -129,180 +123,13 @@ final class WorkspaceDividerGrip: WorkspaceDividerGripBase {
   }
 
   @discardableResult
-  private func adjust(_ direction: AdjustmentStep) -> Bool {
+  fileprivate func adjust(_ direction: AdjustmentStep) -> Bool {
     guard let placement, !placement.isLocked, let commit = owner?.commit else { return false }
     commit(placement.divider.path, placement.adjusted(direction))
     return true
   }
-
-  #if os(macOS)
-    var isDraggingColumn: Bool { gesture != nil && divider?.axis == .columns }
-    override func arrange(in rect: CGRect) {}
-    override var acceptsFirstResponder: Bool { true }
-
-    private func configureGripPlatform() {}
-
-    private func applyGripAccessibility(
-      previous: WorkspaceDividerGeometry?, next: WorkspaceDividerGeometry
-    ) {
-      if previous?.frame.size != next.frame.size || previous?.divider.axis != next.divider.axis {
-        noteFocusRingMaskChanged()
-      }
-      if previous == nil {
-        setAccessibilityElement(true)
-        setAccessibilityRole(.splitter)
-      }
-      if previous?.divider.axis != next.divider.axis {
-        setAccessibilityOrientation(next.divider.axis == .columns ? .vertical : .horizontal)
-        unsafe window?.invalidateCursorRects(for: self)
-      }
-      if previous?.identifier != next.identifier {
-        setAccessibilityIdentifier(next.identifier)
-        setAccessibilityLabel(next.label)
-      }
-      if previous?.divider.ratio != next.divider.ratio || previous?.isClassic != next.isClassic {
-        setAccessibilityValue(next.value)
-      }
-    }
-
-    // Keep the whole divider draggable, but draw keyboard focus at its midpoint.
-    override var focusRingMaskBounds: NSRect {
-      let vertical = divider?.axis == .columns
-      let width = min(bounds.width, vertical ? 3 : 36)
-      let height = min(bounds.height, vertical ? 36 : 3)
-      return NSRect(
-        x: bounds.midX - width / 2, y: bounds.midY - height / 2, width: width, height: height)
-    }
-
-    override func drawFocusRingMask() {
-      NSBezierPath(roundedRect: focusRingMaskBounds, xRadius: 1.5, yRadius: 1.5).fill()
-    }
-
-    override func resetCursorRects() {
-      super.resetCursorRects()
-      addCursorRect(bounds, cursor: divider?.axis == .columns ? .resizeLeftRight : .resizeUpDown)
-    }
-
-    override func mouseDown(with event: NSEvent) {
-      if let window = unsafe window { window.makeFirstResponder(self) }
-      gesture = location(of: event).map { WorkspaceDividerDrag(start: $0) }
-    }
-
-    private func location(of event: NSEvent) -> CGPoint? {
-      owner?.convert(event.locationInWindow, from: nil)
-    }
-
-    override func mouseDragged(with event: NSEvent) {
-      guard let placement, let point = location(of: event),
-        let ratio = gesture?.move(to: point, in: placement)
-      else { return }
-      owner?.drag?(placement.divider.path, ratio)
-    }
-
-    override func mouseUp(with event: NSEvent) {
-      defer { gesture = nil }
-      guard let placement, let point = location(of: event),
-        let ratio = gesture?.finish(at: point, in: placement)
-      else { return }
-      owner?.commit?(placement.divider.path, ratio)
-    }
-
-    override func keyDown(with event: NSEvent) {
-      let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
-      if event.keyCode == 48, modifiers.subtracting(.shift).isEmpty, let divider {
-        if owner?.focusNeighbor(of: divider.path, backwards: modifiers.contains(.shift)) == true {
-          return
-        }
-        if let window = unsafe window {
-          if modifiers.contains(.shift) {
-            window.selectKeyView(preceding: self)
-          } else {
-            window.selectKeyView(following: self)
-          }
-          return
-        }
-      }
-      if modifiers.isEmpty, let divider {
-        switch (divider.axis, event.keyCode) {
-        case (.columns, 123), (.rows, 126):
-          _ = adjust(.decrement)
-          return
-        case (.columns, 124), (.rows, 125):
-          _ = adjust(.increment)
-          return
-        default: break
-        }
-      }
-      super.keyDown(with: event)
-    }
-
-    override func accessibilityPerformIncrement() -> Bool { adjust(.increment) }
-    override func accessibilityPerformDecrement() -> Bool { adjust(.decrement) }
-  #else
-    private func configureGripPlatform() { accessibilityTraits = .adjustable }
-
-    private func applyGripAccessibility(
-      previous: WorkspaceDividerGeometry?, next: WorkspaceDividerGeometry
-    ) {
-      isAccessibilityElement = !next.isLocked
-      isUserInteractionEnabled = !next.isLocked
-      accessibilityIdentifier = next.isLocked ? nil : next.identifier
-      accessibilityLabel = next.label
-      accessibilityValue = next.value
-      if next.isLocked { cancelDrag() }
-    }
-
-    func begin(at point: CGPoint) -> Bool {
-      guard placement?.isLocked == false, let owner, owner.trackingGrip == nil else { return false }
-      gesture = .init(start: point)
-      owner.trackingGrip = self
-      return true
-    }
-
-    func move(to point: CGPoint) {
-      guard let placement, let ratio = gesture?.move(to: point, in: placement) else { return }
-      owner?.drag?(placement.divider.path, ratio)
-    }
-
-    func end(at point: CGPoint) {
-      let ratio = placement.flatMap { gesture?.finish(at: point, in: $0) }
-      cancelActiveDrag()
-      if let placement, let ratio { owner?.commit?(placement.divider.path, ratio) }
-    }
-
-    func cancelDrag() {
-      let previewed = gesture?.lastRatio != nil
-      cancelActiveDrag()
-      if previewed { owner?.cancel?() }
-    }
-
-    override func beginTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
-      begin(at: touch.location(in: owner))
-    }
-
-    override func continueTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
-      move(to: touch.location(in: owner))
-      return gesture != nil
-    }
-
-    override func endTracking(_ touch: UITouch?, with event: UIEvent?) {
-      guard let touch else {
-        cancelDrag()
-        return
-      }
-      end(at: touch.location(in: owner))
-    }
-
-    override func cancelTracking(with event: UIEvent?) { cancelDrag() }
-    override func accessibilityIncrement() { adjust(.increment) }
-    override func accessibilityDecrement() { adjust(.decrement) }
-  #endif
 }
 
-// MARK: - WorkspacePaneOverlay
-
-/// Unified split-pane overlay owning dividers, pane focus accessibility markers, click/tap focus,
-/// and drag-drop target previews across macOS and iOS.
 final class WorkspacePaneOverlay: PassthroughLayoutView {
   struct Presentation {
     let dividers: WorkspacePaneDividers?
@@ -362,11 +189,8 @@ final class WorkspacePaneOverlay: PassthroughLayoutView {
     actions = presentation.actions
     self.focus = focus
     dividers.show(presentation.dividers, in: context, cancel: cancel)
-    if case .classic(_, let hingeRect) = presentation.dividers?.layout {
-      hinge = hingeRect
-    } else {
-      hinge = nil
-    }
+    hinge =
+      if case .classic(_, let hingeRect) = presentation.dividers?.layout { hingeRect } else { nil }
     syncFocusTracking(enabled: !context.isTabContentHidden && (classic != nil || isTiled))
     updateMarkers()
     observation.observe { [weak self] in self?.updateDropPreview() }
@@ -389,7 +213,7 @@ final class WorkspacePaneOverlay: PassthroughLayoutView {
     for pane in TabPane.allCases {
       let marker = markers[pane] ?? NativeView(frame: .zero)
       if markers[pane] == nil {
-        marker.disableTouchInteraction()
+        marker.setInteractionEnabled(false)
         addSubview(marker)
         markers[pane] = marker
       }
@@ -404,18 +228,16 @@ final class WorkspacePaneOverlay: PassthroughLayoutView {
   }
 
   private func updateDropPreview() {
-    let target: DropTarget?
-    if let tracker = activeTracker, tracker.draggedID != nil {
-      if let tile = tracker.tileTarget {
-        target = .tile(tile.highlight)
-      } else if !isTiled, let pane = tracker.target {
-        target = .pane(pane)
-      } else {
-        target = nil
-      }
-    } else {
-      target = nil
-    }
+    let target: DropTarget? =
+      if let tracker = activeTracker, tracker.draggedID != nil {
+        if let tile = tracker.tileTarget {
+          .tile(tile.highlight)
+        } else if !isTiled, let pane = tracker.target {
+          .pane(pane)
+        } else {
+          nil
+        }
+      } else { nil }
     let revealing = highlight.isHidden && target != nil
     guard let target else {
       highlight.isHidden = true
@@ -453,12 +275,12 @@ private final class WorkspaceDropHighlight: NativeLayoutView {
 
   override init(frame: CGRect) {
     super.init(frame: frame)
-    disableTouchInteraction()
+    setInteractionEnabled(false)
     badgeRow.backdrop = badgeBackdrop
     badgeRow.append(badgeIcon)
     badgeRow.append(badgeLabel)
     badgeRow.configureAccessibility(role: .staticText, isElement: true)
-    badgeRow.setAccessibleChildren([])
+    badgeRow.setAccessibleElements([])
     addSubview(badgeRow)
   }
 
@@ -490,9 +312,105 @@ private final class WorkspaceDropHighlight: NativeLayoutView {
   }
 }
 
-// MARK: - Platform Input & Drop Handlers
-
 #if os(macOS)
+  extension WorkspaceDividerGrip {
+    var isDraggingColumn: Bool { gesture != nil && divider?.axis == .columns }
+    override var acceptsFirstResponder: Bool { true }
+    fileprivate func configureGripPlatform() {}
+
+    fileprivate func applyGripAccessibility(
+      previous: WorkspaceDividerGeometry?, next: WorkspaceDividerGeometry
+    ) {
+      if previous?.frame.size != next.frame.size || previous?.divider.axis != next.divider.axis {
+        noteFocusRingMaskChanged()
+      }
+      if previous == nil {
+        setAccessibilityElement(true)
+        setAccessibilityRole(.splitter)
+      }
+      if previous?.divider.axis != next.divider.axis {
+        setAccessibilityOrientation(next.divider.axis == .columns ? .vertical : .horizontal)
+        unsafe window?.invalidateCursorRects(for: self)
+      }
+      if previous?.identifier != next.identifier {
+        setAccessibilityIdentifier(next.identifier)
+        setAccessibilityLabel(next.label)
+      }
+      if previous?.divider.ratio != next.divider.ratio || previous?.isClassic != next.isClassic {
+        setAccessibilityValue(next.value)
+      }
+    }
+
+    override var focusRingMaskBounds: NSRect {
+      let vertical = divider?.axis == .columns
+      let width = min(bounds.width, vertical ? 3 : 36)
+      let height = min(bounds.height, vertical ? 36 : 3)
+      return NSRect(
+        x: bounds.midX - width / 2, y: bounds.midY - height / 2, width: width, height: height)
+    }
+
+    override func drawFocusRingMask() {
+      NSBezierPath(roundedRect: focusRingMaskBounds, xRadius: 1.5, yRadius: 1.5).fill()
+    }
+
+    override func resetCursorRects() {
+      super.resetCursorRects()
+      addCursorRect(bounds, cursor: divider?.axis == .columns ? .resizeLeftRight : .resizeUpDown)
+    }
+
+    override func mouseDown(with event: NSEvent) {
+      if let window = unsafe window { window.makeFirstResponder(self) }
+      gesture = owner.map { WorkspaceDividerDrag(start: $0.convert(event.locationInWindow, from: nil)) }
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+      guard let placement, let point = owner?.convert(event.locationInWindow, from: nil),
+        let ratio = gesture?.move(to: point, in: placement)
+      else { return }
+      owner?.drag?(placement.divider.path, ratio)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+      defer { gesture = nil }
+      guard let placement, let point = owner?.convert(event.locationInWindow, from: nil),
+        let ratio = gesture?.finish(at: point, in: placement)
+      else { return }
+      owner?.commit?(placement.divider.path, ratio)
+    }
+
+    override func keyDown(with event: NSEvent) {
+      let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
+      if event.keyCode == 48, modifiers.subtracting(.shift).isEmpty, let divider {
+        if owner?.focusNeighbor(of: divider.path, backwards: modifiers.contains(.shift)) == true {
+          return
+        }
+        if let window = unsafe window {
+          if modifiers.contains(.shift) {
+            window.selectKeyView(preceding: self)
+          } else {
+            window.selectKeyView(following: self)
+          }
+          return
+        }
+      }
+      if modifiers.isEmpty, let divider {
+        switch (divider.axis, event.keyCode) {
+        case (.columns, 123), (.rows, 126):
+          _ = adjust(.decrement)
+          return
+        case (.columns, 124), (.rows, 125):
+          _ = adjust(.increment)
+          return
+        default: break
+        }
+      }
+      super.keyDown(with: event)
+    }
+
+    override func accessibilityPerformIncrement() -> Bool { adjust(.increment) }
+    override func accessibilityPerformDecrement() -> Bool { adjust(.decrement) }
+  }
+
   extension WorkspaceDividerLayer {
     fileprivate func focusNeighbor(of path: [Int], backwards: Bool) -> Bool {
       guard let model else { return false }
@@ -524,6 +442,59 @@ private final class WorkspaceDropHighlight: NativeLayoutView {
     }
   }
 #else
+  extension WorkspaceDividerGrip {
+    fileprivate func configureGripPlatform() { accessibilityTraits = .adjustable }
+
+    fileprivate func applyGripAccessibility(
+      previous _: WorkspaceDividerGeometry?, next: WorkspaceDividerGeometry
+    ) {
+      isAccessibilityElement = !next.isLocked
+      isUserInteractionEnabled = !next.isLocked
+      accessibilityIdentifier = next.isLocked ? nil : next.identifier
+      accessibilityLabel = next.label
+      accessibilityValue = next.value
+      if next.isLocked { cancelDrag() }
+    }
+
+    func begin(at point: CGPoint) -> Bool {
+      guard placement?.isLocked == false, let owner, owner.trackingGrip == nil else { return false }
+      gesture = .init(start: point)
+      owner.trackingGrip = self
+      return true
+    }
+
+    func move(to point: CGPoint) {
+      guard let placement, let ratio = gesture?.move(to: point, in: placement) else { return }
+      owner?.drag?(placement.divider.path, ratio)
+    }
+
+    func end(at point: CGPoint) {
+      let ratio = placement.flatMap { gesture?.finish(at: point, in: $0) }
+      cancelActiveDrag()
+      if let placement, let ratio { owner?.commit?(placement.divider.path, ratio) }
+    }
+
+    func cancelDrag() {
+      let previewed = gesture?.lastRatio != nil
+      cancelActiveDrag()
+      if previewed { owner?.cancel?() }
+    }
+
+    override func beginTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
+      begin(at: touch.location(in: owner))
+    }
+    override func continueTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
+      move(to: touch.location(in: owner))
+      return gesture != nil
+    }
+    override func endTracking(_ touch: UITouch?, with event: UIEvent?) {
+      if let touch { end(at: touch.location(in: owner)) } else { cancelDrag() }
+    }
+    override func cancelTracking(with event: UIEvent?) { cancelDrag() }
+    override func accessibilityIncrement() { adjust(.increment) }
+    override func accessibilityDecrement() { adjust(.decrement) }
+  }
+
   extension WorkspacePaneOverlay: UIDropInteractionDelegate {
     func observeInteractions(on parent: NativeView) {
       let tap = PaneTapRecognizer()
@@ -553,8 +524,7 @@ private final class WorkspaceDropHighlight: NativeLayoutView {
     }
 
     private func source(_ session: any UIDropSession) -> String? {
-      guard session.items.count == 1 else { return nil }
-      return (session.items.first?.localObject as? TabReorderDrag)?.tab
+      session.items.count == 1 ? (session.items.first?.localObject as? TabReorderDrag)?.tab : nil
     }
 
     func dropInteraction(_ interaction: UIDropInteraction, canHandle session: any UIDropSession)
@@ -567,23 +537,18 @@ private final class WorkspaceDropHighlight: NativeLayoutView {
       _ interaction: UIDropInteraction, sessionDidUpdate session: any UIDropSession
     ) -> UIDropProposal {
       guard let key = source(session) else { return UIDropProposal(operation: .forbidden) }
-      let point = session.location(in: self)
       let pane = TabPane.allCases.first { classic?.activeID($0) == key }
-      activeTracker?.update(id: key, pane: pane, location: convert(point, to: nil))
+      activeTracker?.update(
+        id: key, pane: pane, location: convert(session.location(in: self), to: nil))
       return UIDropProposal(
         operation: drop != nil && activeTracker?.tileTarget == nil ? .forbidden : .move)
     }
 
     func dropInteraction(
       _ interaction: UIDropInteraction, sessionDidExit session: any UIDropSession
-    ) {
-      activeTracker?.end()
-    }
-
+    ) { activeTracker?.end() }
     func dropInteraction(_ interaction: UIDropInteraction, sessionDidEnd session: any UIDropSession)
-    {
-      activeTracker?.end()
-    }
+    { activeTracker?.end() }
 
     func dropInteraction(_ interaction: UIDropInteraction, performDrop session: any UIDropSession) {
       defer { activeTracker?.end() }

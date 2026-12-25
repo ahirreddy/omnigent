@@ -3,10 +3,6 @@
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 /// A wire field whose absence means something different from an explicit `null`.
-///
-/// Sparse payloads (list rows, WebSocket `changed` frames, older servers) omit fields they do not
-/// report; an explicit `null` clears. Use with `#[serde(default, skip_serializing_if =
-/// "Field::is_absent")]`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub enum Field<T> {
     /// The key was not in the payload: keep whatever is already known.
@@ -49,8 +45,7 @@ impl<T> Field<T> {
         }
     }
 
-    /// Applies this field as a sparse update: absent keeps `target`, `null` clears it, a value
-    /// replaces it.
+    /// Applies this field as a sparse update: absent keeps `target`, `null` clears it, a value replaces it.
     pub fn apply_to(self, target: &mut Option<T>) {
         match self {
             Self::Absent => {}
@@ -81,7 +76,6 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for Field<T> {
     }
 }
 
-/// Deserializes `null` as the type's default (for server fields with a default value).
 pub(crate) fn null_as_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
 where
     D: Deserializer<'de>,
@@ -90,7 +84,6 @@ where
     Option::<T>::deserialize(deserializer).map(Option::unwrap_or_default)
 }
 
-/// For `skip_serializing_if` on boolean flags that the server omits when false.
 #[expect(
     clippy::trivially_copy_pass_by_ref,
     reason = "serde's skip_serializing_if passes a reference"

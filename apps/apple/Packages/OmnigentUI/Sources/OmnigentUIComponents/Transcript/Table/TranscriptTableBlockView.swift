@@ -14,7 +14,6 @@ import QuartzCore
   func makeView(reusing previous: NativeView?) -> NativeView
 }
 
-/// Render with the captured context so observing the child never subscribes it to every delta.
 protocol TranscriptFigureContent: TranscriptTablePieceContent {
   var isFigure: Bool { get }
   var figureContext: NativeViewContext? { get }
@@ -35,12 +34,9 @@ extension MarkdownView {
   }
 }
 
-/// The conversation relays actions to their latest handlers. A fresh context with
-/// the same controls must leave a pending answer and its first responder in place.
 private struct RequestPresentation: Equatable {
   let values: NativeViewContext
   let code = MessageCodeFont()
-
   static func == (lhs: Self, rhs: Self) -> Bool {
     let left = lhs.values
     let right = rhs.values
@@ -63,20 +59,16 @@ private struct RequestPresentation: Equatable {
   }
 }
 
-/// A rich answer can stay selectable while the conversation publishes a newer turn.
 private struct AnswerPresentation: Equatable {
   let actions: TranscriptActionSource
   let values: NativeViewContext
   let code = MessageCodeFont()
-
   init?(_ context: NativeViewContext?) {
     guard let context, let source = context[TranscriptActionSource.self],
       context.pullRequestImageReader == nil
     else { return nil }
-    actions = source
-    values = context
+    (actions, values) = (source, context)
   }
-
   static func == (lhs: Self, rhs: Self) -> Bool {
     let left = lhs.values
     let right = rhs.values
@@ -101,8 +93,6 @@ private struct AnswerPresentation: Equatable {
   }
 }
 
-/// Re-measure only after a native child reports a change. A cell being reused never
-/// receives the previous document’s pending height report.
 final class TranscriptPieceSlot: NativeSlot {
   private let observation = NativeObservation()
   private var measured: CGSize?
@@ -110,20 +100,16 @@ final class TranscriptPieceSlot: NativeSlot {
   private var revision = 0
   private var pending = false
   var sizeChanged: (() -> Void)?
-
   override init(frame: CGRect) {
     super.init(frame: frame)
     sizeDidChange = { [weak self] in self?.scheduleMeasurement() }
   }
-
   private func prepare(width: CGFloat, reuse: Bool) {
     revision &+= 1
-    pending = false
-    measured = nil
+    (pending, measured) = (false, nil)
     offeredWidth = max(0, width)
     if !reuse { content = nil }
   }
-
   func show(
     _ row: TranscriptTableRow, width: CGFloat, reuse: Bool,
     environment: @escaping @MainActor () -> NativeViewContext?
@@ -135,8 +121,6 @@ final class TranscriptPieceSlot: NativeSlot {
         in: values ?? NativeViewContext(), reusing: content)
     }
     if row.showsPendingRequest {
-      // A card observes its own draft and viewport. Tracking those reads here would
-      // detach the card on every edit or visibility report and start another layout.
       observation.bind {
         environment().map { RequestPresentation(values: $0) }
       } update: { presentation in
@@ -151,8 +135,6 @@ final class TranscriptPieceSlot: NativeSlot {
       observation.observe { render(environment()) }
     }
   }
-
-  // Keep the content's own observations live even when a context update is redundant.
   private func observeAnswer(
     _ environment: @escaping @MainActor () -> NativeViewContext?,
     render: @escaping @MainActor (NativeViewContext?) -> Void
@@ -168,7 +150,6 @@ final class TranscriptPieceSlot: NativeSlot {
       contentWatch.observe { render(context) }
     }
   }
-
   func show(_ root: some TranscriptTablePieceContent, reuse: Bool = true) {
     prepare(width: root.width, reuse: reuse)
     if let figure = root as? any TranscriptFigureContent, figure.isFigure {
@@ -185,14 +166,12 @@ final class TranscriptPieceSlot: NativeSlot {
       content = root.makeView(reusing: content)
     }
   }
-
   func size(at width: CGFloat? = nil) -> CGSize {
     if let width { offeredWidth = max(0, width) }
     let result = contentSizeThatFits(width: offeredWidth)
     measured = result
     return result
   }
-
   private func scheduleMeasurement() {
     guard measured != nil, !pending else { return }
     pending = true
@@ -214,7 +193,6 @@ final class TranscriptPieceSlot: NativeSlot {
     var gridMeasurement: MacMarkdownTable.Measurement?
     var imageFailure: String?
     var mermaid: MermaidBlockView?
-
     var isFigure: Bool {
       switch block {
       case .math: true
@@ -222,9 +200,7 @@ final class TranscriptPieceSlot: NativeSlot {
       default: false
       }
     }
-
     var figureContext: NativeViewContext? { environment.values }
-
     func makeView(in values: NativeViewContext, reusing previous: NativeView?) -> NativeView {
       var context = values
       if let links = context.workspaceFileLinks {
@@ -249,7 +225,6 @@ final class TranscriptPieceSlot: NativeSlot {
     var sizeChanged: (() -> Void)?
     private(set) var rootView: Root
     private let contents = TranscriptPieceSlot(frame: .zero)
-
     init(rootView: Root) {
       self.rootView = rootView
       super.init(frame: .zero)
@@ -257,17 +232,13 @@ final class TranscriptPieceSlot: NativeSlot {
       contents.sizeChanged = { [weak self] in self?.sizeChanged?() }
       contents.show(rootView)
     }
-
     func present(_ root: Root) {
       rootView = root
       contents.show(root)
     }
-
-    // The owner places the piece at its measured size and handles any subsequent changes.
     override var intrinsicContentSize: CGSize {
       CGSize(width: NSView.noIntrinsicMetric, height: NSView.noIntrinsicMetric)
     }
-
     var idealSize: CGSize { contents.size() }
     var idealHeight: CGFloat { idealSize.height }
   }
@@ -279,24 +250,18 @@ final class TranscriptPieceSlot: NativeSlot {
     var sizeChanged: (() -> Void)? { get set }
   }
 
-  /// A reusable container for a Markdown block that needs its own view.
   final class TranscriptTableBlockView: TranscriptTablePieceView<TranscriptTableBlockRoot>,
     TranscriptTableBlockSurface
   {
-    /// The piece of the message it shows.
     private(set) var piece = -1
-
     var markdownTable: MarkdownTable? {
       if case .table(let table) = rootView.block { return table }
       return nil
     }
-
     static func make(environment: TranscriptTableEnvironment) -> TranscriptTableBlockView {
       TranscriptTableBlockView(
         rootView: TranscriptTableBlockRoot(block: nil, width: 0, environment: environment))
     }
-
-    /// Shows piece `piece`'s `block` at `width`, unless it shows it already.
     func show(
       _ block: MarkdownBlock, piece: Int, width: CGFloat, mermaid: MermaidBlockView? = nil,
       imageFailure: String? = nil
@@ -306,9 +271,7 @@ final class TranscriptPieceSlot: NativeSlot {
           || piece != self.piece
           || mermaid?.presentation?.key != rootView.mermaid?.presentation?.key
           || mermaid?.presentation?.showsCode != rootView.mermaid?.presentation?.showsCode
-      else {
-        return
-      }
+      else { return }
       self.piece = piece
       var root = TranscriptTableBlockRoot(
         block: block, width: width, environment: rootView.environment, imageFailure: imageFailure,
@@ -320,36 +283,29 @@ final class TranscriptPieceSlot: NativeSlot {
     }
   }
 
-  // MARK: - TranscriptTableGridView
-
-  /// The scroll view redraws its own backing layer, so a plain view owns each panel.
   class TranscriptTablePanel: NSView {
-    enum Surface { case card, grid }
-
+    enum Surface {
+      case card
+      case grid
+    }
     private let surface: Surface
     private var colors: MessageTableColors?
-
     init(_ surface: Surface) {
       self.surface = surface
       super.init(frame: .zero)
       wantsLayer = true
     }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
-
+    required init?(coder: NSCoder) { nil }
     func apply(_ colors: MessageTableColors) {
       guard self.colors != colors else { return }
       self.colors = colors
       style(layer)
     }
-
     override func makeBackingLayer() -> CALayer {
       let backing = super.makeBackingLayer()
       style(backing)
       return backing
     }
-
     private func style(_ layer: CALayer?) {
       guard let colors, let layer else { return }
       layer.cornerRadius =
@@ -361,7 +317,6 @@ final class TranscriptPieceSlot: NativeSlot {
     }
   }
 
-  /// A plain transcript table keeps its selectable grid when the measured row enters the window.
   final class TranscriptTableGridView: TranscriptTablePanel, TranscriptTableBlockSurface {
     private weak var style: TranscriptTableTextStyle?
     let gridContainer = TranscriptTablePanel(.grid)
@@ -372,9 +327,7 @@ final class TranscriptPieceSlot: NativeSlot {
     private(set) var piece = -1
     var markdownTable: MarkdownTable? { controls.table }
     var sizeChanged: (() -> Void)?
-
     override var isFlipped: Bool { true }
-
     init(style: TranscriptTableTextStyle) {
       self.style = style
       controls = MessageTableControlsView(
@@ -389,17 +342,12 @@ final class TranscriptPieceSlot: NativeSlot {
       }
       grid.scrollerStyleChanged = { [weak self] in self?.sizeChanged?() }
     }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
-
+    required init?(coder: NSCoder) { nil }
     static func take(style: TranscriptTableTextStyle) -> TranscriptTableGridView {
       guard let grid = style.spareGrid else { return TranscriptTableGridView(style: style) }
       style.spareGrid = nil
       return grid
     }
-
-    /// Fit one small table before AppKit adds its selectable links to the window.
     static func prepare(
       _ message: TranscriptTableTextMessage, style: TranscriptTableTextStyle, width: CGFloat
     ) -> Bool {
@@ -414,12 +362,10 @@ final class TranscriptPieceSlot: NativeSlot {
       style.spareGrid = grid
       return true
     }
-
     func recycle() {
       guard let style, style.spareGrid == nil, grid.cells.canRecycle else { return }
       style.spareGrid = self
     }
-
     func show(
       _ block: MarkdownBlock, rowID: String?, piece: Int, width: CGFloat, deferFields: Bool = false
     ) {
@@ -439,12 +385,10 @@ final class TranscriptPieceSlot: NativeSlot {
       controls.table = table
       controls.updateStamp(deferFields ? style?.rasterStyle?.tableChrome : nil)
     }
-
     func settle() {
       grid.cells.mountFields()
       controls.mountButtons()
     }
-
     var idealHeight: CGFloat {
       let inset = MessageTextMetrics.small
       let innerWidth = max(0, width - 2 * inset)
@@ -465,8 +409,6 @@ final class TranscriptPieceSlot: NativeSlot {
     }
   }
 
-  // MARK: - TranscriptTableFittedCell
-
   final class TranscriptTableFittedCell: NativeLayoutView, TranscriptTableCell {
     private(set) var shown: TranscriptTableShown?
     private(set) var kind: TranscriptTableCellKind?
@@ -474,7 +416,6 @@ final class TranscriptPieceSlot: NativeSlot {
     private let contents = TranscriptPieceSlot(frame: .zero)
     private let environment: TranscriptCollectionRowEnvironment
     private var measured: CGFloat?
-
     init(environment: TranscriptTableEnvironment) {
       self.environment = TranscriptCollectionRowEnvironment(environment)
       super.init(frame: .zero)
@@ -488,7 +429,6 @@ final class TranscriptPieceSlot: NativeSlot {
         self.idealSizeChanged?(self)
       }
     }
-
     func show(_ row: TranscriptTableRow, version: Int, width: CGFloat) {
       environment.prepare()
       let next = TranscriptTableShown(id: row.id, version: version, width: width)
@@ -499,14 +439,12 @@ final class TranscriptPieceSlot: NativeSlot {
       measured = nil
       contents.show(row, width: width, reuse: reuse) { [environment] in environment.values }
     }
-
     var idealHeight: CGFloat {
       if let measured { return measured }
       let height = contents.size().height
       measured = height
       return height
     }
-
     func settle() {}
   }
 #endif

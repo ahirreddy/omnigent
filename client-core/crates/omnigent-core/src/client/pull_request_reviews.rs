@@ -1,20 +1,16 @@
 //! A pull request's inline review threads, read and written through the session's host.
-//!
-//! `GET …/resources/github/review-threads` pages the PR's threads at one revision
-//! (`head_sha`, `base_sha`); `GET …/review-threads/{id}/comments` pages a thread's older
-//! comments; `POST …/review-threads/{id}/replies` replies and `POST …/review-threads` starts a
-//! thread on a line or a range of one side of the diff.
 
 use serde_json::{Map, Value, json};
 
-use super::{each_object, github_resource, pr_query};
-use crate::client::json::{as_object, opt_bool, opt_object, opt_str, opt_u64, req_str};
-use crate::client::requests::validate_identifier;
+use super::{github_resource, pr_query};
+use crate::client::json::{
+    as_object, opt_bool_or, opt_object, opt_objects, opt_str, opt_u64, req_str,
+};
+use crate::client::requests::{invalid_input, malformed, validate_identifier};
 use crate::client::{ClientCore, SessionError};
 use crate::http::HttpTransport;
 
-/// The provider's longest comment, in Unicode scalar values (the web's
-/// `MAX_PULL_REQUEST_COMMENT_CHARACTERS`).
+/// The provider's longest comment, in Unicode scalar values (the web's `MAX_PULL_REQUEST_COMMENT_CHARACTERS`).
 pub const MAX_REVIEW_COMMENT_CHARACTERS: usize = 65_536;
 
 /// Which side of the diff a thread anchors to.
@@ -175,17 +171,17 @@ fn decode_comment(object: &Map<String, Value>) -> Result<ReviewComment, String> 
         body: opt_str(object, "body")?.unwrap_or_default(),
         created_at: opt_str(object, "created_at")?,
         url: opt_str(object, "url")?,
-        minimized: opt_bool(object, "minimized")?.unwrap_or(false),
+        minimized: opt_bool_or(object, "minimized", false)?,
     })
 }
 
 fn decode_comment_page(object: &Map<String, Value>) -> Result<ReviewCommentPage, String> {
     Ok(ReviewCommentPage {
-        comments: each_object(object, "data")?
+        comments: opt_objects(object, "data")?
             .into_iter()
             .map(decode_comment)
             .collect::<Result<_, _>>()?,
-        has_more: opt_bool(object, "has_more")?.unwrap_or(false),
+        has_more: opt_bool_or(object, "has_more", false)?,
         next_cursor: opt_str(object, "next_cursor")?,
         warning: opt_str(object, "warning")?,
     })
@@ -196,17 +192,14 @@ fn decode_thread(object: &Map<String, Value>) -> Result<ReviewThread, String> {
         Some(page) => decode_comment_page(page)?,
         None => ReviewCommentPage::default(),
     };
-    let resolved = opt_bool(object, "resolved")?.unwrap_or(false);
+    let resolved = opt_bool_or(object, "resolved", false)?;
+    let res_key = if resolved {
+        "can_unresolve"
+    } else {
+        "can_resolve"
+    };
     Ok(ReviewThread {
-        can_change_resolution: opt_bool(
-            object,
-            if resolved {
-                "can_unresolve"
-            } else {
-                "can_resolve"
-            },
-        )?
-        .unwrap_or(false),
+        can_change_resolution: opt_bool_or(object, res_key, false)?,
         id: req_str(object, "id")?,
         path: req_str(object, "path")?,
         side: ReviewSide::parse(opt_str(object, "side")?.as_deref()),
@@ -217,8 +210,8 @@ fn decode_thread(object: &Map<String, Value>) -> Result<ReviewThread, String> {
         original_start_line: opt_u64(object, "original_start_line")?,
         on_file: opt_str(object, "subject_type")?.as_deref() == Some("FILE"),
         resolved,
-        outdated: opt_bool(object, "outdated")?.unwrap_or(false),
-        can_reply: opt_bool(object, "can_reply")?.unwrap_or(false),
+        outdated: opt_bool_or(object, "outdated", false)?,
+        can_reply: opt_bool_or(object, "can_reply", false)?,
         diff_hunk: opt_str(object, "diff_hunk")?.unwrap_or_default(),
         comments,
     })
@@ -227,16 +220,15 @@ fn decode_thread(object: &Map<String, Value>) -> Result<ReviewThread, String> {
 /// Decodes a page of threads.
 ///
 /// # Errors
-///
 /// A description of the first malformed field.
 pub fn decode_threads_page(value: &Value) -> Result<ReviewThreadsPage, String> {
     let object = as_object(value, "review threads")?;
     Ok(ReviewThreadsPage {
-        threads: each_object(object, "data")?
+        threads: opt_objects(object, "data")?
             .into_iter()
             .map(decode_thread)
             .collect::<Result<_, _>>()?,
-        has_more: opt_bool(object, "has_more")?.unwrap_or(false),
+        has_more: opt_bool_or(object, "has_more", false)?,
         next_cursor: opt_str(object, "next_cursor")?,
         warning: opt_str(object, "warning")?,
         head_sha: opt_str(object, "head_sha")?.unwrap_or_default(),
@@ -244,62 +236,33 @@ pub fn decode_threads_page(value: &Value) -> Result<ReviewThreadsPage, String> {
     })
 }
 
-/// A thread id as one path segment. Providers' ids are letters, digits, `_` and `-`; a path
-/// may not carry anything that needs escaping.
-fn thread_segment(thread_id: &str) -> Result<&str, SessionError> {
-    validate_identifier(thread_id)?;
-    Ok(thread_id)
-}
-
-fn malformed(path: &str) -> impl Fn(String) -> SessionError + '_ {
-    move |detail| SessionError::MalformedResponse {
-        detail: format!("{path}: {detail}"),
-    }
-}
-
 impl<T: HttpTransport> ClientCore<T> {
-    /// A page of `pr_url`'s review threads: the first, or the one after `after`'s cursor at
-    /// its revision (`after` = cursor, head, base).
+    /// A page of `pr_url`'s review threads: the first, or the one after `after`'s cursor at its revision (`after` = cursor, head, base).
     ///
     /// # Errors
-    ///
-    /// The host read errors (see [`ClientCore::pull_request_info`]) and
-    /// [`SessionError::MalformedResponse`].
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
+    /// The host read errors (see [`ClientCore::pull_request_info`]) and [`SessionError::MalformedResponse`].
     pub async fn pull_request_review_threads(
         &self,
         session_id: &str,
         pr_url: &str,
         after: Option<(&str, &str, &str)>,
     ) -> Result<ReviewThreadsPage, SessionError> {
-        let result = async {
-            let path = github_resource(session_id, "review-threads")?;
-            let mut query = pr_query(Some(pr_url));
-            if let Some((cursor, head, base)) = after {
-                query.push(("after", cursor.to_owned()));
-                query.push(("head_sha", head.to_owned()));
-                query.push(("base_sha", base.to_owned()));
-            }
-            let value = self.host_resource_read(&path, &query).await?;
-            decode_threads_page(&value).map_err(malformed(&path))
+        let path = github_resource(session_id, "review-threads")?;
+        let mut query = pr_query(Some(pr_url));
+        if let Some((cursor, head, base)) = after {
+            query.push(("after", cursor.to_owned()));
+            query.push(("head_sha", head.to_owned()));
+            query.push(("base_sha", base.to_owned()));
         }
-        .await;
+        let result = self.host_resource_read(&path, &query).await;
         self.dispatch();
-        result
+        decode_threads_page(&result?).map_err(malformed(&path))
     }
 
     /// The page of `thread_id`'s comments after `cursor`.
     ///
     /// # Errors
-    ///
     /// As [`ClientCore::pull_request_review_threads`].
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     pub async fn review_thread_comments(
         &self,
         session_id: &str,
@@ -307,30 +270,43 @@ impl<T: HttpTransport> ClientCore<T> {
         thread_id: &str,
         cursor: &str,
     ) -> Result<ReviewCommentPage, SessionError> {
-        let result = async {
-            let thread = thread_segment(thread_id)?;
-            let path = github_resource(session_id, &format!("review-threads/{thread}/comments"))?;
-            let mut query = pr_query(Some(pr_url));
-            query.push(("after", cursor.to_owned()));
-            let value = self.host_resource_read(&path, &query).await?;
-            let object = as_object(&value, "comments").map_err(malformed(&path))?;
-            decode_comment_page(object).map_err(malformed(&path))
-        }
-        .await;
+        validate_identifier(thread_id)?;
+        let path = github_resource(session_id, &format!("review-threads/{thread_id}/comments"))?;
+        let mut query = pr_query(Some(pr_url));
+        query.push(("after", cursor.to_owned()));
+        let result = self.host_resource_read(&path, &query).await;
         self.dispatch();
-        result
+        let value = result?;
+        decode_comment_page(as_object(&value, "comments").map_err(malformed(&path))?)
+            .map_err(malformed(&path))
+    }
+
+    async fn post_review_item<R>(
+        &self,
+        path: &str,
+        body: &str,
+        request: &Value,
+        field: &str,
+        decode: impl FnOnce(&Map<String, Value>) -> Result<R, String>,
+    ) -> Result<R, SessionError> {
+        if let Some(reason) = review_comment_problem(body) {
+            return Err(invalid_input(reason));
+        }
+        let result = self.write_pull_request_resource(path, request).await;
+        self.dispatch();
+        let value = result?;
+        let bad = malformed(path);
+        let object = as_object(&value, field).map_err(&bad)?;
+        let nested = opt_object(object, field)
+            .map_err(&bad)?
+            .ok_or_else(|| bad(format!("`{field}` is missing")))?;
+        decode(nested).map_err(&bad)
     }
 
     /// Replies to `thread_id`; answers the reply as the provider stored it.
     ///
     /// # Errors
-    ///
-    /// [`SessionError::InvalidInput`] for a blank or too-long reply; the write errors, with the
-    /// host's reason in [`SessionError::Rejected`].
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
+    /// [`SessionError::InvalidInput`] for a blank or too-long reply; the write errors, with the host's reason in [`SessionError::Rejected`].
     pub async fn reply_to_review_thread(
         &self,
         session_id: &str,
@@ -338,35 +314,17 @@ impl<T: HttpTransport> ClientCore<T> {
         thread_id: &str,
         body: &str,
     ) -> Result<ReviewComment, SessionError> {
-        let result = async {
-            if let Some(reason) = review_comment_problem(body) {
-                return Err(SessionError::InvalidInput { reason });
-            }
-            let thread = thread_segment(thread_id)?;
-            let path = github_resource(session_id, &format!("review-threads/{thread}/replies"))?;
-            let value = self
-                .write_pull_request_resource(&path, &json!({ "pr_url": pr_url, "body": body }))
-                .await?;
-            let object = as_object(&value, "reply").map_err(malformed(&path))?;
-            let comment = opt_object(object, "comment")
-                .map_err(malformed(&path))?
-                .ok_or_else(|| malformed(&path)("`comment` is missing".to_owned()))?;
-            decode_comment(comment).map_err(malformed(&path))
-        }
-        .await;
-        self.dispatch();
-        result
+        validate_identifier(thread_id)?;
+        let path = github_resource(session_id, &format!("review-threads/{thread_id}/replies"))?;
+        let request = json!({ "pr_url": pr_url, "body": body });
+        self.post_review_item(&path, body, &request, "comment", decode_comment)
+            .await
     }
 
     /// Starts a review thread at `anchor`; answers the thread as the provider stored it.
     ///
     /// # Errors
-    ///
     /// As [`ClientCore::reply_to_review_thread`].
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     pub async fn create_review_thread(
         &self,
         session_id: &str,
@@ -374,32 +332,20 @@ impl<T: HttpTransport> ClientCore<T> {
         body: &str,
         anchor: &ReviewAnchor,
     ) -> Result<ReviewThread, SessionError> {
-        let result = async {
-            if let Some(reason) = review_comment_problem(body) {
-                return Err(SessionError::InvalidInput { reason });
-            }
-            let path = github_resource(session_id, "review-threads")?;
-            let request = json!({
-                "pr_url": pr_url,
-                "body": body,
-                "anchor": {
-                    "path": anchor.path,
-                    "side": anchor.side.wire(),
-                    "line": anchor.line,
-                    "start_line": anchor.start_line,
-                    "head_sha": anchor.head_sha,
-                    "base_sha": anchor.base_sha,
-                },
-            });
-            let value = self.write_pull_request_resource(&path, &request).await?;
-            let object = as_object(&value, "thread").map_err(malformed(&path))?;
-            let thread = opt_object(object, "thread")
-                .map_err(malformed(&path))?
-                .ok_or_else(|| malformed(&path)("`thread` is missing".to_owned()))?;
-            decode_thread(thread).map_err(malformed(&path))
-        }
-        .await;
-        self.dispatch();
-        result
+        let path = github_resource(session_id, "review-threads")?;
+        let request = json!({
+            "pr_url": pr_url,
+            "body": body,
+            "anchor": {
+                "path": anchor.path,
+                "side": anchor.side.wire(),
+                "line": anchor.line,
+                "start_line": anchor.start_line,
+                "head_sha": anchor.head_sha,
+                "base_sha": anchor.base_sha,
+            },
+        });
+        self.post_review_item(&path, body, &request, "thread", decode_thread)
+            .await
     }
 }

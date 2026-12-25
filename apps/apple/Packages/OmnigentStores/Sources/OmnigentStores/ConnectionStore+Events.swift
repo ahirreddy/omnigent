@@ -15,7 +15,6 @@ extension ConnectionStore {
     }
     SidebarLoadSignposts.measure("list event", detail: { _ in kind }, { applyEvent(event) })
   }
-
   private func applyEvent(_ event: CoreEvent) {
     switch event {
     case .connectionChanged(let phase):
@@ -29,13 +28,11 @@ extension ConnectionStore {
     case .offlineChanged(let serverURL):
       offlineChanged(serverURL)
       observeReachability()
-    case .savedListShown(let serverURL, let viewerID):
-      savedListShown(serverURL, viewerID: viewerID)
+    case .savedListShown(let serverURL, let viewerID): savedListShown(serverURL, viewerID: viewerID)
     case .sessionOfflineChanged(let id, let offline): conversations[id]?.offlineChanged(offline)
     default: applySessionEvent(event)
     }
   }
-
   /// Discovers `serverURL`, then connects.
   public func connect(serverURL: String, expectedUserID: String? = nil) async {
     await discover(serverURL: serverURL)
@@ -46,24 +43,19 @@ extension ConnectionStore {
       await eventsSentSoFarApplied()
       phase = connected
       observeReachability()
-    } catch {
-      record(scope: .connection, coreError(error))
-    }
+    } catch { record(scope: .connection, coreError(error)) }
   }
-
   /// Returns once every event the core has sent by now is applied.
   public func eventsSentSoFarApplied() async {
     let target = relay.eventsSent
     guard eventsApplied < target else { return }
     await withCheckedContinuation { eventWaiters.append((target, $0)) }
   }
-
   private func resumeEventWaiters() {
     let reached = eventWaiters.filter { $0.target <= eventsApplied }
     eventWaiters.removeAll { $0.target <= eventsApplied }
     for waiter in reached { waiter.resume.resume() }
   }
-
   private func connectionChanged(_ phase: ConnectionPhase) {
     if phase != self.phase { self.phase = phase }
     if case .awaitingBrowserLogin(_, let login) = phase {
@@ -81,7 +73,6 @@ extension ConnectionStore {
       reloadOfferedPages()
     }
   }
-
   private func applySessionEvent(_ event: CoreEvent) {
     switch event {
     case .sessionLinkChanged(let id, let state):
@@ -102,7 +93,6 @@ extension ConnectionStore {
     default: applyOtherEvent(event)
     }
   }
-
   private func applyOtherEvent(_ event: CoreEvent) {
     switch event {
     case .changedFiles(let id, let environment, let update):
@@ -129,7 +119,6 @@ extension ConnectionStore {
     default: applyServerEvent(event)
     }
   }
-
   private func applyListPagesEvent(_ event: CoreEvent) {
     switch event {
     case .sessionListPagingChanged(let hasMore, let isLoading):
@@ -143,18 +132,12 @@ extension ConnectionStore {
     default: break
     }
   }
-
   private func loadServerLists(_ server: ConnectedServer) {
     let list = sessionList
     let offlineHosts = notifications?.offlineHosts
-    Task {
-      let hosts = await list.loadHosts(serverURL: server.baseUrl)
-      offlineHosts?.observe(hosts)
-    }
+    Task { offlineHosts?.observe(await list.loadHosts(serverURL: server.baseUrl)) }
   }
-
   func reloadHosts() { if let server = connectedServer { loadServerLists(server) } }
-
   private func applyServerEvent(_ event: CoreEvent) {
     switch event {
     case .notification(let notification): notifications?.notify(notification)
@@ -163,14 +146,11 @@ extension ConnectionStore {
       hostsRevision += 1
       reloadHosts()
     case .projectsChanged: projectsRevision += 1
-    case .unknownUpdate(let frameType):
-      unknownUpdates.append(frameType)
-      if unknownUpdates.count > 20 { unknownUpdates.removeFirst() }
+    case .unknownUpdate(let frameType): unknownUpdates.appendCapped(frameType, limit: 20)
     case .error(let scope, let error): applyReadFailure(scope: scope, error: error)
     default: applyTasksEvent(event)
     }
   }
-
   private func applyReadFailure(scope: ErrorScope, error: CoreError) {
     if isSignedIn && error.isAwaitingConnection { return }
     if case .session(let id) = scope, let conversation = conversations[id] {
@@ -180,7 +160,6 @@ extension ConnectionStore {
     }
     if scope == .sessionList { sessionList.failed(error) }
   }
-
   private func applyTasksEvent(_ event: CoreEvent) {
     switch event {
     case .sessionJournalAppended(let id, let entry): tasksStores[id]?.journalAppended(entry)
@@ -190,12 +169,8 @@ extension ConnectionStore {
     default: break
     }
   }
-
-  // MARK: - Recovery
-
   /// Clears ``issues`` after the user has seen them.
   public func dismissIssues() { issues = [] }
-
   private var reachabilitySignal: ReachabilitySignal {
     if isOffline { return .disrupted(.offline) }
     if case .failed(_, let error) = phase, error.isConnectivityProblem {
@@ -212,7 +187,6 @@ extension ConnectionStore {
     case .idle, .connecting, .closed, .stopped: return .unsettled
     }
   }
-
   private var reachabilityServer: String? {
     if let offlineServerURL { return offlineServerURL }
     switch phase {
@@ -222,13 +196,11 @@ extension ConnectionStore {
     case .disconnected, .signInRequired, .signingIn, .awaitingBrowserLogin: return nil
     }
   }
-
   private func observeReachability() {
     if health.observe(server: reachabilityServer, signal: reachabilitySignal) {
       connectionRecovered()
     }
   }
-
   private func clearConnectivityErrors() {
     issues.removeAll { $0.error.isConnectivityProblem }
     if let id = offeredPagesIssueID, !issues.contains(where: { $0.id == id }) {
@@ -237,7 +209,6 @@ extension ConnectionStore {
     sessionList.connectionRecovered()
     for conversation in conversations.values { conversation.connectionRecovered() }
   }
-
   func connectionRecovered() {
     clearConnectivityErrors()
     for open in workspaceStores.keys {
@@ -245,37 +216,26 @@ extension ConnectionStore {
     }
     foreground()
   }
-
-  // MARK: - Offline
-
   private static let savedCopyLogger = Logger(subsystem: "ai.omnigent", category: "message-cache")
-
   /// Whether the sidebar and open sessions show what this device saved.
   public var isOffline: Bool { offlineServerURL != nil }
-
   /// Whether the sidebar shows what this device saved while the app connects.
   public var isShowingSavedList: Bool { savedListServerURL != nil }
-
   /// Whether to show the server's sessions.
   public var showsSessions: Bool { isSignedIn || isOffline || isShowingSavedList }
-
   /// The server whose sessions show: the connected one, or the one whose saved copy shows.
   public var shownServerURL: String? {
     connectedServer?.baseUrl ?? offlineServerURL ?? savedListServerURL
   }
-
   /// The connected account or the verified owner of the saved list currently on screen.
   public var sessionListAccountID: String? {
     if let connectedServer { return connectedServer.accountId }
-    if offlineServerURL != nil { return offlineListAccountID }
-    return savedListAccountID
+    return offlineServerURL != nil ? offlineListAccountID : savedListAccountID
   }
-
   private var savedListAccountID: String? {
     guard let server = savedListServerURL, let viewer = savedListViewerID else { return nil }
     return "\(server)\n\(viewer)"
   }
-
   func offlineChanged(_ serverURL: String?) {
     if serverURL != offlineServerURL {
       offlineListAccountID = serverURL == savedListServerURL ? savedListAccountID : nil
@@ -284,7 +244,6 @@ extension ConnectionStore {
     }
     if serverURL == nil, !showsSessions { sessionList.clear() }
   }
-
   func savedListShown(_ serverURL: String?, viewerID: String?) {
     if serverURL != savedListServerURL { savedListServerURL = serverURL }
     let savedViewer = serverURL == nil ? nil : viewerID
@@ -295,21 +254,16 @@ extension ConnectionStore {
     }
     if serverURL == nil, !showsSessions { sessionList.clear() }
   }
-
   /// Deletes this device's saved copy of `serverURL`'s sessions, for every account.
   public func forgetSavedServer(_ serverURL: String) {
     core?.forgetSavedServer(serverUrl: serverURL)
   }
-
   private func logSavedCopyFailure(_ event: CoreEvent) {
-    guard case .error(_, let error) = event, case .MessageCache = error else { return }
-    Self.savedCopyLogger.error("\(error.message, privacy: .public)")
+    if case .error(_, let error) = event, case .MessageCache = error {
+      Self.savedCopyLogger.error("\(error.message, privacy: .public)")
+    }
   }
-
-  // MARK: - Offered Pages
-
   private static let quietOfferedPagesRetries = 2
-
   /// Reads the offered pages again now.
   public func reloadOfferedPages() {
     panelFeatureRevision &+= 1
@@ -330,7 +284,6 @@ extension ConnectionStore {
       }
     }
   }
-
   private func readOfferedPages(_ pages: PagesStore, failuresBefore: Int) async -> Duration? {
     let read = await pages.readOffered()
     guard !Task.isCancelled else { return nil }
@@ -348,7 +301,6 @@ extension ConnectionStore {
       return offeredPagesRetryDelay(failures)
     }
   }
-
   private func recordOfferedPagesIssue(_ error: CoreError) {
     guard let id = offeredPagesIssueID else {
       offeredPagesIssueID = record(scope: .connection, error)
@@ -358,27 +310,20 @@ extension ConnectionStore {
       issues[index] = CoreIssue(id: id, scope: .connection, error: error)
     }
   }
-
   private func clearOfferedPagesIssue() {
     guard let id = offeredPagesIssueID else { return }
     offeredPagesIssueID = nil
     issues.removeAll { $0.id == id }
   }
-
   nonisolated static func offeredPagesBackoff(_ failures: Int) -> Duration {
     .seconds(min(60, 1 << min(max(failures - 1, 0), 6)))
   }
-
-  // MARK: - File Changes
-
   /// How many file changes reached the workspace of `sessionID`.
   public func fileChanges(in sessionID: String) -> Int {
     access(keyPath: \.[fileChangesIn: sessionID])
     return self[fileChangesIn: sessionID]
   }
-
   subscript(fileChangesIn sessionID: String) -> Int { fileChangeCounts[sessionID, default: 0] }
-
   private func countFileChange(in sessionID: String) {
     let changed = sessionList.session(sessionID)
     for open in workspaceStores.keys
@@ -386,7 +331,6 @@ extension ConnectionStore {
       withMutation(keyPath: \.[fileChangesIn: open]) { fileChangeCounts[open, default: 0] += 1 }
     }
   }
-
   private nonisolated static func sharesWorkspace(
     _ first: SessionSummary?, _ second: SessionSummary?
   ) -> Bool {
@@ -400,16 +344,11 @@ extension ConnectionStore {
     let secondPath = directories(second.workspace)
     return firstPath.starts(with: secondPath) || secondPath.starts(with: firstPath)
   }
-
   private nonisolated static func directories(_ workspace: String) -> [Substring] {
     workspace.split { $0 == "/" || $0 == "\\" }
   }
-
-  // MARK: - Plan Stops
-
   /// Stops `run`'s plan from its row; its session's Tasks tab shows "Stopping…" at once too.
-  @discardableResult
-  public func stopWorkflowRun(
+  @discardableResult public func stopWorkflowRun(
     _ run: WorkflowRun, planName: String?, workflowID: String?
   ) async -> Bool {
     guard let workflows else { return false }
@@ -419,14 +358,14 @@ extension ConnectionStore {
     if let stop { tasks?.planStopDelivered(stop, taken: sent) }
     return sent
   }
-
   /// The runs stopping.
   public func stoppingRuns(_ runs: [WorkflowRun]) -> Set<String> {
     var stopping = workflows?.stoppingRuns ?? []
     for run in runs {
       guard let tasks = tasksStores[run.sessionId] else { continue }
-      let latest = conversations[run.sessionId]?.latestRequest
-      if tasks.isPlanStopping(working: isWorkflowRunWorking(run: run), latest: latest) {
+      if tasks.isPlanStopping(
+        working: isWorkflowRunWorking(run: run), latest: conversations[run.sessionId]?.latestRequest
+      ) {
         stopping.insert(run.id)
       }
     }
@@ -441,7 +380,6 @@ extension CoreError {
     default: false
     }
   }
-
   /// Whether this failure only says the server could not be reached, which reconnecting fixes.
   public var isConnectivityProblem: Bool {
     if isAwaitingConnection { return true }
@@ -458,55 +396,42 @@ extension CoreError {
   }
 }
 
-// MARK: - CoreEventRelay
-
 nonisolated final class CoreEventRelay: CoreListener, Sendable {
   let wakes: AsyncStream<Void>
   private let continuation: AsyncStream<Void>.Continuation
   private let state = Mutex(Pending())
-
   private struct Pending {
     var events: [CoreEvent] = []
     var sent = 0
   }
-
   var eventsSent: Int { state.withLock { $0.sent } }
-
   init() { (wakes, continuation) = AsyncStream.makeStream(bufferingPolicy: .bufferingNewest(1)) }
-
   func onEvent(event: CoreEvent) {
     if SidebarLoadSignposts.isEnabled, let kind = SidebarLoadSignposts.kind(of: event) {
       SidebarLoadSignposts.mark("core event", kind)
     }
-    state.withLock { pending in
-      pending.events.append(event)
-      pending.sent += 1
+    state.withLock {
+      $0.events.append(event)
+      $0.sent += 1
     }
     continuation.yield()
   }
-
   func drain() -> [CoreEvent] {
     state.withLock { pending in
-      let events = pending.events
-      pending.events = []
-      return events
+      defer { pending.events = [] }
+      return pending.events
     }
   }
-
   func finish() { continuation.finish() }
 }
-
-// MARK: - SidebarLoadSignposts
 
 /// Signposts that time the sidebar's loading, from launch to every list event and sidebar build.
 nonisolated public enum SidebarLoadSignposts {
   /// The sidebar's signposter.
   public static let signposter = OSSignposter(
     subsystem: "ai.omnigent.performance", category: "sidebar")
-
   /// Whether something records them.
   public static var isEnabled: Bool { signposter.isEnabled }
-
   /// Marks a moment of the load: `name` with `detail`, and the thread's CPU time so far.
   public static func mark(_ name: StaticString, _ detail: @autoclosure () -> String = "") {
     guard signposter.isEnabled else { return }
@@ -514,7 +439,6 @@ nonisolated public enum SidebarLoadSignposts {
     let text = detail()
     signposter.emitEvent(name, "\(text, privacy: .public) cpu=\(cpu)")
   }
-
   /// Runs `body` inside an interval named `name`, its end carrying `detail` and the CPU time.
   public static func measure<Result>(
     _ name: StaticString, detail: (Result) -> String = { _ in "" }, _ body: () throws -> Result
@@ -527,7 +451,6 @@ nonisolated public enum SidebarLoadSignposts {
     signposter.endInterval(name, state, "\(text, privacy: .public) cpu=\(cpu)")
     return result
   }
-
   /// What a sidebar event is, with its rows; `nil` for other events.
   public static func kind(of event: CoreEvent) -> String? {
     switch event {
@@ -543,7 +466,6 @@ nonisolated public enum SidebarLoadSignposts {
     default: nil
     }
   }
-
   private static func kind(of change: SessionListChange) -> String {
     switch change {
     case .reset(let sessions): "reset \(sessions.count)"
@@ -551,7 +473,6 @@ nonisolated public enum SidebarLoadSignposts {
     case .remove(let ids): "remove \(ids.count)"
     }
   }
-
   static func threadCPUMilliseconds() -> UInt64 {
     clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) / 1_000_000
   }

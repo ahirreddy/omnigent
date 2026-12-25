@@ -1,5 +1,4 @@
-//! Where a session's tasks stand: a plan's steps, or the agent's own task list when the session
-//! has no plan (`web/src/lib/sessionJournal.ts`).
+//! Where a session's tasks stand: a plan's steps, or the agent's own task list when the session has no plan (`web/src/lib/sessionJournal.ts`).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -7,26 +6,21 @@ use super::{
     GraphRevision, JournalEntry, JournalEntryKind, PlanStep, StepStatus, current_plan,
     plan_graph_revision,
 };
+use crate::macros::{pub_enums, pub_structs};
 
-/// Where a task stands. A started step runs only while the session works; a step with no status
-/// is ready once every step it depends on is done.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-pub enum StepState {
-    /// Waits for the steps it depends on.
-    Waiting,
-    /// Can start.
-    Ready,
-    /// Started while the session works.
-    Running,
-    /// Started, but the session stopped.
-    Stopped,
-    /// Waits for the user.
-    NeedsInput,
-    /// Done.
-    Done,
-    /// Failed.
-    Failed,
+pub_enums! {
+    /// Where a task stands.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+    #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+    pub enum StepState {
+        Waiting => "Waits for the steps it depends on.",
+        Ready => "Can start.",
+        Running => "Started while the session works.",
+        Stopped => "Started, but the session stopped.",
+        NeedsInput => "Waits for the user.",
+        Done => "Done.",
+        Failed => "Failed.",
+    }
 }
 
 impl StepState {
@@ -45,50 +39,42 @@ impl StepState {
     }
 }
 
-/// An item of the agent's own task list, as its harness reports it.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-pub struct NativeTask {
-    /// The task's id (Claude's task ids), else `task-<n>` by its place in the list.
-    pub id: String,
-    /// What it is.
-    pub content: String,
-    /// Where it stands.
-    pub status: NativeTaskStatus,
-    /// What the agent says it is doing while in progress.
-    pub active_form: Option<String>,
+pub_structs! {
+    /// An item of the agent's own task list, as its harness reports it.
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+    pub struct NativeTask {
+        pub id: String => "The task's id (Claude's task ids), else `task-<n>` by its place in the list.",
+        pub content: String => "What it is.",
+        pub status: NativeTaskStatus => "Where it stands.",
+        pub active_form: Option<String> => "What the agent says it is doing while in progress.",
+    }
 }
 
-/// Where an item of the agent's own list stands.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-pub enum NativeTaskStatus {
-    /// Not started.
-    Pending,
-    /// In progress.
-    InProgress,
-    /// Completed.
-    Completed,
+pub_enums! {
+    /// Where an item of the agent's own list stands.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+    #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+    pub enum NativeTaskStatus {
+        Pending => "Not started.",
+        InProgress => "In progress.",
+        Completed => "Completed.",
+    }
 }
 
-/// One task and where it stands.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct StepProgress {
-    /// The step, or the agent's task as one.
-    pub step: PlanStep,
-    /// Where it stands.
-    pub state: StepState,
-    /// Its newest status; `None` until it has one.
-    pub status: Option<JournalEntry>,
-    /// When its current attempt started, in epoch seconds, if it wrote a start.
-    pub started_at: Option<i64>,
-    /// An item of the agent's own list, which has no history.
-    pub native: bool,
-    /// What the agent says it is doing while an item of its own list is in progress.
-    pub active_form: Option<String>,
+pub_structs! {
+    /// One task and where it stands.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct StepProgress {
+        pub step: PlanStep => "The step, or the agent's task as one.",
+        pub state: StepState => "Where it stands.",
+        pub status: Option<JournalEntry> => "Its newest status; `None` until it has one.",
+        pub started_at: Option<i64> => "When its current attempt started, in epoch seconds, if it wrote a start.",
+        pub native: bool => "An item of the agent's own list, which has no history.",
+        pub active_form: Option<String> => "What the agent says it is doing while an item of its own list is in progress.",
+    }
 }
 
-/// The start of the attempt that wrote a step's newest status, if it wrote one.
 fn attempt_start<'a>(statuses: &[&'a JournalEntry]) -> Option<&'a JournalEntry> {
     let last = statuses.len().checked_sub(1)?;
     for (index, entry) in statuses.iter().enumerate().rev() {
@@ -117,7 +103,6 @@ pub fn is_restart(entry: &JournalEntry, earlier: &[&JournalEntry]) -> bool {
         })
 }
 
-/// The status entries of each step, oldest first, since the last run boundary.
 fn statuses_by_step(entries: &[JournalEntry]) -> BTreeMap<&str, Vec<&JournalEntry>> {
     let mut statuses: BTreeMap<&str, Vec<&JournalEntry>> = BTreeMap::new();
     for entry in entries {
@@ -185,8 +170,7 @@ pub fn step_progress(
     progress
 }
 
-/// The steps to show when the agent wrote statuses but no plan: one per step it named
-/// (`stepsWithoutPlan`).
+/// The steps to show when the agent wrote statuses but no plan: one per step it named (`stepsWithoutPlan`).
 #[must_use]
 pub fn steps_without_plan(entries: &[JournalEntry]) -> Vec<PlanStep> {
     let mut ids: Vec<&str> = Vec::new();
@@ -208,9 +192,7 @@ pub fn steps_without_plan(entries: &[JournalEntry]) -> Vec<PlanStep> {
         .collect()
 }
 
-/// The tasks that cannot start because a task they wait on failed, directly or through tasks
-/// that have not started either: each one's failed tasks by id, nearest first
-/// (`failedUpstream`).
+/// The tasks that cannot start because a task they wait on failed, directly or through tasks that have not started either: each one's failed tasks by id, nearest first (`failedUpstream`).
 #[must_use]
 pub fn failed_upstream(progress: &[StepProgress]) -> BTreeMap<String, Vec<String>> {
     let by_id: BTreeMap<&str, &StepProgress> = progress
@@ -258,8 +240,7 @@ pub fn finished_task_count(progress: &[StepProgress]) -> usize {
     tally(progress, StepState::Done) + tally(progress, StepState::Failed)
 }
 
-/// Whether the plan is complete: its final steps are done, and no newer plan or status added
-/// unfinished work before them (`isPlanComplete`).
+/// Whether the plan is complete: its final steps are done, and no newer plan or status added unfinished work before them (`isPlanComplete`).
 #[must_use]
 pub fn is_plan_complete(progress: &[StepProgress], revision: Option<&GraphRevision>) -> bool {
     let dependencies: BTreeSet<&str> = progress
@@ -313,8 +294,7 @@ fn final_step_complete(
     true
 }
 
-/// Where each item of the agent's own list stands (`nativeTaskProgress`): an item in progress
-/// runs only while the session works.
+/// Where each item of the agent's own list stands (`nativeTaskProgress`): an item in progress runs only while the session works.
 #[must_use]
 pub fn native_task_progress(
     tasks: &[NativeTask],
@@ -357,19 +337,17 @@ pub fn native_task_progress(
         .collect()
 }
 
-/// A session's tasks: its plan's steps when it has a plan, otherwise the agent's own list.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SessionTaskList {
-    /// The plan the tasks come from; `None` for the agent's own list.
-    pub plan: Option<JournalEntry>,
-    /// The tasks.
-    pub progress: Vec<StepProgress>,
-    /// The tasks are the agent's own list.
-    pub native: bool,
+pub_structs! {
+    /// A session's tasks: its plan's steps when it has a plan, otherwise the agent's own list.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct SessionTaskList {
+        pub plan: Option<JournalEntry> => "The plan the tasks come from; `None` for the agent's own list.",
+        pub progress: Vec<StepProgress> => "The tasks.",
+        pub native: bool => "The tasks are the agent's own list.",
+    }
 }
 
-/// The tasks to show (`sessionTaskList`). A plan, or statuses written without one, win over the
-/// agent's own list, so a workflow never shows two lists.
+/// The tasks to show (`sessionTaskList`).
 #[must_use]
 pub fn session_task_list(
     entries: &[JournalEntry],
@@ -413,8 +391,7 @@ impl PausedLabel {
     }
 }
 
-/// What an idle list says when it has tasks the agent could run and none waits for the user
-/// (`pausedLabel`); `None` while the session works.
+/// What an idle list says when it has tasks the agent could run and none waits for the user (`pausedLabel`); `None` while the session works.
 #[must_use]
 pub fn paused_label(
     progress: &[StepProgress],
@@ -429,8 +406,7 @@ pub fn paused_label(
     )
 }
 
-/// [`paused_label`] for a plan whose graph revision is known apart from `entries`, such as a
-/// workflow run's, whose entries are only its steps' statuses.
+/// [`paused_label`] for a plan whose graph revision is known apart from `entries`, such as a workflow run's, whose entries are only its steps' statuses.
 #[must_use]
 pub fn paused_label_at(
     progress: &[StepProgress],
@@ -464,9 +440,7 @@ pub fn paused_label_at(
     })
 }
 
-/// The chat's one-line task preview after "Tasks 3/7" (`taskPreviewText`): a task waiting for
-/// the user, else the one running, stopped or next, or how the tasks finished. `None` without
-/// tasks.
+/// The chat's one-line task preview after "Tasks 3/7" (`taskPreviewText`): a task waiting for the user, else the one running, stopped or next, or how the tasks finished.
 #[must_use]
 pub fn task_preview_text(
     progress: &[StepProgress],
@@ -540,8 +514,7 @@ pub fn todo_marker_id(task_id: &str, status: &str) -> String {
     format!("todo-{task_id}-{status}")
 }
 
-/// The chat marker a task links to (`taskMarkerTarget`): its newest start while it runs or is
-/// stopped, else where it ended; `None` before it starts.
+/// The chat marker a task links to (`taskMarkerTarget`): its newest start while it runs or is stopped, else where it ended; `None` before it starts.
 #[must_use]
 pub fn task_marker_target(item: &StepProgress) -> Option<String> {
     if !item.native {

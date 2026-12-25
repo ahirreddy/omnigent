@@ -1,7 +1,6 @@
 //! Sidebar projects and open folder pagination.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
 
 use futures::future::AbortHandle;
 use omnigent_core::SessionError;
@@ -16,7 +15,7 @@ use crate::errors::CoreError;
 use crate::events::CoreEvent;
 use crate::list_driver::ListMsg;
 use crate::macros::{export_fns, ffi_records};
-use crate::runtime::post;
+use crate::runtime::abort_opt;
 use crate::sessions::ProjectSummary;
 
 const PROJECT_PAGE_LIMIT: u32 = 20;
@@ -89,9 +88,7 @@ impl Folders {
     }
 
     pub(crate) fn cancel_poll(&mut self) {
-        if let Some(timer) = self.poll.take() {
-            timer.abort();
-        }
+        abort_opt(&mut self.poll);
     }
 
     pub(crate) fn rows(&self) -> impl Iterator<Item = &SessionSummary> {
@@ -242,20 +239,15 @@ impl Engine {
         folders.cancel_poll();
         folders.projects_read = folders.projects_read.wrapping_add(1);
         let read = folders.projects_read;
-        let sessions = Arc::clone(&self.sessions);
-        let tx = self.sender();
-        self.host.spawn(async move {
+        self.spawn_msg(move |sessions| async move {
             let (projects, mode) =
                 futures::future::join(sessions.projects(), sessions.project_sort_mode()).await;
             let result = projects.and_then(|projects| mode.map(|mode| (projects, mode)));
-            post(
-                &tx,
-                Msg::List(ListMsg::ProjectsLoaded {
-                    read,
-                    periodic,
-                    result,
-                }),
-            );
+            Msg::List(ListMsg::ProjectsLoaded {
+                read,
+                periodic,
+                result,
+            })
         });
     }
 
@@ -269,10 +261,11 @@ impl Engine {
             return;
         }
         if !self.is_demo() {
-            let tx = self.sender();
-            self.list.folders.poll = Some(self.host.after(PROJECT_POLL_INTERVAL_MS, move || {
-                post(&tx, Msg::List(ListMsg::PollProjects { read }));
-            }));
+            self.list.folders.poll = Some(self.host.post_after(
+                PROJECT_POLL_INTERVAL_MS,
+                &self.tx,
+                Msg::List(ListMsg::PollProjects { read }),
+            ));
         }
         self.list.folders.projects_answered = true;
         match result {
@@ -285,13 +278,8 @@ impl Engine {
                     return;
                 }
                 folders.reported_sort = Some(mode);
-                let viewer = match &self.phase {
-                    crate::events::ConnectionPhase::Connected { server } => {
-                        Some(server.user_id.as_str())
-                    }
-                    _ => None,
-                };
-                self.read.set_projects(&projects, viewer);
+                let viewer = self.viewer_id().map(str::to_owned);
+                self.read.set_projects(&projects, viewer.as_deref());
                 self.publish_unread();
                 self.observe_attention();
                 self.emit(CoreEvent::ProjectsLoaded {
@@ -415,22 +403,17 @@ impl Engine {
         } else {
             PROJECT_PAGE_LIMIT
         };
-        let sessions = Arc::clone(&self.sessions);
-        let tx = self.sender();
         let folder = folder.to_owned();
-        self.host.spawn(async move {
+        self.spawn_msg(move |sessions| async move {
             let result = sessions
                 .project_session_page(&project.name, after.as_deref(), limit)
                 .await;
-            post(
-                &tx,
-                Msg::List(ListMsg::FolderLoaded {
-                    folder,
-                    token,
-                    read,
-                    result,
-                }),
-            );
+            Msg::List(ListMsg::FolderLoaded {
+                folder,
+                token,
+                read,
+                result,
+            })
         });
     }
 

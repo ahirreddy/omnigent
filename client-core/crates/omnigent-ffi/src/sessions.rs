@@ -53,7 +53,9 @@ use crate::configuration::SessionConfiguration;
 use crate::creation::{CreationGit, CreationHost, RunnerLaunch, SandboxProviderOption};
 use crate::engine::{Msg, lock};
 use crate::errors::CoreError;
-use crate::macros::{export_fns, ffi_records, map_vec, session_methods, struct_from};
+use crate::macros::{
+    export_fns, export_impl, ffi_enums, ffi_records, map_vec, session_methods, struct_from,
+};
 use crate::transcript::SessionGoalObservation;
 
 ffi_records! {
@@ -133,46 +135,24 @@ ffi_records! {
     pub struct ShellInput { refusal: Option<String> }
 }
 
-/// A change to a session's organization metadata.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Enum)]
-#[allow(missing_docs, reason = "variants mirror session metadata edits")]
-pub enum SessionChange {
-    Title {
-        title: String,
-    },
-    Pinned {
-        pinned: bool,
-    },
-    Archived {
-        archived: bool,
-        delete_worktree: bool,
-    },
-    Project {
-        project_id: Option<String>,
-    },
-    Muted {
-        muted: bool,
-    },
-}
-
-/// Incremental or full update to the session list.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
-#[allow(
-    missing_docs,
-    reason = "variants mirror session list update operations"
-)]
-pub enum SessionListChange {
-    Reset { sessions: Vec<SessionSummary> },
-    Upsert { sessions: Vec<SessionSummary> },
-    Remove { ids: Vec<String> },
-}
-
-/// Outcome of moving a session into a newly provisioned sandbox.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
-#[allow(missing_docs, reason = "variants mirror sandbox move outcomes")]
-pub enum SandboxMoveOutcome {
-    Started,
-    Unconfirmed { error: CoreError },
+ffi_enums! {
+    /// A change to a session's organization metadata.
+    [Clone, PartialEq, Eq, Hash]
+    pub enum SessionChange {
+        Title { title: String },
+        Pinned { pinned: bool },
+        Archived { archived: bool, delete_worktree: bool },
+        Project { project_id: Option<String> },
+        Muted { muted: bool },
+    }
+    /// Incremental or full update to the session list.
+    pub enum SessionListChange {
+        Reset { sessions: Vec<SessionSummary> },
+        Upsert { sessions: Vec<SessionSummary> },
+        Remove { ids: Vec<String> },
+    }
+    /// Outcome of moving a session into a newly provisioned sandbox.
+    pub enum SandboxMoveOutcome { Started, Unconfirmed { error: CoreError } }
 }
 
 /// Receives intermediate Canvas pages before the full board completes.
@@ -188,44 +168,22 @@ pub struct SessionIndex {
     index: Mutex<CoreIndex>,
 }
 
-#[uniffi::export]
-impl SessionIndex {
+export_impl!(SessionIndex {
     /// Creates an empty session index.
-    #[uniffi::constructor]
-    pub fn new() -> Arc<Self> {
-        Arc::new(Self::default())
-    }
-
+    new fn new() -> Arc<Self> => Arc::new(Self::default());
     /// Replaces every session and unread id set.
-    pub fn reset(
-        &self,
-        sessions: Vec<SessionSummary>,
-        unread_ids: Vec<String>,
-    ) -> SessionIndexChange {
-        let sessions = sessions.iter().map(CoreSummary::from).collect();
-        lock(&self.index).reset(sessions, unread_ids.into_iter().collect())
-    }
-
+    fn reset(sessions: Vec<SessionSummary>, unread_ids: Vec<String>) -> SessionIndexChange => |this|
+        lock(&this.index).reset(sessions.iter().map(CoreSummary::from).collect(), unread_ids.into_iter().collect());
     /// Applies upserted sessions and removed session ids.
-    pub fn update(
-        &self,
-        upserted: Vec<SessionSummary>,
-        removed: Vec<String>,
-    ) -> SessionIndexChange {
-        let upserted = upserted.iter().map(CoreSummary::from).collect();
-        lock(&self.index).update(upserted, &removed)
-    }
-
+    fn update(upserted: Vec<SessionSummary>, removed: Vec<String>) -> SessionIndexChange => |this|
+        lock(&this.index).update(upserted.iter().map(CoreSummary::from).collect(), &removed);
     /// Replaces the unread session ids.
-    pub fn set_unread(&self, unread_ids: Vec<String>) -> SessionIndexChange {
-        lock(&self.index).set_unread(unread_ids.into_iter().collect())
-    }
-
+    fn set_unread(unread_ids: Vec<String>) -> SessionIndexChange => |this|
+        lock(&this.index).set_unread(unread_ids.into_iter().collect());
     /// Updates the search text and filter.
-    pub fn set_query(&self, text: String, filter: SessionFilter) -> SessionIndexChange {
-        lock(&self.index).set_query(&text, filter)
-    }
-}
+    fn set_query(text: String, filter: SessionFilter) -> SessionIndexChange => |this|
+        lock(&this.index).set_query(&text, filter);
+});
 
 struct_from!(CoreSummary => SessionSummary {
     same: [
@@ -324,6 +282,10 @@ impl From<&SessionSummary> for CoreSummary {
     }
 }
 
+fn core_summaries(sessions: &[SessionSummary]) -> Vec<CoreSummary> {
+    sessions.iter().map(Into::into).collect()
+}
+
 fn core_canvas_inputs(
     sessions: &[SessionSummary],
     projects: Vec<ProjectSummary>,
@@ -334,7 +296,7 @@ fn core_canvas_inputs(
     BTreeMap<String, CanvasPosition>,
 ) {
     (
-        sessions.iter().map(Into::into).collect(),
+        core_summaries(sessions),
         projects,
         saved.into_iter().collect(),
     )
@@ -342,28 +304,14 @@ fn core_canvas_inputs(
 
 export_fns! {
     /// Filters and orders `sessions` matching `text` and `filter`.
-    fn filter_sessions(
-        sessions: Vec<SessionSummary>,
-        text: String,
-        filter: SessionFilter,
-    ) -> Vec<SessionSummary> => {
-        let core: Vec<CoreSummary> = sessions.iter().map(Into::into).collect();
-        let matched = session_query::matching(&core, &text, filter);
-        let mut by_id: HashMap<String, SessionSummary> = sessions
-            .into_iter()
-            .map(|summary| (summary.id.clone(), summary))
-            .collect();
-        matched.into_iter().filter_map(|summary| by_id.remove(&summary.id)).collect()
+    fn filter_sessions(sessions: Vec<SessionSummary>, text: String, filter: SessionFilter) -> Vec<SessionSummary> => {
+        let matched = session_query::matching(&core_summaries(&sessions), &text, filter);
+        let mut by_id: HashMap<String, SessionSummary> = sessions.into_iter().map(|s| (s.id.clone(), s)).collect();
+        matched.into_iter().filter_map(|s| by_id.remove(&s.id)).collect()
     };
     /// Returns session ids belonging to each project in `sessions`' order.
-    fn project_members(
-        projects: Vec<ProjectSummary>,
-        sessions: Vec<SessionSummary>,
-        viewer_id: Option<String>,
-    ) -> Vec<Vec<String>> => {
-        let sessions: Vec<CoreSummary> = sessions.iter().map(Into::into).collect();
-        projects::project_members(&projects, &sessions, viewer_id.as_deref())
-    };
+    fn project_members(projects: Vec<ProjectSummary>, sessions: Vec<SessionSummary>, viewer_id: Option<String>) -> Vec<Vec<String>> =>
+        projects::project_members(&projects, &core_summaries(&sessions), viewer_id.as_deref());
     /// Returns whether `viewer_id` owns `session`.
     fn session_is_owned_by(session: SessionSummary, viewer_id: Option<String>) -> bool
         => CoreSummary::from(&session).is_owned_by(viewer_id.as_deref());
@@ -372,23 +320,15 @@ export_fns! {
         => CoreSummary::from(&session).is_nested_member();
     /// Returns whether `session` displays as pinned.
     fn session_shows_pinned(session: SessionSummary, representative: Option<SessionSummary>) -> bool
-        => families::shows_pinned(
-            &CoreSummary::from(&session),
-            representative.as_ref().map(CoreSummary::from).as_ref(),
-        );
+        => families::shows_pinned(&CoreSummary::from(&session), representative.as_ref().map(CoreSummary::from).as_ref());
     /// Returns whether `session` consumes a pin slot when pinned.
-    fn session_is_pin_unit(session: SessionSummary) -> bool
-        => families::is_pin_unit(&CoreSummary::from(&session));
+    fn session_is_pin_unit(session: SessionSummary) -> bool => families::is_pin_unit(&CoreSummary::from(&session));
     /// Returns whether `sessions` can move to a project together.
-    fn sessions_can_move_together(sessions: Vec<SessionSummary>) -> bool => {
-        let core: Vec<CoreSummary> = sessions.iter().map(Into::into).collect();
-        families::can_move_together(&core)
-    };
+    fn sessions_can_move_together(sessions: Vec<SessionSummary>) -> bool
+        => families::can_move_together(&core_summaries(&sessions));
     /// Counts pin slots occupied by `sessions`.
-    fn pinned_unit_count(sessions: Vec<SessionSummary>) -> u32 => {
-        let core: Vec<CoreSummary> = sessions.iter().map(Into::into).collect();
-        u32::try_from(families::pinned_units(&core).len()).unwrap_or(u32::MAX)
-    };
+    fn pinned_unit_count(sessions: Vec<SessionSummary>) -> u32
+        => u32::try_from(families::pinned_units(&core_summaries(&sessions)).len()).unwrap_or(u32::MAX);
     /// Returns the display title of `filter`.
     fn session_filter_title(filter: SessionFilter) -> String => filter.title().to_owned();
     /// Computes attention state for `session`.
@@ -397,77 +337,54 @@ export_fns! {
     /// Computes attention totals across `sessions`.
     fn attention_totals(sessions: Vec<SessionSummary>, unread_ids: Vec<String>) -> AttentionTotals => {
         let unread: HashSet<String> = unread_ids.into_iter().collect();
-        let core: Vec<CoreSummary> = sessions.iter().map(Into::into).collect();
-        AttentionTotals::of(&core, |id| unread.contains(id))
+        AttentionTotals::of(&core_summaries(&sessions), |id| unread.contains(id))
     };
 }
 
 export_fns! {
     /// Computes each host's execution environment relative to `server_url`.
-    fn host_environments(
-        hosts: Vec<CreationHost>,
-        server_url: String,
-        this_machine_host_id: Option<String>,
-    ) -> Vec<HostEnvironment> => {
+    fn host_environments(hosts: Vec<CreationHost>, server_url: String, this_machine_host_id: Option<String>) -> Vec<HostEnvironment> => {
         let hosts: Vec<core_creation::CreationHost> = map_vec(hosts);
         let this_machine = environment::this_machine_host_id(
-            this_machine_host_id.as_deref(),
-            environment::server_is_local(&server_url),
-            &hosts,
+            this_machine_host_id.as_deref(), environment::server_is_local(&server_url), &hosts,
         );
-        hosts
-            .iter()
-            .map(|host| HostEnvironment {
-                host_id: host.host_id.clone(),
-                environment: environment::session_environment(Some(&host.host_id), &hosts, this_machine),
-            })
-            .collect()
+        hosts.iter().map(|h| HostEnvironment {
+            host_id: h.host_id.clone(),
+            environment: environment::session_environment(Some(&h.host_id), &hosts, this_machine),
+        }).collect()
     };
     /// Returns the host-choice token for managed sandboxes in project settings.
     fn project_sandbox_host_choice() -> String => core_settings::SANDBOX_HOST_CHOICE.to_owned();
     /// Builds kanban board columns for `project`.
     fn project_board(
-        project: ProjectSummary,
-        sessions: Vec<SessionSummary>,
-        unread_ids: Vec<String>,
-        draft_ids: Vec<String>,
-        viewer_id: Option<String>,
-        query: String,
+        project: ProjectSummary, sessions: Vec<SessionSummary>, unread_ids: Vec<String>,
+        draft_ids: Vec<String>, viewer_id: Option<String>, query: String,
     ) -> Vec<BoardColumn> => {
-        let unread: HashSet<String> = unread_ids.into_iter().collect();
-        let drafts: HashSet<String> = draft_ids.into_iter().collect();
-        let summaries: Vec<CoreSummary> = sessions.iter().map(Into::into).collect();
+        let (unread, drafts): (HashSet<String>, HashSet<String>) = (unread_ids.into_iter().collect(), draft_ids.into_iter().collect());
+        let summaries = core_summaries(&sessions);
         let rows = board_core::board_sessions(&project, &summaries, viewer_id.as_deref());
-        let columns = board_core::board_columns(&rows, |session| {
-            board_core::lane_of(session, unread.contains(&session.id), drafts.contains(&session.id))
-        });
+        let columns = board_core::board_columns(&rows, |s| board_core::lane_of(s, unread.contains(&s.id), drafts.contains(&s.id)));
         let by_id: HashMap<&str, &CoreSummary> = rows.iter().map(|s| (s.id.as_str(), *s)).collect();
-        board_core::filter_columns(columns, &query, |id| by_id.get(id).map(|row| (*row).clone()))
+        board_core::filter_columns(columns, &query, |id| by_id.get(id).map(|r| (*r).clone()))
     };
     /// Returns the display title of a kanban lane.
     fn board_lane_title(lane: BoardLane) -> String => lane.title().to_owned();
     /// Returns session ids whose read marks change for a board drag action.
-    fn board_read_marks(
-        card: BoardCard,
-        action: BoardDropAction,
-        unread_ids: Vec<String>,
-    ) -> Vec<String> => {
+    fn board_read_marks(card: BoardCard, action: BoardDropAction, unread_ids: Vec<String>) -> Vec<String> => {
         let unread: HashSet<String> = unread_ids.into_iter().collect();
         board_core::read_marks(&card, action, |id| unread.contains(id))
     };
     /// Returns ids of sessions that newly arrived on the board.
     fn board_arrivals(sessions: Vec<SessionSummary>, known_ids: Vec<String>, now: i64) -> Vec<String> => {
         let known: BTreeSet<String> = known_ids.into_iter().collect();
-        let summaries: Vec<CoreSummary> = sessions.iter().map(Into::into).collect();
-        board_core::arrivals(&summaries, &known, now)
+        board_core::arrivals(&core_summaries(&sessions), &known, now)
     };
     /// Returns the grantee identifier meaning anyone with the link.
     fn public_grantee() -> String => share_core::PUBLIC_GRANTEE.to_owned();
     /// Formats a reply draft's message with quoted blocks.
     fn reply_draft_message(draft: ReplyDraft) -> String => draft.message();
     /// Returns `draft` quoting `selection`.
-    fn reply_draft_quoting(draft: ReplyDraft, selection: String) -> ReplyDraft
-        => draft.quoting(&selection);
+    fn reply_draft_quoting(draft: ReplyDraft, selection: String) -> ReplyDraft => draft.quoting(&selection);
     /// Returns `draft` with quote `index` removed.
     fn reply_draft_removing(draft: ReplyDraft, index: u32) -> ReplyDraft
         => draft.removing(usize::try_from(index).unwrap_or(usize::MAX));
@@ -476,16 +393,10 @@ export_fns! {
 export_fns! {
     /// Checks whether composer `text` is a shell command and why it may be refused.
     fn composer_shell_input(
-        text: String,
-        harness: Option<String>,
-        permission_level: Option<i64>,
-        mentions: bool,
-        quotes: bool,
-        review_comments: bool,
+        text: String, harness: Option<String>, permission_level: Option<i64>,
+        mentions: bool, quotes: bool, review_comments: bool,
     ) -> Option<ShellInput> => {
-        let context = omnigent_core::shell_input::ShellSendContext {
-            mentions, quotes, review_comments,
-        };
+        let context = omnigent_core::shell_input::ShellSendContext { mentions, quotes, review_comments };
         omnigent_core::shell_input::shell_input(&text, harness.as_deref(), permission_level, context)
             .map(|input| ShellInput { refusal: input.refusal.map(str::to_owned) })
     };
@@ -493,96 +404,52 @@ export_fns! {
     fn offers_smart_routing(configuration: SessionConfiguration, options: SlashOptions) -> bool
         => slash_core::offers_smart_routing(&configuration.into(), &options);
     /// Builds the slash menu for a session.
-    fn slash_commands(
-        configuration: SessionConfiguration,
-        skills: Vec<Skill>,
-        options: SlashOptions,
-    ) -> Vec<SlashCommand> => slash_core::slash_commands(&configuration.into(), &skills, &options);
+    fn slash_commands(configuration: SessionConfiguration, skills: Vec<Skill>, options: SlashOptions) -> Vec<SlashCommand>
+        => slash_core::slash_commands(&configuration.into(), &skills, &options);
     /// Formats `skills` as slash menu entries for `harness`.
     fn skill_commands(harness: Option<String>, skills: Vec<Skill>) -> Vec<SlashCommand>
         => slash_core::skill_commands(harness.as_deref(), &skills);
     /// Resolves what sending `text` triggers in the slash command system.
     fn slash_action(
-        text: String,
-        has_attachments: bool,
-        configuration: SessionConfiguration,
-        skills: Vec<Skill>,
-        options: SlashOptions,
-    ) -> Option<SlashAction> => slash_core::slash_action(
-        &text,
-        has_attachments,
-        &configuration.into(),
-        &skills,
-        &options,
-    );
+        text: String, has_attachments: bool, configuration: SessionConfiguration,
+        skills: Vec<Skill>, options: SlashOptions,
+    ) -> Option<SlashAction>
+        => slash_core::slash_action(&text, has_attachments, &configuration.into(), &skills, &options);
     /// Formats `/context` usage text.
-    fn context_report(
-        configuration: Option<SessionConfiguration>,
-        tokens_used: Option<u64>,
-        context_window: Option<u64>,
-        items: u64,
-    ) -> String => {
+    fn context_report(configuration: Option<SessionConfiguration>, tokens_used: Option<u64>, context_window: Option<u64>, items: u64) -> String => {
         let configuration = configuration.map(Into::into);
-        slash_core::context_report(
-            configuration.as_ref(),
-            slash_core::ContextUsage { tokens_used, context_window, items },
-        )
+        slash_core::context_report(configuration.as_ref(), slash_core::ContextUsage { tokens_used, context_window, items })
     };
     /// Formats `@`-mentioned workspace path markers for `harness`.
     fn mention_preamble(harness: Option<String>, paths: Vec<String>) -> String
         => omnigent_core::mentions::mention_preamble(harness.as_deref(), &paths);
     /// Formats `/mcp` text for the session's MCP servers.
-    fn mcp_report(servers: Option<Vec<String>>) -> String
-        => slash_core::mcp_report(servers.as_deref());
+    fn mcp_report(servers: Option<Vec<String>>) -> String => slash_core::mcp_report(servers.as_deref());
     /// Returns the board id for sessions outside any project.
     fn main_canvas_id() -> String => canvas_core::MAIN_CANVAS_ID.to_owned();
     /// Returns the canvas board id for `session`.
-    fn canvas_id_for(
-        session: SessionSummary,
-        projects: Vec<ProjectSummary>,
-        viewer_id: Option<String>,
-    ) -> String => canvas_core::canvas_id_for(&(&session).into(), &projects, viewer_id.as_deref());
+    fn canvas_id_for(session: SessionSummary, projects: Vec<ProjectSummary>, viewer_id: Option<String>) -> String
+        => canvas_core::canvas_id_for(&(&session).into(), &projects, viewer_id.as_deref());
     /// Returns whether `session` appears on the Canvas page.
     fn is_canvas_session(session: SessionSummary, viewer_id: Option<String>) -> bool
         => canvas_core::is_canvas_session(&(&session).into(), viewer_id.as_deref());
     /// Computes merged card positions for the Canvas page.
-    #[allow(
-        clippy::implicit_hasher,
-        reason = "UniFFI maps records to HashMap with the default hasher"
-    )]
+    #[allow(clippy::implicit_hasher, reason = "UniFFI maps records to HashMap with the default hasher")]
     fn canvas_positions(
-        sessions: Vec<SessionSummary>,
-        projects: Vec<ProjectSummary>,
-        saved: HashMap<String, CanvasPosition>,
-        viewer_id: Option<String>,
+        sessions: Vec<SessionSummary>, projects: Vec<ProjectSummary>,
+        saved: HashMap<String, CanvasPosition>, viewer_id: Option<String>,
     ) -> HashMap<String, CanvasPosition> => {
         let (sessions, projects, saved) = core_canvas_inputs(&sessions, projects, saved);
-        canvas_core::merge_canvas_positions(&sessions, &projects, &saved, viewer_id.as_deref())
-            .into_iter()
-            .collect()
+        canvas_core::merge_canvas_positions(&sessions, &projects, &saved, viewer_id.as_deref()).into_iter().collect()
     };
     /// Lays out `canvas_id`'s cards afresh.
-    #[allow(
-        clippy::implicit_hasher,
-        reason = "UniFFI maps records to HashMap with the default hasher"
-    )]
+    #[allow(clippy::implicit_hasher, reason = "UniFFI maps records to HashMap with the default hasher")]
     fn reset_canvas_positions(
-        sessions: Vec<SessionSummary>,
-        projects: Vec<ProjectSummary>,
-        saved: HashMap<String, CanvasPosition>,
-        viewer_id: Option<String>,
-        canvas_id: String,
+        sessions: Vec<SessionSummary>, projects: Vec<ProjectSummary>,
+        saved: HashMap<String, CanvasPosition>, viewer_id: Option<String>, canvas_id: String,
     ) -> HashMap<String, CanvasPosition> => {
         let (sessions, projects, saved) = core_canvas_inputs(&sessions, projects, saved);
-        canvas_core::reset_canvas_positions(
-            &sessions,
-            &projects,
-            &saved,
-            viewer_id.as_deref(),
-            &canvas_id,
-        )
-        .into_iter()
-        .collect()
+        canvas_core::reset_canvas_positions(&sessions, &projects, &saved, viewer_id.as_deref(), &canvas_id).into_iter().collect()
     };
 }
 
@@ -637,28 +504,16 @@ session_methods! {
     fwd project_working_sessions(project: ProjectSummary = r) -> u32;
     /// Searches sessions by title or message content.
     async fn search_sessions(query: String, in_messages: bool, limit: u32) -> Vec<SessionSummary>
-        => vec |s| s.search_sessions(
-            &query,
-            if in_messages { SearchScope::Content } else { SearchScope::Title },
-            limit,
-        );
+        => vec |s| s.search_sessions(&query, if in_messages { SearchScope::Content } else { SearchScope::Title }, limit);
     /// Lists recent updated sessions for the command palette.
     fwd recent_palette_sessions(limit: u32) -> Vec<SessionSummary> => vec;
     /// Searches a page of unarchived session titles.
-    async fn search_session_titles(
-        query: String,
-        after: Option<String>,
-        limit: u32,
-    ) -> SessionSearchPage
+    async fn search_session_titles(query: String, after: Option<String>, limit: u32) -> SessionSearchPage
         => into |s| s.search_session_page(&query, SearchScope::Title, false, after.as_deref(), limit);
     /// Reads stored new-session defaults for `project`.
     fwd project_settings(project: ProjectSummary = r) -> ProjectSettings;
     /// Saves new-session defaults for `project`.
-    fwd save_project_settings(
-        project: ProjectSummary = r,
-        settings: ProjectSettings = r,
-        always_use_worktree: bool,
-    ) -> ProjectSummary;
+    fwd save_project_settings(project: ProjectSummary = r, settings: ProjectSettings = r, always_use_worktree: bool) -> ProjectSummary;
     /// Sets or clears `project`'s emoji icon.
     fwd set_project_icon(project: ProjectSummary = r, icon: Option<String> = d) -> ProjectSummary;
     /// Reads the current project sort mode.
@@ -699,20 +554,11 @@ session_methods! {
     /// Revokes `user_id`'s access on `session_id`.
     fwd revoke_session_access(session_id: String = r, user_id: String = r) -> ();
     /// Moves `session_id` to `host_id` in `workspace`.
-    fwd switch_session_host(
-        session_id: String = r,
-        host_id: String = r,
-        workspace: String = r,
-    ) -> RunnerLaunch => into;
+    fwd switch_session_host(session_id: String = r, host_id: String = r, workspace: String = r) -> RunnerLaunch => into;
     /// Resumes an unbound session on `host_id`.
-    async fn resume_session_on_host(
-        session_id: String,
-        host_id: String,
-        workspace: String,
-        git: Option<CreationGit>,
-    ) -> String => |s| async move {
+    async fn resume_session_on_host(session_id: String, host_id: String, workspace: String, git: Option<CreationGit>) -> String => |s| async move {
         let git = git.map(|mut git| {
-            git.base_branch = git.base_branch.filter(|base| !base.trim().is_empty());
+            git.base_branch = git.base_branch.filter(|b| !b.trim().is_empty());
             git
         });
         s.resume_session_on_host(&session_id, &host_id, &workspace, git.as_ref()).await
@@ -735,24 +581,15 @@ session_methods! {
     fwd start_harness_queue(session_id: String = r, action: String = r) -> ();
     /// Submits held composer content to the native harness queue or live turn.
     async fn submit_native_message(
-        session_id: String,
-        text: String,
-        hold: Option<u64>,
-        harness: Option<String>,
-        paths: Vec<String>,
-        queue_after_turn: bool,
+        session_id: String, text: String, hold: Option<u64>,
+        harness: Option<String>, paths: Vec<String>, queue_after_turn: bool,
     ) -> MessageSent => publish into |_this, s| s.submit_native_message(
         &session_id, &text, hold.map(HoldId::new), harness.as_deref(), &paths, queue_after_turn,
     );
     /// Reads skills available to `session_id`.
     fwd session_skills(session_id: String = r) -> SkillCatalog;
     /// Reads skills visible to `harness` at `path` on `host_id`.
-    fwd host_skills(
-        host_id: String = r,
-        harness: String = r,
-        path: String = r,
-        agent_id: Option<String> = d,
-    ) -> SkillCatalog;
+    fwd host_skills(host_id: String = r, harness: String = r, path: String = r, agent_id: Option<String> = d) -> SkillCatalog;
     /// Reads server-backed slash command options.
     fwd slash_options() -> SlashOptions;
     /// Enables or disables Smart Routing for `session_id`.
@@ -767,255 +604,118 @@ session_methods! {
     /// Restores a rewound prompt into its new session's composer.
     fwd restore_rewound_prompt(rewound: Rewound = r) -> RestoredPrompt;
     /// Enables or disables background session title generation.
-    fn set_background_session_titles(enabled: bool) -> ()
-        => |s| s.set_background_session_titles(enabled);
+    fn set_background_session_titles(enabled: bool) -> () => |s| s.set_background_session_titles(enabled);
     /// Invokes a skill command through the send gate.
-    async fn run_skill(
-        session_id: String,
-        text: String,
-        name: String,
-        arguments: String,
-    ) -> MessageSent
+    async fn run_skill(session_id: String, text: String, name: String, arguments: String) -> MessageSent
         => publish into |_this, s| s.send_command(&session_id, &text, SendPayload::Skill { name, arguments });
     /// Compacts conversation context through the send gate.
     async fn compact(session_id: String, text: String) -> MessageSent
         => publish into |_this, s| s.send_command(&session_id, &text, SendPayload::Compact);
     /// Reads the full Canvas board while reporting intermediate pages.
-    async fn canvas_sessions_with_progress(
-        viewer_id: Option<String>,
-        listener: Arc<dyn CanvasPageListener>,
-    ) -> Vec<SessionSummary> => vec |s| s.canvas_sessions_with_progress(viewer_id.as_deref(), move |rows| {
-        listener.on_page(map_vec(rows.to_vec()));
-    });
+    async fn canvas_sessions_with_progress(viewer_id: Option<String>, listener: Arc<dyn CanvasPageListener>) -> Vec<SessionSummary>
+        => vec |s| s.canvas_sessions_with_progress(viewer_id.as_deref(), move |rows| listener.on_page(map_vec(rows.to_vec())));
     /// Reads all Canvas sessions for `viewer_id`.
     fwd canvas_sessions(viewer_id: Option<String> = d) -> Vec<SessionSummary> => vec;
 }
 
-#[uniffi::export]
-impl ClientCore {
+session_methods! {
     /// Applies multiple session edits concurrently and returns any failures in input order.
-    pub async fn edit_sessions(&self, edits: Vec<SessionEdit>) -> Vec<SessionEditFailure> {
+    async fn edit_sessions(edits: Vec<SessionEdit>) -> plain Vec<SessionEditFailure> => raw |this| {
         let (ids, edits): (Vec<String>, Vec<_>) = edits
             .into_iter()
             .map(|edit| {
-                let change = self.core_change(edit.change);
+                let change = this.core_change(edit.change);
                 (edit.session_id.clone(), (edit.session_id, change))
             })
             .unzip();
-        let results = self.sessions().edit_sessions(edits).await;
-        self.events_published().await;
+        let results = this.sessions().edit_sessions(edits).await;
+        this.events_published().await;
         ids.into_iter()
             .zip(results)
             .filter_map(|(session_id, result)| {
-                result.err().map(|error| SessionEditFailure {
-                    session_id,
-                    error: CoreError::from(error),
-                })
+                result.err().map(|error| SessionEditFailure { session_id, error: CoreError::from(error) })
             })
             .collect()
-    }
-
+    };
     /// Saves the viewer's project mute state.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`CoreError::Session`].
-    pub async fn set_project_muted(
-        &self,
-        project: ProjectSummary,
-        muted: bool,
-    ) -> Result<ProjectSummary, CoreError> {
-        let project = self.sessions().set_project_muted(&project, muted).await?;
-        self.post(Msg::List(crate::list_driver::ListMsg::RefreshProjects));
+    async fn set_project_muted(project: ProjectSummary, muted: bool) -> ProjectSummary => raw |this| {
+        let project = this.sessions().set_project_muted(&project, muted).await?;
+        this.post(Msg::List(crate::list_driver::ListMsg::RefreshProjects));
         Ok(project)
-    }
-
+    };
     /// Returns a prose preview of `session_id`'s latest agent reply for its board card.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`CoreError::Session`].
-    pub async fn board_reply_preview(
-        &self,
-        session_id: String,
-    ) -> Result<Option<String>, CoreError> {
-        let reply = self
-            .sessions()
-            .last_reply(&session_id)
-            .await
-            .map_err(CoreError::from)?;
+    async fn board_reply_preview(session_id: String) -> Option<String> => raw |this| {
+        let reply = this.sessions().last_reply(&session_id).await.map_err(CoreError::from)?;
         Ok(reply
             .map(|text| board_core::leading_sentences(&text, board_core::REPLY_PREVIEW_SENTENCES))
             .filter(|preview| !preview.is_empty()))
-    }
-
+    };
     /// Lists sandbox providers that accept a moved session.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`CoreError::Session`].
-    pub async fn sandbox_move_options(&self) -> Result<Vec<SandboxProviderOption>, CoreError> {
-        let providers = self
-            .sessions()
-            .sandbox_move_options()
-            .await
-            .map_err(CoreError::from)?;
-        Ok(providers
-            .into_iter()
-            .map(|provider| SandboxProviderOption {
-                label: omnigent_core::sandbox::sandbox_option_label(Some(&provider)),
-                max_repos: 1,
-                provider: Some(provider),
-            })
-            .collect())
-    }
-
+    async fn sandbox_move_options() -> Vec<SandboxProviderOption> => raw |this| {
+        let providers = this.sessions().sandbox_move_options().await.map_err(CoreError::from)?;
+        Ok(providers.into_iter().map(|provider| SandboxProviderOption {
+            label: omnigent_core::sandbox::sandbox_option_label(Some(&provider)),
+            max_repos: 1,
+            provider: Some(provider),
+        }).collect())
+    };
     /// Moves `session_id` into a newly provisioned sandbox.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`CoreError::Session`] or [`CoreError::Entropy`].
-    pub async fn move_session_to_sandbox(
-        &self,
+    async fn move_session_to_sandbox(
         session_id: String,
         provider: Option<String>,
         repository: String,
         branch: String,
-    ) -> Result<SandboxMoveOutcome, CoreError> {
+    ) -> SandboxMoveOutcome => raw |this| {
         let target = switch_core::SandboxMoveTarget {
-            provider,
-            repository,
-            branch,
-            host_id: Some(self.random_host_id()?),
+            provider, repository, branch, host_id: Some(this.random_host_id()?),
         };
-        let moved = self
-            .sessions()
-            .move_session_to_sandbox(&session_id, &target)
-            .await
-            .map_err(CoreError::from)?;
-        Ok(match moved {
+        Ok(match this.sessions().move_session_to_sandbox(&session_id, &target).await.map_err(CoreError::from)? {
             switch_core::SandboxMove::Started => SandboxMoveOutcome::Started,
-            switch_core::SandboxMove::Unconfirmed(error) => SandboxMoveOutcome::Unconfirmed {
-                error: error.into(),
-            },
+            switch_core::SandboxMove::Unconfirmed(error) => SandboxMoveOutcome::Unconfirmed { error: error.into() },
         })
-    }
-
+    };
     /// Reads cost tags for `session_id` and its descendants in tree order.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`CoreError::Session`].
-    pub async fn agent_cost_tags(
-        &self,
-        session_id: String,
-    ) -> Result<Option<Vec<AgentCostTag>>, CoreError> {
-        let costs = self
-            .sessions()
-            .agent_costs(&session_id)
-            .await
-            .map_err(CoreError::from)?;
+    async fn agent_cost_tags(session_id: String) -> Option<Vec<AgentCostTag>> => raw |this| {
+        let costs = this.sessions().agent_costs(&session_id).await.map_err(CoreError::from)?;
         Ok(costs.map(|costs| {
-            costs
-                .into_iter()
-                .filter_map(|cost| {
-                    cost.label()
-                        .map(|label| AgentCostTag { id: cost.id, label })
-                })
-                .collect()
+            costs.into_iter().filter_map(|cost| cost.label().map(|label| AgentCostTag { id: cost.id, label })).collect()
         }))
-    }
-
+    };
     /// Uploads `files` and sends `text` to `session_id` without touching its composer draft.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`CoreError::Attachment`] or [`CoreError::Session`].
-    pub async fn send_external_message(
-        &self,
-        session_id: String,
-        text: String,
-        files: Vec<ExternalAttachment>,
-    ) -> Result<(), CoreError> {
-        let policy = self.sessions().attachment_policy();
+    async fn send_external_message(session_id: String, text: String, files: Vec<ExternalAttachment>) -> () => raw |this| {
+        let policy = this.sessions().attachment_policy();
         let files = files
             .into_iter()
-            .map(|file| {
-                UploadFile::under(
-                    &file.filename,
-                    file.media_type.as_deref(),
-                    file.data,
-                    &policy,
-                )
-            })
+            .map(|f| UploadFile::under(&f.filename, f.media_type.as_deref(), f.data, &policy))
             .collect::<Result<Vec<_>, _>>()
             .map_err(CoreError::from)?;
-        let boundary = self.inner.upload_boundary(0)?;
-        self.sessions()
-            .send_external_message(&session_id, &text, &files, &boundary)
-            .await
-            .map(|_| ())
-            .map_err(CoreError::from)
-    }
-
+        let boundary = this.inner.upload_boundary(0)?;
+        this.sessions().send_external_message(&session_id, &text, &files, &boundary).await.map(|_| ()).map_err(CoreError::from)
+    };
     /// Moves uploaded composer attachments out of `session_id`'s draft into a queue hold.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`CoreError::Session`].
-    pub fn hold_attachments(
-        &self,
-        session_id: String,
-    ) -> Result<Option<HeldAttachments>, CoreError> {
-        let held = self
-            .sessions()
-            .hold_attachments(&session_id)
-            .map_err(CoreError::from)?;
+    fn hold_attachments(session_id: String) -> Result<Option<HeldAttachments>> => raw |this| {
+        let held = this.sessions().hold_attachments(&session_id).map_err(CoreError::from)?;
         Ok(held.map(|(id, items)| HeldAttachments {
             id: id.get(),
             items: items.iter().map(Into::into).collect(),
         }))
-    }
-
+    };
     /// Reads the live terminal's supported submission modes.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`CoreError::Session`].
-    pub async fn native_submission_modes(
-        &self,
-        session_id: String,
-    ) -> Result<NativeSubmissionModes, CoreError> {
-        let (can_queue, can_steer) = self.sessions().native_submission_modes(&session_id).await?;
-        Ok(NativeSubmissionModes {
-            can_queue,
-            can_steer,
-        })
-    }
-
+    async fn native_submission_modes(session_id: String) -> NativeSubmissionModes => raw |this| {
+        let (can_queue, can_steer) = this.sessions().native_submission_modes(&session_id).await?;
+        Ok(NativeSubmissionModes { can_queue, can_steer })
+    };
     /// Sends a queued message with its held attachments and `@`-mentioned paths.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`CoreError::Session`].
-    pub async fn send_queued_message(
-        &self,
+    async fn send_queued_message(
         session_id: String,
         text: String,
         hold: Option<u64>,
         harness: Option<String>,
         paths: Vec<String>,
-    ) -> Result<MessageSent, CoreError> {
-        let sent = self
-            .sessions()
-            .send_queued_message(
-                &session_id,
-                &text,
-                hold.map(HoldId::new),
-                harness.as_deref(),
-                &paths,
-            )
-            .await;
-        self.finish_send(sent).await
-    }
+    ) -> MessageSent => raw |this| {
+        let sent = this.sessions().send_queued_message(
+            &session_id, &text, hold.map(HoldId::new), harness.as_deref(), &paths,
+        ).await;
+        this.finish_send(sent).await
+    };
 }

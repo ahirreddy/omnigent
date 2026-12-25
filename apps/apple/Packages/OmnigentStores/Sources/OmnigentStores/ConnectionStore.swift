@@ -4,15 +4,13 @@ public import OmnigentCoreFFI
 public import OmnigentServices
 
 /// Connection to one Omnigent server.
-@Observable
-public final class ConnectionStore {
+@Observable public final class ConnectionStore {
   /// Where discovery stands.
   public enum State: Equatable {
     case idle
     case loading(serverURL: String)
     case connected(ServerDiscovery)
     case failed(serverURL: String, message: String)
-
     /// The server URL being or last discovered, `nil` while idle.
     public var serverURL: String? {
       switch self {
@@ -22,7 +20,6 @@ public final class ConnectionStore {
       }
     }
   }
-
   /// The current discovery state.
   public internal(set) var state: State = .idle
   /// The connection and sign-in phase, as the core reports it.
@@ -99,7 +96,6 @@ public final class ConnectionStore {
   public let extensions: ExtensionsStore?
   /// Keeps composer drafts across launches; `nil` keeps them in memory only.
   public var draftArchive: ComposerDraftArchive? { didSet { markSavedDrafts() } }
-
   /// The core, or `nil` when it could not start (see ``issues``).
   public let core: ClientCore?
   @ObservationIgnored var uploadHTTP: (any HttpTransport)?
@@ -114,59 +110,48 @@ public final class ConnectionStore {
   private var attempt = 0
   private var nextIssueID = 0
   private var signedInUserID: String?
-
+  private init(core: ClientCore?, uploadTransport: (any HttpTransport)?, startupError: CoreError?) {
+    (self.core, uploadHTTP) = (core, uploadTransport)
+    let list = sessionList
+    notifications = core.map { NotificationsStore(core: $0, list: list) }
+    (browserActions, pages, canvas) = (
+      core.map(BrowserActionStore.init), core.map { PagesStore(core: $0) },
+      core.map { CanvasStore(core: $0) }
+    )
+    (workflows, extensions) = (core.map(WorkflowsStore.init), core.map(ExtensionsStore.init))
+    if let core {
+      sessionList.core = core
+      sessionList.eventsBeforeAnswer = { [weak self] in await self?.eventsSentSoFarApplied() }
+      sessionList.hostReads.reload = { [weak self] in self?.reloadHosts() }
+      _ = core.subscribe(listener: relay)
+      startPump()
+      preferenceWatch = Self.watchBackgroundTitles(core)
+    } else if let startupError {
+      record(scope: .connection, startupError)
+      phase = .failed(serverUrl: "", error: startupError)
+    }
+  }
   /// Creates a store over an existing core and starts applying its events.
-  public init(core: ClientCore, uploadTransport: (any HttpTransport)? = nil) {
-    self.core = core
-    uploadHTTP = uploadTransport
-    notifications = NotificationsStore(core: core, list: sessionList)
-    browserActions = BrowserActionStore(core: core)
-    pages = PagesStore(core: core)
-    canvas = CanvasStore(core: core)
-    workflows = WorkflowsStore(core: core)
-    extensions = ExtensionsStore(core: core)
-    sessionList.core = core
-    sessionList.eventsBeforeAnswer = { [weak self] in await self?.eventsSentSoFarApplied() }
-    sessionList.hostReads.reload = { [weak self] in self?.reloadHosts() }
-    _ = core.subscribe(listener: relay)
-    startPump()
-    preferenceWatch = Self.watchBackgroundTitles(core)
+  public convenience init(core: ClientCore, uploadTransport: (any HttpTransport)? = nil) {
+    self.init(core: core, uploadTransport: uploadTransport, startupError: nil)
   }
-
-  init(startupError: CoreError) {
-    core = nil
-    notifications = nil
-    browserActions = nil
-    pages = nil
-    canvas = nil
-    workflows = nil
-    extensions = nil
-    record(scope: .connection, startupError)
-    phase = .failed(serverUrl: "", error: startupError)
-  }
-
   /// A store over the host's services.
   public convenience init(services: HostServices = .live(), config: HostConfig = .app) {
     self.init(http: services.http, services: services, config: config)
   }
-
   /// A store whose REST requests go through `transport`; everything else is live.
   public convenience init(transport: any HttpTransport) {
     self.init(http: transport, services: .live(), config: .app)
   }
-
   private convenience init(http: any HttpTransport, services: HostServices, config: HostConfig) {
     do {
       let core = try ClientCore(
         http: http, streams: services.eventStreams, sockets: services.webSockets,
         clock: services.clock, scheduler: services.scheduler, secureStore: services.secureStore,
         entropy: services.entropy, config: config)
-      self.init(core: core, uploadTransport: http)
-    } catch {
-      self.init(startupError: coreError(error))
-    }
+      self.init(core: core, uploadTransport: http, startupError: nil)
+    } catch { self.init(core: nil, uploadTransport: nil, startupError: coreError(error)) }
   }
-
   isolated deinit {
     pump?.cancel()
     preferenceWatch?.cancel()
@@ -174,7 +159,6 @@ public final class ConnectionStore {
     relay.finish()
     core?.shutdown()
   }
-
   /// Runs discovery against `serverURL` and publishes the outcome in ``state``.
   public func discover(serverURL: String) async {
     let trimmed = serverURL.trimmed
@@ -186,47 +170,38 @@ public final class ConnectionStore {
       return
     }
     let next: State
-    do {
-      next = .connected(try await core.discoverServer(serverUrl: trimmed))
-    } catch {
+    do { next = .connected(try await core.discoverServer(serverUrl: trimmed)) } catch {
       next = .failed(serverURL: trimmed, message: Self.describe(error))
     }
-    guard current == attempt else { return }
-    state = next
+    if current == attempt { state = next }
   }
-
   /// Signs in with a username and password (accounts mode).
   public func signIn(username: String, password: String) async -> ConnectedServer? {
     await connectionCall { try await $0.signInWithPassword(username: username, password: password) }
   }
-
   /// Starts a native OIDC sign-in redirecting to `redirectURI`.
   public func beginBrowserSignIn(redirectURI: String) -> OidcChallenge? {
     syncConnectionCall { try $0.beginOidcSignIn(redirectUri: redirectURI) }
   }
-
   /// Finishes a native OIDC sign-in with the callback the sheet or listener received.
-  public func completeBrowserSignIn(_ challenge: OidcChallenge, callbackURL: URL) async
-    -> ConnectedServer?
-  {
+  public func completeBrowserSignIn(
+    _ challenge: OidcChallenge, callbackURL: URL
+  ) async -> ConnectedServer? {
     await connectionCall {
       try await $0.completeOidcSignIn(
         attemptId: challenge.attemptId, callbackUrl: callbackURL.absoluteString)
     }
   }
-
   /// Abandons a native OIDC sign-in (the user closed the sheet).
   public func cancelBrowserSignIn(_ challenge: OidcChallenge) {
     core?.cancelOidcSignIn(attemptId: challenge.attemptId)
   }
-
   /// Starts the browser-ticket sign-in; ``browserLogin`` holds the page to open.
   public func beginBrowserTicketSignIn() async {
     if let login = await connectionCall({ try await $0.beginBrowserLogin() }) {
       browserLogin = login
     }
   }
-
   private func connectionCall<Value>(
     scope: ErrorScope = .connection, _ body: (ClientCore) async throws -> Value
   ) async -> Value? {
@@ -236,7 +211,6 @@ public final class ConnectionStore {
       return nil
     }
   }
-
   private func syncConnectionCall<Value>(_ body: (ClientCore) throws -> Value) -> Value? {
     guard let core else { return nil }
     do { return try body(core) } catch {
@@ -244,10 +218,8 @@ public final class ConnectionStore {
       return nil
     }
   }
-
   /// Signs out and forgets the saved credential.
-  @discardableResult
-  public func signOut() async -> CoreError? {
+  @discardableResult public func signOut() async -> CoreError? {
     guard let core else { return nil }
     phase = .disconnected
     forgetAccount()
@@ -260,20 +232,17 @@ public final class ConnectionStore {
       return failure
     }
   }
-
   /// Ends the connection and every stream.
   public func disconnect() {
     phase = .disconnected
     core?.disconnect()
   }
-
   /// Returns to ``State/idle`` and drops any in-flight outcome.
   public func reset() {
     attempt += 1
     state = .idle
     disconnect()
   }
-
   private func ensureConversation(_ sessionID: String) -> ConversationStore? {
     if let existing = conversations[sessionID] { return existing }
     guard let core else { return nil }
@@ -282,9 +251,7 @@ public final class ConnectionStore {
     let store = ConversationStore(
       sessionID: sessionID, core: core, pendingComposer: pendingComposer,
       listStatus: ListStatusExpectation(list: sessionList, sessionID: sessionID))
-    store.tools.goalChanged = { [weak sessionList] goal in
-      sessionList?.setOpenGoal(goal, for: sessionID)
-    }
+    store.tools.goalChanged = { [weak sessionList] in sessionList?.setOpenGoal($0, for: sessionID) }
     store.composer.uploadHTTP = uploadHTTP
     store.composer.draftChanged = { [weak sessionList] in sessionList?.setDraft(sessionID, $0) }
     store.composer.eventsBeforeAnswer = { [weak self] in await self?.eventsSentSoFarApplied() }
@@ -293,15 +260,12 @@ public final class ConnectionStore {
     core.openSession(sessionId: sessionID)
     return store
   }
-
   /// One session's open conversation: another session opening or closing leaves its reader alone.
   public func openConversation(_ sessionID: String) -> ConversationStore? {
     access(keyPath: \.[open: sessionID])
     return self[open: sessionID]
   }
-
   private subscript(open sessionID: String) -> ConversationStore? { _conversations[sessionID] }
-
   /// Closes the stream while preserving the identity of any send still being resolved.
   public func closeConversation(_ sessionID: String) {
     if sharedConversationIDs.contains(sessionID) {
@@ -315,73 +279,60 @@ public final class ConnectionStore {
     dropStores(of: sessionID)
     core?.closeSession(sessionId: sessionID)
   }
-
   private func startPump() {
     let relay = relay
     pump = Task { [weak self] in
       for await _ in relay.wakes {
         guard let self else { return }
-        for event in relay.drain() { self.apply(event) }
+        for event in relay.drain() { apply(event) }
       }
     }
   }
-
-  @discardableResult
-  func record(scope: ErrorScope, _ error: CoreError) -> Int {
+  @discardableResult func record(scope: ErrorScope, _ error: CoreError) -> Int {
     nextIssueID += 1
-    issues.append(CoreIssue(id: nextIssueID, scope: scope, error: error))
-    if issues.count > 50 { issues.removeFirst(issues.count - 50) }
+    issues.appendCapped(CoreIssue(id: nextIssueID, scope: scope, error: error), limit: 50)
     return nextIssueID
   }
-
-  // MARK: - Stores
-
   /// The session the user is looking at, for notifications and the badge.
   public func setView(sessionID: String?, focused: Bool) {
     core?.setView(activeSessionId: sessionID, windowFocused: focused)
   }
-
   /// Marks `sessionID` seen, as opening it does.
-  @discardableResult
-  public func markSeen(_ sessionID: String) async -> Bool {
+  @discardableResult public func markSeen(_ sessionID: String) async -> Bool {
     await connectionCall(scope: .session(sessionId: sessionID)) {
       try await $0.markSessionSeen(sessionId: sessionID)
     } != nil
   }
-
   /// The store of `sessionID`, opening the conversation (stream and history) on first use.
   public func conversation(_ sessionID: String) -> ConversationStore? {
     sharedOnlyIDs.remove(sessionID)
     return ensureConversation(sessionID)
   }
-
   /// Shares an open stream or starts one owned by the Mac's phone sharing session.
   public func sharedConversation(_ sessionID: String) -> ConversationStore? {
     if conversations[sessionID] == nil { sharedOnlyIDs.insert(sessionID) }
     sharedConversationIDs.insert(sessionID)
     return ensureConversation(sessionID)
   }
-
   /// Releases the phone's stream without closing a conversation open in a Mac window.
   public func releaseSharedConversation(_ sessionID: String) {
     sharedConversationIDs.remove(sessionID)
     if sharedOnlyIDs.remove(sessionID) != nil { closeConversation(sessionID) }
   }
-
   /// Starts a Databricks workspace sign-in.
-  @discardableResult
-  public func beginDatabricksSignIn(loopbackPort: UInt16? = nil) -> DatabricksChallenge? {
+  @discardableResult public func beginDatabricksSignIn(
+    loopbackPort: UInt16? = nil
+  ) -> DatabricksChallenge? {
     syncConnectionCall { core in
       let challenge = try core.beginDatabricksSignIn(loopbackPort: loopbackPort)
       databricksChallenge = challenge
       return challenge
     }
   }
-
   /// Finishes a Databricks sign-in with the callback the sheet intercepted.
-  public func completeDatabricksSignIn(_ challenge: DatabricksChallenge, callbackURL: URL) async
-    -> ConnectedServer?
-  {
+  public func completeDatabricksSignIn(
+    _ challenge: DatabricksChallenge, callbackURL: URL
+  ) async -> ConnectedServer? {
     guard let core else { return nil }
     if databricksChallenge?.attemptId == challenge.attemptId { databricksChallenge = nil }
     do {
@@ -393,23 +344,20 @@ public final class ConnectionStore {
       return nil
     }
   }
-
   /// Abandons a Databricks sign-in (the sheet closed or could not be presented).
   public func cancelDatabricksSignIn(_ challenge: DatabricksChallenge) {
     if databricksChallenge?.attemptId == challenge.attemptId { databricksChallenge = nil }
     core?.cancelDatabricksSignIn(attemptId: challenge.attemptId)
   }
-
   /// The new-session form's store, created on first use.
   public func creation() -> CreationStore? {
     if let creationStore { return creationStore }
     guard let core else { return nil }
     let store = CreationStore(core: core)
-    store.conversation = { [weak self] sessionID in self?.conversation(sessionID) }
+    store.conversation = { [weak self] in self?.conversation($0) }
     creationStore = store
     return store
   }
-
   /// The sharing of `sessionID`: a new store each time the Share sheet opens.
   public func share(sessionID: String) -> ShareStore? {
     guard let core else { return nil }
@@ -418,10 +366,8 @@ public final class ConnectionStore {
     store.workspace = sessionList.session(sessionID)?.workspace
     return store
   }
-
   /// A store for this server's settings in the Settings window.
   public func serverSettings() -> ServerSettingsStore? { core.map(ServerSettingsStore.init) }
-
   /// The workspace (files, search, changes, diffs) of `sessionID`, created on first use.
   public func workspace(_ sessionID: String, environmentID: String = "default") -> WorkspaceStore? {
     if let existing = workspaceStores[sessionID], existing.environmentID == environmentID {
@@ -435,8 +381,7 @@ public final class ConnectionStore {
       let row = sessionList.session(sessionID)
       let header = conversations[sessionID]?.header
       guard row != nil || header?.isPlaceholder == false else { return false }
-      let permission = header?.permissionLevel ?? row?.permissionLevel
-      return permission.map { $0 >= 4 } ?? true
+      return (header?.permissionLevel ?? row?.permissionLevel).map { $0 >= 4 } ?? true
     }
     store.sessionFolder = { [weak self] in
       environmentID == "default" ? self?.sessionList.session(sessionID)?.workspace : nil
@@ -445,7 +390,6 @@ public final class ConnectionStore {
     workspaceStores[sessionID] = store
     return store
   }
-
   /// The terminal list of `sessionID`, created on first use.
   public func terminals(_ sessionID: String) -> SessionTerminalsStore? {
     if let existing = terminalStores[sessionID] { return existing }
@@ -454,22 +398,17 @@ public final class ConnectionStore {
     terminalStores[sessionID] = store
     return store
   }
-
   /// Reloads the session list.
   public func refreshSessions() { core?.refreshSessions() }
-
   /// The app returned to the foreground or the Mac woke.
   public func foreground() {
     core?.foreground()
     reloadOfferedPages()
   }
-
-  // MARK: - Accounts
-
   /// Creates an accounts-mode account and signs in with it.
-  public func createAccount(invite: String?, username: String, password: String) async
-    -> ConnectedServer?
-  {
+  public func createAccount(
+    invite: String?, username: String, password: String
+  ) async -> ConnectedServer? {
     await connectionCall { core in
       if let invite {
         return try await core.registerAccount(
@@ -478,35 +417,23 @@ public final class ConnectionStore {
       return try await core.createFirstAdmin(username: username, password: password)
     }
   }
-
   private func forgetAccount() {
     sessionList.clear()
-    sharedConversationIDs.removeAll()
-    sharedOnlyIDs.removeAll()
+    (sharedConversationIDs, sharedOnlyIDs) = ([], [])
     for sessionID in conversations.keys { closeConversation(sessionID) }
     for composer in pendingComposers.values {
-      composer.draftChanged = nil
-      composer.draftStored = nil
-      composer.sendFinished = nil
+      (composer.draftChanged, composer.draftStored, composer.sendFinished) = (nil, nil, nil)
     }
-    pendingComposers.removeAll()
-    workspaceStores = [:]
-    terminalStores = [:]
-    creationStore = nil
-    signedInUserID = nil
+    (pendingComposers, workspaceStores, terminalStores) = ([:], [:], [:])
+    (creationStore, signedInUserID) = (nil, nil)
   }
-
   func accountConnected(_ userID: String) {
     if let signedInUserID, signedInUserID != userID { forgetAccount() }
     signedInUserID = userID
   }
-
-  // MARK: - Drafts
-
   private func preservePendingComposer(_ sessionID: String) {
-    guard let composer = conversations[sessionID]?.composer, composer.needsSendReceipt else {
-      return
-    }
+    guard let composer = conversations[sessionID]?.composer, composer.needsSendReceipt
+    else { return }
     pendingComposers[sessionID] = composer
     composer.sendFinished = { [weak self, weak composer] in
       guard let self, let composer, !composer.needsSendReceipt,
@@ -515,7 +442,6 @@ public final class ConnectionStore {
       pendingComposers.removeValue(forKey: sessionID)
     }
   }
-
   func markSavedDrafts() {
     guard let archive = draftArchive, let account = connectedServer?.accountId else { return }
     if let failure = archive.lastError {
@@ -523,7 +449,6 @@ public final class ConnectionStore {
     }
     for sessionID in archive.sessions(account: account) { sessionList.setDraft(sessionID, true) }
   }
-
   private func keepDraft(of store: ConversationStore) {
     let sessionID = store.sessionID
     store.composer.draftStored = { [weak self] draft in
@@ -539,17 +464,13 @@ public final class ConnectionStore {
     do {
       let current = try core.composerText(sessionId: sessionID)
       if current.isEmpty || current == saved.message { store.composer.restore(saved) }
-    } catch {
-      record(scope: .session(sessionId: sessionID), coreError(error))
-    }
+    } catch { record(scope: .session(sessionId: sessionID), coreError(error)) }
   }
-
   static func watchBackgroundTitles(_ core: ClientCore) -> Task<Void, Never> {
     watchBackgroundTitles(in: .standard) { [weak core] in
       core?.setBackgroundSessionTitles(enabled: $0)
     }
   }
-
   static func watchBackgroundTitles(
     in defaults: UserDefaults, apply: @escaping @MainActor (Bool) -> Void
   ) -> Task<Void, Never> {
@@ -566,33 +487,24 @@ public final class ConnectionStore {
       }
     }
   }
-
-  // MARK: - Status
-
   /// Whether discovery is in flight.
   public var isLoading: Bool { if case .loading = state { true } else { false } }
-
   /// Whether discovery succeeded and the server is usable.
   public var isConnected: Bool { discovery != nil }
-
   /// Whether the core is connected and signed in.
   public var isSignedIn: Bool { connectedServer != nil }
-
   /// The server the core is connected to.
   public var connectedServer: ConnectedServer? {
     if case .connected(let server) = phase { server } else { nil }
   }
-
   /// The discovered server, when connected.
   public var discovery: ServerDiscovery? {
     if case .connected(let discovery) = state { discovery } else { nil }
   }
-
   /// The failure message, when discovery failed.
   public var errorMessage: String? {
     if case .failed(_, let message) = state { message } else { nil }
   }
-
   /// Turns the admin view on or off for this server and connects again with it.
   public func setAdminView(_ enabled: Bool) async {
     guard let server = connectedServer else { return }
@@ -605,14 +517,11 @@ public final class ConnectionStore {
 public enum SessionPreferences {
   /// "Automatically name new sessions".
   public static let backgroundTitlesKey = "omnigent:background-session-titles"
-
   /// The stored value of ``backgroundTitlesKey``.
   public static func backgroundTitles(in defaults: UserDefaults = .standard) -> Bool {
     defaults.object(forKey: backgroundTitlesKey) as? Bool ?? true
   }
 }
-
-// MARK: - AdminViewPreference
 
 /// Whether an admin uses the admin view on a server.
 public enum AdminViewPreference {
@@ -624,33 +533,26 @@ public enum AdminViewPreference {
     let port = components.port.map { ":\($0)" } ?? ""
     return "omnigent.admin-view-off.\(scheme)://\(host.lowercased())\(port)"
   }
-
   /// Whether the admin view is on for `serverURL`: on unless the admin turned it off there.
   public static func isOn(for serverURL: String, defaults: UserDefaults = .standard) -> Bool {
     key(for: serverURL).map { !defaults.bool(forKey: $0) } ?? true
   }
-
   /// Keeps the admin view on or off for `serverURL`'s origin.
-  public static func set(
-    _ enabled: Bool, for serverURL: String, defaults: UserDefaults = .standard
-  ) {
+  public static func set(_ enabled: Bool, for serverURL: String, defaults: UserDefaults = .standard)
+  {
     guard let key = key(for: serverURL) else { return }
     if enabled { defaults.removeObject(forKey: key) } else { defaults.set(true, forKey: key) }
   }
 }
 
-// MARK: - PreviewData
-
 /// Previews and the offline sample use the core's demo server.
 public enum PreviewData {
   /// The address the offline sample server answers on; the demo connects to it on launch.
   public static let demoServerURL = "http://127.0.0.1:6767"
-
   /// A store over the offline sample server, not yet connected.
   public static func demoStore() throws -> ConnectionStore {
     ConnectionStore(core: try ClientCore.newDemo(clock: SystemClock(), scheduler: TaskScheduler()))
   }
-
   /// A store connected to the offline sample server, with its session list loaded.
   public static func connectedDemoStore() async throws -> ConnectionStore {
     let store = try demoStore()

@@ -1,8 +1,4 @@
 //! Client configuration logic.
-//!
-//! - [`approval`]: each harness's approval modes under clear names.
-//! - [`managed`]: organization-provided (MDM) server lists and feature flags.
-//! - [`settings`]: the user's saved server, recent servers and protocol grants.
 
 pub mod approval;
 pub mod managed;
@@ -11,11 +7,6 @@ pub mod settings;
 
 use url::Url;
 
-/// `scheme://host[:port]`, lowercased, for any URL with a host, including IPv6 literals. `None`
-/// when `raw` does not parse or has no host.
-///
-/// Port of iOS `URL.omnigentOriginIdentity`. Unlike that helper, the scheme's default port is
-/// dropped (`https://h:443` equals `https://h`), because the URL parser canonicalizes it.
 pub(crate) fn origin_identity(raw: &str) -> Option<String> {
     let url = Url::parse(raw).ok()?;
     let host = url.host_str().filter(|host| !host.is_empty())?;

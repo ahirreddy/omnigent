@@ -7,11 +7,7 @@
   import OmnigentPlatform
   public import OmnigentStores
 
-  // MARK: - Desktop Attention
-
-  /// Hands the notifications the core decided on (`NotificationsStore`) to the desktop's
-  /// notification center, which applies the user's preferences, suppresses the conversation the
-  /// user is looking at, and posts.
+  /// Hands core notifications (`NotificationsStore`) to the desktop notification center.
   public enum DesktopAttention {
     /// The desktop event for a core notification.
     public static func event(
@@ -28,9 +24,7 @@
         sessionID: notification.sessionId,
         title: notification.title ?? sessionTitle ?? "Omnigent", body: notification.body)
     }
-
     @MainActor static var ledger = SupervisionLedger()
-
     /// Posts every pending notification of `notifications`.
     public static func deliverPending(
       _ notifications: NotificationsStore, list: SessionListStore, serverURL: URL,
@@ -66,7 +60,6 @@
         await post(event, desktop: desktop)
       }
     }
-
     static func actionableEvents(
       for event: DesktopNotificationEvent, sessionID: String, sessionTitle: String?,
       source: any SupervisionDecisionSource
@@ -76,15 +69,13 @@
         source: source, isEnabled: { _ in true })
       return contents.filter { ledger.admit($0) }.map { content in
         var actionable = event
-        actionable.title = content.title
-        actionable.body = content.body
+        (actionable.title, actionable.body) = (content.title, content.body)
         actionable.actions = NotificationActions(
           categoryIdentifier: content.category.rawValue, identifier: content.identifier,
           context: content.payload.context)
         return actionable
       }
     }
-
     /// The notification for a host that went offline.
     public static func event(
       hostWentOffline host: HostWentOffline, serverURL: URL
@@ -94,7 +85,6 @@
         serverURL: serverURL, sessionID: nil, title: "\(host.name) went offline",
         body: "Sessions on this host pause until it reconnects.")
     }
-
     static func deliverHostsWentOffline(
       _ connection: ConnectionStore, serverURL: URL, desktop: DesktopController
     ) async {
@@ -106,7 +96,6 @@
         }
       }
     }
-
     static func post(_ event: DesktopNotificationEvent, desktop: DesktopController) async {
       do { try await desktop.notifications.post(event) } catch {
         desktop.onIssue(.notificationFailed(error))
@@ -120,18 +109,15 @@
     private let permission = NativeObservation()
     private let pending = NativeObservation()
     private let offline = NativeObservation()
-
     private struct Queue: Equatable {
       let store: ObjectIdentifier?
       let server: URL?
       let pendingCount: Int
     }
-
     private struct Access: Equatable {
       let store: ObjectIdentifier?
       let allowed: Bool
     }
-
     /// Starts observing the connection and current binding of one workspace.
     public init(
       _ connection: ConnectionStore, serverURL: @escaping @MainActor () -> URL?,
@@ -165,7 +151,6 @@
             connection, serverURL: server, desktop: desktop)
         })
     }
-
     private static func observeQueue(
       _ observation: NativeObservation, connection: ConnectionStore,
       serverURL: @escaping @MainActor () -> URL?,
@@ -183,14 +168,11 @@
         Task { await deliver(notifications, server) }
       }
     }
-
     /// Stops receiving changes when the window disconnects.
     public func stop() {
       for observation in [signIn, permission, pending, offline] { observation.cancel() }
     }
   }
-
-  // MARK: - Desktop Supervision
 
   /// Approve, Deny and Reply from the Mac's notifications.
   public enum DesktopSupervision {
@@ -203,14 +185,12 @@
         await perform($0, desktop: desktop, connections: connections)
       }
     }
-
     static func registerCategories(on desktop: DesktopController, isAvailable: Bool) {
       guard isAvailable else { return }
       do { try desktop.notifications.setCategories(SupervisionNotificationCategories.all) } catch {
         desktop.onIssue(.notificationFailed(error))
       }
     }
-
     static func perform(
       _ response: NotificationActionResponse, desktop: DesktopController,
       connections: SupervisionConnections
@@ -218,7 +198,6 @@
       await perform(
         response, desktop: desktop, connections: connections, evaluate: askTheDeviceOwner)
     }
-
     static func perform(
       _ response: NotificationActionResponse, desktop: DesktopController,
       connections: SupervisionConnections, evaluate: () async throws -> Bool
@@ -244,18 +223,15 @@
         await notifyFailure(error, response: response, desktop: desktop)
       }
     }
-
     static func authenticate(evaluate: () async throws -> Bool) async throws(SupervisionError) {
       guard (try? await evaluate()) == true else { throw .authenticationFailed }
     }
-
     // coverage:off shows the system's Touch ID prompt; VM flow backlog: approve from a notification
     private static func askTheDeviceOwner() async throws -> Bool {
       try await LAContext().evaluatePolicy(
         .deviceOwnerAuthentication, localizedReason: "approve a request from a notification")
     }
     // coverage:on
-
     private static func notifyFailure(
       _ error: SupervisionError, response: NotificationActionResponse, desktop: DesktopController
     ) async {
@@ -274,8 +250,6 @@
     }
   }
 
-  // MARK: - Menu Bar Sessions
-
   /// The menu bar extra's sessions, across every open server window.
   @Observable
   public final class MenuBarSessions: MenuBarSessionSource {
@@ -283,23 +257,18 @@
       let serverURL: URL
       let connection: ConnectionStore
     }
-
     private var windows: [UUID: Registration] = [:]
-
     /// Creates an empty source.
     public init() {}
-
     /// Starts listing `connection`'s sessions for the window `instance`.
     public func register(_ connection: ConnectionStore, serverURL: URL, instance: UUID) {
       windows[instance] = Registration(serverURL: serverURL, connection: connection)
     }
-
     /// Stops listing the window `instance`.
     public func unregister(_ instance: UUID) { windows[instance] = nil }
-
     /// Sessions that need the user.
     public var sessionsNeedingAttention: [AttentionSession] {
-      var seen = Set<String>()
+      var seen: Set<String> = []
       var rows: [AttentionSession] = []
       for registration in windows.values {
         let list = registration.connection.sessionList
@@ -312,9 +281,7 @@
           rows.append(
             AttentionSession(
               id: summary.id, title: summary.title, serverURL: registration.serverURL,
-              reason: reason,
-              updatedAt: Date(timeIntervalSince1970: TimeInterval(summary.updatedAt))
-            ))
+              reason: reason, updatedAt: summary.updatedAt.unixDate))
         }
       }
       return rows.sorted { lhs, rhs in
@@ -322,9 +289,7 @@
         return left == right ? lhs.updatedAt > rhs.updatedAt : left < right
       }
     }
-
-    /// Sessions that need the user across servers (each server's
-    /// `AttentionTotals.sessionsNeedingYou` once), the same number as the Dock badge.
+    /// Sessions needing the user across servers (deduped per server), matching the Dock badge.
     public var unreadCount: Int {
       Dictionary(
         windows.values.map {
@@ -332,7 +297,6 @@
         }, uniquingKeysWith: { _, latest in latest }
       ).values.reduce(0, +)
     }
-
     private static func reason(_ attention: SessionAttention) -> AttentionSession.Reason? {
       switch attention.state {
       case .needsYou: .awaitingInput
@@ -341,7 +305,6 @@
       case .working, .idle: nil
       }
     }
-
     private static func rank(_ reason: AttentionSession.Reason) -> Int {
       switch reason {
       case .awaitingInput: 0
@@ -357,14 +320,12 @@
     private let instance: UUID
     private let observation = NativeObservation()
     private var registered = false
-
     /// Registers the connection while the window is bound and signed in.
     public init(
       _ connection: ConnectionStore, serverURL: @escaping @MainActor () -> URL?,
       instance: UUID, in menuBar: MenuBarSessions
     ) {
-      self.menuBar = menuBar
-      self.instance = instance
+      (self.menuBar, self.instance) = (menuBar, instance)
       observation.bind(serverURL) { [weak self] server in
         self?.registered = server != nil
         if let server {
@@ -374,7 +335,6 @@
         }
       }
     }
-
     /// Stops listing sessions immediately when the window closes.
     public func stop() {
       observation.cancel()
@@ -383,7 +343,6 @@
         registered = false
       }
     }
-
     isolated deinit { stop() }
   }
 #endif

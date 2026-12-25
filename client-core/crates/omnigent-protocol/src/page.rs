@@ -4,10 +4,9 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
 use crate::error::{DecodeError, FromWire};
+use crate::wire_enum::{pub_enums, pub_structs};
 
 /// One page of a cursor-paginated list: `{object, data, first_id, last_id, has_more}`.
-///
-/// Rows keep the server's order and are not de-duplicated; the cursor is opaque.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Page<T> {
     /// Rows in server order.
@@ -20,26 +19,23 @@ pub struct Page<T> {
     pub last_id: Option<String>,
     /// Whether another page follows.
     pub has_more: bool,
-    /// The last row the page selected, before the members of its session families were
-    /// appended (`GET /v1/sessions` with `expand_families`); `None` when not sent or empty.
+    /// The last row the page selected, before the members of its session families were appended (`GET /v1/sessions` with `expand_families`); `None` when not sent or empty.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub page_boundary: Option<PageBoundary>,
 }
 
-/// Where a session list page stopped selecting rows (`page_boundary`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PageBoundary {
-    /// The row's id.
-    pub id: String,
-    /// Its creation time, Unix seconds.
-    pub created_at: i64,
-    /// Its last activity, Unix seconds.
-    pub updated_at: i64,
+pub_structs! {
+    /// Where a session list page stopped selecting rows (`page_boundary`).
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct PageBoundary {
+        pub id: String => "The row's id.",
+        pub created_at: i64 => "Its creation time, Unix seconds.",
+        pub updated_at: i64 => "Its last activity, Unix seconds.",
+    }
 }
 
 impl<T> Page<T> {
-    /// How many leading rows the page selected itself: those up to [`Self::page_boundary`], else
-    /// up to the `last_id` row, else all of them. Rows after it were appended as family members.
+    /// How many leading rows the page selected itself: those up to [`Self::page_boundary`], else up to the `last_id` row, else all of them.
     #[must_use]
     pub fn selected_rows(&self, id_of: impl Fn(&T) -> &str) -> usize {
         let boundary = self
@@ -53,37 +49,19 @@ impl<T> Page<T> {
     }
 }
 
-/// A page that claims more rows but gives no usable cursor.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PageCursorError {
-    /// `has_more` is true and `last_id` is missing or empty.
-    MissingCursor,
-    /// `has_more` is true and `last_id` repeats the cursor this page was requested with.
-    RepeatedCursor {
-        /// The repeated cursor.
-        cursor: String,
-    },
-}
-
-impl std::fmt::Display for PageCursorError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::MissingCursor => f.write_str("page has more rows but no cursor"),
-            Self::RepeatedCursor { cursor } => write!(f, "page repeated cursor {cursor:?}"),
-        }
+pub_enums! {
+    /// A page that claims more rows but gives no usable cursor.
+    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+    pub enum PageCursorError {
+        #[error("page has more rows but no cursor")] MissingCursor => "`has_more` is true and `last_id` is missing or empty.",
+        #[error("page repeated cursor {cursor:?}")] RepeatedCursor { cursor: String => "The repeated cursor." } => "`has_more` is true and `last_id` repeats the cursor this page was requested with.",
     }
 }
 
-impl std::error::Error for PageCursorError {}
-
 impl<T> Page<T> {
-    /// The `after` cursor for the next page, or `None` on the last page. A page whose rows are all
-    /// hidden still yields its cursor.
-    ///
+    /// The `after` cursor for the next page, or `None` on the last page.
     /// # Errors
-    ///
-    /// More rows are claimed but the cursor is missing, empty, or equal to `requested_after`
-    /// (which would loop forever).
+    /// More rows are claimed but the cursor is missing, empty, or equal to `requested_after` (which would loop forever).
     pub fn next_cursor(
         &self,
         requested_after: Option<&str>,

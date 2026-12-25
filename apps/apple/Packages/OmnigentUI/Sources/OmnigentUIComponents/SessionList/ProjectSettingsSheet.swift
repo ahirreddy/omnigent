@@ -7,16 +7,16 @@ public import OmnigentPlatform
   public import UIKit
 #endif
 
-/// Where a new project's sessions can run: one of the caller's online hosts, or a new sandbox.
+/// Where a new project's sessions can run: an online host or a new sandbox.
 nonisolated public struct ProjectRunChoice: Hashable, Sendable, Identifiable {
-  /// The host id, or the sandbox's own id from the adapter.
+  /// Host or sandbox identifier.
   public var id: String
-  /// The name it shows: the host's, or "Modal Sandbox".
+  /// Display title.
   public var title: String
-  /// A new sandbox for each session, which always starts from a repository.
+  /// Whether each session runs in a new sandbox from a repository.
   public var isSandbox: Bool
 
-  /// Creates a choice.
+  /// Creates a run target choice.
   public init(id: String, title: String, isSandbox: Bool = false) {
     self.id = id
     self.title = title
@@ -24,41 +24,41 @@ nonisolated public struct ProjectRunChoice: Hashable, Sendable, Identifiable {
   }
 }
 
-/// What New project's repository fields hold, as the web's dialog.
+/// Repository and working directory fields for creating a new project.
 nonisolated public struct ProjectRepositoryDraft: Hashable, Sendable {
-  /// The chosen ``ProjectRunChoice``.
+  /// Chosen ``ProjectRunChoice`` identifier.
   public var targetID: String?
-  /// Repository, rather than Folder, for a host.
+  /// Whether a host project starts from a repository instead of a folder.
   public var fromRepository = false
-  /// The repository's URL.
+  /// Repository URL.
   public var url = ""
-  /// Its branch; blank for the default.
+  /// Optional branch name.
   public var branch = ""
-  /// Where a host clones it.
+  /// Clone destination path on a host.
   public var destination = ""
-  /// The user typed the destination, so the URL no longer names it.
+  /// Whether the user manually edited ``destination``.
   public var destinationEdited = false
-  /// The folder a host clones into, from Browse; the repository's name follows it.
+  /// Parent directory selected for host cloning.
   public var cloneParent = "~"
-  /// The user picked Run on, so the project keeps that host even without a folder.
+  /// Whether the user explicitly chose a target host.
   public var targetChosen = false
-  /// A folder project's working directory on its host, from Browse.
+  /// Folder project working directory on its host.
   public var workspace = ""
-  /// Create `~/<project name>` on the host as the working directory.
+  /// Whether to create `~/<project name>` as the working directory.
   public var createsFolder = false
-  /// The folder an earlier attempt created, so a retry doesn't create it again.
+  /// Previously created folder reused across retries.
   public var createdFolder: CreatedFolder?
 
-  /// A folder made on a host for a project.
+  /// A folder created on a host for a project.
   public struct CreatedFolder: Hashable, Sendable {
-    /// The host.
+    /// Host identifier.
     public var hostID: String
-    /// The project name it was made for.
+    /// Project name the folder was created for.
     public var name: String
-    /// Its absolute path.
+    /// Absolute folder path.
     public var path: String
 
-    /// Creates a record of a made folder.
+    /// Creates a record of a created folder.
     public init(hostID: String, name: String, path: String) {
       self.hostID = hostID
       self.name = name
@@ -69,51 +69,49 @@ nonisolated public struct ProjectRepositoryDraft: Hashable, Sendable {
   /// Creates an empty draft.
   public init() {}
 
-  /// Whether the project starts from a repository: always on a sandbox, by choice on a host.
+  /// Whether the project starts from a repository (always on a sandbox, optional on a host).
   public func startsFromRepository(_ choices: [ProjectRunChoice]) -> Bool {
     fromRepository || choices.first { $0.id == targetID }?.isSandbox == true
   }
 
-  /// Whether a Folder project names its host.
+  /// Whether a folder project specifies its host.
   public var namesHost: Bool { targetChosen || createsFolder || !workspace.isEmpty }
 
-  /// `parent` joined with a repository name, as the web's `joinPath`.
+  /// Joins `parent` with a child path component.
   public static func join(_ parent: String, _ name: String) -> String {
     let base = parent.hasSuffix("/") ? String(parent.dropLast()) : parent
     return base.isEmpty ? name : "\(base)/\(name)"
   }
 }
 
-/// What New project from a repository reads and does.
+/// Callbacks for creating repository- or folder-backed projects.
 public struct ProjectCreationActions {
-  /// Makes the project (name, icon, the draft); returns the words to show when it fails.
+  /// Creates a repository project and returns an error message on failure.
   public var create: (@MainActor (String, String?, ProjectRepositoryDraft) async -> String?)?
-  /// Why a repository and branch can't be used, or `nil`.
+  /// Validates a repository URL and branch, returning an error message if invalid.
   public var problem: (@MainActor (String, String) -> String?)?
-  /// Where a host clones a repository unless the user says otherwise.
+  /// Suggests a host clone destination for a repository URL.
   public var cloneDestination: (@MainActor (String) -> String?)?
-  /// Reads the hosts and sandboxes a project can run on.
+  /// Loads available hosts and sandboxes.
   public var loadChoices: (@MainActor () -> Void)?
-  /// Makes a Folder project (name, icon, the draft); returns the words to show when it fails.
+  /// Creates a folder project and returns an error message on failure.
   public var createFolderProject:
     (@MainActor (String, String?, ProjectRepositoryDraft) async -> String?)?
-  /// Creates `~/<name>` on a host: its path, or the words to show.
+  /// Creates `~/<name>` on a host and returns its path or an error.
   public var createFolder: (@MainActor (String, String) async -> Result<String, FolderBrowseError>)?
-  /// Lists a host's folders, for Browse.
+  /// Lists host folders for browsing.
   public var browse:
     (@MainActor (String, String?) async -> Result<FolderListing, FolderBrowseError>)?
-  /// Repository picker state for the chosen repository; `nil` keeps URL and branch fields.
+  /// Builds repository picker state for the current selection.
   public var repositoryPicker: (@MainActor ([SandboxRepoChoice]) -> SandboxRepositoriesState)?
-  /// The picker's actions; the closure stores the chosen repository.
+  /// Builds repository picker actions wired to a selection callback.
   public var repositoryPickerActions:
     (@MainActor (@escaping @MainActor ([SandboxRepoChoice]) -> Void) -> SandboxRepositoriesActions)?
 
-  /// Creates actions; every one is optional.
+  /// Creates actions with all callbacks unset.
   public init() {}
 }
 
-/// New project's "Run on", Folder or Repository: a Folder project's optional working directory,
-/// or the repository, its branch and where a host clones it (`project_repository_creation`).
 struct ProjectRepositoryFields {
   let choices: [ProjectRunChoice]
   @NativeValue var draft: ProjectRepositoryDraft
@@ -130,27 +128,26 @@ struct ProjectRepositoryFields {
     if draft.targetID == nil { draft.targetID = choices.first?.id }
     let form = NativeStack(.vertical, spacing: Theme.Spacing.medium)
     let hosts = choices.map { ProjectSettingsChoice(id: $0.id, title: $0.title) }
-    let runOn = NativeValue(
-      get: { draft.targetID },
-      set: {
-        draft.targetID = $0
-        draft.targetChosen = true
-      })
     form.append(
       ProjectChoicePicker(
         "Run on", id: "project-run-on", choices: hosts,
-        selection: runOn, optional: false, in: context))
+        selection: NativeValue(
+          get: { draft.targetID },
+          set: {
+            draft.targetID = $0
+            draft.targetChosen = true
+          }),
+        optional: false, in: context))
     form.append(
       ObservedContent(
         reading: { choice?.isSandbox == false },
         render: { visible in
           guard visible else { return nil }
-          let selection = NativeValue<Int>(
-            get: { draft.fromRepository ? 1 : 0 },
-            set: { draft.fromRepository = $0 == 1 })
           let source = ContentSegments(
             "Source", labels: ["Folder", "Repository"],
-            selection: selection, in: context)
+            selection: NativeValue<Int>(
+              get: { draft.fromRepository ? 1 : 0 }, set: { draft.fromRepository = $0 == 1 }),
+            in: context)
           source.content?.identify("project-source")
           return source
         }))
@@ -159,9 +156,9 @@ struct ProjectRepositoryFields {
         reading: { mode },
         render: { mode in
           switch mode {
-          case .none: return nil
-          case .folder: return workingDirectory(name: name, in: context)
-          case .repository: return repository(in: context)
+          case .none: nil
+          case .folder: workingDirectory(name: name, in: context)
+          case .repository: repository(in: context)
           }
         }))
     return form
@@ -171,7 +168,6 @@ struct ProjectRepositoryFields {
     case none, folder
     case repository(ProjectRunChoice?)
   }
-
   private var choice: ProjectRunChoice? { choices.first { $0.id == draft.targetID } }
   private var mode: Mode {
     if draft.startsFromRepository(choices) { return .repository(choice) }
@@ -180,9 +176,7 @@ struct ProjectRepositoryFields {
 
   private func workingDirectory(
     name: @escaping @MainActor () -> String, in context: NativeViewContext
-  )
-    -> NativeView
-  {
+  ) -> NativeView {
     let directory = NativeStack(.vertical, spacing: Theme.Spacing.small)
     directory.append(contentLabel("Working Directory", font: context.font(.headline)))
     directory.append(
@@ -214,8 +208,8 @@ struct ProjectRepositoryFields {
     directory.append(row)
     directory.append(
       contentLabel(
-        "Optional. Sessions in this project start here.",
-        font: context.font(.caption1), color: .secondaryText))
+        "Optional. Sessions in this project start here.", font: context.font(.caption1),
+        color: .secondaryText))
     return directory
   }
 
@@ -231,8 +225,7 @@ struct ProjectRepositoryFields {
     guard let host = draft.targetID, let browse = actions.browse else { return }
     let workspace = draft.workspace.isEmpty ? nil : draft.workspace
     _ = context.projectFolder(
-      host: host, initialPath: working ? workspace : draft.cloneParent,
-      browse: browse
+      host: host, initialPath: working ? workspace : draft.cloneParent, browse: browse
     ) { path in
       guard host == draft.targetID else { return }
       if working {
@@ -262,7 +255,9 @@ struct ProjectRepositoryFields {
       })
   }
 
-  private func chooseRepository(_ section: NativeStack, in context: NativeViewContext) {
+  private func repository(in context: NativeViewContext) -> NativeView {
+    let section = NativeStack(.vertical, spacing: Theme.Spacing.small)
+    section.append(contentLabel("Repository", font: context.font(.headline)))
     if let picker = actions.repositoryPicker, let change = actions.repositoryPickerActions {
       let editor = RepositoryPickerSlot(frame: .zero)
       let events = change { repositories in
@@ -278,32 +273,26 @@ struct ProjectRepositoryFields {
     } else {
       section.append(
         context.projectField(
-          "Repository URL", prompt: "https://github.com/org/repo",
-          id: "project-repository-url", value: location))
+          "Repository URL", prompt: "https://github.com/org/repo", id: "project-repository-url",
+          value: location))
       section.append(
         context.projectField(
-          "Branch", prompt: "Default branch",
-          id: "project-repository-branch", value: $draft.branch))
+          "Branch", prompt: "Default branch", id: "project-repository-branch", value: $draft.branch)
+      )
     }
-  }
-
-  private func repository(in context: NativeViewContext) -> NativeView {
-    let section = NativeStack(.vertical, spacing: Theme.Spacing.small)
-    section.append(contentLabel("Repository", font: context.font(.headline)))
-    chooseRepository(section, in: context)
     let sandbox = choice?.isSandbox == true
     if !sandbox {
       let row = NativeStack(.horizontal, spacing: Theme.Spacing.small)
-      let value = NativeValue(
-        get: { draft.destination },
-        set: {
-          draft.destination = $0
-          draft.destinationEdited = true
-        })
       row.append(
         context.projectField(
-          "Clone into", prompt: "~/repository",
-          id: "project-clone-into", value: value), share: 1)
+          "Clone into", prompt: "~/repository", id: "project-clone-into",
+          value: NativeValue(
+            get: { draft.destination },
+            set: {
+              draft.destination = $0
+              draft.destinationEdited = true
+            })),
+        share: 1)
       let browse = ContentAction("Browse…", in: context) {
         browseFolder(working: false, in: context)
       }
@@ -316,11 +305,12 @@ struct ProjectRepositoryFields {
       ObservedContent(
         reading: { actions.problem?(draft.url, draft.branch) },
         render: { message in
-          guard let message else { return nil }
-          return contentLabel(
-            message, font: context.font(.callout), color: Theme.failure.resolve(in: context)
-          )
-          .named("project-repository-problem")
+          message.map {
+            contentLabel(
+              $0, font: context.font(.callout), color: Theme.failure.resolve(in: context)
+            )
+            .named("project-repository-problem")
+          }
         }))
     let note =
       sandbox
@@ -331,7 +321,6 @@ struct ProjectRepositoryFields {
   }
 }
 
-/// A branch list or a late provider response updates the existing picker and its active text field.
 private final class RepositoryPickerSlot: NativeSlot {
   private let observation = NativeObservation()
 
@@ -349,8 +338,6 @@ private final class RepositoryPickerSlot: NativeSlot {
     }
   }
 }
-
-// MARK: - ProjectSettingsSheet
 
 /// New-session defaults for a project: host, working directory, worktree, and agent.
 public struct ProjectSettingsSheet {
@@ -401,8 +388,7 @@ private final class ProjectSettingsPane: NativeSlot {
     identify("project-settings-sheet")
   }
 
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
+  @available(*, unavailable) required init?(coder: NSCoder) { nil }
 
   func show(_ next: ProjectSettingsSheet, in context: NativeViewContext) {
     model = next
@@ -420,8 +406,7 @@ private final class ProjectSettingsPane: NativeSlot {
     let cancel = SidebarDialog.button(
       "Cancel", role: .cancel, in: context, action: next.actions.cancel)
     let save = SidebarDialog.button(
-      "Save", role: .accept, id: "project-settings-save",
-      in: context, action: next.actions.save)
+      "Save", role: .accept, id: "project-settings-save", in: context, action: next.actions.save)
     save.isEnabled = context.isEnabled && state.phase == .loaded && !state.isSaving
     controls.content = SidebarDialog.footer([cancel, save])
     saveError.content = state.saveError.map { error($0, in: context) }
@@ -437,16 +422,14 @@ private final class ProjectSettingsPane: NativeSlot {
         "Defaults for new sessions in \(state.projectName). Each is a starting point you can change per session.",
         font: context.font(.body), color: .secondaryText))
     switch state.phase {
-    case .loading:
-      form.append(LoadingCaptionView(title: "Loading project settings…"))
+    case .loading: form.append(LoadingCaptionView(title: "Loading project settings…"))
     case .failed(let message):
       let warning = error(
         "Couldn’t load this project’s settings: \(message). Saving is off so they aren’t overwritten.",
         in: context)
       warning.identify("project-settings-load-error")
       form.append(warning)
-    case .loaded:
-      configureFields(state, in: context)
+    case .loaded: configureFields(state, in: context)
     }
     form.append(saveError)
   }
@@ -467,8 +450,8 @@ private final class ProjectSettingsPane: NativeSlot {
     let directory = NativeSlot(frame: .zero)
     form.append(
       ProjectChoicePicker(
-        "Host", id: "project-settings-host",
-        choices: state.hosts, selection: draft.hostID, in: context))
+        "Host", id: "project-settings-host", choices: state.hosts, selection: draft.hostID,
+        in: context))
     form.append(directory)
     host.bind {
       draft.value.hostID
@@ -488,47 +471,38 @@ private final class ProjectSettingsPane: NativeSlot {
     }
     form.append(
       contentLabel(
-        "Where new sessions run by default.", font: context.font(.caption1),
-        color: .secondaryText))
+        "Where new sessions run by default.", font: context.font(.caption1), color: .secondaryText))
     form.append(
       SidebarOption(
-        "Random worktree", value: draft.useWorktree,
-        id: "project-settings-worktree", in: context))
+        "Random worktree", value: draft.useWorktree, id: "project-settings-worktree", in: context))
     form.append(
       ObservedContent(
         reading: { draft.value.useWorktree },
-        render: { show in
-          show
+        render: {
+          $0
             ? context.projectField(
-              "Base branch", prompt: "e.g. main",
-              id: "project-settings-base-branch", value: draft.baseBranch) : nil
+              "Base branch", prompt: "e.g. main", id: "project-settings-base-branch",
+              value: draft.baseBranch) : nil
         }))
     form.append(
       contentLabel(
         "Start each new session in a fresh worktree. Overrides Settings › Git. A blank base branch uses the current branch.",
         font: context.font(.caption1), color: .secondaryText))
-    agentFields(state, draft: draft, in: context)
-  }
-
-  private func agentFields(
-    _ state: ProjectSettingsViewState, draft: NativeValue<ProjectSettingsDraft>,
-    in context: NativeViewContext
-  ) {
     form.append(
       ProjectChoicePicker(
-        "Agent", id: "project-settings-agent",
-        choices: state.agents, selection: draft.agentID, in: context))
+        "Agent", id: "project-settings-agent", choices: state.agents, selection: draft.agentID,
+        in: context))
     if state.showsModel {
       form.append(
         ProjectChoicePicker(
-          "Model", id: "project-settings-model",
-          choices: state.models, selection: draft.model, in: context))
+          "Model", id: "project-settings-model", choices: state.models, selection: draft.model,
+          in: context))
     }
     if state.showsEffort {
       form.append(
         ProjectChoicePicker(
-          "Effort", id: "project-settings-effort",
-          choices: state.efforts, selection: draft.effort, in: context))
+          "Effort", id: "project-settings-effort", choices: state.efforts, selection: draft.effort,
+          in: context))
     }
   }
 
@@ -538,14 +512,14 @@ private final class ProjectSettingsPane: NativeSlot {
     let row = NativeStack(.horizontal, spacing: Theme.Spacing.small)
     row.append(
       context.projectField(
-        "Working directory", prompt: "/path/to/repo",
-        id: "project-settings-workspace", value: draft.workspace), share: 1)
+        "Working directory", prompt: "/path/to/repo", id: "project-settings-workspace",
+        value: draft.workspace),
+      share: 1)
     if let host = model?.state.browsableHost, model?.actions.browse != nil {
       let browse = ContentAction("Browse…", in: context) { [weak self] in
         guard let self, let load = self.model?.actions.browse else { return }
         self.browser = context.projectFolder(
-          host: host.id,
-          initialPath: draft.value.workspace, browse: load
+          host: host.id, initialPath: draft.value.workspace, browse: load
         ) { path in
           if draft.value.hostID == host.id { draft.value.workspace = path }
         }

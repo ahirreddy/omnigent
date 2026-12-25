@@ -1,8 +1,4 @@
 //! `POST /v1/sessions/{id}/resources/files`: the multipart request and the response mapping.
-//!
-//! The upload endpoint has no idempotency key. Any outcome the client cannot prove (a transport
-//! failure once a connection was made, a redirect, a 5xx, an unreadable 201) is
-//! [`UploadError::Uncertain`]: the file may be stored, so it is never re-posted automatically.
 
 use serde_json::{Map, Value};
 use url::Url;
@@ -10,125 +6,53 @@ use url::Url;
 use super::policy::{MAX_FILES_PER_DRAFT, UploadFile, is_identifier};
 use super::session_resource_url;
 use crate::http::{HttpHeader, HttpRequest, HttpResponse, TransportError};
+use crate::macros::{pub_enums, pub_structs};
 
 /// Largest upload acknowledgement read; a bigger body is not a valid acknowledgement.
 pub const MAX_UPLOAD_RESPONSE_BYTES: usize = 64 * 1024;
 /// Longest multipart boundary RFC 2046 allows.
 pub const MAX_BOUNDARY_LEN: usize = 70;
 
-/// A file the server has stored, bound to the server, account and session it was uploaded to.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct UploadedAttachment {
-    /// Server base URL (including any mount path) the file was uploaded to.
-    pub server_url: Url,
-    /// Confirmed account the upload was made as; `None` on a local single-user server.
-    pub user_id: Option<String>,
-    /// Session the file belongs to.
-    pub session_id: String,
-    /// Server file id.
-    pub id: String,
-    /// Filename the server reported, or the requested one when it reported none.
-    pub filename: String,
-    /// Referenced as `input_image` rather than `input_file`.
-    pub is_image: bool,
+pub_structs! {
+    /// A file the server has stored, bound to the server, account and session it was uploaded to.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct UploadedAttachment {
+        pub server_url: Url => "Server base URL (including any mount path) the file was uploaded to.",
+        pub user_id: Option<String> => "Confirmed account the upload was made as; `None` on a local single-user server.",
+        pub session_id: String => "Session the file belongs to.",
+        pub id: String => "Server file id.",
+        pub filename: String => "Filename the server reported, or the requested one when it reported none.",
+        pub is_image: bool => "Referenced as `input_image` rather than `input_file`.",
+    }
 }
 
-/// Why the outcome of an upload is unknown.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum UploadUncertainty {
-    /// The host got no response.
-    #[error("{0}")]
-    Transport(TransportError),
-    /// The server answered with a redirect, which is never followed.
-    #[error("the server redirected the upload (HTTP {status})")]
-    Redirect {
-        /// The 3xx status.
-        status: u16,
-    },
-    /// A status that neither confirms nor rejects the upload (5xx, or a 2xx other than 201).
-    #[error("unexpected upload status HTTP {status}")]
-    UnexpectedStatus {
-        /// The status.
-        status: u16,
-    },
-    /// The acknowledgement body exceeds [`MAX_UPLOAD_RESPONSE_BYTES`].
-    #[error(
-        "upload acknowledgement is {len} bytes, over the {MAX_UPLOAD_RESPONSE_BYTES}-byte limit"
-    )]
-    BodyTooLarge {
-        /// Body length.
-        len: usize,
-    },
-    /// The acknowledgement is not the expected JSON.
-    #[error("malformed upload acknowledgement: {message}")]
-    MalformedBody {
-        /// What was wrong.
-        message: String,
-    },
-    /// The returned file id is not an identifier.
-    #[error("upload acknowledgement has an invalid file id {id:?}")]
-    InvalidFileId {
-        /// The id as returned.
-        id: String,
-    },
-    /// The acknowledgement names another session.
-    #[error("upload acknowledgement names session {returned:?}")]
-    SessionMismatch {
-        /// The session id as returned.
-        returned: String,
-    },
-    /// Neither the server nor the request had a filename.
-    #[error("upload acknowledgement has an empty filename")]
-    EmptyFilename,
-}
-
-/// A failed upload, or a reference that cannot be sent.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum UploadError {
-    /// A session or file id is not an identifier. Nothing was sent.
-    #[error("invalid identifier {value:?}")]
-    InvalidIdentifier {
-        /// The rejected value.
-        value: String,
-    },
-    /// The injected multipart boundary is not a valid RFC 2046 boundary. Nothing was sent.
-    #[error("invalid multipart boundary {boundary:?}")]
-    InvalidBoundary {
-        /// The rejected boundary.
-        boundary: String,
-    },
-    /// The file contains the boundary delimiter; build the request again with another boundary.
-    #[error("the file contains the multipart boundary")]
-    BoundaryInBody,
-    /// HTTP 401. The caller must drop the connection and ask for sign-in again.
-    #[error("not signed in")]
-    Unauthorized,
-    /// HTTP 403.
-    #[error("not allowed to upload to this session")]
-    Forbidden,
-    /// Any other 4xx: the server definitely did not store the file (for example 413 or 415).
-    #[error("upload rejected with HTTP {status}")]
-    Rejected {
-        /// The status.
-        status: u16,
-    },
-    /// No connection to the server was made, so the file was not sent; uploading again is safe.
-    #[error("could not reach the server ({0})")]
-    Unreachable(TransportError),
-    /// The file may or may not be stored. Do not retry automatically.
-    #[error(
-        "upload confirmation was lost and the file may already be stored; automatic retry is disabled: {0}"
-    )]
-    Uncertain(UploadUncertainty),
-    /// More attachments than one message may carry.
-    #[error("a message can carry at most {MAX_FILES_PER_DRAFT} attachments, not {count}")]
-    TooManyAttachments {
-        /// Attachments offered.
-        count: usize,
-    },
-    /// An attachment belongs to another session, server or account.
-    #[error("these attachments belong to a different session or server")]
-    WrongSession,
+pub_enums! {
+    /// Why the outcome of an upload is unknown.
+    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+    pub enum UploadUncertainty {
+        #[error("{0}")] Transport(TransportError) => "The host got no response.",
+        #[error("the server redirected the upload (HTTP {status})")] Redirect { status: u16 => "The 3xx status." } => "The server answered with a redirect, which is never followed.",
+        #[error("unexpected upload status HTTP {status}")] UnexpectedStatus { status: u16 => "The status." } => "A status that neither confirms nor rejects the upload (5xx, or a 2xx other than 201).",
+        #[error("upload acknowledgement is {len} bytes, over the {MAX_UPLOAD_RESPONSE_BYTES}-byte limit")] BodyTooLarge { len: usize => "Body length." } => "The acknowledgement body exceeds [`MAX_UPLOAD_RESPONSE_BYTES`].",
+        #[error("malformed upload acknowledgement: {message}")] MalformedBody { message: String => "What was wrong." } => "The acknowledgement is not the expected JSON.",
+        #[error("upload acknowledgement has an invalid file id {id:?}")] InvalidFileId { id: String => "The id as returned." } => "The returned file id is not an identifier.",
+        #[error("upload acknowledgement names session {returned:?}")] SessionMismatch { returned: String => "The session id as returned." } => "The acknowledgement names another session.",
+        #[error("upload acknowledgement has an empty filename")] EmptyFilename => "Neither the server nor the request had a filename.",
+    }
+    /// A failed upload, or a reference that cannot be sent.
+    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+    pub enum UploadError {
+        #[error("invalid identifier {value:?}")] InvalidIdentifier { value: String => "The rejected value." } => "A session or file id is not an identifier. Nothing was sent.",
+        #[error("invalid multipart boundary {boundary:?}")] InvalidBoundary { boundary: String => "The rejected boundary." } => "The injected multipart boundary is not a valid RFC 2046 boundary. Nothing was sent.",
+        #[error("the file contains the multipart boundary")] BoundaryInBody => "The file contains the boundary delimiter; build the request again with another boundary.",
+        #[error("not signed in")] Unauthorized => "HTTP 401. The caller must drop the connection and ask for sign-in again.",
+        #[error("not allowed to upload to this session")] Forbidden => "HTTP 403.",
+        #[error("upload rejected with HTTP {status}")] Rejected { status: u16 => "The status." } => "Any other 4xx: the server definitely did not store the file (for example 413 or 415).",
+        #[error("could not reach the server ({0})")] Unreachable(TransportError) => "No connection to the server was made, so the file was not sent; uploading again is safe.",
+        #[error("upload confirmation was lost and the file may already be stored; automatic retry is disabled: {0}")] Uncertain(UploadUncertainty) => "The file may or may not be stored. Do not retry automatically.",
+        #[error("a message can carry at most {MAX_FILES_PER_DRAFT} attachments, not {count}")] TooManyAttachments { count: usize => "Attachments offered." } => "More attachments than one message may carry.",
+        #[error("these attachments belong to a different session or server")] WrongSession => "An attachment belongs to another session, server or account.",
+    }
 }
 
 impl UploadError {
@@ -139,15 +63,14 @@ impl UploadError {
     }
 }
 
-/// The server, account and session an upload goes to.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct UploadTarget {
-    /// Server base URL, including any mount path. Its query and fragment are not used.
-    pub server_url: Url,
-    /// Session to upload into.
-    pub session_id: String,
-    /// The connection's confirmed account; `None` on a local single-user server.
-    pub user_id: Option<String>,
+pub_structs! {
+    /// The server, account and session an upload goes to.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct UploadTarget {
+        pub server_url: Url => "Server base URL, including any mount path. Its query and fragment are not used.",
+        pub session_id: String => "Session to upload into.",
+        pub user_id: Option<String> => "The connection's confirmed account; `None` on a local single-user server.",
+    }
 }
 
 fn is_boundary(boundary: &str) -> bool {
@@ -164,13 +87,9 @@ fn contains(haystack: &[u8], needle: &[u8]) -> bool {
 }
 
 impl UploadTarget {
-    /// The multipart upload request for `file`, with the given `boundary` (inject a random one in
-    /// production and a fixed one in tests). The caller adds authentication and scope headers.
-    ///
+    /// The multipart upload request for `file`, with the given `boundary` (inject a random one in production and a fixed one in tests).
     /// # Errors
-    ///
-    /// [`UploadError::InvalidIdentifier`], [`UploadError::InvalidBoundary`] or
-    /// [`UploadError::BoundaryInBody`]; nothing must be sent then.
+    /// [`UploadError::InvalidIdentifier`], [`UploadError::InvalidBoundary`] or [`UploadError::BoundaryInBody`]; nothing must be sent then.
     pub fn request(&self, file: &UploadFile, boundary: &str) -> Result<HttpRequest, UploadError> {
         if !is_identifier(&self.session_id) {
             return Err(UploadError::InvalidIdentifier {
@@ -209,14 +128,9 @@ impl UploadTarget {
         })
     }
 
-    /// Maps the host's result for [`Self::request`]. Only a 201 whose body names a valid file in
-    /// this session is success.
-    ///
+    /// Maps the host's result for [`Self::request`].
     /// # Errors
-    ///
-    /// [`UploadError::Unauthorized`], [`UploadError::Forbidden`] and [`UploadError::Rejected`]
-    /// when the server refused the file; [`UploadError::Unreachable`] when no connection was
-    /// made; [`UploadError::Uncertain`] when the outcome is unknown.
+    /// [`UploadError::Unauthorized`], [`UploadError::Forbidden`] and [`UploadError::Rejected`] when the server refused the file; [`UploadError::Unreachable`] when no connection was made; [`UploadError::Uncertain`] when the outcome is unknown.
     pub fn response(
         &self,
         file: &UploadFile,
@@ -295,7 +209,6 @@ impl UploadTarget {
         Ok(self.file_reference(id, filename, file.is_image()))
     }
 
-    /// Binds a file already held by the server to this session and account.
     pub(crate) fn file_reference(
         &self,
         id: &str,
@@ -312,14 +225,9 @@ impl UploadTarget {
         }
     }
 
-    /// Checks that `attachments` may be referenced by a message to this target's session: at most
-    /// [`MAX_FILES_PER_DRAFT`], each uploaded to this server and session as this account (or with
-    /// no account when `local_single_user`), with valid ids.
-    ///
+    /// Checks that `attachments` may be referenced by a message to this target's session: at most [`MAX_FILES_PER_DRAFT`], each uploaded to this server and session as this account (or with no account when `local_single_user`), with valid ids.
     /// # Errors
-    ///
-    /// [`UploadError::InvalidIdentifier`], [`UploadError::TooManyAttachments`] or
-    /// [`UploadError::WrongSession`]; nothing must be sent then.
+    /// [`UploadError::InvalidIdentifier`], [`UploadError::TooManyAttachments`] or [`UploadError::WrongSession`]; nothing must be sent then.
     pub fn validate_message_attachments(
         &self,
         attachments: &[UploadedAttachment],
@@ -356,7 +264,6 @@ impl UploadTarget {
     }
 }
 
-/// `object[key]` as a string: `Ok(None)` when absent or null, an error for any other type.
 fn optional_string<'a>(
     object: &'a Map<String, Value>,
     key: &str,

@@ -48,24 +48,22 @@ nonisolated public struct AutomationRow: Hashable, Sendable, Identifiable, CoreR
   public var isReadOnly: Bool { automation.sharedWithMe }
   /// Secondary line showing owner, schedule, and next run or trigger description.
   public var subtitle: String {
-    var parts = sharedBy.map { ["Shared by \($0)"] } ?? []
-    if automation.isTrigger {
-      parts.append("Runs when new items match")
-    } else {
-      parts.append(scheduleText)
-      if let next = nextRunText { parts.append("Next run \(next)") }
-    }
-    return parts.joined(separator: " \u{00B7} ")
+    let owner = sharedBy.map { "Shared by \($0)" }
+    let parts: [String?] =
+      automation.isTrigger
+      ? [owner, "Runs when new items match"]
+      : [owner, scheduleText, nextRunText.map { "Next run \($0)" }]
+    return parts.joinedNonNil()
   }
   /// Creates a row from a core automation record.
   public init(
     _ automation: Automation, now: Date, isBusy: Bool = false, canShare: Bool = false,
     shareDisabledReason: String? = nil
   ) {
-    let seconds = now.unixSeconds
-    self.automation = automation
-    self.nextRunText = automation.nextRunAt.map { formatNextRun(nextRunAt: $0, now: seconds) }
-    (self.isBusy, self.canShare) = (isBusy, canShare)
+    (self.automation, self.isBusy, self.canShare) = (automation, isBusy, canShare)
+    self.nextRunText = automation.nextRunAt.map {
+      formatNextRun(nextRunAt: $0, now: now.unixSeconds)
+    }
     self.shareDisabledReason = shareDisabledReason
   }
 }
@@ -87,16 +85,9 @@ nonisolated extension AutomationFilter {
   /// The filter itself.
   public var id: Self { self }
   /// Stable wire string.
-  public var rawValue: String { metadata.raw }
+  public var rawValue: String { self == .all ? "all" : self == .active ? "active" : "paused" }
   /// Display label.
-  public var title: String { metadata.title }
-  private var metadata: (raw: String, title: String) {
-    switch self {
-    case .all: ("all", "All")
-    case .active: ("active", "Active")
-    case .paused: ("paused", "Paused")
-    }
-  }
+  public var title: String { self == .all ? "All" : self == .active ? "Active" : "Paused" }
 }
 nonisolated extension AutomationSort {
   /// All sort choices in display order.
@@ -145,27 +136,20 @@ nonisolated public enum AutomationsTab: String, Hashable, Sendable, CaseIterable
   public var id: Self { self }
   /// Display title.
   public var title: String {
-    switch self {
-    case .yours: "Your automations"
-    case .shared: "Shared with me"
-    case .templates: "Templates"
-    }
+    self == .yours ? "Your automations" : self == .shared ? "Shared with me" : "Templates"
   }
 }
 nonisolated extension TriggerSource {
-  private var metadata: (id: String, symbol: String) {
-    switch self {
-    case .jira: ("jira", "ticket")
-    case .slack: ("slack", "number")
-    case .github: ("github", "smallcircle.filled.circle")
-    case .linear: ("linear", "line.3.horizontal.decrease.circle")
-    case .pagerDuty: ("pagerduty", "bell.badge")
-    }
-  }
+  private static let info: [Self: (id: String, symbol: String)] = [
+    .jira: ("jira", "ticket"), .slack: ("slack", "number"),
+    .github: ("github", "smallcircle.filled.circle"),
+    .linear: ("linear", "line.3.horizontal.decrease.circle"),
+    .pagerDuty: ("pagerduty", "bell.badge"),
+  ]
   /// Stable source identifier.
-  public var id: String { metadata.id }
+  public var id: String { Self.info[self]?.id ?? "jira" }
   /// SF Symbol for this source.
-  public var systemImage: String { metadata.symbol }
+  public var systemImage: String { Self.info[self]?.symbol ?? "bolt" }
   /// Resolves a source from its stable identifier.
   public init?(id: String) {
     guard let match = triggerSources().first(where: { $0.id == id }) else { return nil }
@@ -230,38 +214,28 @@ public struct AutomationsActions {
 nonisolated extension SchedulePreset {
   /// All presets in display order.
   public static let allCases: [Self] = [.hourly, .daily, .weekdays, .weekly, .custom]
+  private static let titles: [Self: String] = [
+    .hourly: "Every hour", .daily: "Every day", .weekdays: "Every weekday", .weekly: "Every week",
+    .custom: "Custom schedule",
+  ]
   /// The preset itself.
   public var id: Self { self }
   /// Display title.
-  public var title: String {
-    switch self {
-    case .hourly: "Every hour"
-    case .daily: "Every day"
-    case .weekdays: "Every weekday"
-    case .weekly: "Every week"
-    case .custom: "Custom schedule"
-    }
-  }
+  public var title: String { Self.titles[self] ?? "Custom schedule" }
 }
 nonisolated extension ScheduleFrequency {
   /// All frequency units in display order.
   public static let allCases: [Self] = [
     .minutely, .hourly, .daily, .weekly, .monthly, .yearly, .rule,
   ]
+  private static let titles: [Self: String] = [
+    .minutely: "Minutes", .hourly: "Hours", .daily: "Days", .weekly: "Weeks", .monthly: "Months",
+    .yearly: "Years", .rule: "RRULE",
+  ]
   /// The frequency itself.
   public var id: Self { self }
   /// Display title.
-  public var title: String {
-    switch self {
-    case .minutely: "Minutes"
-    case .hourly: "Hours"
-    case .daily: "Days"
-    case .weekly: "Weeks"
-    case .monthly: "Months"
-    case .yearly: "Years"
-    case .rule: "RRULE"
-    }
-  }
+  public var title: String { Self.titles[self] ?? "RRULE" }
 }
 nonisolated extension Weekday {
   /// Monday through Sunday.
@@ -283,10 +257,7 @@ nonisolated extension ScheduleEnd {
   public static func until(_ date: Date) -> Self {
     .until(at: Int64(min(max(date.timeIntervalSince1970, -0x1p62), 0x1p62)))
   }
-  var untilDate: Date? {
-    if case .until(let seconds) = self { return seconds.unixDate }
-    return nil
-  }
+  var untilDate: Date? { if case .until(let seconds) = self { seconds.unixDate } else { nil } }
 }
 nonisolated extension ScheduleModel {
   /// Schedule preset alias.
@@ -353,8 +324,6 @@ public struct ScheduleRuleConversion {
     summary: @escaping @MainActor (String) -> String?
   ) { (self.text, self.visual, self.summary) = (text, visual, summary) }
 }
-
-// MARK: - AutomationTriggerState
 nonisolated extension TriggerWorker {
   /// Whether workers run in their own managed sandboxes.
   public var inSandboxes: Bool { placement == .managed }
@@ -388,15 +357,13 @@ nonisolated public struct AutomationTriggerDraft: Hashable, Sendable, CoreRecord
   /// Creates trigger fields for `source`.
   public init(source: TriggerSource, fields: TriggerFields? = nil) {
     let resolved = fields ?? emptyTriggerFields(source: source)
-    self.source = source
-    self.fields = resolved
-    self.conditionIDs = resolved.conditions.map { _ in UUID() }
+    (self.source, self.fields) = (source, resolved)
+    conditionIDs = resolved.conditions.map { _ in UUID() }
   }
   /// Creates trigger fields from a saved ``TriggerConfig``.
   public init(_ config: TriggerConfig) {
     self.init(source: config.source, fields: config.fields)
-    taskSession = config.taskSession
-    worker = config.worker
+    (taskSession, worker) = (config.taskSession, config.worker)
   }
   /// Appends a condition and returns its stable editing id.
   @discardableResult
@@ -418,17 +385,16 @@ nonisolated public struct AutomationTriggerDraft: Hashable, Sendable, CoreRecord
     var next = Self(
       source: source,
       fields: triggerFieldsForEvent(source: source, fields: fields, eventId: eventID))
-    next.taskSession = taskSession
-    next.worker = worker
+    (next.taskSession, next.worker) = (taskSession, worker)
     next.workerFollowsTarget = workerFollowsTarget
     return next
   }
   private mutating func syncConditionIDs() {
-    let count = fields.conditions.count
-    if conditionIDs.count < count {
-      conditionIDs += (conditionIDs.count..<count).map { _ in UUID() }
-    } else if conditionIDs.count > count {
-      conditionIDs.removeLast(conditionIDs.count - count)
+    let delta = fields.conditions.count - conditionIDs.count
+    if delta > 0 {
+      conditionIDs += (0..<delta).map { _ in UUID() }
+    } else if delta < 0 {
+      conditionIDs.removeLast(-delta)
     }
   }
 }

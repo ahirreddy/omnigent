@@ -1,8 +1,4 @@
 //! Bounded, sanitised display of unknown JSON values.
-//!
-//! Provider and future payloads are shown for inspection only. Before anything reaches a view this
-//! module removes credentials, private reasoning, hidden context and embedded bytes, and bounds the
-//! result by characters, depth and entry count. Ported from `NativeLab`'s `JSONValue.safeDisplayText`.
 
 use serde_json::{Map, Value};
 
@@ -34,8 +30,7 @@ pub const OMITTED_ENTRIES: &str = "[Additional or private content omitted]";
 /// Value of the `…` key added to an object with too many fields.
 pub const OMITTED_FIELDS: &str = "Additional fields omitted";
 
-/// Content block types that carry private model reasoning. They are never shown, except for an
-/// explicit public `summary`.
+/// Content block types that carry private model reasoning.
 pub const PRIVATE_CONTENT_TYPES: &[&str] = &[
     "reasoning",
     "reasoning_text",
@@ -49,44 +44,12 @@ pub const PRIVATE_CONTENT_TYPES: &[&str] = &[
     "redacted_reasoning",
 ];
 
-const PRIVATE_KEYS: &[&str] = &[
-    "authorization",
-    "proxyauthorization",
-    "cookie",
-    "setcookie",
-    "credentials",
-    "credential",
-    "apikey",
-    "xapikey",
-    "accesskey",
-    "privatekey",
-    "token",
-    "accesstoken",
-    "refreshtoken",
-    "idtoken",
-    "sessiontoken",
-    "authtoken",
-    "bearer",
-    "accesskeyid",
-    "reasoning",
-    "thinking",
-    "reasoningcontent",
-    "reasoningtext",
-    "rawreasoning",
-    "hiddenreasoning",
-    "thinkingtext",
-    "thinkingcontent",
-    "hiddenthoughts",
-    "analysis",
-    "chainofthought",
-    "hiddencontent",
-    "filedata",
-    "imagedata",
-    "audiodata",
-    "b64json",
-    "signature",
-    "compactedmessages",
-];
+const PRIVATE_KEYS: &str = "\
+    authorization proxyauthorization cookie setcookie credentials credential apikey xapikey \
+    accesskey privatekey token accesstoken refreshtoken idtoken sessiontoken authtoken bearer \
+    accesskeyid reasoning thinking reasoningcontent reasoningtext rawreasoning hiddenreasoning \
+    thinkingtext thinkingcontent hiddenthoughts analysis chainofthought hiddencontent filedata \
+    imagedata audiodata b64json signature compactedmessages";
 
 const PRIVATE_KEY_FRAGMENTS: &[&str] = &["password", "secret", "encrypted", "base64"];
 
@@ -99,8 +62,7 @@ pub fn is_private_content_type(content_type: &str) -> bool {
     PRIVATE_CONTENT_TYPES.contains(&lowered.as_str())
 }
 
-/// True for an object key whose value must never be displayed: credentials, private reasoning,
-/// embedded bytes, signatures. Case, punctuation and separators are ignored.
+/// True for an object key whose value must never be displayed: credentials, private reasoning, embedded bytes, signatures.
 #[must_use]
 pub fn is_private_key(key: &str) -> bool {
     let normalized: String = key
@@ -108,7 +70,7 @@ pub fn is_private_key(key: &str) -> bool {
         .filter(|c| c.is_alphanumeric())
         .flat_map(char::to_lowercase)
         .collect();
-    PRIVATE_KEYS.contains(&normalized.as_str())
+    PRIVATE_KEYS.split(' ').any(|entry| entry == normalized)
         || PRIVATE_KEY_FRAGMENTS
             .iter()
             .any(|fragment| normalized.contains(fragment))
@@ -133,8 +95,7 @@ pub fn bounded(text: &str, limit: usize) -> String {
     out
 }
 
-/// The sanitised, bounded display text of a JSON value. At most [`MAX_DISPLAY_CHARS`] characters
-/// plus the truncation marker.
+/// The sanitised, bounded display text of a JSON value.
 #[must_use]
 pub fn safe_display_text(value: &Value) -> String {
     let mut budget = MAX_NODES;
@@ -149,8 +110,7 @@ pub fn safe_display_str(text: &str) -> String {
     safe_display_text(&Value::String(text.to_owned()))
 }
 
-/// The sanitised value tree that [`safe_display_text`] renders, or `None` when the whole value is
-/// private or hidden.
+/// The sanitised value tree that [`safe_display_text`] renders, or `None` when the whole value is private or hidden.
 #[must_use]
 pub fn sanitized(value: &Value) -> Option<Value> {
     let mut budget = MAX_NODES;

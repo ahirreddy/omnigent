@@ -14,22 +14,20 @@
     private var current: SessionRow?
     var bindBeforeInteraction: (() -> Void)?
     var canDeferBinding: Bool {
-      current != nil && !hovered && face.editing.field == nil
-        && face.dropTarget == nil
-    }
-    /// A standalone row outside a project keeps its position in its group when a family folds.
-    func retainsStandaloneSession(_ id: MacSidebarTable.RowID) -> Bool {
-      guard case .session = id, rowID == id, let source else { return false }
-      return source.snapshot.session.family == nil
+      current != nil && !hovered && face.editing.field == nil && face.dropTarget == nil
     }
     weak var table: NSTableView?
     var quickActions = true
     private var hovered = false
     private var area: NSTrackingArea?
 
+    func retainsStandaloneSession(_ id: MacSidebarTable.RowID) -> Bool {
+      guard case .session = id, rowID == id, let source else { return false }
+      return source.snapshot.session.family == nil
+    }
+
     override init(frame: NSRect) {
       super.init(frame: frame)
-      // Give the table the shorter height back when a live goal or metadata line disappears.
       setContentHuggingPriority(.defaultHigh, for: .vertical)
       addSubview(face)
       face.willReadActions = { [weak self] in self?.bindIfNeeded() }
@@ -92,17 +90,12 @@
       updateFaceInteraction()
     }
 
-    func tick() {
-      if let current { face.updateAge(current) }
-    }
-
+    func tick() { if let current { face.updateAge(current) } }
     override var intrinsicContentSize: NSSize { face.intrinsicContentSize }
-
     override func layout() {
       super.layout()
       if face.frame != bounds { face.frame = bounds }
     }
-
     override func updateTrackingAreas() {
       super.updateTrackingAreas()
       installHoverTracking(&area)
@@ -129,22 +122,18 @@
     }
 
     private func updateFaceInteraction() {
-      updateCreatorTooltip()
-      face.updateInteraction(
-        selected: source?.selected == true, hovered: hovered,
-        quickActions: quickActions, in: environment)
-    }
-
-    private func updateCreatorTooltip() {
-      guard let row = current else {
+      if let row = current {
+        creator.update(for: row, hovered: hovered) { [weak self] in
+          guard let self, let current = self.current else { return }
+          self.face.creatorTitle = self.creator.title
+          self.face.updateAge(current)
+        }
+      } else {
         clearCreatorTooltip()
-        return
       }
-      creator.update(for: row, hovered: hovered) { [weak self] in
-        guard let self, let current = self.current else { return }
-        self.face.creatorTitle = self.creator.title
-        self.face.updateAge(current)
-      }
+      face.updateInteraction(
+        selected: source?.selected == true, hovered: hovered, quickActions: quickActions,
+        in: environment)
     }
 
     private func clearCreatorTooltip() {
@@ -155,8 +144,7 @@
 
     override func menu(for event: NSEvent) -> NSMenu? {
       bindIfNeeded()
-      guard let current else { return super.menu(for: event) }
-      return current.menu.nativeMenu(in: environment)
+      return current?.menu.nativeMenu(in: environment) ?? super.menu(for: event)
     }
 
     func dragWriter() -> NSPasteboardItem? {
@@ -178,15 +166,12 @@
       let operation = sender.sidebarDropOperation
       if !operation.isEmpty {
         face.dropTarget =
-          face.hasNestTarget
-          ? NativeColor.systemAccent : ThemeColor.border.resolve(in: environment)
+          face.hasNestTarget ? NativeColor.systemAccent : ThemeColor.border.resolve(in: environment)
       }
       return operation
     }
 
-    override func draggingExited(_ sender: (any NSDraggingInfo)?) {
-      face.dropTarget = nil
-    }
+    override func draggingExited(_ sender: (any NSDraggingInfo)?) { face.dropTarget = nil }
 
     override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
       face.dropTarget = nil
@@ -203,8 +188,6 @@
       return source.drop(item, zone)
     }
   }
-
-  // MARK: - MacSidebarHelpers
 
   extension NSTableView {
     func reuseCell<Cell: NSTableCellView>(_ identifier: String, make: () -> Cell = { Cell() })
@@ -247,17 +230,12 @@
       setButtonType(.momentaryPushIn)
       imageScaling = .scaleProportionallyDown
       contentTintColor = .secondaryLabelColor
-      if let symbol {
-        image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
-      }
+      if let symbol { image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil) }
       self.target = target
       self.action = action
     }
   }
 
-  // MARK: - MacSidebarSessionControls
-
-  /// Trailing actions for the session under the pointer. The menu is built only when requested.
   final class MacSidebarSessionControls: NSView {
     let pin = NSButton()
     let archive = NSButton()
@@ -316,17 +294,13 @@
     }
 
     @objc private func togglePin() { current?.togglePin() }
-
     @objc private func toggleArchive() {
       guard let current, current.session.canArchive else { return }
       current.actions.setArchived?(current.session, !current.session.isArchived)
     }
-
     var actionMenu: NSMenu? { current?.nativeMenu(in: environment) }
-
     @objc private func openMenu() {
-      actionMenu?
-        .popUp(positioning: nil, at: CGPoint(x: 0, y: more.bounds.maxY), in: more)
+      actionMenu?.popUp(positioning: nil, at: CGPoint(x: 0, y: more.bounds.maxY), in: more)
     }
 
     private static let buttonWidth: CGFloat = 19
@@ -390,9 +364,6 @@
     }
   }
 
-  // MARK: - MacSidebarSessionEditing
-
-  /// Controls that appear while checking session rows or editing one title.
   struct MacSidebarSessionEditing {
     private var check: NativeIcon?
     private(set) var field: MacSidebarTitleField?
@@ -459,8 +430,6 @@
     }
   }
 
-  // MARK: - MacSessionFamilyDisclosure
-
   final class MacSessionFamilyButton: NSButton {
     var willToggle: (() -> Void)?
     private var toggle: (@MainActor () -> Void)?
@@ -472,8 +441,7 @@
       title = ""
       isBordered = false
       setButtonType(.momentaryPushIn)
-      setAccessibilityElement(true)
-      setAccessibilityRole(.button)
+      configureAccessibility(role: .button, isElement: true)
       target = self
       action = #selector(toggleFamily)
     }
@@ -491,10 +459,7 @@
       guard self.sessionID != sessionID || self.expanded != expanded else { return }
       self.sessionID = sessionID
       self.expanded = expanded
-      toolTip = expanded ? "Collapse session family" : "Expand session family"
-      setAccessibilityLabel(toolTip)
-      setAccessibilityValue(expanded ? "Expanded" : "Collapsed")
-      setAccessibilityIdentifier("session-family-toggle-\(sessionID)")
+      SessionRow.configureFamilyDisclosure(self, sessionID: sessionID, expanded: expanded)
       needsDisplay = true
     }
 
@@ -504,11 +469,11 @@
     }
 
     override func draw(_ dirtyRect: NSRect) {
-      let rightToLeft = userInterfaceLayoutDirection == .rightToLeft
+      let rtl = userInterfaceLayoutDirection == .rightToLeft
       let span = SessionFamilyMetrics.chevronWidth
-      let start = rightToLeft ? bounds.maxX : bounds.minX
-      let direction: CGFloat = rightToLeft ? -1 : 1
-      let center = CGPoint(x: start + direction * span / 2, y: bounds.midY)
+      let direction: CGFloat = rtl ? -1 : 1
+      let center = CGPoint(
+        x: (rtl ? bounds.maxX : bounds.minX) + direction * span / 2, y: bounds.midY)
       let path = NSBezierPath()
       if expanded {
         path.move(to: CGPoint(x: center.x - span / 2, y: center.y - span / 4))
@@ -527,9 +492,6 @@
     }
   }
 
-  // MARK: - MacSidebarFamilyGutter
-
-  /// The disclosure or connector at the leading edge of a session in the native table.
   @MainActor struct MacSidebarFamilyGutter {
     private(set) var disclosure: MacSessionFamilyButton?
     struct Branch: Equatable {
@@ -537,7 +499,6 @@
       let ink: NativeColor
     }
     private(set) var branch: Branch?
-
     var indent: CGFloat { branch == nil ? 0 : SessionFamilyMetrics.step }
 
     mutating func show(_ row: SessionRow, in view: NSView, environment: NativeViewContext) {
@@ -575,9 +536,7 @@
     }
 
     func draw(in bounds: CGRect, inset: CGFloat, turn: CGFloat) {
-      guard let branch, let context = NSGraphicsContext.current?.cgContext else {
-        return
-      }
+      guard let branch, let context = NSGraphicsContext.current?.cgContext else { return }
       let rect = CGRect(
         x: inset + SessionFamilyMetrics.connectorX, y: bounds.minY,
         width: SessionFamilyMetrics.connectorEnd - SessionFamilyMetrics.connectorX,
@@ -597,17 +556,15 @@
     typealias Coordinator = Void
     typealias Control = MacSidebarSessionCell
     func makeControl(context: Context) -> MacSidebarSessionCell { MacSidebarSessionCell() }
-
     func refresh(_ cell: MacSidebarSessionCell, context: Context) {
       cell.show(standaloneSource, id: .session(session.id), environment: context.environment)
     }
-
     func measure(
       _ proposal: ControlSizeLimit, control cell: MacSidebarSessionCell, context: Context
     ) -> CGSize? {
-      let height = cell.face.intrinsicContentSize.height
-      let width = proposal.width.flatMap { $0.isFinite ? $0 : nil } ?? cell.fittingSize.width
-      return CGSize(width: width, height: height)
+      CGSize(
+        width: proposal.width.flatMap { $0.isFinite ? $0 : nil } ?? cell.fittingSize.width,
+        height: cell.face.intrinsicContentSize.height)
     }
   }
 #endif

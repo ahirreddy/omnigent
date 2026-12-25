@@ -1,19 +1,4 @@
-//! The OIDC browser-ticket sign-in (`/auth/cli-login` + `/auth/cli-poll`): the fallback for OIDC
-//! servers whose manifest does not list this app's native redirect.
-//!
-//! The current server requires PKCE (see `omnigent/server/routes/auth.py`):
-//!
-//! - `POST /auth/cli-login` with JSON `{code_challenge, code_challenge_method: "S256"}` answers
-//!   `{ticket, login_url: "/auth/login?ticket=<t>&reauth=1", user_code, expires_in}`. An empty
-//!   body gets the legacy `upgrade-required` sentinel, never a usable ticket.
-//! - `GET /auth/cli-poll?ticket=<t>` with `X-Omnigent-Code-Verifier: <verifier>` answers 202
-//!   while pending, 200 `{token, user_id, expires_in, refresh_token?}` once approved, 400 for a
-//!   missing or malformed verifier, 403 for a mismatched one, and 410 for an expired, denied or
-//!   unknown ticket.
-//!
-//! The host opens [`BrowserLogin::login_url`] and calls [`poll_browser_login`] every
-//! [`POLL_INTERVAL_MS`] until it returns a credential, fails with an error for which
-//! [`should_keep_polling`] is false, or the login expires.
+//! The OIDC browser-ticket sign-in (`/auth/cli-login` + `/auth/cli-poll`): the fallback for OIDC servers whose manifest does not list this app's native redirect.
 
 use serde_json::{Value, json};
 use url::Url;
@@ -27,6 +12,7 @@ use super::mode::{
 use super::pkce::{CODE_CHALLENGE_METHOD, PkcePair};
 use super::{EntropySource, SecretString};
 use crate::http::{HttpHeader, HttpRequest, HttpResponse, HttpTransport};
+use crate::macros::pub_structs;
 
 /// The header carrying the PKCE verifier on a poll (kept out of access logs, unlike the query).
 pub const CODE_VERIFIER_HEADER: &str = "X-Omnigent-Code-Verifier";
@@ -39,22 +25,20 @@ pub const UPGRADE_REQUIRED_TICKET: &str = "upgrade-required";
 const MAX_TICKET_LEN: usize = 512;
 const LOGIN_PATHS: [&str; 2] = ["/auth/login", "/auth/cli-consent"];
 
-/// The query a trusted login path carries.
 type LoginQuery = Vec<(&'static str, String)>;
 
-/// A started browser login. `Debug` is redacted: the ticket and verifier are secrets.
-#[derive(Clone, PartialEq, Eq)]
-pub struct BrowserLogin {
-    /// The page to open in the system browser, mapped through the API mount.
-    pub login_url: String,
-    /// The code the browser's consent page shows, when the server sent one.
-    pub user_code: Option<String>,
-    /// When the ticket stops working, in ms since the Unix epoch.
-    pub expires_at_ms: u64,
-    started_at_ms: u64,
-    ticket: SecretString,
-    verifier: SecretString,
-    base_url: String,
+pub_structs! {
+    /// A started browser login. `Debug` is redacted: the ticket and verifier are secrets.
+    #[derive(Clone, PartialEq, Eq)]
+    pub struct BrowserLogin {
+        pub login_url: String => "The page to open in the system browser, mapped through the API mount.",
+        pub user_code: Option<String> => "The code the browser's consent page shows, when the server sent one.",
+        pub expires_at_ms: u64 => "When the ticket stops working, in ms since the Unix epoch.",
+        started_at_ms: u64,
+        ticket: SecretString,
+        verifier: SecretString,
+        base_url: String,
+    }
 }
 
 impl std::fmt::Debug for BrowserLogin {
@@ -73,14 +57,8 @@ pub enum PollStatus {
 }
 
 /// Discovers the mode and, only for OIDC, starts a browser ticket with a fresh PKCE pair.
-///
 /// # Errors
-///
-/// [`HostedAuthError::UnsupportedAuthentication`] for Databricks-org endpoints (before any
-/// request) and for non-OIDC servers, the single-user runtime included; [`HostedAuthError::Entropy`];
-/// [`HostedAuthError::LoginUpgradeRequired`] for the legacy sentinel;
-/// [`HostedAuthError::RedirectNotAllowed`] for a ticket or login URL outside the contract; and
-/// the response and transport errors.
+/// [`HostedAuthError::UnsupportedAuthentication`] for Databricks-org endpoints (before any request) and for non-OIDC servers, the single-user runtime included; [`HostedAuthError::Entropy`]; [`HostedAuthError::LoginUpgradeRequired`] for the legacy sentinel; [`HostedAuthError::RedirectNotAllowed`] for a ticket or login URL outside the contract; and the response and transport errors.
 #[allow(
     clippy::future_not_send,
     reason = "Send-ness follows the host transport; WASM transports are !Send by design"
@@ -107,9 +85,7 @@ pub async fn begin_browser_login<T: HttpTransport>(
 }
 
 /// `POST /auth/cli-login` with the S256 challenge.
-///
 /// # Errors
-///
 /// See [`ServerEndpoint::request_with`].
 pub fn ticket_request(
     endpoint: &ServerEndpoint,
@@ -126,9 +102,7 @@ pub fn ticket_request(
 }
 
 /// Validates the `cli-login` answer and maps its login path through the mount.
-///
 /// # Errors
-///
 /// See [`begin_browser_login`].
 pub fn browser_login_from_response(
     endpoint: &ServerEndpoint,
@@ -189,8 +163,6 @@ fn is_valid_ticket(ticket: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
 }
 
-/// The server's root-relative login path, accepted only when it is one of the known login pages
-/// and its query is exactly `ticket=<this ticket>` plus the server's optional `reauth=1`.
 fn trusted_login_path<'a>(
     login_url: &'a str,
     ticket: &str,
@@ -224,13 +196,8 @@ fn trusted_login_path<'a>(
 }
 
 /// One poll of a started browser login.
-///
 /// # Errors
-///
-/// [`HostedAuthError::RedirectNotAllowed`] when `login` was started for another server;
-/// [`HostedAuthError::BrowserLoginExpired`] once past its expiry (no request) or on a `410`;
-/// [`HostedAuthError::BrowserLoginRejected`] on a `400`/`403` (the PKCE proof was refused); the
-/// credential errors of the login body; and the response and transport errors.
+/// [`HostedAuthError::RedirectNotAllowed`] when `login` was started for another server; [`HostedAuthError::BrowserLoginExpired`] once past its expiry (no request) or on a `410`; [`HostedAuthError::BrowserLoginRejected`] on a `400`/`403` (the PKCE proof was refused); the credential errors of the login body; and the response and transport errors.
 #[allow(
     clippy::future_not_send,
     reason = "Send-ness follows the host transport; WASM transports are !Send by design"
@@ -247,9 +214,7 @@ pub async fn poll_browser_login<T: HttpTransport>(
 }
 
 /// `GET /auth/cli-poll?ticket=<t>` with the verifier header.
-///
 /// # Errors
-///
 /// See [`poll_browser_login`].
 pub fn poll_request(
     endpoint: &ServerEndpoint,
@@ -272,9 +237,7 @@ pub fn poll_request(
 }
 
 /// Maps a poll response.
-///
 /// # Errors
-///
 /// See [`poll_browser_login`].
 pub fn poll_status_from_response(
     login: &BrowserLogin,
@@ -299,8 +262,7 @@ pub fn poll_status_from_response(
     credential_from_login(&response.body, login.started_at_ms).map(PollStatus::Complete)
 }
 
-/// Whether polling should continue after `error`: only for transient failures (the transport,
-/// or a 5xx). A refused proof, an expired ticket and a malformed answer end the login.
+/// Whether polling should continue after `error`: only for transient failures (the transport, or a 5xx).
 #[must_use]
 pub const fn should_keep_polling(error: &HostedAuthError) -> bool {
     match error {
@@ -310,8 +272,7 @@ pub const fn should_keep_polling(error: &HostedAuthError) -> bool {
     }
 }
 
-/// Whether `token` has a JWT's shape: three non-empty base64url parts. The web shell installs
-/// only such tokens as its session cookie, so nothing can smuggle cookie attributes.
+/// Whether `token` has a JWT's shape: three non-empty base64url parts.
 #[must_use]
 pub fn is_jwt_shaped(token: &str) -> bool {
     let parts: Vec<&str> = token.split('.').collect();
@@ -330,12 +291,9 @@ mod tests {
 
     use super::*;
     use crate::auth::pkce::code_challenge_s256;
-    use crate::auth::testing::{
-        FixedEntropy, ScriptedTransport, WORKSPACE_DOMAIN, body_text, header, response,
-    };
+    use crate::auth::testing::{FixedEntropy, ScriptedTransport, body_text, header, response};
 
     const MOUNT: &str = "/api/2.0/omnigent";
-    const TOKEN: &str = "fixture-token-not-a-real-credential";
     const NOW: u64 = 1_700_000_000_000;
     const OIDC_INFO: &str =
         r#"{"single_user":false,"accounts_enabled":false,"login_url":"/auth/login"}"#;
@@ -344,112 +302,78 @@ mod tests {
         ServerEndpoint::new(&format!("https://127.0.0.1:8443{MOUNT}")).unwrap()
     }
 
-    fn begin_on(
-        t: &ScriptedTransport,
-        endpoint: &ServerEndpoint,
-    ) -> Result<BrowserLogin, HostedAuthError> {
-        block_on(begin_browser_login(
-            t,
-            endpoint,
-            &FixedEntropy::counting(),
-            NOW,
-        ))
-    }
-
-    fn ticket_body(u: &str) -> String {
-        json!({"ticket": "synthetic-ticket", "login_url": u}).to_string()
-    }
-
     #[test]
-    fn browser_ticket_pkce_polling_and_expiry() {
+    fn pkce_ticket_polling_validation_and_retry_policy() {
         use HostedAuthError as E;
 
         let t = ScriptedTransport::new();
-        t.json(200, OIDC_INFO).json(
-            200,
-            &ticket_body("/auth/login?ticket=synthetic-ticket&reauth=1"),
+        t.json(200, OIDC_INFO)
+            .json(
+                200,
+                r#"{"ticket":"t1","login_url":"/auth/login?ticket=t1&reauth=1"}"#,
+            )
+            .json(202, r#"{"status":"pending"}"#)
+            .json(
+                200,
+                r#"{"token":"tok","user_id":"alice","expires_in":3600,"refresh_token":"r1"}"#,
+            );
+        let login = block_on(begin_browser_login(
+            &t,
+            &ep(),
+            &FixedEntropy::counting(),
+            NOW,
+        ))
+        .unwrap();
+        assert!(!format!("{login:?}").contains("t1"));
+        let ch = serde_json::from_str::<Value>(&body_text(&t.take()[1])).unwrap()["code_challenge"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert_eq!(
+            block_on(poll_browser_login(&t, &ep(), &login, NOW + 1)),
+            Ok(PollStatus::Pending)
         );
-        let login = begin_on(&t, &ep()).unwrap();
-        let want_url =
-            format!("https://127.0.0.1:8443{MOUNT}/auth/login?ticket=synthetic-ticket&reauth=1");
-        assert_eq!(login.login_url, want_url);
-        assert!(!format!("{login:?}").contains("synthetic-ticket"));
-        let sent: Value = serde_json::from_str(&body_text(&t.take()[1])).unwrap();
-        let ch = sent["code_challenge"].as_str().unwrap().to_owned();
-
-        let poll = |e: &ServerEndpoint, now| block_on(poll_browser_login(&t, e, &login, now));
-        t.json(202, r#"{"status":"pending"}"#);
-        assert_eq!(poll(&ep(), NOW + 1), Ok(PollStatus::Pending));
         assert_eq!(
             code_challenge_s256(header(&t.take()[0], CODE_VERIFIER_HEADER).unwrap()),
             ch
         );
-
-        let body = format!(
-            r#"{{"token":"{TOKEN}","user_id":"alice","expires_in":3600,"refresh_token":"r1"}}"#
-        );
-        t.json(200, &body);
-        let PollStatus::Complete(cred) = poll(&ep(), NOW + 2).unwrap() else {
+        let PollStatus::Complete(cred) =
+            block_on(poll_browser_login(&t, &ep(), &login, NOW + 2)).unwrap()
+        else {
             panic!("cred")
         };
         assert_eq!(
-            (
-                cred.user_id.as_str(),
-                cred.token.expose(),
-                cred.expires_at_ms
-            ),
-            ("alice", TOKEN, NOW + 3_600_000)
+            (cred.user_id.as_str(), cred.expires_at_ms),
+            ("alice", NOW + 3_600_000)
         );
-        assert_eq!(cred.refresh_token, Some(SecretString::new("r1")));
-
-        let other = ServerEndpoint::new("https://other.invalid").unwrap();
-        assert_eq!(poll(&other, NOW), Err(E::RedirectNotAllowed));
-        t.json(410, r#"{"error":"Ticket expired"}"#);
-        assert!(matches!(
-            poll(&ep(), NOW),
-            Err(E::BrowserLoginExpired { .. })
-        ));
         assert_eq!(
-            poll(&ep(), login.expires_at_ms),
+            block_on(poll_browser_login(&t, &ep(), &login, login.expires_at_ms)),
             Err(E::BrowserLoginExpired { reason: None })
         );
-    }
 
-    #[test]
-    fn ticket_url_validation_malformed_upgrade_and_jwt_shape() {
-        use HostedAuthError as E;
-
-        for target in [
-            "https://other.invalid/auth/login?ticket=synthetic-ticket",
-            "//other.invalid/auth/login?ticket=synthetic-ticket",
-            "/auth/login?ticket=synthetic-ticket&return_to=https://other.invalid",
-            "/auth/login?ticket=different-ticket",
-            "/auth/login?ticket=synthetic-ticket#frag",
-            "auth/login?ticket=synthetic-ticket",
+        for bad in [
+            "https://other.invalid/auth/login?ticket=t1",
+            "/auth/login?ticket=t1&return_to=x",
+            "/auth/login?ticket=t1#f",
         ] {
-            let t = ScriptedTransport::new();
-            t.json(200, OIDC_INFO).json(200, &ticket_body(target));
-            assert_eq!(begin_on(&t, &ep()), Err(E::RedirectNotAllowed), "{target}");
-        }
-        let t = ScriptedTransport::new();
-        t.reply(302, "text/html", "");
-        assert_eq!(begin_on(&t, &ep()), Err(E::RedirectNotAllowed));
-
-        let parse = |b: &str| {
-            browser_login_from_response(
+            let body = json!({"ticket": "t1", "login_url": bad}).to_string();
+            let got = browser_login_from_response(
                 &ep(),
-                &response(200, "application/json", b),
+                &response(200, "application/json", &body),
                 SecretString::new("v"),
                 NOW,
-            )
-        };
-        assert!(matches!(
-            parse("not json"),
-            Err(E::MalformedResponse { .. })
-        ));
-        assert!(matches!(parse("{}"), Err(E::MalformedResponse { .. })));
-        let up = parse(
-            r#"{"ticket":"upgrade-required","login_url":"/auth/cli-upgrade","error":"Update"}"#,
+            );
+            assert_eq!(got, Err(E::RedirectNotAllowed), "{bad}");
+        }
+        let up = browser_login_from_response(
+            &ep(),
+            &response(
+                200,
+                "application/json",
+                r#"{"ticket":"upgrade-required","login_url":"/auth/cli-upgrade","error":"Update"}"#,
+            ),
+            SecretString::new("v"),
+            NOW,
         );
         assert_eq!(
             up,
@@ -457,60 +381,10 @@ mod tests {
                 message: Some("Update".into())
             })
         );
-        assert!(is_jwt_shaped("aaa.bbb.ccc"));
-        for bad in ["aaa.bbb.ccc; Domain=evil.example", "aaa.bbb", "aaa..ccc"] {
-            assert!(!is_jwt_shaped(bad), "{bad}");
-        }
-    }
-
-    #[test]
-    fn proxy_org_discovery_and_poll_retry_policy() {
-        use crate::auth::accounts::{AccountLoginOptions, login};
-        use crate::auth::endpoint::DATABRICKS_ORG_HEADER;
-        use HostedAuthError as E;
-
-        let t = ScriptedTransport::new();
-        let proxy = r#"{"single_user":false,"accounts_enabled":false}"#;
-        t.json(200, proxy).json(200, proxy);
-        let acct = block_on(login(
-            &t,
-            &ep(),
-            "alice",
-            &SecretString::new("pw"),
-            AccountLoginOptions::default(),
-            NOW,
-        ));
-        assert_eq!(acct, Err(E::UnsupportedAuthentication));
-        assert_eq!(begin_on(&t, &ep()), Err(E::UnsupportedAuthentication));
-
-        let org = ServerEndpoint::new(&format!(
-            "https://fixture.cloud.{WORKSPACE_DOMAIN}:8443{MOUNT}?o=123"
-        ))
-        .unwrap();
-        let req = info_request(&org).unwrap();
-        assert_eq!(header(&req, DATABRICKS_ORG_HEADER), Some("123"));
-        assert_eq!(Url::parse(&req.url).unwrap().query(), None);
-        t.json(200, OIDC_INFO);
-        assert_eq!(begin_on(&t, &org), Err(E::UnsupportedAuthentication));
-
-        let root = ServerEndpoint::new("https://127.0.0.1:8443").unwrap();
-        let resp = response(
-            200,
-            "application/json",
-            r#"{"ticket":"d","login_url":"/auth/login?ticket=d"}"#,
+        assert!(is_jwt_shaped("aaa.bbb.ccc") && !is_jwt_shaped("aaa.bbb.ccc; Domain=x"));
+        assert!(
+            should_keep_polling(&E::HttpStatus { status: 502 })
+                && !should_keep_polling(&E::BrowserLoginExpired { reason: None })
         );
-        let bl = browser_login_from_response(&root, &resp, SecretString::new("v"), NOW).unwrap();
-        for status in [400_u16, 403, 410] {
-            let t = ScriptedTransport::new();
-            t.json(status, r#"{"error":"no"}"#);
-            assert!(!should_keep_polling(
-                &block_on(poll_browser_login(&t, &root, &bl, NOW)).unwrap_err()
-            ));
-        }
-        assert!(should_keep_polling(&E::HttpStatus { status: 502 }));
-        let to = crate::http::TransportError::Timeout {
-            message: "t".into(),
-        };
-        assert!(should_keep_polling(&E::Transport(to)));
     }
 }

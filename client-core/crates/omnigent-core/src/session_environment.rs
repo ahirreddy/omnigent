@@ -1,26 +1,21 @@
-//! Where a session runs, as the sidebar's Environment detail names it (the web's
-//! `sessionEnvironmentLabel` and `resolveThisMachineHostId`).
+//! Where a session runs, as the sidebar's Environment detail names it (the web's `sessionEnvironmentLabel` and `resolveThisMachineHostId`).
 
 use url::Url;
 
 use crate::creation::CreationHost;
 use crate::deeplink::LOOPBACK_HOSTS;
+use crate::macros::pub_enums;
 
-/// A session's environment.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-pub enum SessionEnvironment {
-    /// No host: the server runs it itself ("Local machine").
-    LocalMachine,
-    /// The host on the device showing the list ("This Mac").
-    ThisMachine,
-    /// Another machine.
-    Remote,
-    /// A managed sandbox, named by provider ("Modal Sandbox").
-    Sandbox {
-        /// The label.
-        label: String,
-    },
+pub_enums! {
+    /// A session's environment.
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+    #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+    pub enum SessionEnvironment {
+        LocalMachine => "No host: the server runs it itself (\"Local machine\").",
+        ThisMachine => "The host on the device showing the list (\"This Mac\").",
+        Remote => "Another machine.",
+        Sandbox { label: String => "The label." } => "A managed sandbox, named by provider (\"Modal Sandbox\").",
+    }
 }
 
 /// The new-session label of a sandbox provider: "Modal Sandbox", or "New Sandbox" for none.
@@ -53,8 +48,7 @@ pub fn server_is_local(server_url: &str) -> bool {
         .is_some_and(|host| LOOPBACK_HOSTS.contains(&host.as_str()))
 }
 
-/// The host on this device: `known` when the app knows it, else the only online machine of a
-/// local server (a guess the web makes too); `None` when unsure.
+/// The host on this device: `known` when the app knows it, else the only online machine of a local server (a guess the web makes too); `None` when unsure.
 #[must_use]
 pub fn this_machine_host_id<'a>(
     known: Option<&'a str>,
@@ -74,10 +68,6 @@ pub fn this_machine_host_id<'a>(
 }
 
 /// This machine's host id in the CLI's `config.yaml`.
-///
-/// The `host: host_id:` key, written by `omnigent/host/identity.py`, normalized as `/v1/hosts`
-/// reports it: 32 lowercase hex characters, without the legacy `host_` prefix or a UUID's
-/// dashes. `None` before the CLI generated one, or when it is not a UUID.
 #[must_use]
 #[cfg_attr(feature = "uniffi", uniffi::export(name = "host_id_from_cli_config"))]
 pub fn host_id_from_config(config_yaml: &str) -> Option<String> {

@@ -10,9 +10,7 @@ public import OmnigentPlatform
   import UIKit
 #endif
 
-/// The composer's text, handed through a screen without being read on the way. A `NativeValue`
-/// reads its value when it is made, so a screen given one re-renders on every keystroke; the
-/// composer makes its binding from this in its own body, and only it re-renders while typing.
+/// The composer's text, passed without triggering outer view re-renders while typing.
 public struct ComposerDraft {
   /// Reads the text.
   public let get: @MainActor () -> String
@@ -38,15 +36,12 @@ public struct ComposerDraft {
 
   private var makeBinding: (@MainActor () -> NativeValue<String>)?
 
-  /// Native editors can hand us a bridged string. Decode it once before the draft reaches
-  /// observation, completion and layout, which each compare it with their previous value.
   static func editorText(_ text: String) -> String {
     var draft = text
     draft.makeContiguousUTF8()
     return draft
   }
 
-  /// A binding to the text, for the view that shows it.
   var binding: NativeValue<String> {
     makeBinding?() ?? NativeValue(get: get, set: set)
   }
@@ -108,7 +103,6 @@ struct ComposerDraftInput {
   }
 }
 
-/// The editor, placeholder and wrapping measurement use the same type and line metrics.
 struct ComposerDraftStyle: Equatable {
   static let horizontalPadding: CGFloat = 5
 
@@ -126,6 +120,28 @@ struct ComposerDraftStyle: Equatable {
     cli == nil
       ? NativeFont.systemFont(ofSize: fontSize)
       : NativeFont.monospacedSystemFont(ofSize: fontSize, weight: .regular)
+  }
+
+  var paragraphStyle: NSMutableParagraphStyle {
+    let style = NSMutableParagraphStyle()
+    style.lineSpacing = leading
+    return style
+  }
+
+  var textColor: NativeColor {
+    #if os(macOS)
+      cli?.text.platformColor ?? .textColor
+    #else
+      cli?.text.platformColor ?? .label
+    #endif
+  }
+
+  var placeholderColor: NativeColor {
+    cli?.placeholder.platformColor ?? .secondaryLabel
+  }
+
+  var placeholderAttributes: [NSAttributedString.Key: Any] {
+    [.font: nativeFont, .foregroundColor: placeholderColor, .paragraphStyle: paragraphStyle]
   }
 }
 
@@ -326,12 +342,11 @@ final class ComposerEditing {
 
 }
 
-/// What a draft's tints follow: the session's commands and skills, whether the draft runs as a
-/// shell command, and the paths tagged as mentions.
+/// Inputs that determine draft token tinting.
 nonisolated public struct ComposerTokenSource: Hashable, Sendable {
   /// The `/` menu's commands and skills.
   public var commands: [SlashCommand]
-  /// The draft runs as a shell command, so its `!` is tinted.
+  /// Whether the draft runs as a shell command.
   public var isShell: Bool
   /// Workspace paths tagged with `@`.
   public var mentions: [String]
@@ -344,9 +359,6 @@ nonisolated public struct ComposerTokenSource: Hashable, Sendable {
   }
 }
 
-/// What the composer tints in a draft, as the web's `composerHighlight`: a leading command or
-/// skill the session knows (an unknown `/word` stays plain, as it won't run), the `!` of a
-/// shell command, and `@` paths tagged as mentions. Display only; the draft is never changed.
 nonisolated struct ComposerTokens: Hashable, Sendable {
   enum Kind: Hashable, Sendable {
     case command
@@ -354,16 +366,13 @@ nonisolated struct ComposerTokens: Hashable, Sendable {
     case mention
   }
 
-  /// One tinted run, in characters from the start of the draft.
   struct Token: Hashable, Sendable {
     var kind: Kind
     var range: Range<Int>
   }
 
-  /// The tinted runs, in text order.
   let tokens: [Token]
 
-  /// The tokens of `draft`.
   init(draft: String, source: ComposerTokenSource) {
     var tokens: [Token] = []
     if source.isShell, let bang = draft.firstIndex(of: "!") {
@@ -380,14 +389,10 @@ nonisolated struct ComposerTokens: Hashable, Sendable {
     self.tokens = tokens.sorted { $0.range.lowerBound < $1.range.lowerBound }
   }
 
-  /// The leading known command or skill (the web's `matchSlashCommandInvocation`): the longest
-  /// one the trimmed draft starts with, followed by its end or whitespace. Commands run in any
-  /// case, as the main chat's built-ins do; a skill matches as written.
   static func command(in draft: String, commands: [SlashCommand]) -> Range<Int>? {
     guard !commands.isEmpty else { return nil }
     let content = draft.drop(while: \.isWhitespace)
     guard let initial = content.unicodeScalars.first else { return nil }
-    // Ordinary prose cannot invoke a catalog made up entirely of slash commands and dollar skills.
     if initial != "/", initial != "$", commands.allSatisfy({ $0.prefix == "/" || $0.prefix == "$" })
     {
       return nil
@@ -403,8 +408,6 @@ nonisolated struct ComposerTokens: Hashable, Sendable {
     return leading..<leading + word.count
   }
 
-  /// Where tagged `@` paths sit (the web's `findMentionTokens`): a token starts a word and ends
-  /// at whitespace, punctuation or the end; a longer token wins over one it contains.
   static func mentions(in draft: String, paths: [String]) -> [Range<Int>] {
     let bytes = draft.utf8
     guard !paths.isEmpty, let first = bytes.firstIndex(of: UInt8(ascii: "@")),
@@ -536,6 +539,47 @@ final class ComposerDraftMeasurement {
     let bounds = unsafe CTFramesetterSuggestFrameSizeWithConstraints(
       framesetter, CFRange(), nil, CGSize(width: width, height: limit), &fitted)
     return fitted.length < length ? limit : min(limit, ceil(bounds.height))
+  }
+}
+
+struct ComposerTextStyler {
+  private var lastStyle: ComposerDraftStyle?
+  private var lastSource: ComposerTokenSource?
+  private var lastAccent: NativeColor?
+  private var lastText: String?
+  private var hadTokens = false
+  private(set) var baseColor: NativeColor?
+
+  mutating func invalidateText() { lastText = nil }
+  mutating func invalidateAll() {
+    lastStyle = nil
+    lastText = nil
+  }
+
+  func typographyChanged(for style: ComposerDraftStyle) -> Bool { lastStyle != style }
+
+  mutating func apply(
+    draft: String, style: ComposerDraftStyle, source: ComposerTokenSource, accent: NativeColor,
+    storage: NSMutableAttributedString,
+    onTypography: (NativeFont, NativeColor, NSMutableParagraphStyle) -> Void
+  ) {
+    let typography = lastStyle != style
+    let styleChanged = typography || lastSource != source || lastAccent != accent
+    guard styleChanged || lastText != draft else { return }
+    let base = style.textColor
+    if typography {
+      baseColor = base
+      onTypography(style.nativeFont, base, style.paragraphStyle)
+      lastStyle = style
+    }
+    let tokens = ComposerTokens(draft: draft, source: source).tokens
+    if hadTokens || !tokens.isEmpty || styleChanged {
+      ComposerTextTint.apply(tokens, to: storage, accent: accent, base: baseColor ?? base)
+    }
+    hadTokens = !tokens.isEmpty
+    lastSource = source
+    lastAccent = accent
+    lastText = draft
   }
 }
 

@@ -7,7 +7,7 @@ public import OmnigentPlatform
   public import UIKit
 #endif
 
-/// A native floating search sheet shared by Mac and hardware-keyboard iPad.
+/// Floating command and session search palette shared by macOS and iPadOS.
 public final class CommandPalette: NativeLayoutView {
   private let state: PaletteViewState
   private let commands: [PaletteEntry]
@@ -18,13 +18,10 @@ public final class CommandPalette: NativeLayoutView {
   private var parents: [PaletteReturnPoint] = []
   private let recent: (@MainActor (Int) async -> PaletteSearchResults?)?
   private var query = ""
-  /// Server matches for the current query, beyond the loaded sessions.
   private var found = PaletteSearchResults()
   private var recentSessions: PaletteSearchResults?
-  /// How many server matches of each kind to ask for; Show more raises it.
   private var searchIndex = QuickPickIndex()
   private var searchLimit = PaletteResults.searchPageSize
-  /// Bumped by Retry, to search again.
   private var searchAttempt = 0
   private var isSearching = false
   private var scope: PaletteScope
@@ -41,7 +38,7 @@ public final class CommandPalette: NativeLayoutView {
   private var requestedRecent: Int?
   private var attached = false
 
-  /// Creates the palette with resolved, window-local actions.
+  /// Creates the palette with resolved window-local actions and search providers.
   public init(
     state: PaletteViewState, commands: [PaletteEntry], findsSessions: Bool = false,
     initialQuery: String = "",
@@ -94,8 +91,8 @@ public final class CommandPalette: NativeLayoutView {
     case .root:
       let verbs = sessionActions == nil ? [] : PaletteSessionVerb.all.map(\.entry)
       return PaletteResults.sections(
-        scope: scope, query: query, commands: commands + verbs,
-        state: state, found: found, recent: recentSessions, index: searchIndex)
+        scope: scope, query: query, commands: commands + verbs, state: state, found: found,
+        recent: recentSessions, index: searchIndex)
     case .picker(let verb):
       var candidates = state
       var shown = Set(candidates.sessions.map(\.target))
@@ -149,41 +146,42 @@ public final class CommandPalette: NativeLayoutView {
     results = visibleSections.flatMap(\.entries)
     cursor.selectAfterEditing(query, in: results)
     if reset || !results.contains(where: { $0.id == cursor.id && ($0.isEnabled || showsActions) }) {
-      if unavailableAction(in: results) == nil { resetSelection(results) }
+      if unavailableAction(in: results) == nil {
+        cursor.id = results.first(where: \.isEnabled)?.id
+      }
     }
     render()
   }
 
-  /// A repeated arrow key changes only the highlight and scroll position, without re-ranking.
   private func render() {
     let list = PaletteResultList(
       sections: visibleSections, query: query,
-      quickPick: state.quickPickAvailable && state.usesFuzzySearch,
-      selection: cursor.id, status: searchStatus,
+      quickPick: state.quickPickAvailable && state.usesFuzzySearch, selection: cursor.id,
+      status: searchStatus,
       highlighted: { [query, state, searchIndex] entry in
         PaletteResults.highlighted(entry, query: query, state: state, index: searchIndex)
       }, activate: { [weak self] in self?.activate($0) })
-    let backAction: (() -> Void)? = parents.isEmpty ? nil : { [weak self] in self?.back() }
-    let source = PaletteSurface(
-      query: query, placeholder: placeholder, searchFocused: searchFocused,
-      onQueryChange: { [weak self] in self?.edit($0) },
-      onSubmit: { [weak self] in self?.submit() },
-      onEscape: { [weak self] in
-        self?.escape()
-        return true
-      },
-      onMoveSelection: { [weak self] in self?.move(forward: $0) },
-      list: list, scope: page == .root ? scope : nil,
-      contextTitle: state.scope, unavailableAction: unavailableAction(in: results),
-      empty: emptyState(hasResults: !results.isEmpty), back: backAction,
-      dismiss: context.dismiss,
-      changeScope: { [weak self] next in
-        self?.scope = next
-        self?.reload(reset: true)
-      }, showActions: actions(in: results, selection: cursor.id), locale: locale,
-      switchRecent: switchRecent)
-    surfaceView.update(source, environment: context)
+    let backAction: (() -> Void)? =
+      if parents.isEmpty { nil } else { { [weak self] in self?.back() } }
+    surfaceView.update(
+      PaletteSurface(
+        query: query, placeholder: placeholder, searchFocused: searchFocused,
+        onQueryChange: { [weak self] in self?.edit($0) },
+        onSubmit: { [weak self] in self?.submit() },
+        onEscape: { [weak self] in
+          self?.escape()
+          return true
+        }, onMoveSelection: { [weak self] in self?.move(forward: $0) }, list: list,
+        scope: page == .root ? scope : nil, contextTitle: state.scope,
+        unavailableAction: unavailableAction(in: results),
+        empty: emptyState(hasResults: !results.isEmpty), back: backAction, dismiss: context.dismiss,
+        changeScope: { [weak self] next in
+          self?.scope = next
+          self?.reload(reset: true)
+        }, showActions: actions(in: results, selection: cursor.id), locale: locale,
+        switchRecent: switchRecent), environment: context)
   }
+
   private func move(forward: Bool) {
     cursor.move(forward: forward, in: results)
     render()
@@ -194,9 +192,7 @@ public final class CommandPalette: NativeLayoutView {
     else { return nil }
     return { [weak self] in self?.perform(.recentSessions(holdingDirection: $0)) }
   }
-}
 
-extension CommandPalette {
   private func actions(in results: [PaletteEntry], selection: String?) -> (() -> Void)? {
     guard page == .root, sessionActions != nil,
       let entry = results.first(where: { $0.id == selection }), case .session = entry.target
@@ -215,8 +211,8 @@ extension CommandPalette {
     guard !hasResults, !isSearching, found.failure == nil else { return nil }
     if showsActions, !isTyping {
       return .init(
-        title: String(localized: "No actions for this session", locale: locale),
-        detail: nil, symbol: "ellipsis.circle")
+        title: String(localized: "No actions for this session", locale: locale), detail: nil,
+        symbol: "ellipsis.circle")
     }
     if pullRequestLookup {
       return .init(
@@ -234,8 +230,9 @@ extension CommandPalette {
   }
 
   private var searchStatus: PaletteSearchStatus? {
-    guard !showsActions, !pullRequestLookup, scope != .servers, search != nil, isTyping
-    else { return nil }
+    guard !showsActions, !pullRequestLookup, scope != .servers, search != nil, isTyping else {
+      return nil
+    }
     if isSearching { return PaletteSearchStatus(content: .searching) }
     if let failure = found.failure {
       return PaletteSearchStatus(content: .failure(failure)) { [weak self] in
@@ -277,22 +274,13 @@ extension CommandPalette {
     }
     isSearching = true
     searchTask = Task { [weak self] in
-      do {
-        try await Task.sleep(for: Theme.Timing.pause(.milliseconds(250)))
-      } catch {
-        // A newer query replaced this one.
-        return
-      }
+      do { try await Task.sleep(for: Theme.Timing.pause(.milliseconds(250))) } catch { return }
       let results = await search(text, request.limit)
       guard !Task.isCancelled else { return }
       self?.found = results
       self?.isSearching = false
       self?.reload()
     }
-  }
-
-  private func resetSelection(_ results: [PaletteEntry]) {
-    cursor.id = results.first(where: \.isEnabled)?.id
   }
 
   private func activate(_ entry: PaletteEntry) {
@@ -328,15 +316,12 @@ extension CommandPalette {
 
   private func openActions(_ entry: PaletteEntry) {
     guard case .session(let id) = entry.target, let sessionActions else { return }
-    var requested: PaletteSessionVerb?
-    if case .picker(let verb) = page { requested = verb }
+    let requested: PaletteSessionVerb? = if case .picker(let verb) = page { verb } else { nil }
     enter(.actions(id: id, title: entry.title, verb: requested))
     let choices = sessionActions(id)
-    if let requested {
-      cursor.id = choices.first(where: requested.matches)?.id
-    } else {
-      cursor.id = choices.first(where: \.isEnabled)?.id
-    }
+    cursor.id =
+      requested.flatMap { verb in choices.first(where: verb.matches)?.id }
+      ?? choices.first(where: \.isEnabled)?.id
     render()
   }
 
@@ -369,15 +354,12 @@ extension CommandPalette {
   }
 }
 
-// MARK: - PaletteSurface
-
 struct PaletteEmptyState: Equatable {
   let title: String
   let detail: String?
   let symbol: String
 }
 
-/// Shared presentation and actions for the native command palette.
 struct PaletteSurface {
   let query: String
   let placeholder: String
@@ -427,8 +409,6 @@ struct PaletteSurface {
   var actionsTitle: String { String(localized: "Show actions  ⌘↵", locale: locale) }
   var shortcut: String { "⌘K" }
 }
-
-// MARK: - PaletteEntryText
 
 extension PaletteEntry {
   var accessibilityLabel: String {

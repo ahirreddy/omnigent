@@ -20,12 +20,10 @@ final class ForkFlow {
   private var directoryProblem: String?
   private var rejectedDirectory: String?
   private var modelSelection: ForkSelection?
-
   private(set) var context: ForkContext?
   private(set) var store: ForkStore?
   var sandbox = SandboxChoices()
   var isSandboxSeeded = false
-
   var viewState: ForkViewState? {
     guard let context, let store, owner == requests.owner() else { return nil }
     // An unacknowledged uncertain fork blocks another until the sheet is dismissed.
@@ -35,8 +33,7 @@ final class ForkFlow {
       models: store.models.value?.models ?? [],
       isForking: directoryCheck != nil || !store.canFork,
       errorMessage: directoryProblem ?? store.errorMessage ?? store.catalog.errorMessage)
-    state.isLoadingCatalog = store.catalog.isLoading
-    state.isCreating = store.phase == .forking
+    (state.isLoadingCatalog, state.isCreating) = (store.catalog.isLoading, store.phase == .forking)
     state.isCheckingDirectory = directoryCheck != nil
     state.rejectedDirectory = rejectedDirectory
     if let original = store.original {
@@ -52,7 +49,6 @@ final class ForkFlow {
     applySandboxOptions(to: &state.options, store: store, sourceID: context.source.id)
     return state
   }
-
   func resolveRecoverySource(
     _ sessionID: String, isCurrent: () -> Bool,
     load: @MainActor (String) async -> Result<OmnigentCoreFFI.SessionSummary, CoreError>,
@@ -73,11 +69,9 @@ final class ForkFlow {
         return
       }
       await use(source)
-    case .failure(let error):
-      report(error.message)
+    case .failure(let error): report(error.message)
     }
   }
-
   func begin(
     _ context: ForkContext, requests: ForkRequests? = nil,
     route: ForkResultRoute? = nil, makeStore: () -> ForkStore?
@@ -85,25 +79,17 @@ final class ForkFlow {
     cancel()
     if let requests { self.requests = requests }
     guard let owner = self.requests.owner() else { return }
-    self.owner = owner
-    modelSelection = nil
-    directoryProblem = nil
-    rejectedDirectory = nil
+    (self.owner, modelSelection, directoryProblem, rejectedDirectory) = (owner, nil, nil, nil)
     if let pending = self.requests.attach(context, owner: owner, to: self) {
-      reattachedRoute = route
-      self.store = pending
-      self.context = context
+      (reattachedRoute, self.store, self.context) = (route, pending, context)
       return
     }
     guard let store = makeStore() else { return }
     self.store = store
     store.reset()
-    sandbox = SandboxChoices()
-    isSandboxSeeded = false
-    self.context = context
+    (sandbox, isSandboxSeeded, self.context) = (SandboxChoices(), false, context)
     await store.loadCatalog(for: context.source)
   }
-
   func fork(
     agentID: String, directory: String, start: Bool, open: @escaping @MainActor (String) -> Void,
     report: @escaping @MainActor (String) -> Void
@@ -111,19 +97,16 @@ final class ForkFlow {
     await fork(
       ForkChoices(agentID: agentID, directory: directory, start: start), open: open, report: report)
   }
-
   func selectionChanged(_ selection: ForkSelection) async {
     guard context != nil, let store, owner == requests.owner() else { return }
     if modelSelection?.hostID != selection.hostID {
-      directoryProblem = nil
-      rejectedDirectory = nil
+      (directoryProblem, rejectedDirectory) = (nil, nil)
     }
     modelSelection = selection
     await store.loadModels(
       agentID: selection.agentID, hostID: selection.hostID, newSandbox: selection.isSandbox,
       provider: selection.provider)
   }
-
   func fork(
     _ choices: ForkChoices, open: @escaping @MainActor (String) -> Void,
     report: @escaping @MainActor (String) -> Void
@@ -137,8 +120,7 @@ final class ForkFlow {
     if choices.start || choices.isSandbox {
       guard let state = viewState else { return }
       if !choices.isSandbox { choices.hostID = choices.hostID ?? plan.hostId }
-      rejectedDirectory = nil
-      directoryProblem = state.startProblem(choices)
+      (rejectedDirectory, directoryProblem) = (nil, state.startProblem(choices))
       guard directoryProblem == nil else { return }
     }
     if choices.start && !choices.isSandbox {
@@ -149,8 +131,7 @@ final class ForkFlow {
     }
     let (coordinator, route) = (requests, ForkResultRoute(open: open, report: report))
     if let running = coordinator.attach(context, owner: owner, to: self) {
-      self.store = running
-      reattachedRoute = route
+      (self.store, reattachedRoute) = (running, route)
       return
     }
     let pending = coordinator.start(context, owner: owner, store: store, flow: self)
@@ -161,7 +142,6 @@ final class ForkFlow {
     }
     coordinator.finish(pending, sessionID: sessionID)
   }
-
   private func checkedPath(_ typed: String, on host: String, store: ForkStore) async -> String? {
     let check = UUID()
     directoryCheck = check
@@ -172,15 +152,12 @@ final class ForkFlow {
     switch result {
     case .success(let path): return path
     case .failure(let error):
-      rejectedDirectory = typed
-      directoryProblem = error.message
+      (rejectedDirectory, directoryProblem) = (typed, error.message)
       return nil
     }
   }
-
   private func verifiedDirectory(_ typed: String, on host: String, store: ForkStore, check: UUID)
-    async
-    -> Result<String, FolderBrowseError>
+    async -> Result<String, FolderBrowseError>
   {
     var path = HostMoveRules.resolvedWorkspace(typed, home: nil)
     if path == nil {
@@ -197,32 +174,26 @@ final class ForkFlow {
         FolderBrowseError(
           message: "The host's home could not be resolved. Enter an absolute directory."))
     }
-    return await store.probeDirectory(hostID: host, path: path).map { _ in path }
-      .mapError {
-        FolderBrowseError(message: "Could not verify \(path) on this host: \($0.message)")
-      }
+    return await store.probeDirectory(hostID: host, path: path).map { _ in path }.mapError {
+      FolderBrowseError(message: "Could not verify \(path) on this host: \($0.message)")
+    }
   }
-
   func completed(_ sessionID: String, route: ForkResultRoute) -> ForkResultRoute {
     let destination = reattachedRoute ?? route
-    reattachedRoute = nil
-    context = nil
+    (reattachedRoute, context) = (nil, nil)
     destination.open(sessionID)
     return destination
   }
-
   func actions(
     open: @escaping @MainActor (String) -> Void, report: @escaping @MainActor (String) -> Void
   ) -> ForkActions {
     let sheetStore = store
     var actions = ForkActions(
-      forkWith: { choices in
-        Task {
-          if self.store === sheetStore { await self.fork(choices, open: open, report: report) }
-        }
+      forkWith: asyncAction { choices in
+        if self.store === sheetStore { await self.fork(choices, open: open, report: report) }
       },
-      selectionChanged: { selection in
-        Task { if self.store === sheetStore { await self.selectionChanged(selection) } }
+      selectionChanged: asyncAction { selection in
+        if self.store === sheetStore { await self.selectionChanged(selection) }
       },
       cancel: { if sheetStore == nil || self.store === sheetStore { self.cancel() } })
     sandboxActions(into: &actions)
@@ -233,26 +204,20 @@ final class ForkFlow {
     }
     return actions
   }
-
   var sheet: ForkViewState? {
     get { viewState }
     set { if newValue == nil { cancel() } }
   }
-
   func cancel(acknowledgeUncertain: Bool = true) {
     // A sheet binding can write `nil` while nothing shows; writing state then would loop.
     sourceLookup = nil
     guard context != nil else { return }
     directoryCheck = nil
     if let store { requests.detach(store, from: self) }
-    context = nil
-    reattachedRoute = nil
+    (context, reattachedRoute) = (nil, nil)
     if acknowledgeUncertain { store?.acknowledgeUncertain() }
     store?.reset()
   }
-
-  // MARK: Sandbox
-
   func sandboxSelected(_ provider: String?) async {
     guard let context, let store else { return }
     if sandbox.provider != provider { sandbox.profile = nil }
@@ -266,7 +231,6 @@ final class ForkFlow {
     // The original's profile may be past the first page, or changed since it launched.
     await sandbox.checkChosenProfile(store.catalog.value, sandboxes: store.sandboxes)
   }
-
   private func seedRepos(_ store: ForkStore, sourceID: String) async {
     await store.sandboxes.loadForkDefaults(sourceID)
     guard self.store === store, context?.source.id == sourceID, !isSandboxSeeded,
@@ -287,7 +251,6 @@ final class ForkFlow {
     case .idle, .loading: break
     }
   }
-
   func applySandboxOptions(to options: inout ForkOptions, store: ForkStore, sourceID: String) {
     let catalog = store.catalog.value
     options.sandboxes = (catalog.map { sandboxProviderOptions(catalog: $0) } ?? []).map {
@@ -296,18 +259,15 @@ final class ForkFlow {
     var repositories = sandbox.repositoriesState(catalog, sandboxes: store.sandboxes)
     switch store.sandboxes.forkDefaults[sourceID] {
     case .loaded(let defaults):
-      repositories.notes = Dictionary(
-        defaults.notes.map { ($0.url, $0.note) }, uniquingKeysWith: { first, _ in first })
+      repositories.notes = defaults.notes.keyed(by: \.url, value: \.note)
     case .failed(let error):
       repositories.githubError = "The original's repositories could not be read: \(error.message)"
     case .idle, .loading, nil: break
     }
-    options.repositories = repositories
-    options.isCheckingBranches = !isSandboxSeeded
+    (options.repositories, options.isCheckingBranches) = (repositories, !isSandboxSeeded)
     options.profiles = sandbox.profilesState(catalog, sandboxes: store.sandboxes)
     options.sandboxProblem = sandbox.problem(catalog, sandboxes: store.sandboxes)
   }
-
   func sandboxRequest(_ choices: ForkChoices, store: ForkStore) -> ForkSandbox {
     let catalog = store.catalog.value
     let readOriginal = store.sandboxes.forkDefaults[context?.source.id ?? ""]?.value != nil
@@ -316,7 +276,6 @@ final class ForkFlow {
       workspaces: readOriginal ? composeSandboxWorkspaces(repos: sandbox.repos) : nil,
       profile: sandbox.chosenProfile(catalog))
   }
-
   func sandboxActions(into actions: inout ForkActions) {
     guard let store else { return }
     actions.repositories = SandboxChoices.repositoryActions(store.sandboxes) { [self] in
@@ -325,8 +284,8 @@ final class ForkFlow {
     actions.profiles = SandboxChoices.profileActions(
       sandbox.profileProvider(store.catalog.value), sandboxes: store.sandboxes
     ) { [self] in sandbox.profile = $0 }
-    actions.sandboxSelected = { [self] provider in
-      Task { if self.store === store { await sandboxSelected(provider) } }
+    actions.sandboxSelected = asyncAction { [self] provider in
+      if self.store === store { await sandboxSelected(provider) }
     }
     actions.browse = { [self] hostID, path in
       guard let hostID = hostID ?? context.flatMap({ store.plan(for: $0.source).hostId }) else {
@@ -337,8 +296,6 @@ final class ForkFlow {
   }
 }
 
-// MARK: - Fork Requests
-
 @Observable
 final class ForkRequests {
   struct Key: Hashable {
@@ -346,62 +303,48 @@ final class ForkRequests {
     let source: String
     let cutoff: String?
     let recovery: Bool
-
     init(_ context: ForkContext, owner: String) {
-      self.owner = owner
-      source = context.source.id
-      cutoff = context.upToResponseID
-      recovery = context.kind == .anotherDirectory
+      (self.owner, source) = (owner, context.source.id)
+      (cutoff, recovery) = (context.upToResponseID, context.kind == .anotherDirectory)
     }
   }
-
   final class Pending {
     let key: Key
     let store: ForkStore
     weak var form: ForkFlow?
     var reportStartFailure: (@MainActor (String) -> Void)?
-
     init(key: Key, store: ForkStore, form: ForkFlow) {
-      self.key = key
-      self.store = store
-      self.form = form
+      (self.key, self.store, self.form) = (key, store, form)
     }
   }
-
-  enum NoticeKind { case creating, created, failed }
-
+  enum NoticeKind {
+    case creating
+    case created
+    case failed
+  }
   struct Notice {
     let kind: NoticeKind
     let request: Pending
     let banner: TransientBanner
     let destination: String?
-
     var isUncertain: Bool {
-      if case .uncertain = request.store.phase { return true }
-      return false
+      if case .uncertain = request.store.phase { true } else { false }
     }
   }
-
   let owner: @MainActor () -> String?
   private var pending: [Key: Pending] = [:]
   private var notices: [Notice] = []
-
   private let presentsBanners: Bool
-
   init(presentsBanners: Bool = false, owner: @escaping @MainActor () -> String? = { "" }) {
-    self.presentsBanners = presentsBanners
-    self.owner = owner
+    (self.presentsBanners, self.owner) = (presentsBanners, owner)
   }
-
   var notice: Notice? { notices.first { $0.request.key.owner == owner() } }
-
   func start(_ context: ForkContext, owner: String, store: ForkStore, flow: ForkFlow) -> Pending {
     let key = Key(context, owner: owner)
     let request = Pending(key: key, store: store, form: flow)
     pending[key] = request
     return request
   }
-
   func attach(_ context: ForkContext, owner: String, to form: ForkFlow) -> ForkStore? {
     let key = Key(context, owner: owner)
     guard let request = pending[key] else {
@@ -415,7 +358,6 @@ final class ForkRequests {
     notices.removeAll { $0.request === request }
     return request.store
   }
-
   func detach(_ store: ForkStore, from form: ForkFlow) {
     guard let request = pending.values.first(where: { $0.store === store && $0.form === form })
     else { return }
@@ -425,7 +367,6 @@ final class ForkRequests {
         kind: .creating, request: request,
         banner: TransientBanner(message: "Creating session…"), destination: nil))
   }
-
   func created(_ request: Pending, sessionID: String, route: ForkResultRoute) {
     forget(request)
     notices.removeAll { $0.request === request }
@@ -437,7 +378,6 @@ final class ForkRequests {
     releaseForm(request)
     publish(request, kind: .created, message: "Session created", destination: sessionID)
   }
-
   func finish(_ request: Pending, sessionID: String?) {
     if let sessionID {
       guard case .forked(_, let error?) = request.store.phase else { return }
@@ -463,20 +403,17 @@ final class ForkRequests {
     releaseForm(request)
     publish(request, kind: .failed, message: message, destination: nil)
   }
-
   private func attachedForm(_ request: Pending) -> ForkFlow? {
     guard let form = request.form, form.store === request.store, form.context != nil,
       request.key.owner == owner()
     else { return nil }
     return form
   }
-
   private func releaseForm(_ request: Pending) {
     if let form = request.form, form.store === request.store {
       form.cancel(acknowledgeUncertain: false)
     }
   }
-
   private func publish(
     _ request: Pending, kind: NoticeKind, message: String, destination: String?
   ) {
@@ -487,7 +424,6 @@ final class ForkRequests {
     let position = notices.firstIndex { $0.kind == .creating } ?? notices.endIndex
     notices.insert(notice, at: position)
   }
-
   func dismiss(_ banner: TransientBanner) {
     guard
       let item = notices.first(where: {
@@ -496,17 +432,14 @@ final class ForkRequests {
     else { return }
     notices.removeAll { $0.banner.id == item.banner.id }
   }
-
   func open(_ banner: TransientBanner, using show: (String) -> Void) {
     guard let item = notice, item.banner.id == banner.id, let id = item.destination else { return }
     dismiss(banner)
     show(id)
   }
-
   private func forget(_ request: Pending) {
     if pending[request.key] === request { pending[request.key] = nil }
   }
-
   var currentBanner: NativeValue<TransientBanner?> {
     NativeValue(
       get: { [weak self] in

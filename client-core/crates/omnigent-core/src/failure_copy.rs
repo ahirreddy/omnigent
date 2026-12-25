@@ -1,8 +1,4 @@
 //! The headline of an error row.
-//!
-//! The runner's own title, else a sentence for the failure code (the web's
-//! `FAILURE_CODE_DESCRIPTIONS` in `components/blocks/StatusBlocks.tsx`, mirroring the server's
-//! `describe_failure_code`), else a generic line.
 
 /// The sentence for a known failure `code`, `None` for codes without one.
 #[must_use]
@@ -69,9 +65,6 @@ pub fn is_neutral_failure(code: &str) -> bool {
 }
 
 /// The headline of an error row.
-/// - `title`: the runner's headline, when it sent one.
-/// - `code`: the failure code.
-/// - `is_info`: the error is an informational notice.
 #[must_use]
 pub fn failure_headline(title: Option<&str>, code: &str, is_info: bool) -> String {
     if let Some(title) = title.map(str::trim).filter(|title| !title.is_empty()) {

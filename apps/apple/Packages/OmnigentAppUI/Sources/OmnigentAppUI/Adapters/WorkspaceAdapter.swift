@@ -12,43 +12,24 @@ import OmnigentWorkspaceUI
   import UIKit
 #endif
 
-// MARK: - Workspace Actions & Review
 enum WorkspaceActionsAdapter {
   static let markdownRenderer = WorkspaceMarkdownRenderer(
     id: "transcript", preparePreview: WorkspaceMarkdownPreviews.cachedPreview,
     renderMatches: { MarkdownView($0, highlighting: $1).makeView(in: $2) },
     render: { MarkdownView($0).makeView(in: $1) })
-  #if os(macOS)
-    static func openExternally(
-      _ path: String, open: (URL) -> Bool = { NSWorkspace.shared.open($0) },
-      report: @MainActor (String) -> Void
-    ) {
-      if !open(URL(fileURLWithPath: path)) { report("Could not open \(path).") }
-    }
-  #endif
+  static func openExternally(
+    _ path: String,
+    open: (URL) -> Bool = { OmnigentPlatform.ExternalURLOpener.openImmediately($0) },
+    report: @MainActor (String) -> Void
+  ) {
+    if !open(URL(fileURLWithPath: path)) { report("Could not open \(path).") }
+  }
   static func actions(
     _ workspace: WorkspaceBrowserModel, mention: ((String) -> Void)?,
     report: @escaping @MainActor (String) -> Void
   ) -> WorkspaceActions {
     var actions = WorkspaceActions(mention: mention)
-    let source = workspace.source
-    #if os(macOS)
-      actions.download = asyncAction {
-        await WorkspaceFileSaver.save($0, from: source, report: report)
-      }
-      guard let root = source.absoluteLocation(of: ""), isLocalFolder(root) else { return actions }
-      actions.reveal = {
-        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: $0)])
-      }
-      actions.openExternally = { openExternally($0, report: report) }
-    #else
-      actions.share = asyncAction {
-        await WorkspaceFilePresenter.present($0, from: source, as: .share, report: report)
-      }
-      actions.quickLook = asyncAction {
-        await WorkspaceFilePresenter.present($0, from: source, as: .quickLook, report: report)
-      }
-    #endif
+    configurePlatformActions(&actions, source: workspace.source, report: report)
     return actions
   }
   static func isLocalFolder(_ path: String) -> Bool {
@@ -61,8 +42,6 @@ enum WorkspaceReviewAdapter {
     composer.quote(span.text)
   }
 }
-
-// MARK: - File Export
 struct WorkspaceFileExport {
   enum Failure: Error, Equatable, CustomStringConvertible {
     case truncated(name: String)
@@ -104,10 +83,72 @@ struct WorkspaceFileExport {
     return name.isEmpty || name == "." || name == ".." ? "file" : name
   }
 }
-
-// MARK: - File Presenter (iOS) / Saver (macOS)
-
-#if os(iOS)
+#if os(macOS)
+  extension WorkspaceActionsAdapter {
+    fileprivate static func configurePlatformActions(
+      _ actions: inout WorkspaceActions, source: any WorkspaceDataSource,
+      report: @escaping @MainActor (String) -> Void
+    ) {
+      actions.download = asyncAction {
+        await WorkspaceFileSaver.save($0, from: source, report: report)
+      }
+      guard let root = source.absoluteLocation(of: ""), isLocalFolder(root) else { return }
+      actions.reveal = {
+        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: $0)])
+      }
+      actions.openExternally = { openExternally($0, report: report) }
+    }
+  }
+  @MainActor
+  enum WorkspaceFileSaver {
+    static func save(
+      _ path: String, from source: any WorkspaceDataSource,
+      report: @escaping @MainActor (String) -> Void
+    ) async {
+      let panel = NSSavePanel()
+      panel.nameFieldStringValue = WorkspaceFileExport.fileName(of: path)
+      (panel.canCreateDirectories, panel.allowsOtherFileTypes) = (true, true)
+      guard await choose(panel) == .OK, let destination = panel.url else { return }
+      await download(path, from: source, to: destination, report: report)
+    }
+    static func download(
+      _ path: String, from source: any WorkspaceDataSource, to destination: URL,
+      report: @escaping @MainActor (String) -> Void
+    ) async {
+      let name = WorkspaceFileExport.fileName(of: path)
+      let contents: WorkspaceFileContents
+      do { contents = try await source.download(path) } catch {
+        report("\(name) could not be downloaded: \(error.message)")
+        return
+      }
+      do { try contents.data.write(to: destination, options: .atomic) } catch {
+        report("\(name) could not be saved: \(error.localizedDescription)")
+      }
+    }
+    private static func choose(_ panel: NSSavePanel) async -> NSApplication.ModalResponse {
+      await withCheckedContinuation { continuation in
+        if let window = NSApplication.shared.keyWindow {
+          panel.beginSheetModal(for: window) { continuation.resume(returning: $0) }
+        } else {
+          panel.begin { continuation.resume(returning: $0) }
+        }
+      }
+    }
+  }
+#else
+  extension WorkspaceActionsAdapter {
+    fileprivate static func configurePlatformActions(
+      _ actions: inout WorkspaceActions, source: any WorkspaceDataSource,
+      report: @escaping @MainActor (String) -> Void
+    ) {
+      actions.share = asyncAction {
+        await WorkspaceFilePresenter.present($0, from: source, as: .share, report: report)
+      }
+      actions.quickLook = asyncAction {
+        await WorkspaceFilePresenter.present($0, from: source, as: .quickLook, report: report)
+      }
+    }
+  }
   enum WorkspaceFilePresenter {
     enum Presentation {
       case share
@@ -145,9 +186,8 @@ struct WorkspaceFileExport {
       }
       if let popover = controller.popoverPresentationController {
         let bounds = presenter.view.bounds
-        popover.sourceView = presenter.view
+        (popover.sourceView, popover.permittedArrowDirections) = (presenter.view, [])
         popover.sourceRect = CGRect(x: bounds.midX, y: bounds.midY, width: 1, height: 1)
-        popover.permittedArrowDirections = []
       }
       presenter.present(controller, animated: true)
     }
@@ -170,48 +210,6 @@ struct WorkspaceFileExport {
         _ controller: QLPreviewController, previewItemAt index: Int
       ) -> any QLPreviewItem {
         file as NSURL  // swiftlint:disable:this legacy_objc_type
-      }
-    }
-  }
-#endif
-
-#if os(macOS)
-  @MainActor
-  enum WorkspaceFileSaver {
-    static func save(
-      _ path: String, from source: any WorkspaceDataSource,
-      report: @escaping @MainActor (String) -> Void
-    ) async {
-      let panel = NSSavePanel()
-      panel.nameFieldStringValue = WorkspaceFileExport.fileName(of: path)
-      panel.canCreateDirectories = true
-      panel.allowsOtherFileTypes = true
-      guard await choose(panel) == .OK, let destination = panel.url else { return }
-      await download(path, from: source, to: destination, report: report)
-    }
-    static func download(
-      _ path: String, from source: any WorkspaceDataSource, to destination: URL,
-      report: @MainActor (String) -> Void
-    ) async {
-      let name = WorkspaceFileExport.fileName(of: path)
-      let contents: WorkspaceFileContents
-      do {
-        contents = try await source.download(path)
-      } catch {
-        report("\(name) could not be downloaded: \(error.message)")
-        return
-      }
-      do {
-        try contents.data.write(to: destination, options: .atomic)
-      } catch { report("\(name) could not be saved: \(error.localizedDescription)") }
-    }
-    private static func choose(_ panel: NSSavePanel) async -> NSApplication.ModalResponse {
-      await withCheckedContinuation { continuation in
-        if let window = NSApplication.shared.keyWindow {
-          panel.beginSheetModal(for: window) { continuation.resume(returning: $0) }
-        } else {
-          panel.begin { continuation.resume(returning: $0) }
-        }
       }
     }
   }

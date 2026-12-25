@@ -8,8 +8,7 @@ public import OmnigentPlatform
   public import UIKit
 #endif
 
-/// The review conversations on one line of the diff, or a file's that no line holds, with the
-/// new conversation being written there.
+/// Review conversations and an optional new conversation editor for a diff line or file.
 public struct PullRequestReviewThreadsView {
   private let threads: [PullRequestReviewThreadState]
   private let newThread: PullRequestNewThreadState?
@@ -23,16 +22,13 @@ public struct PullRequestReviewThreadsView {
     localComments: [PullRequestLocalCommentState] = [], actions: PullRequestReviewActions,
     localActions: PullRequestLocalCommentActions = PullRequestLocalCommentActions()
   ) {
-    self.threads = threads
-    self.newThread = newThread
-    self.localComments = localComments
-    self.actions = actions
-    self.localActions = localActions
+    (self.threads, self.newThread, self.localComments) = (threads, newThread, localComments)
+    (self.actions, self.localActions) = (actions, localActions)
   }
 
   /// Builds the review conversations and an optional new thread editor.
   public func makeView(in context: NativeViewContext = .init()) -> NativeView {
-    let view = RequestReviewContent(frame: .zero)
+    let view = RequestReviewContent()
     update(view, in: context)
     return view
   }
@@ -49,43 +45,40 @@ public struct PullRequestReviewThreadsView {
     list.local.isHidden = localComments.isEmpty
     if !localComments.isEmpty {
       let comments = PullRequestLocalCommentsView(comments: localComments, actions: localActions)
-      if let current = list.local.content {
-        comments.update(current, in: context)
-      } else {
-        list.local.content = comments.makeView(in: context)
-      }
+      list.local.mountOrUpdate(
+        make: { comments.makeView(in: context) }, update: { comments.update($0, in: context) })
     } else {
       list.local.content = nil
     }
     list.threads.isHidden = threads.isEmpty
     list.threads.show(
-      threads, make: { RequestReviewThread(frame: .zero) },
-      update: { view, thread in
-        view.show(thread, actions: actions, in: context)
-      })
+      threads, make: { RequestReviewThread() },
+      update: { $0.show($1, actions: actions, in: context) })
     list.invalidateMeasurement()
   }
 }
 
 private final class RequestReviewContent: NativeSlot {
-  let draft = RequestNewThread(frame: .zero)
+  let draft = RequestNewThread()
   let local = NativeSlot()
-  let threads = RequestCardList<RequestReviewThread>(frame: .zero)
-
+  let threads = RequestCardList<RequestReviewThread>()
   override init(frame: CGRect) {
     super.init(frame: frame)
     content = NativeStack(spacing: Theme.Spacing.small, views: [draft, local, threads])
   }
 }
 
-/// Retain the editor and disclosure states during changes to the provider's review state.
 private final class RequestReviewThread: NativeSlot {
-  private enum Fold { case automatic, open, folded }
+  private enum Fold {
+    case automatic
+    case open
+    case folded
+  }
   private var fold = Fold.automatic
   private let original = NativeValue<Bool>.local(false)
   private let title = NativeSlot()
   private let conversation = NativeSlot()
-  private let comments = RequestCardList<RequestReviewComment>(frame: .zero)
+  private let comments = RequestCardList<RequestReviewComment>()
   private let details = NativeSlot()
   private let reply = NativeSlot()
   private let code = NativeSlot()
@@ -102,7 +95,7 @@ private final class RequestReviewThread: NativeSlot {
       }
     if content == nil {
       let card = NativeStack(views: [title, conversation])
-      card.backdrop = ThemeBackdrop(.card(), in: context, radius: Theme.Radius.small)
+      prCard(card, in: context)
       content = card
       identify("pr-review-thread-\(thread.id)")
     }
@@ -117,21 +110,15 @@ private final class RequestReviewThread: NativeSlot {
     }
     if let text = thread.originalContext, !text.isEmpty {
       let disclosure = contentDisclosure("Original code context", expanded: original, in: context) {
-        let font = NativeFont.monospacedSystemFont(
-          ofSize: context.font(.caption1).pointSize, weight: .regular)
-        return reviewText(text, font: font)
+        reviewText(text, font: .monospaced(size: context.font(.caption1).pointSize))
       }
-      code.content = NativeStack(views: [
-        NativeStack(insets: .init(Theme.Spacing.small), views: [disclosure]), contentDivider(),
-      ])
+      code.content = prPadded(disclosure, divider: true)
     } else {
       code.content = nil
     }
     comments.show(
-      thread.comments, make: { RequestReviewComment(frame: .zero) },
-      update: { view, comment in
-        view.show(comment, thread: thread, actions: actions, in: context)
-      })
+      thread.comments, make: { RequestReviewComment() },
+      update: { $0.show($1, thread: thread, actions: actions, in: context) })
     footer(thread, actions: actions, in: context)
     invalidateMeasurement()
   }
@@ -140,12 +127,13 @@ private final class RequestReviewThread: NativeSlot {
     _ thread: PullRequestReviewThreadState, expanded: Bool,
     in context: NativeViewContext, toggle: @escaping @MainActor () -> Void
   ) -> NativeView {
-    let row = NativeStack(
-      .horizontal, spacing: Theme.Spacing.small, insets: .init(Theme.Spacing.small),
-      alignment: .center)
-    row.append(contentIcon(expanded ? "chevron.down" : "chevron.forward", size: 11))
-    row.append(contentIcon("text.bubble"))
-    row.append(contentLabel(thread.lineLabel, font: context.font(.callout), lines: 1), share: 1)
+    let row = prRow(
+      insets: .init(Theme.Spacing.small),
+      [
+        contentIcon(expanded ? "chevron.down" : "chevron.forward", size: 11),
+        contentIcon("text.bubble"),
+      ])
+    row.append(prLabel(thread.lineLabel, color: .primaryText, lines: 1, in: context), share: 1)
     var labels = [thread.lineLabel]
     if thread.outdated {
       row.append(contentCaption("Outdated", symbol: "clock.arrow.circlepath", in: context))
@@ -154,16 +142,15 @@ private final class RequestReviewThread: NativeSlot {
     if thread.resolved {
       row.append(
         contentCaption(
-          "Resolved", symbol: "checkmark.circle",
-          in: context, color: ThemeColor.success.resolve(in: context)))
+          "Resolved", symbol: "checkmark.circle", in: context,
+          color: ThemeColor.success.resolve(in: context)))
       labels.append("Resolved")
     }
     let count = "\(thread.comments.count)\(thread.hasOlderComments ? "+" : "")"
     row.append(
       contentLabel(
-        count,
-        font: .monospacedDigitSystemFont(
-          ofSize: context.font(.callout).pointSize, weight: .regular), color: .secondaryText))
+        count, font: .monospacedDigit(size: context.font(.callout).pointSize),
+        color: .secondaryText))
     labels.append(count)
     let header = PressableContent(
       row, label: labels.joined(separator: ", "), in: context, action: toggle)
@@ -177,45 +164,51 @@ private final class RequestReviewThread: NativeSlot {
   ) {
     let column = NativeStack()
     if let resolution = actions.resolution?(thread.id) { column.append(resolution) }
-    if let warning = thread.warning { column.append(reviewNote(warning, in: context)) }
+    if let warning = thread.warning { column.append(prPadded(prLabel(warning, in: context))) }
     if thread.hasOlderComments, let load = actions.loadOlder {
-      let older = ContentAction("Load more replies", in: context) { load(thread.id) }
       column.append(
-        NativeStack(insets: .init(Theme.Spacing.small), alignment: .start, views: [older]))
+        NativeStack(
+          insets: .init(Theme.Spacing.small), alignment: .start,
+          views: [ContentAction("Load more replies", in: context) { load(thread.id) }]))
     }
     details.content = column
     if thread.canReply, let send = actions.reply {
-      let field = PullRequestCommentField(
+      var postAction: (@MainActor () -> Void)?
+      if actions.canPublishImmediately { postAction = { send(thread.id) } }
+      var stageAction: (@MainActor () -> Void)?
+      if let stage = actions.stage { stageAction = { stage(thread.id) } }
+      PullRequestCommentField(
         prompt: "Write a reply…", text: thread.reply, isBusy: actions.isBusy, problem: nil,
         destination: .provider(account: actions.account, providerName: actions.providerName),
-        setText: { actions.setReply?(thread.id, $0) },
-        post: actions.canPublishImmediately ? { @MainActor in send(thread.id) } : nil,
-        postTitle: "Reply", stageTitle: actions.stageTitle,
-        stage: actions.stage.map { stage in { @MainActor in stage(thread.id) } })
-      if let current = reply.content {
-        field.update(current, in: context)
-      } else {
-        reply.content = field.makeView(in: context)
-      }
+        setText: { actions.setReply?(thread.id, $0) }, post: postAction, postTitle: "Reply",
+        stageTitle: actions.stageTitle, stage: stageAction
+      ).mount(in: reply, context: context)
     } else {
       reply.content = nil
       if !thread.reply.isEmpty {
         column.append(
-          reviewNote(
-            "Your reply draft is saved. Replying is unavailable with the current permissions.",
-            in: context))
+          prPadded(
+            prLabel(
+              "Your reply draft is saved. Replying is unavailable with the current permissions.",
+              in: context)))
       }
     }
   }
 }
 
 private final class RequestReviewComment: NativeSlot {
+  private struct ThemeKey: Equatable {
+    let dark: Bool
+    let size: InterfaceTextSize
+    let contrast: InterfaceContrast
+    let rtl: Bool
+  }
   private let heading = NativeSlot()
   private let tools = NativeSlot()
   private let body = NativeSlot()
   private var displayed: PullRequestReviewCommentRow?
   private var source: PullRequestSuggestionSource?
-  private var style: PullRequestIntroLine.Style?
+  private var themeKey: ThemeKey?
 
   func show(
     _ comment: PullRequestReviewCommentRow, thread: PullRequestReviewThreadState,
@@ -227,46 +220,41 @@ private final class RequestReviewComment: NativeSlot {
         views: [heading, tools, body])
       content = NativeStack(views: [column, contentDivider()])
     }
-    let row = NativeStack(.horizontal, spacing: Theme.Spacing.small, alignment: .center)
-    row.append(
-      contentLabel(comment.displayAuthor, font: context.font(.caption1, weight: .semibold)))
+    let row = prRow([
+      prLabel(
+        comment.displayAuthor, style: .caption1, weight: .semibold, color: .primaryText,
+        in: context)
+    ])
     if let date = comment.date {
-      let time = contentLabel(
-        Theme.relativeDate(date, now: .now), font: context.font(.caption1),
-        color: .secondaryText)
+      let time = prLabel(Theme.relativeDate(date, now: .now), style: .caption1, in: context)
       time.explain(date.formatted(date: .abbreviated, time: .shortened))
       row.append(time)
     }
     row.appendSpace()
     if let url = comment.pageURL {
       row.append(
-        ContentAction(
-          "Open review comment", symbol: "arrow.up.right.square",
-          iconOnly: true, in: context
-        ) { context.openURL(url) })
+        prIconAction("Open review comment", symbol: "arrow.up.right.square", in: context) {
+          context.openURL(url)
+        })
     }
-    heading.content = row
-    tools.content = actions.commentTools?(thread.id, comment.id)
+    (heading.content, tools.content) = (row, actions.commentTools?(thread.id, comment.id))
     tools.isHidden = tools.content == nil
-    let nextStyle = PullRequestIntroLine.Style(context)
-    guard displayed != comment || source != thread.suggestionSource || style != nextStyle else {
+    let nextKey = ThemeKey(
+      dark: context.isDark, size: context.dynamicTypeSize, contrast: context.colorSchemeContrast,
+      rtl: context.isRightToLeft)
+    guard displayed != comment || source != thread.suggestionSource || themeKey != nextKey else {
       return
     }
-    displayed = comment
-    source = thread.suggestionSource
-    style = nextStyle
+    (displayed, source, themeKey) = (comment, thread.suggestionSource, nextKey)
     if comment.hidden {
-      body.content = contentLabel(
-        "Comment hidden on GitHub.", font: context.font(.callout), color: .secondaryText)
+      body.content = prLabel("Comment hidden on GitHub.", in: context)
     } else {
       let parts = NativeStack(spacing: Theme.Spacing.extraSmall)
       for part in PullRequestReviewBodyPart.split(comment.body) {
         switch part {
         case .markdown(let text): parts.append(MarkdownView(text).makeView(in: context))
         case .suggestion(let replacement):
-          parts.append(
-            PullRequestSuggestionView(source: source, replacement: replacement).makeView(
-              in: context))
+          parts.append(prSuggestionView(source: source, replacement: replacement, in: context))
         }
       }
       body.content = parts
@@ -279,11 +267,7 @@ private final class RequestNewThread: NativeSlot {
   private let note = NativeSlot()
   private let field = NativeSlot()
 
-  func reset() {
-    field.content = nil
-    heading.content = nil
-    note.content = nil
-  }
+  func reset() { (field.content, heading.content, note.content) = (nil, nil, nil) }
 
   func show(
     _ state: PullRequestNewThreadState, actions: PullRequestReviewActions,
@@ -291,23 +275,26 @@ private final class RequestNewThread: NativeSlot {
   ) {
     if content == nil {
       let card = NativeStack(views: [heading, note, contentDivider(), field])
-      card.backdrop = ThemeBackdrop(.card(stroke: .focus), in: context, radius: Theme.Radius.small)
+      prCard(card, stroke: .focus, in: context)
       content = card
       identify("pr-new-review-thread")
     }
     heading.content = header(state, actions: actions, in: context)
     let canPost = !state.isStale && (state.toAgent ? state.offersAgent : state.offersProvider)
     if state.isStale {
-      note.content = reviewNote(
-        "The pull request changed. Your draft is saved; select its lines again before posting.",
-        in: context)
+      note.content = prPadded(
+        prLabel(
+          "The pull request changed. Your draft is saved; select its lines again before posting.",
+          in: context))
     } else if !canPost {
-      note.content = reviewNote(
-        "Your draft is saved. Commenting is currently unavailable.", in: context)
+      note.content = prPadded(
+        prLabel("Your draft is saved. Commenting is currently unavailable.", in: context))
     } else {
       note.content = nil
     }
-    let editor = PullRequestCommentField(
+    var stageAction: (@MainActor () -> Void)?
+    if canPost && !state.toAgent, let stage = actions.stage { stageAction = { stage(nil) } }
+    PullRequestCommentField(
       prompt: state.toAgent ? "Leave a comment for your agent" : "Leave a comment",
       text: state.body, isBusy: actions.isBusy, problem: state.problem,
       destination: state.toAgent
@@ -315,22 +302,15 @@ private final class RequestNewThread: NativeSlot {
       setText: { actions.setNewBody?($0) },
       post: canPost && (state.toAgent || actions.canPublishImmediately) ? actions.postNew : nil,
       postTitle: "Comment", cancel: actions.cancelNew, stageTitle: actions.stageTitle,
-      stage: canPost && !state.toAgent
-        ? actions.stage.map { stage in { @MainActor in stage(nil) } } : nil)
-    if let current = field.content {
-      editor.update(current, in: context)
-    } else {
-      field.content = editor.makeView(in: context)
-    }
+      stage: stageAction
+    ).mount(in: field, context: context)
   }
 
   private func header(
     _ state: PullRequestNewThreadState, actions: PullRequestReviewActions,
     in context: NativeViewContext
   ) -> NativeView {
-    let row = NativeStack(
-      .horizontal, spacing: Theme.Spacing.small,
-      insets: .init(Theme.Spacing.small), alignment: .center)
+    let row = prRow(insets: .init(Theme.Spacing.small))
     row.append(
       contentCaption(
         "Comment on \(state.lineLabel.lowercased())", symbol: "plus.bubble",
@@ -355,55 +335,41 @@ private final class RequestNewThread: NativeSlot {
   }
 }
 
-private func reviewNote(_ text: String, in context: NativeViewContext) -> NativeView {
-  let note = contentLabel(text, font: context.font(.callout), color: .secondaryText)
-  return NativeStack(insets: .init(Theme.Spacing.small), views: [note])
-}
-
-// MARK: - PullRequestFileActions
-
-/// What a changed file's header offers, as the web's `PullRequestFileActions` and
-/// `PullRequestViewedToggle`.
+/// Header action state for a changed file in a pull request diff.
 nonisolated public struct PullRequestFileActionsState: Hashable, Sendable {
-  /// The current path.
+  /// The current file path.
   public var path: String
   /// The old path of a renamed file.
   public var previousPath: String?
-  /// "Open in GitHub".
+  /// Label for opening the file on the provider.
   public var openLabel: String
-  /// The file on the provider at the revision shown; `nil` explains why in
-  /// ``openUnavailable``.
+  /// Provider URL for the file at the shown revision.
   public var openURL: URL?
-  /// Why the file can't be opened.
+  /// Explanation shown when the file cannot be opened.
   public var openUnavailable: String
-  /// The file has earlier (outdated) comments to show or hide.
+  /// Whether the file has earlier comments to toggle.
   public var hasEarlierComments = false
-  /// Whether its earlier comments show.
+  /// Whether earlier comments are currently shown.
   public var earlierCommentsShown = false
-  /// Review conversations on the file.
+  /// Count of review conversations on the file.
   public var conversations = 0
-  /// The Viewed mark shows.
+  /// Whether the Viewed checkbox is offered.
   public var offersViewed = false
-  /// Whether the file is viewed.
+  /// Whether the file is marked viewed.
   public var viewed = false
-  /// The file changed since it was viewed.
+  /// Whether the file changed since it was last viewed.
   public var changedSinceViewed = false
 
-  /// Creates the state.
+  /// Creates the file actions state.
   public init(
-    path: String, previousPath: String?, openLabel: String, openURL: URL?,
-    openUnavailable: String
+    path: String, previousPath: String?, openLabel: String, openURL: URL?, openUnavailable: String
   ) {
-    self.path = path
-    self.previousPath = previousPath
-    self.openLabel = openLabel
-    self.openURL = openURL
-    self.openUnavailable = openUnavailable
+    (self.path, self.previousPath, self.openLabel) = (path, previousPath, openLabel)
+    (self.openURL, self.openUnavailable) = (openURL, openUnavailable)
   }
 }
 
-/// A changed file's header controls: its conversation count, Copy path, a menu (earlier
-/// comments, Copy path on a phone, Copy previous path, Open in the provider) and Viewed.
+/// Adaptive header controls for a changed file in a pull request diff.
 public struct PullRequestFileActionsView {
   private let state: PullRequestFileActionsState
   private let toggleEarlier: (@MainActor () -> Void)?
@@ -414,14 +380,12 @@ public struct PullRequestFileActionsView {
     state: PullRequestFileActionsState, toggleEarlier: (@MainActor () -> Void)?,
     toggleViewed: (@MainActor () -> Void)?
   ) {
-    self.state = state
-    self.toggleEarlier = toggleEarlier
-    self.toggleViewed = toggleViewed
+    (self.state, self.toggleEarlier, self.toggleViewed) = (state, toggleEarlier, toggleViewed)
   }
 
   /// Creates the adaptive controls for a changed file.
   public func makeView(in context: NativeViewContext = .init()) -> NativeView {
-    let view = RequestFileActions(frame: .zero)
+    let view = RequestFileActions()
     update(view, in: context)
     return view
   }
@@ -434,7 +398,7 @@ public struct PullRequestFileActionsView {
   }
 
   private func row(compact: Bool, in context: NativeViewContext) -> NativeView {
-    let row = NativeStack(.horizontal, spacing: Theme.Spacing.small, alignment: .center)
+    let row = prRow()
     if state.conversations > 0 {
       let count = contentCaption(String(state.conversations), symbol: "text.bubble", in: context)
       let label =
@@ -453,16 +417,18 @@ public struct PullRequestFileActionsView {
         menu(compact: compact, in: context)
       })
     if state.offersViewed, let toggleViewed {
-      let group = NativeStack(spacing: Theme.Spacing.tiny, alignment: .end)
-      let check = PullRequestCheckbox(
-        title: "Viewed", isOn: state.viewed,
-        accessibilityLabel: "Viewed \(state.path)", toggle: toggleViewed)
-      group.append(check.makeView(in: context))
+      let group = NativeStack(
+        spacing: Theme.Spacing.tiny, alignment: .end,
+        views: [
+          prCheckbox(
+            "Viewed", isOn: state.viewed, label: "Viewed \(state.path)", in: context,
+            toggle: toggleViewed)
+        ])
       if state.changedSinceViewed {
         group.append(
           contentCaption(
-            "Changed since viewed", symbol: "exclamationmark.circle",
-            in: context, color: Theme.warning.resolve(in: context)))
+            "Changed since viewed", symbol: "exclamationmark.circle", in: context,
+            color: Theme.warning.resolve(in: context)))
       }
       row.append(group)
     }
@@ -472,11 +438,8 @@ public struct PullRequestFileActionsView {
   private func menu(compact: Bool, in context: NativeViewContext) -> [TabMenuEntry] {
     var entries: [TabMenuEntry] = []
     if state.hasEarlierComments, let toggleEarlier {
-      entries.append(
-        .action(
-          .init(
-            title: state.earlierCommentsShown
-              ? "Hide earlier comments" : "Show earlier comments", run: toggleEarlier)))
+      let title = state.earlierCommentsShown ? "Hide earlier comments" : "Show earlier comments"
+      entries.append(.action(.init(title: title, run: toggleEarlier)))
     }
     if compact {
       entries.append(.action(.init(title: "Copy path") { Pasteboard.copy(state.path) }))
@@ -496,34 +459,19 @@ public struct PullRequestFileActionsView {
 
 private final class RequestFileActions: NativeSlot {
   var render: (@MainActor (Bool) -> NativeView)?
-
   override init(frame: CGRect) {
     super.init(frame: frame)
-    #if os(iOS)
-      registerForTraitChanges([UITraitHorizontalSizeClass.self]) { (view: Self, _) in
-        view.refresh()
-      }
-    #endif
+    onHorizontalSizeClassChange { [weak self] in self?.refresh() }
   }
-
-  func refresh() {
-    #if os(iOS)
-      content = render?(traitCollection.horizontalSizeClass == .compact)
-    #else
-      content = render?(false)
-    #endif
-  }
+  func refresh() { content = render?(isCompactHorizontalSizeClass) }
 }
 
-/// "Earlier conversations and unavailable diffs": comments whose file the diff can't show,
-/// grouped by path.
+/// Earlier conversations whose file diff is unavailable, grouped by path.
 public struct PullRequestUnavailableCommentsView {
   private let groups: [PullRequestUnavailableComments]
 
   /// Creates the unavailable-comments section.
-  public init(groups: [PullRequestUnavailableComments]) {
-    self.groups = groups
-  }
+  public init(groups: [PullRequestUnavailableComments]) { self.groups = groups }
 
   /// Builds a list of earlier conversations grouped by file.
   public func makeView(in context: NativeViewContext = .init()) -> NativeView {
@@ -537,17 +485,13 @@ public struct PullRequestUnavailableCommentsView {
     guard let stack = view as? NativeStack else { return }
     stack.reset()
     stack.append(
-      contentLabel(
-        "Earlier conversations and unavailable diffs",
-        font: context.font(.callout, weight: .medium)))
+      prLabel(
+        "Earlier conversations and unavailable diffs", weight: .medium, color: .primaryText,
+        in: context))
     for group in groups {
-      let row = NativeStack(
-        .horizontal, spacing: Theme.Spacing.small,
-        insets: .init(top: Theme.Spacing.small), alignment: .center)
+      let row = prRow(insets: .init(top: Theme.Spacing.small))
       row.append(
-        reviewText(
-          group.path, font: context.font(.caption1),
-          color: .secondaryText), share: 1)
+        reviewText(group.path, font: context.font(.caption1), color: .secondaryText), share: 1)
       if let actions = group.actions { row.append(actions) }
       stack.append(row)
       stack.append(group.comments)
@@ -555,68 +499,62 @@ public struct PullRequestUnavailableCommentsView {
   }
 }
 
-/// A local review comment for the agent, as the web's `LocalReviewComment`: where it is, from
-/// an earlier revision or addressed, its text, and edit and delete for its author.
+/// A local review comment left for the agent on a pull request diff.
 nonisolated public struct PullRequestLocalCommentState: Hashable, Sendable, Identifiable {
-  /// Id.
+  /// Stable comment identifier.
   public var id: String
-  /// "New lines 3–5".
+  /// Formatted line range label.
   public var lineLabel: String
-  /// Written at another revision.
+  /// Whether the comment was written on an earlier revision.
   public var earlier: Bool
-  /// The agent addressed it.
+  /// Whether the agent has addressed this comment.
   public var addressed: Bool
-  /// Markdown.
+  /// Markdown body text.
   public var body: String
-  /// The viewer may edit and delete it.
+  /// Whether the viewer can edit and delete the comment.
   public var canEdit: Bool
 
-  /// Creates the state.
+  /// Creates a local comment state.
   public init(
     id: String, lineLabel: String, earlier: Bool, addressed: Bool, body: String, canEdit: Bool
   ) {
-    self.id = id
-    self.lineLabel = lineLabel
-    self.earlier = earlier
-    self.addressed = addressed
-    self.body = body
-    self.canEdit = canEdit
+    (self.id, self.lineLabel, self.earlier) = (id, lineLabel, earlier)
+    (self.addressed, self.body, self.canEdit) = (addressed, body, canEdit)
   }
 
-  /// "Old lines 2–4", or "New line 7".
+  /// Formats a line range label for old or new diff lines.
   public static func lineLabel(old: Bool, start: UInt64?, end: UInt64) -> String {
     "\(old ? "Old" : "New") lines \(start ?? end)\u{2013}\(end)"
   }
 }
 
-/// What local comments can do.
+/// Handlers for editing and deleting local review comments.
 public struct PullRequestLocalCommentActions {
-  /// Saves new text; answers whether it was saved.
+  /// Saves updated body text and reports whether it succeeded.
   public var edit:
-    (@MainActor (_ id: String, _ body: String, _ done: @escaping (Bool) -> Void) -> Void)?
-  /// Deletes it.
+    (@MainActor (_ id: String, _ body: String, _ done: @escaping @MainActor (Bool) -> Void) -> Void)?
+  /// Deletes the local comment with the given identifier.
   public var delete: (@MainActor (_ id: String) -> Void)?
-  /// A change is in flight.
+  /// Whether a local comment mutation is in flight.
   public var isBusy = false
 
-  /// No actions.
+  /// Creates default empty local comment actions.
   public init() {}
 }
 
-/// The local comments under a line or a file header.
+/// List of local review comments shown under a diff line or file header.
 public struct PullRequestLocalCommentsView {
   private let comments: [PullRequestLocalCommentState]
   private let actions: PullRequestLocalCommentActions
 
-  /// Creates the view.
+  /// Creates the local comments view.
   public init(comments: [PullRequestLocalCommentState], actions: PullRequestLocalCommentActions) {
-    self.comments = comments
-    self.actions = actions
+    (self.comments, self.actions) = (comments, actions)
   }
 
   /// Creates a list of local comments on the file.
   public func makeView(in context: NativeViewContext = .init()) -> NativeView {
-    let view = RequestCardList<RequestLocalCard>(frame: .zero)
+    let view = RequestCardList<RequestLocalCard>()
     update(view, in: context)
     return view
   }
@@ -625,10 +563,8 @@ public struct PullRequestLocalCommentsView {
   public func update(_ view: NativeView, in context: NativeViewContext) {
     guard let cards = view as? RequestCardList<RequestLocalCard> else { return }
     cards.show(
-      comments, make: { RequestLocalCard(frame: .zero) },
-      update: { card, comment in
-        card.show(comment, actions: actions, in: context)
-      })
+      comments, make: { RequestLocalCard() },
+      update: { $0.show($1, actions: actions, in: context) })
   }
 }
 
@@ -647,11 +583,11 @@ private final class RequestLocalCard: NativeSlot {
       let column = NativeStack(
         spacing: Theme.Spacing.small, insets: .init(Theme.Spacing.small),
         views: [header, body, commands])
-      column.backdrop = ThemeBackdrop(.card(), in: context, radius: Theme.Radius.small)
+      prCard(column, in: context)
       content = column
     }
-    identify("pr-local-comment-\(comment.id)")
-    describeContent("Local review comment")
+    identify("pr-local-comment-\(comment.id)", label: "Local review comment")
+    let enabled = context.isEnabled && !actions.isBusy
     observation.bind { [draft] in
       draft.value != nil
     } update: { [weak self] editing in
@@ -659,10 +595,9 @@ private final class RequestLocalCard: NativeSlot {
       header.content = heading(comment, actions: actions, editing: editing, in: context)
       commands.isHidden = !editing || actions.edit == nil || !comment.canEdit
       if !commands.isHidden, let edit = actions.edit {
-        let field = body.content as? ContentField
-        let text = NativeValue(
-          get: { [draft] in draft.value ?? "" }, set: { [draft] in draft.value = $0 })
-        if field == nil {
+        if !(body.content is ContentField) {
+          let text = NativeValue(
+            get: { [draft] in draft.value ?? "" }, set: { [draft] in draft.value = $0 })
           let editor = ContentField("Edit local comment", text: text, lines: 1...8, in: context)
           body.content = editor
           editor.focusWhenShown()
@@ -672,20 +607,18 @@ private final class RequestLocalCard: NativeSlot {
             draft.value?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false
           },
           render: { [draft] empty in
-            let save = ContentAction("Save", in: context) {
-              guard let value = draft.value else { return }
-              edit(comment.id, value) { saved in
-                if saved, draft.value == value { draft.value = nil }
-              }
-            }
-            save.isEnabled = context.isEnabled && !actions.isBusy && !empty
-            let cancel = ContentAction("Cancel", in: context) { draft.value = nil }
-            cancel.isEnabled = context.isEnabled && !actions.isBusy
-            return NativeStack(.horizontal, spacing: Theme.Spacing.small, views: [save, cancel])
+            prRow([
+              prAction("Save", enabled: enabled && !empty, in: context) {
+                guard let value = draft.value else { return }
+                edit(comment.id, value) { saved in
+                  if saved, draft.value == value { draft.value = nil }
+                }
+              },
+              prAction("Cancel", enabled: enabled, in: context) { draft.value = nil },
+            ])
           })
       } else {
-        body.content = MarkdownView(comment.body).makeView(in: context)
-        commands.content = nil
+        (body.content, commands.content) = (MarkdownView(comment.body).makeView(in: context), nil)
       }
     }
   }
@@ -694,37 +627,28 @@ private final class RequestLocalCard: NativeSlot {
     _ comment: PullRequestLocalCommentState, actions: PullRequestLocalCommentActions,
     editing: Bool, in context: NativeViewContext
   ) -> NativeView {
-    let row = NativeStack(.horizontal, spacing: Theme.Spacing.small, alignment: .center)
+    let parts =
+      ["Local comment", comment.lineLabel]
+      + (comment.earlier ? ["Earlier revision"] : []) + (comment.addressed ? ["Addressed"] : [])
+    let row = prRow()
     row.append(
-      contentLabel(
-        headerText(comment), font: context.font(.caption1),
-        color: .secondaryText), share: 1)
+      prLabel(parts.joined(separator: " \u{00B7} "), style: .caption1, in: context), share: 1)
+    let enabled = context.isEnabled && !actions.isBusy
     guard comment.canEdit else { return row }
     if actions.edit != nil {
-      let edit = ContentAction(
-        "Edit local comment", symbol: "pencil", iconOnly: true,
-        in: context
-      ) { [draft] in draft.value = comment.body }
-      edit.explain("Edit comment")
-      edit.isEnabled = context.isEnabled && !actions.isBusy && !editing
-      row.append(edit)
+      row.append(
+        prIconAction(
+          "Edit local comment", symbol: "pencil", help: "Edit comment",
+          enabled: enabled && !editing, in: context
+        ) { [draft] in draft.value = comment.body })
     }
     if let remove = actions.delete {
-      let delete = ContentAction(
-        "Delete local comment", symbol: "trash", iconOnly: true,
-        in: context
-      ) { remove(comment.id) }
-      delete.explain("Delete comment")
-      delete.isEnabled = context.isEnabled && !actions.isBusy
-      row.append(delete)
+      row.append(
+        prIconAction(
+          "Delete local comment", symbol: "trash", help: "Delete comment", enabled: enabled,
+          in: context
+        ) { remove(comment.id) })
     }
     return row
-  }
-
-  private func headerText(_ comment: PullRequestLocalCommentState) -> String {
-    var parts = ["Local comment", comment.lineLabel]
-    if comment.earlier { parts.append("Earlier revision") }
-    if comment.addressed { parts.append("Addressed") }
-    return parts.joined(separator: " \u{00B7} ")
   }
 }

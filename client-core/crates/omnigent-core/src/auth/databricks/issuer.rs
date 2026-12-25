@@ -1,7 +1,4 @@
-//! OAuth issuers and discovery. Port of `web/ios/Omnigent/DatabricksOAuthIssuer.swift`.
-//!
-//! The issuer (provider authority) is distinct from the page the user entered: an account issuer
-//! lives on the accounts host while the page stays on the workspace host.
+//! OAuth issuers and discovery.
 
 use std::fmt;
 
@@ -13,8 +10,7 @@ use crate::http::{HttpHeader, HttpRequest, HttpResponse};
 
 const ACCOUNT_PREFIX: &str = "/oidc/accounts/";
 
-/// A supported Databricks issuer: `https://<workspace host>/oidc` or
-/// `https://<workspace host>/oidc/accounts/<account-id>`.
+/// A supported Databricks issuer: `https://<workspace host>/oidc` or `https://<workspace host>/oidc/accounts/<account-id>`.
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct OAuthIssuer {
     url: Url,
@@ -22,15 +18,8 @@ pub struct OAuthIssuer {
 
 impl OAuthIssuer {
     /// Validates an issuer string.
-    ///
-    /// Only the canonical spelling is accepted (the string must equal its parsed serialization),
-    /// so dot segments, an explicit `:443`, or upper-case hosts cannot alias an issuer.
-    ///
     /// # Errors
-    ///
-    /// [`DatabricksError::InvalidIssuer`] for anything but an https Databricks workspace-domain
-    /// issuer without userinfo, port, query or fragment, whose path is `/oidc` or
-    /// `/oidc/accounts/<[A-Za-z0-9_-]+>`.
+    /// [`DatabricksError::InvalidIssuer`] for anything but an https Databricks workspace-domain issuer without userinfo, port, query or fragment, whose path is `/oidc` or `/oidc/accounts/<[A-Za-z0-9_-]+>`.
     pub fn parse(raw: &str) -> Result<Self, DatabricksError> {
         let url = Url::parse(raw).map_err(|_| DatabricksError::InvalidIssuer)?;
         if url.as_str() != raw {
@@ -40,9 +29,7 @@ impl OAuthIssuer {
     }
 
     /// The workspace issuer `https://<host>/oidc` for a workspace origin.
-    ///
     /// # Errors
-    ///
     /// [`DatabricksError::InvalidIssuer`] when the origin is not a supported workspace.
     pub fn workspace(workspace_origin: &Url) -> Result<Self, DatabricksError> {
         let mut url = workspace_origin.clone();
@@ -109,13 +96,9 @@ impl OAuthIssuer {
         }
     }
 
-    /// Checks the discovery response: HTTP 200 whose JSON `issuer` equals this issuer exactly
-    /// and whose `token_endpoint` equals [`OAuthIssuer::token_endpoint`].
-    ///
+    /// Checks the discovery response: HTTP 200 whose JSON `issuer` equals this issuer exactly and whose `token_endpoint` equals [`OAuthIssuer::token_endpoint`].
     /// # Errors
-    ///
-    /// [`DatabricksError::InvalidDiscovery`] for any other status or document. The client never
-    /// falls back to an origin-only endpoint after this fails.
+    /// [`DatabricksError::InvalidDiscovery`] for any other status or document.
     pub fn validate_discovery(&self, response: &HttpResponse) -> Result<(), DatabricksError> {
         if response.status != 200 {
             return Err(DatabricksError::InvalidDiscovery);
@@ -124,9 +107,7 @@ impl OAuthIssuer {
     }
 
     /// Checks a discovery document body (see [`OAuthIssuer::validate_discovery`]).
-    ///
     /// # Errors
-    ///
     /// [`DatabricksError::InvalidDiscovery`].
     pub fn validate_discovery_document(&self, body: &[u8]) -> Result<(), DatabricksError> {
         let document: serde_json::Value =

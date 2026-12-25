@@ -1,8 +1,4 @@
-//! The Canvas page's layout: which board (Main or a project) a session's card is on, and where it
-//! sits when the user has not placed it. Port of the web's `canvas/canvasLayout.ts`.
-//!
-//! Cards snap to a [`GRID_STEP`] lattice. Saved spots are kept for live sessions; the rest fill a
-//! near-square grid per board, newest first, skipping cells a saved card already holds.
+//! The Canvas page's layout: which board (Main or a project) a session's card is on, and where it sits when the user has not placed it.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -47,7 +43,6 @@ impl CanvasPosition {
     }
 }
 
-/// `value / step` rounded half up, as JavaScript's `Math.round`.
 const fn div_round(value: i64, step: i64) -> i64 {
     (value.saturating_mul(2).saturating_add(step)).div_euclid(step.saturating_mul(2))
 }
@@ -111,8 +106,7 @@ pub fn grid_position(index: usize, columns: usize) -> CanvasPosition {
     }
 }
 
-/// Every saved spot of a live session kept, the rest laid out newest first on a near-square
-/// grid that skips cells a saved card fills.
+/// Every saved spot of a live session kept, the rest laid out newest first on a near-square grid that skips cells a saved card fills.
 #[must_use]
 pub fn merge_session_positions(
     sessions: &[&SessionSummary],
@@ -155,8 +149,7 @@ pub fn merge_session_positions(
     positions
 }
 
-/// Positions for every session, each board laid out on its own grid so boards never share
-/// slots.
+/// Positions for every session, each board laid out on its own grid so boards never share slots.
 #[must_use]
 pub fn merge_canvas_positions(
     sessions: &[SessionSummary],
@@ -177,8 +170,7 @@ pub fn merge_canvas_positions(
         .collect()
 }
 
-/// `saved` with the cards on `canvas_id` laid out afresh on a grid ("Reset layout"); spots on
-/// other boards, and of sessions not loaded yet, are kept.
+/// `saved` with the cards on `canvas_id` laid out afresh on a grid ("Reset layout"); spots on other boards, and of sessions not loaded yet, are kept.
 #[must_use]
 pub fn reset_canvas_positions(
     sessions: &[SessionSummary],

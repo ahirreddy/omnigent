@@ -372,46 +372,35 @@ impl From<SessionError> for CoreError {
 impl From<core::CoreError> for CoreError {
     fn from(error: core::CoreError) -> Self {
         use core::CoreError as C;
-        match error {
-            C::InvalidUrl { message } => Self::InvalidUrl { message },
-            C::Transport(error) => error.into(),
-            C::HttpStatus { status, body } => Self::HttpStatus {
-                status,
-                body: truncated(&body),
-            },
-            error @ C::Decode { .. } => Self::Decode {
-                message: error.to_string(),
-            },
-            C::Auth(error) => error.into(),
-            C::Oidc(error) => error.into(),
-            C::Link(error) => error.into(),
-            C::Watch(error) => Self::Watch {
-                message: error.to_string(),
-            },
-            C::Sync(error) => Self::Sync {
-                message: error.to_string(),
-            },
-            C::ConfigurationRead(error) => Self::ConfigurationRead {
-                message: error.to_string(),
-            },
-            C::RowOps(error) => Self::RowOps {
-                message: error.to_string(),
-            },
-            C::Settings(error) => Self::Settings {
-                message: error.to_string(),
-            },
-            C::ManagedConfig(error) => Self::ManagedConfig {
-                message: error.to_string(),
-                ios_code: error.ios_code(),
-                domain: error.domain().map(str::to_owned),
-            },
-            C::DeepLink(error) => Self::DeepLink {
-                message: error.to_string(),
-            },
-            C::Notification(error) => Self::Notification {
-                message: error.to_string(),
-            },
+        macro_rules! msg_variants {
+            ($e:expr, $( $V:ident ),+ $(,)?) => {
+                match $e {
+                    C::InvalidUrl { message } => Self::InvalidUrl { message },
+                    C::Transport(e) => e.into(),
+                    C::HttpStatus { status, body } => Self::HttpStatus { status, body: truncated(&body) },
+                    C::Auth(e) => e.into(),
+                    C::Oidc(e) => e.into(),
+                    C::Link(e) => e.into(),
+                    C::ManagedConfig(e) => Self::ManagedConfig {
+                        message: e.to_string(),
+                        ios_code: e.ios_code(),
+                        domain: e.domain().map(str::to_owned),
+                    },
+                    $( C::$V(e) => Self::$V { message: e.to_string() }, )+
+                    e @ C::Decode { .. } => Self::Decode { message: e.to_string() },
+                }
+            };
         }
+        msg_variants!(
+            error,
+            Watch,
+            Sync,
+            ConfigurationRead,
+            RowOps,
+            Settings,
+            DeepLink,
+            Notification
+        )
     }
 }
 

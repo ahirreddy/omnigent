@@ -1,126 +1,81 @@
-//! Runner ⇄ host connection messages (design doc section 5.7). The Rust client never speaks
-//! these; the models pin the fixtures that the runner and host test against.
+//! Runner ⇄ host connection messages (design doc section 5.7).
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::messages::{AttachMode, CreatedBy, Owner};
+use crate::wire_enum::{pub_enums, pub_structs};
 
-/// The first frame of a host socket connection.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum Preamble {
-    /// A media attach; the client protocol follows.
-    Attach {
-        /// Protocol major.
-        protocol: u32,
-        /// The tab.
-        tab_id: String,
-        /// The mode the server authorized.
-        mode: AttachMode,
-    },
-    /// Control requests and responses follow.
-    Control,
+pub_enums! {
+    /// The first frame of a host socket connection.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(tag = "type", rename_all = "snake_case")]
+    pub enum Preamble {
+        Attach {
+            protocol: u32 => "Protocol major.",
+            tab_id: String => "The tab.",
+            mode: AttachMode => "The mode the server authorized.",
+        } => "A media attach; the client protocol follows.",
+        Control => "Control requests and responses follow.",
+    }
 }
 
-/// A control request.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ControlRequest {
-    /// Always `request`.
-    #[serde(rename = "type")]
-    pub message_type: String,
-    /// Correlates the response.
-    pub id: String,
-    /// The operation, for example `tabs.create`.
-    pub op: String,
-    /// Its arguments.
-    pub args: Value,
-}
-
-/// A control error.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ControlError {
-    /// `not_found`, `invalid_input`, `unavailable` or `internal`.
-    pub code: String,
-    /// Detail.
-    pub message: String,
-}
-
-/// A control response.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ControlResponse {
-    /// Always `response`.
-    #[serde(rename = "type")]
-    pub message_type: String,
-    /// The request's id.
-    pub id: String,
-    /// Success.
-    pub ok: bool,
-    /// The result, when `ok`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub result: Option<Value>,
-    /// The error, when not `ok`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub error: Option<ControlError>,
-}
-
-/// A host tab.
-#[allow(
-    clippy::struct_excessive_bools,
-    reason = "independent facts of the wire record, mirrored one to one"
-)]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TabRecord {
-    /// Tab id.
-    pub id: String,
-    /// Owning session.
-    pub session_id: String,
-    /// URL.
-    pub url: String,
-    /// Title.
-    pub title: String,
-    /// Loading.
-    pub loading: bool,
-    /// Owner.
-    pub owner: Owner,
-    /// A handoff is pending.
-    pub needs_attention: bool,
-    /// Profile.
-    pub profile: String,
-    /// Creator.
-    pub created_by: CreatedBy,
-    /// CDP target id.
-    pub target_id: String,
-    /// History back possible.
-    pub can_go_back: bool,
-    /// History forward possible.
-    pub can_go_forward: bool,
-}
-
-/// The encoder a host runs.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct EncoderInfo {
-    /// Executable path.
-    pub path: String,
-    /// `x264` or `ffmpeg`.
-    pub kind: String,
-}
-
-/// `host.json`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct HostInfo {
-    /// Process id.
-    pub pid: u32,
-    /// Socket path.
-    pub socket: String,
-    /// Loopback CDP port.
-    pub cdp_port: u16,
-    /// Host version.
-    pub version: String,
-    /// Profile.
-    pub profile: String,
-    /// RFC 3339 UTC start time.
-    pub started_at: String,
-    /// The encoder.
-    pub encoder: EncoderInfo,
+pub_structs! {
+    /// A control request.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct ControlRequest {
+        #[serde(rename = "type")] pub message_type: String => "Always `request`.",
+        pub id: String => "Correlates the response.",
+        pub op: String => "The operation, for example `tabs.create`.",
+        pub args: Value => "Its arguments.",
+    }
+    /// A control error.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct ControlError {
+        pub code: String => "`not_found`, `invalid_input`, `unavailable` or `internal`.",
+        pub message: String => "Detail.",
+    }
+    /// A control response.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct ControlResponse {
+        #[serde(rename = "type")] pub message_type: String => "Always `response`.",
+        pub id: String => "The request's id.",
+        pub ok: bool => "Success.",
+        #[serde(default, skip_serializing_if = "Option::is_none")] pub result: Option<Value> => "The result, when `ok`.",
+        #[serde(default, skip_serializing_if = "Option::is_none")] pub error: Option<ControlError> => "The error, when not `ok`.",
+    }
+    /// A host tab.
+    #[allow(clippy::struct_excessive_bools, reason = "independent facts of the wire record, mirrored one to one")]
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct TabRecord {
+        pub id: String => "Tab id.",
+        pub session_id: String => "Owning session.",
+        pub url: String => "URL.",
+        pub title: String => "Title.",
+        pub loading: bool => "Loading.",
+        pub owner: Owner => "Owner.",
+        pub needs_attention: bool => "A handoff is pending.",
+        pub profile: String => "Profile.",
+        pub created_by: CreatedBy => "Creator.",
+        pub target_id: String => "CDP target id.",
+        pub can_go_back: bool => "History back possible.",
+        pub can_go_forward: bool => "History forward possible.",
+    }
+    /// The encoder a host runs.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct EncoderInfo {
+        pub path: String => "Executable path.",
+        pub kind: String => "`x264` or `ffmpeg`.",
+    }
+    /// `host.json`.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct HostInfo {
+        pub pid: u32 => "Process id.",
+        pub socket: String => "Socket path.",
+        pub cdp_port: u16 => "Loopback CDP port.",
+        pub version: String => "Host version.",
+        pub profile: String => "Profile.",
+        pub started_at: String => "RFC 3339 UTC start time.",
+        pub encoder: EncoderInfo => "The encoder.",
+    }
 }

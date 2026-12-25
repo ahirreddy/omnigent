@@ -1,10 +1,4 @@
-//! Token exchange and refresh over the host transport. Port of the request half of
-//! `web/ios/Omnigent/DatabricksOAuthClient.swift`.
-//!
-//! Every request is credential-free apart from the form body: the host transport must not add
-//! cookies, cached credentials or caching, and must not follow redirects (an authorization code
-//! or verifier must never be forwarded through a redirect). A 3xx therefore arrives here as a
-//! response and fails like any other non-200 status.
+//! Token exchange and refresh over the host transport.
 
 use super::attempt::{AuthorizationResponse, OAuthAttempt, token_request};
 use super::error::DatabricksError;
@@ -14,8 +8,7 @@ use super::tokens::{DatabricksTokens, tokens_from_response};
 use crate::auth::SecretString;
 use crate::http::{HttpRequest, HttpResponse, HttpTransport};
 
-/// The refresh-token request for `scope`: `grant_type=refresh_token` to the issuer's token
-/// endpoint (or the legacy workspace endpoint when the bundle has no issuer).
+/// The refresh-token request for `scope`: `grant_type=refresh_token` to the issuer's token endpoint (or the legacy workspace endpoint when the bundle has no issuer).
 #[must_use]
 pub fn refresh_request(
     scope: &CredentialScope,
@@ -33,15 +26,8 @@ pub fn refresh_request(
 }
 
 /// Maps a token-endpoint response.
-///
-/// For a refresh (`previous_refresh_token` set), only HTTP 400 with a JSON `error` of
-/// `invalid_grant` means the grant is gone. Every other non-200 status is
-/// [`DatabricksError::TokenExchangeFailed`], with the body discarded.
-///
 /// # Errors
-///
-/// [`DatabricksError::InvalidRefreshGrant`], [`DatabricksError::TokenExchangeFailed`], or the
-/// decoding errors of [`tokens_from_response`].
+/// [`DatabricksError::InvalidRefreshGrant`], [`DatabricksError::TokenExchangeFailed`], or the decoding errors of [`tokens_from_response`].
 pub fn tokens_from_token_response(
     response: &HttpResponse,
     requested_at_ms: u64,
@@ -91,17 +77,9 @@ impl<'a, T: HttpTransport> OAuthClient<'a, T> {
         Self { transport }
     }
 
-    /// Confirms the callback's issuer through discovery, then exchanges the code at that issuer's
-    /// token endpoint. The returned bundle records the issuer.
-    ///
-    /// `now_ms` is read before the requests; the expiry counts from it.
-    ///
+    /// Confirms the callback's issuer through discovery, then exchanges the code at that issuer's token endpoint.
     /// # Errors
-    ///
-    /// [`DatabricksError::InvalidDiscovery`] (and no token request is made) when discovery does
-    /// not confirm the issuer; [`DatabricksError::NetworkUnavailable`] or
-    /// [`DatabricksError::Cancelled`] from the transport; then see
-    /// [`tokens_from_token_response`].
+    /// [`DatabricksError::InvalidDiscovery`] (and no token request is made) when discovery does not confirm the issuer; [`DatabricksError::NetworkUnavailable`] or [`DatabricksError::Cancelled`] from the transport; then see [`tokens_from_token_response`].
     #[allow(
         clippy::future_not_send,
         reason = "Send-ness follows the host transport; WASM transports are !Send by design"
@@ -122,12 +100,8 @@ impl<'a, T: HttpTransport> OAuthClient<'a, T> {
     }
 
     /// Refreshes `refresh_token` for `scope` at `issuer` (or the legacy workspace endpoint).
-    /// The new bundle keeps `issuer`, and keeps `refresh_token` when the response omits one.
-    ///
     /// # Errors
-    ///
-    /// [`DatabricksError::NetworkUnavailable`] or [`DatabricksError::Cancelled`] from the
-    /// transport, then see [`tokens_from_token_response`].
+    /// [`DatabricksError::NetworkUnavailable`] or [`DatabricksError::Cancelled`] from the transport, then see [`tokens_from_token_response`].
     #[allow(
         clippy::future_not_send,
         reason = "Send-ness follows the host transport; WASM transports are !Send by design"

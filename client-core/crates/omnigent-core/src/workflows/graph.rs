@@ -2,44 +2,35 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::macros::pub_structs;
 use crate::session_journal::PlanStep;
 
-/// One step's box in the graph.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-pub struct StepNode {
-    /// The step's id.
-    pub id: String,
-    /// Its place in the workflow, from 1.
-    pub number: u32,
-    /// Its row, from 0: one below the lowest step it waits for.
-    pub row: u32,
-    /// Its left edge in half columns, so each row is centered under the widest.
-    pub half_column: u32,
-}
-
-/// An arrow from a step to one that waits for it.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-pub struct StepEdge {
-    /// The step waited for.
-    pub from: String,
-    /// The step that waits.
-    pub to: String,
-}
-
-/// The steps laid out top to bottom by dependency (`layoutWorkflowSteps`).
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-pub struct StepsLayout {
-    /// One per step, in the workflow's order.
-    pub nodes: Vec<StepNode>,
-    /// The dependencies no other path already implies.
-    pub edges: Vec<StepEdge>,
-    /// How many rows.
-    pub rows: u32,
-    /// How many columns the widest row has.
-    pub columns: u32,
+pub_structs! {
+    /// One step's box in the graph.
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+    pub struct StepNode {
+        pub id: String => "The step's id.",
+        pub number: u32 => "Its place in the workflow, from 1.",
+        pub row: u32 => "Its row, from 0: one below the lowest step it waits for.",
+        pub half_column: u32 => "Its left edge in half columns, so each row is centered under the widest.",
+    }
+    /// An arrow from a step to one that waits for it.
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+    pub struct StepEdge {
+        pub from: String => "The step waited for.",
+        pub to: String => "The step that waits.",
+    }
+    /// The steps laid out top to bottom by dependency (`layoutWorkflowSteps`).
+    #[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
+    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+    pub struct StepsLayout {
+        pub nodes: Vec<StepNode> => "One per step, in the workflow's order.",
+        pub edges: Vec<StepEdge> => "The dependencies no other path already implies.",
+        pub rows: u32 => "How many rows.",
+        pub columns: u32 => "How many columns the widest row has.",
+    }
 }
 
 fn row_of<'a>(
@@ -68,8 +59,7 @@ fn row_of<'a>(
     row
 }
 
-/// Lays `steps` out: steps that can run at once share a row, rows keep the workflow's order and
-/// are centered, and an edge another path already implies is left out.
+/// Lays `steps` out: steps that can run at once share a row, rows keep the workflow's order and are centered, and an edge another path already implies is left out.
 #[must_use]
 #[cfg_attr(feature = "uniffi", uniffi::export(name = "layout_workflow_steps"))]
 pub fn layout_steps(steps: &[PlanStep]) -> StepsLayout {

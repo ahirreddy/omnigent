@@ -8,27 +8,16 @@ nonisolated public enum UsageRange: String, Hashable, Sendable, CaseIterable, Id
   case quarter
   case all
   case custom
+  private static let info: [Self: (title: String, days: Int?)] = [
+    .week: ("7 days", 7), .month: ("30 days", 30), .quarter: ("90 days", 90),
+    .all: ("All time", nil), .custom: ("Custom", nil),
+  ]
   /// The range itself.
   public var id: Self { self }
   /// Display title.
-  public var title: String {
-    switch self {
-    case .week: "7 days"
-    case .month: "30 days"
-    case .quarter: "90 days"
-    case .all: "All time"
-    case .custom: "Custom"
-    }
-  }
+  public var title: String { Self.info[self]?.title ?? "Custom" }
   /// Preset length in days; `nil` for all time and custom.
-  public var days: Int? {
-    switch self {
-    case .week: 7
-    case .month: 30
-    case .quarter: 90
-    case .all, .custom: nil
-    }
-  }
+  public var days: Int? { Self.info[self].flatMap(\.days) }
 }
 nonisolated extension DailyCost {
   /// The day (`YYYY-MM-DD`).
@@ -130,8 +119,6 @@ public struct UsageActions {
     formatCost: @escaping @MainActor (Double) -> String = { formatCostUsd(costUsd: $0) }
   ) { self.formatCost = formatCost }
 }
-
-// MARK: - McpServersPanelState
 /// The `/mcp` panel state over a started session's composer.
 nonisolated public struct McpServersPanelState: Hashable, Sendable {
   /// Leading symbol for a server row.

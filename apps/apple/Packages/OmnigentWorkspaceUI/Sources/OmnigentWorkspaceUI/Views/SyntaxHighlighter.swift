@@ -1,7 +1,7 @@
 import Foundation
 public import OmnigentCoreFFI
 
-/// A token class the highlighter assigns.
+/// Token class assigned by `SyntaxHighlighter`.
 nonisolated public enum SyntaxToken: Hashable, Sendable {
   /// A language keyword.
   case keyword
@@ -11,17 +11,17 @@ nonisolated public enum SyntaxToken: Hashable, Sendable {
   case comment
   /// A numeric literal.
   case number
-  /// A type-like identifier (capitalized), or a markup heading.
+  /// A capitalized type identifier or markup heading.
   case type
 }
 
-/// A cheap highlighter: comments, quoted strings, numbers, keywords and capitalized identifiers.
+/// Lightweight lexical highlighter for source code and Markdown.
 nonisolated public struct SyntaxHighlighter: Sendable {
-  /// One colored span, in UTF-16 offsets of the line or text.
+  /// Colored UTF-16 span within a line or document.
   public struct Span: Hashable, Sendable {
-    /// The token class.
+    /// Assigned token class.
     public var token: SyntaxToken
-    /// The range, in UTF-16 code units.
+    /// UTF-16 code-unit range.
     public var range: Range<Int>
   }
 
@@ -33,30 +33,30 @@ nonisolated public struct SyntaxHighlighter: Sendable {
     var tripleQuotes: [[UInt16]]
   }
 
+  private static let newline = UInt16(UInt8(ascii: "\n"))
   private let keywords: Set<String>
   private let delimiters: Delimiters
   private let markup: Bool
 
-  /// A highlighter for `language`.
+  /// Creates a highlighter for `language`.
   public init(language: SyntaxLanguage) {
     let rules = Self.rules(for: language)
     keywords = rules.keywords
     delimiters = Delimiters(
       lineComments: rules.comments.map { Array($0.utf16) },
-      blockComments: Self.blockComments(for: language).map { (Array($0.utf16), Array($1.utf16)) },
+      blockComments: rules.blocks.map { (Array($0.utf16), Array($1.utf16)) },
       quotes: Set(rules.quotes.flatMap(\.utf16)),
-      multilineQuotes: Set(Self.multilineQuotes(for: language).flatMap(\.utf16)),
-      tripleQuotes: Self.tripleQuotes(for: language).map { Array($0.utf16) })
+      multilineQuotes: Set(rules.multiline.flatMap(\.utf16)),
+      tripleQuotes: rules.triple.map { Array($0.utf16) })
     markup = language == .markdown
   }
 
-  /// The spans of `line`.
+  /// Highlights a single `line`.
   public func spans(in line: String) -> [Span] {
-    if markup { return markupSpans(in: line, offset: 0) }
-    return scan(Array(line.utf16))
+    markup ? markupSpans(in: line, offset: 0) : scan(Array(line.utf16))
   }
 
-  /// The spans of `text`, which may hold many lines.
+  /// Highlights multi-line `text`.
   public func spans(inText text: String) -> [Span] {
     guard markup else { return scan(Array(text.utf16)) }
     var spans: [Span] = []
@@ -94,7 +94,11 @@ nonisolated public struct SyntaxHighlighter: Sendable {
       }
       if Self.isDigit(unit), index == 0 || !Self.isIdentifierPart(characters[index - 1]) {
         var end = index + 1
-        while end < characters.count, Self.isNumberPart(characters[end]) { end += 1 }
+        while end < characters.count,
+          Self.isIdentifierPart(characters[end]) || characters[end] == 0x2E
+        {
+          end += 1
+        }
         spans.append(Span(token: .number, range: index..<end))
         index = end
         continue
@@ -123,10 +127,9 @@ nonisolated public struct SyntaxHighlighter: Sendable {
 
   private func stringEnd(_ characters: [UInt16], from start: Int, quote: UInt16) -> Int {
     var index = start + 1
-    let backslash = UInt16(UInt8(ascii: "\\"))
     let spansLines = delimiters.multilineQuotes.contains(quote)
     while index < characters.count {
-      if characters[index] == backslash {
+      if characters[index] == 0x5C {
         index += 2
         continue
       }
@@ -138,7 +141,7 @@ nonisolated public struct SyntaxHighlighter: Sendable {
   }
 
   private func markupSpans(in line: String, offset: Int) -> [Span] {
-    let range = offset..<offset + line.utf16.count
+    let range = offset..<(offset + line.utf16.count)
     if line.hasPrefix("#") { return [Span(token: .type, range: range)] }
     if line.hasPrefix("```") || line.hasPrefix("    ") {
       return [Span(token: .string, range: range)]
@@ -147,11 +150,9 @@ nonisolated public struct SyntaxHighlighter: Sendable {
     return []
   }
 
-  private static let newline = UInt16(UInt8(ascii: "\n"))
-
   private static func matches(_ marker: [UInt16], in characters: [UInt16], at index: Int) -> Bool {
-    guard !marker.isEmpty, index + marker.count <= characters.count else { return false }
-    return characters[index..<index + marker.count].elementsEqual(marker)
+    !marker.isEmpty && index + marker.count <= characters.count
+      && characters[index..<(index + marker.count)].elementsEqual(marker)
   }
 
   private static func end(of close: [UInt16], in characters: [UInt16], from start: Int) -> Int {
@@ -174,130 +175,87 @@ nonisolated public struct SyntaxHighlighter: Sendable {
 
   private static func isDigit(_ unit: UInt16) -> Bool { unit >= 0x30 && unit <= 0x39 }
 
-  private static func isNumberPart(_ unit: UInt16) -> Bool {
-    isIdentifierPart(unit) || unit == 0x2E
+  private struct Rules {
+    let keywords: Set<String>
+    let comments: [String]
+    let quotes: Set<Character>
+    let blocks: [(String, String)]
+    let multiline: [String]
+    let triple: [String]
+
+    init(
+      _ words: String = "", comments: [String] = [], quotes: Set<Character> = ["\"", "'"],
+      blocks: [(String, String)] = [("/*", "*/")], multiline: [String] = [], triple: [String] = []
+    ) {
+      keywords = Set(words.split(separator: " ").map(String.init))
+      self.comments = comments
+      self.quotes = quotes
+      self.blocks = blocks
+      self.multiline = multiline
+      self.triple = triple
+    }
   }
-}
 
-// Per-language tables.
-nonisolated extension SyntaxHighlighter {
-  fileprivate struct Rules {
-    var keywords: Set<String>
-    var comments: [String]
-    var quotes: Set<Character>
-  }
+  private static let cWords =
+    "break case const continue default do else enum for if return static struct switch typedef "
+    + "void while true false null class public private protected new this import package try catch "
+    + "throw finally interface extends implements final abstract int char long double float bool "
+    + "unsigned include define"
 
-  fileprivate static let cFamily: Set<String> = [
-    "break", "case", "const", "continue", "default", "do", "else", "enum", "for", "if",
-    "return", "static", "struct", "switch", "typedef", "void", "while", "true", "false", "null",
-    "class", "public", "private", "protected", "new", "this", "import", "package", "try",
-    "catch", "throw", "finally", "interface", "extends", "implements", "final", "abstract",
-    "int", "char", "long", "double", "float", "bool", "unsigned", "include", "define",
-  ]
-
-  // A table of per-language keyword lists reads best as one switch.
-  // swiftlint:disable:next function_body_length cyclomatic_complexity
-  fileprivate static func rules(for language: SyntaxLanguage) -> Rules {
-    let slash = ["//"]
-    let hash = ["#"]
-    let standard: Set<Character> = ["\"", "'"]
+  // swiftlint:disable:next cyclomatic_complexity
+  private static func rules(for language: SyntaxLanguage) -> Rules {
     switch language {
     case .swift:
-      return Rules(
-        keywords: [
-          "actor", "any", "as", "async", "await", "break", "case", "catch", "class", "continue",
-          "default", "defer", "do", "else", "enum", "extension", "false", "fileprivate", "for",
-          "func", "guard", "if", "import", "in", "init", "inout", "internal", "is", "let", "nil",
-          "nonisolated", "open", "private", "protocol", "public", "repeat", "return", "self",
-          "Self", "some", "static", "struct", "super", "switch", "throw", "throws", "true", "try",
-          "typealias", "var", "where", "while",
-        ], comments: slash, quotes: ["\""])
+      Rules(
+        "actor any as async await break case catch class continue default defer do else enum "
+          + "extension false fileprivate for func guard if import in init inout internal is let "
+          + "nil nonisolated open private protocol public repeat return self Self some static "
+          + "struct super switch throw throws true try typealias var where while",
+        comments: ["//"], quotes: ["\""], triple: ["\"\"\""])
     case .rust:
-      return Rules(
-        keywords: [
-          "as", "async", "await", "break", "const", "continue", "crate", "dyn", "else", "enum",
-          "extern", "false", "fn", "for", "if", "impl", "in", "let", "loop", "match", "mod",
-          "move", "mut", "pub", "ref", "return", "self", "Self", "static", "struct", "super",
-          "trait", "true", "type", "unsafe", "use", "where", "while",
-        ], comments: slash, quotes: ["\""])
+      Rules(
+        "as async await break const continue crate dyn else enum extern false fn for if impl in "
+          + "let loop match mod move mut pub ref return self Self static struct super trait true "
+          + "type unsafe use where while", comments: ["//"], quotes: ["\""])
     case .python:
-      return Rules(
-        keywords: [
-          "and", "as", "assert", "async", "await", "break", "class", "continue", "def", "del",
-          "elif", "else", "except", "False", "finally", "for", "from", "global", "if", "import",
-          "in", "is", "lambda", "None", "nonlocal", "not", "or", "pass", "raise", "return",
-          "True", "try", "while", "with", "yield", "self",
-        ], comments: hash, quotes: standard)
+      Rules(
+        "and as assert async await break class continue def del elif else except False finally for "
+          + "from global if import in is lambda None nonlocal not or pass raise return True try "
+          + "while with yield self",
+        comments: ["#"], blocks: [], triple: ["\"\"\"", "'''"])
     case .javaScript, .typeScript:
-      return Rules(
-        keywords: [
-          "async", "await", "break", "case", "catch", "class", "const", "continue", "default",
-          "delete", "do", "else", "export", "extends", "false", "finally", "for", "from",
-          "function", "if", "import", "in", "instanceof", "interface", "let", "new", "null",
-          "return", "super", "switch", "this", "throw", "true", "try", "type", "typeof",
-          "undefined", "var", "void", "while", "yield",
-        ], comments: slash, quotes: ["\"", "'", "`"])
+      Rules(
+        "async await break case catch class const continue default delete do else export extends "
+          + "false finally for from function if import in instanceof interface let new null return "
+          + "super switch this throw true try type typeof undefined var void while yield",
+        comments: ["//"], quotes: ["\"", "'", "`"], multiline: ["`"])
     case .go:
-      return Rules(
-        keywords: [
-          "break", "case", "chan", "const", "continue", "default", "defer", "else", "false",
-          "for", "func", "go", "if", "import", "interface", "map", "nil", "package", "range",
-          "return", "select", "struct", "switch", "true", "type", "var",
-        ], comments: slash, quotes: ["\"", "'", "`"])
+      Rules(
+        "break case chan const continue default defer else false for func go if import interface "
+          + "map nil package range return select struct switch true type var",
+        comments: ["//"], quotes: ["\"", "'", "`"], multiline: ["`"])
     case .ruby:
-      return Rules(
-        keywords: [
-          "begin", "class", "def", "do", "else", "elsif", "end", "false", "if", "module", "nil",
-          "require", "return", "self", "true", "unless", "until", "when", "while", "yield",
-        ], comments: hash, quotes: standard)
+      Rules(
+        "begin class def do else elsif end false if module nil require return self true unless "
+          + "until when while yield", comments: ["#"], blocks: [])
     case .bash, .dockerfile, .makefile, .toml, .yaml:
-      return Rules(
-        keywords: [
-          "if", "then", "else", "elif", "fi", "for", "in", "do", "done", "case", "esac",
-          "function", "return", "export", "local", "true", "false", "FROM", "RUN", "COPY",
-          "ENV", "WORKDIR", "CMD", "ENTRYPOINT", "ARG", "null",
-        ], comments: hash, quotes: standard)
+      Rules(
+        "if then else elif fi for in do done case esac function return export local true false "
+          + "FROM RUN COPY ENV WORKDIR CMD ENTRYPOINT ARG null",
+        comments: ["#"], blocks: [], triple: language == .toml ? ["\"\"\""] : [])
     case .sql:
-      return Rules(
-        keywords: [
-          "SELECT", "FROM", "WHERE", "AND", "OR", "INSERT", "INTO", "VALUES", "UPDATE", "SET",
-          "DELETE", "CREATE", "TABLE", "JOIN", "LEFT", "ON", "GROUP", "BY", "ORDER", "AS", "NULL",
-          "select", "from", "where", "and", "or", "insert", "into", "update", "delete", "join",
-        ], comments: ["--"], quotes: standard)
-    case .json: return Rules(keywords: ["true", "false", "null"], comments: [], quotes: ["\""])
-    case .html, .xml, .markdown: return Rules(keywords: [], comments: [], quotes: ["\""])
-    case .css: return Rules(keywords: ["important"], comments: [], quotes: standard)
-    case .php:
-      return Rules(
-        keywords: cFamily.union(["function", "echo", "use"]), comments: slash + hash,
-        quotes: standard)
+      Rules(
+        "SELECT FROM WHERE AND OR INSERT INTO VALUES UPDATE SET DELETE CREATE TABLE JOIN LEFT ON "
+          + "GROUP BY ORDER AS NULL select from where and or insert into update delete join",
+        comments: ["--"])
+    case .json: Rules("true false null", quotes: ["\""], blocks: [])
+    case .html, .xml, .markdown: Rules(quotes: ["\""], blocks: [("<!--", "-->")])
+    case .css: Rules("important")
+    case .php: Rules(cWords + " function echo use", comments: ["//", "#"])
     case .c, .cpp, .cSharp, .java, .kotlin, .objectiveC, .scala:
-      return Rules(
-        keywords: cFamily.union(["fun", "val", "var", "object", "namespace", "using", "auto"]),
-        comments: slash, quotes: standard)
-    }
-  }
-
-  fileprivate static func blockComments(for language: SyntaxLanguage) -> [(String, String)] {
-    switch language {
-    case .html, .xml, .markdown: [("<!--", "-->")]
-    case .python, .ruby, .bash, .dockerfile, .makefile, .toml, .yaml, .json: []
-    default: [("/*", "*/")]
-    }
-  }
-
-  fileprivate static func multilineQuotes(for language: SyntaxLanguage) -> [String] {
-    switch language {
-    case .javaScript, .typeScript, .go: ["`"]
-    default: []
-    }
-  }
-
-  fileprivate static func tripleQuotes(for language: SyntaxLanguage) -> [String] {
-    switch language {
-    case .python: ["\"\"\"", "'''"]
-    case .swift, .kotlin, .scala, .java, .toml: ["\"\"\""]
-    default: []
+      Rules(
+        cWords + " fun val var object namespace using auto", comments: ["//"],
+        triple: [.kotlin, .scala, .java].contains(language) ? ["\"\"\""] : [])
     }
   }
 }
@@ -306,23 +264,20 @@ nonisolated extension SyntaxLanguage {
   /// Maps a fenced code block info string to a supported `SyntaxLanguage`, if any.
   public init?(fenceName: String) {
     let name = fenceName.lowercased()
-    if let language = Self(rawValue: name) ?? Self.fenceAliases[name] {
-      self = language
-    } else {
-      return nil
-    }
+    guard let language = Self(rawValue: name) ?? Self.fenceAliases[name] else { return nil }
+    self = language
   }
 
   private static let fenceAliases: [String: Self] = [
-    "sh": .bash, "shell": .bash, "zsh": .bash, "console": .bash, "shellsession": .bash,
-    "h": .c, "c++": .cpp, "cc": .cpp, "hpp": .cpp, "cxx": .cpp, "cs": .cSharp, "c#": .cSharp,
-    "scss": .css, "less": .css, "docker": .dockerfile, "golang": .go, "htm": .html,
-    "vue": .html, "svelte": .html, "js": .javaScript, "jsx": .javaScript, "mjs": .javaScript,
-    "cjs": .javaScript, "jsonc": .json, "json5": .json, "jsonl": .json, "kt": .kotlin,
-    "kts": .kotlin, "make": .makefile, "just": .makefile, "justfile": .makefile,
-    "md": .markdown, "mdx": .markdown, "objc": .objectiveC, "objective-c": .objectiveC,
-    "py": .python, "python3": .python, "rb": .ruby, "rs": .rust, "ts": .typeScript,
-    "tsx": .typeScript, "mts": .typeScript, "svg": .xml, "plist": .xml, "yml": .yaml,
-    "psql": .sql, "postgresql": .sql, "mysql": .sql, "sqlite": .sql,
+    "sh": .bash, "shell": .bash, "zsh": .bash, "console": .bash, "shellsession": .bash, "h": .c,
+    "c++": .cpp, "cc": .cpp, "hpp": .cpp, "cxx": .cpp, "cs": .cSharp, "c#": .cSharp, "scss": .css,
+    "less": .css, "docker": .dockerfile, "golang": .go, "htm": .html, "vue": .html,
+    "svelte": .html, "js": .javaScript, "jsx": .javaScript, "mjs": .javaScript, "cjs": .javaScript,
+    "jsonc": .json, "json5": .json, "jsonl": .json, "kt": .kotlin, "kts": .kotlin,
+    "make": .makefile, "just": .makefile, "justfile": .makefile, "md": .markdown, "mdx": .markdown,
+    "objc": .objectiveC, "objective-c": .objectiveC, "py": .python, "python3": .python,
+    "rb": .ruby, "rs": .rust, "ts": .typeScript, "tsx": .typeScript, "mts": .typeScript,
+    "svg": .xml, "plist": .xml, "yml": .yaml, "psql": .sql, "postgresql": .sql, "mysql": .sql,
+    "sqlite": .sql,
   ]
 }

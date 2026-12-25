@@ -1,30 +1,19 @@
-//! A unified-diff model: computed from the before/after text the server keeps for a changed
-//! file, or parsed from a patch (`gh pr diff` output).
-//!
-//! The diff is line based. Common leading and trailing lines are trimmed first, then the
-//! middle is diffed with Myers' O(ND) algorithm. When the edit distance exceeds
-//! [`DiffOptions::max_edit_cost`] the middle is shown as one removal followed by one addition
-//! and the diff is marked [`FileDiff::approximate`]; when the middle has more than
-//! [`DiffOptions::max_lines`] lines on either side, no hunks are produced and the diff is marked
-//! [`FileDiff::too_large`]. Either way the viewer says so instead of hanging.
-//!
-//! A final line without a newline differs from the same text with one, as in `git diff`, and
-//! carries [`DiffLine::missing_newline`]. Line text excludes the `\n` but keeps a `\r`.
+//! A unified-diff model: computed from the before/after text the server keeps for a changed file, or parsed from a patch (`gh pr diff` output).
 
 use std::collections::HashMap;
 
 use super::model::FileDiffContent;
 use super::search::TextRange;
+use crate::macros::{pub_enums, pub_structs};
 
-/// Limits and presentation for computed diffs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct DiffOptions {
-    /// Unchanged lines shown around each change.
-    pub context_lines: u32,
-    /// Above this many differing lines on either side, no hunks are computed.
-    pub max_lines: u64,
-    /// The largest edit distance computed exactly. Memory grows with its square.
-    pub max_edit_cost: u64,
+pub_structs! {
+    /// Limits and presentation for computed diffs.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct DiffOptions {
+        pub context_lines: u32 => "Unchanged lines shown around each change.",
+        pub max_lines: u64 => "Above this many differing lines on either side, no hunks are computed.",
+        pub max_edit_cost: u64 => "The largest edit distance computed exactly. Memory grows with its square.",
+    }
 }
 
 impl Default for DiffOptions {
@@ -37,49 +26,38 @@ impl Default for DiffOptions {
     }
 }
 
-/// What a diff line is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-pub enum DiffLineKind {
-    /// Unchanged.
-    Context,
-    /// Only in the new text.
-    Added,
-    /// Only in the old text.
-    Removed,
+pub_enums! {
+    /// What a diff line is.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+    #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+    pub enum DiffLineKind {
+        Context => "Unchanged.",
+        Added => "Only in the new text.",
+        Removed => "Only in the old text.",
+    }
 }
 
-/// One line of a hunk.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-pub struct DiffLine {
-    /// What it is.
-    pub kind: DiffLineKind,
-    /// 1-based line number in the old text, for context and removed lines.
-    pub old_number: Option<u64>,
-    /// 1-based line number in the new text, for context and added lines.
-    pub new_number: Option<u64>,
-    /// The text, without its `\n`.
-    pub text: String,
-    /// The line ends its side without a newline.
-    pub missing_newline: bool,
-}
-
-/// One `@@` hunk.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DiffHunk {
-    /// First old line (the line before the hunk when `old_count` is 0).
-    pub old_start: u64,
-    /// Old lines covered.
-    pub old_count: u64,
-    /// First new line (the line before the hunk when `new_count` is 0).
-    pub new_start: u64,
-    /// New lines covered.
-    pub new_count: u64,
-    /// The text after the second `@@`, often the enclosing function.
-    pub section: String,
-    /// The lines.
-    pub lines: Vec<DiffLine>,
+pub_structs! {
+    /// One line of a hunk.
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+    pub struct DiffLine {
+        pub kind: DiffLineKind => "What it is.",
+        pub old_number: Option<u64> => "1-based line number in the old text, for context and removed lines.",
+        pub new_number: Option<u64> => "1-based line number in the new text, for context and added lines.",
+        pub text: String => "The text, without its `\\n`.",
+        pub missing_newline: bool => "The line ends its side without a newline.",
+    }
+    /// One `@@` hunk.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct DiffHunk {
+        pub old_start: u64 => "First old line (the line before the hunk when `old_count` is 0).",
+        pub old_count: u64 => "Old lines covered.",
+        pub new_start: u64 => "First new line (the line before the hunk when `new_count` is 0).",
+        pub new_count: u64 => "New lines covered.",
+        pub section: String => "The text after the second `@@`, often the enclosing function.",
+        pub lines: Vec<DiffLine> => "The lines.",
+    }
 }
 
 impl DiffHunk {
@@ -106,83 +84,65 @@ impl DiffHunk {
     }
 }
 
-/// How the file changed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-pub enum FileChangeKind {
-    /// A new file.
-    Added,
-    /// A removed file.
-    Deleted,
-    /// Changed in place.
-    Modified,
-    /// Moved, possibly with changes.
-    Renamed,
-    /// Copied, possibly with changes.
-    Copied,
+pub_enums! {
+    /// How the file changed.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+    #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+    pub enum FileChangeKind {
+        Added => "A new file.",
+        Deleted => "A removed file.",
+        Modified => "Changed in place.",
+        Renamed => "Moved, possibly with changes.",
+        Copied => "Copied, possibly with changes.",
+    }
 }
 
-/// The diff of one file.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FileDiff {
-    /// The old path; `None` for an added file.
-    pub old_path: Option<String>,
-    /// The new path; `None` for a deleted file.
-    pub new_path: Option<String>,
-    /// How it changed.
-    pub change: FileChangeKind,
-    /// The hunks, in order.
-    pub hunks: Vec<DiffHunk>,
-    /// The patch says the file is binary; there are no hunks.
-    pub binary: bool,
-    /// The edit budget ran out: the changed region is one removal and one addition.
-    pub approximate: bool,
-    /// The changed region is too large to diff; there are no hunks.
-    pub too_large: bool,
+pub_structs! {
+    /// The diff of one file.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct FileDiff {
+        pub old_path: Option<String> => "The old path; `None` for an added file.",
+        pub new_path: Option<String> => "The new path; `None` for a deleted file.",
+        pub change: FileChangeKind => "How it changed.",
+        pub hunks: Vec<DiffHunk> => "The hunks, in order.",
+        pub binary: bool => "The patch says the file is binary; there are no hunks.",
+        pub approximate: bool => "The edit budget ran out: the changed region is one removal and one addition.",
+        pub too_large: bool => "The changed region is too large to diff; there are no hunks.",
+    }
+    /// Added and removed line counts.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+    pub struct DiffStats {
+        pub added: u64 => "Added lines.",
+        pub removed: u64 => "Removed lines.",
+    }
 }
 
-/// Added and removed line counts.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct DiffStats {
-    /// Added lines.
-    pub added: u64,
-    /// Removed lines.
-    pub removed: u64,
+pub_enums! {
+    /// One row of a side-by-side view.
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+    #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+    pub enum SplitRow {
+        Hunk {
+            index: u64 => "Index into [`FileDiff::hunks`].",
+            header: String => "[`DiffHunk::header`].",
+        } => "The start of hunk `index`.",
+        Line {
+            left: Option<SplitCell> => "The old side.",
+            right: Option<SplitCell> => "The new side.",
+        } => "A line pair. A missing side is blank.",
+    }
 }
 
-/// One row of a side-by-side view.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-pub enum SplitRow {
-    /// The start of hunk `index`.
-    Hunk {
-        /// Index into [`FileDiff::hunks`].
-        index: u64,
-        /// [`DiffHunk::header`].
-        header: String,
-    },
-    /// A line pair. A missing side is blank.
-    Line {
-        /// The old side.
-        left: Option<SplitCell>,
-        /// The new side.
-        right: Option<SplitCell>,
-    },
-}
-
-/// One side of a [`SplitRow::Line`].
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-pub struct SplitCell {
-    /// What the line is.
-    pub kind: DiffLineKind,
-    /// 1-based line number on its side.
-    pub number: u64,
-    /// The text.
-    pub text: String,
-    /// For a removed line paired with an added one: the bytes that differ between them
-    /// (everything between their common prefix and suffix), in UTF-8 bytes of `text`.
-    pub changed: Option<TextRange>,
+pub_structs! {
+    /// One side of a [`SplitRow::Line`].
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+    pub struct SplitCell {
+        pub kind: DiffLineKind => "What the line is.",
+        pub number: u64 => "1-based line number on its side.",
+        pub text: String => "The text.",
+        pub changed: Option<TextRange> => "For a removed line paired with an added one: the bytes that differ between them (everything between their common prefix and suffix), in UTF-8 bytes of `text`.",
+    }
 }
 
 impl FileDiff {
@@ -279,8 +239,7 @@ impl FileDiff {
         out
     }
 
-    /// Rows for a side-by-side view: removals and the additions that follow them are paired
-    /// row by row, with the differing span of each pair marked.
+    /// Rows for a side-by-side view: removals and the additions that follow them are paired row by row, with the differing span of each pair marked.
     #[must_use]
     pub fn side_by_side(&self) -> Vec<SplitRow> {
         let mut rows = Vec::new();
@@ -353,7 +312,6 @@ fn flush<'a>(
     added.clear();
 }
 
-/// The spans of `old` and `new` between their common prefix and suffix, on char boundaries.
 fn changed_spans(old: &str, new: &str) -> (Option<TextRange>, Option<TextRange>) {
     let prefix: usize = old
         .chars()
@@ -387,7 +345,6 @@ enum Op {
     Insert,
 }
 
-/// Lines of `text`, each with whether it is the final line and lacks a newline.
 fn split_lines(text: &str) -> Vec<(&str, bool)> {
     if text.is_empty() {
         return Vec::new();
@@ -455,7 +412,6 @@ impl FileDiffContent {
     }
 }
 
-/// The full edit script, or `None` when the middle is over `max_lines`.
 fn edit_script(
     old: &[(&str, bool)],
     new: &[(&str, bool)],
@@ -508,7 +464,6 @@ fn intern<'a>(old: &[(&'a str, bool)], new: &[(&'a str, bool)]) -> (Vec<u32>, Ve
     (a, b)
 }
 
-/// The stored `V` row of one Myers step: `x` for diagonals `-d-1..=d+1`.
 struct Row {
     d: i64,
     xs: Vec<i64>,
@@ -535,7 +490,6 @@ fn line(lines: &[u32], index: i64) -> Option<u32> {
     clippy::many_single_char_names,
     reason = "the notation of Myers' paper"
 )]
-/// Myers' greedy shortest edit script, or `None` past `budget` edits.
 fn myers(a: &[u32], b: &[u32], budget: usize) -> Option<Vec<Op>> {
     let n = i64::try_from(a.len()).ok()?;
     let m = i64::try_from(b.len()).ok()?;
@@ -577,7 +531,6 @@ fn myers(a: &[u32], b: &[u32], budget: usize) -> Option<Vec<Op>> {
     clippy::many_single_char_names,
     reason = "the notation of Myers' paper"
 )]
-/// Walks the stored rows back from `(n, m)`. `trace[d]` is the row before step `d`.
 fn backtrack(trace: &[Row], n: i64, m: i64) -> Vec<Op> {
     let mut ops = Vec::new();
     let (mut x, mut y) = (n, m);
@@ -606,7 +559,6 @@ fn backtrack(trace: &[Row], n: i64, m: i64) -> Vec<Op> {
     ops
 }
 
-/// One op with its line indexes.
 struct Step {
     op: Op,
     old: usize,
@@ -734,13 +686,9 @@ pub struct DiffParseError {
     pub message: String,
 }
 
-/// Parses `git diff` / `gh pr diff` output, or a plain unified diff, into one [`FileDiff`] per
-/// file. Text before the first file header (mail headers, commit messages) is ignored.
-///
+/// Parses `git diff` / `gh pr diff` output, or a plain unified diff, into one [`FileDiff`] per file.
 /// # Errors
-///
-/// A malformed hunk header, a hunk whose lines do not match its counts, or a line that is
-/// neither context, addition, removal nor a no-newline marker inside a hunk.
+/// A malformed hunk header, a hunk whose lines do not match its counts, or a line that is neither context, addition, removal nor a no-newline marker inside a hunk.
 pub fn parse_unified(patch: &str) -> Result<Vec<FileDiff>, DiffParseError> {
     let mut parser = Parser::default();
     for (index, raw) in patch.split_terminator('\n').enumerate() {
@@ -1016,8 +964,6 @@ impl OpenHunk {
     }
 }
 
-/// A `---`/`+++` path: `/dev/null` is none; the `a/`/`b/` prefix and a trailing tab-separated
-/// timestamp are dropped.
 fn patch_path(raw: &str, prefix: &str) -> Option<String> {
     let raw = if raw.starts_with('"') {
         raw
@@ -1034,7 +980,6 @@ fn patch_path(raw: &str, prefix: &str) -> Option<String> {
     )
 }
 
-/// The two paths of `diff --git a/X b/Y`.
 fn split_git_paths(rest: &str) -> Option<(String, String)> {
     if rest.starts_with('"') {
         let (old, new) = split_quoted(rest)?;
@@ -1072,7 +1017,6 @@ fn split_quoted(rest: &str) -> Option<(String, String)> {
     None
 }
 
-/// Git's C-style quoting: `"a\tb\303\251"`. An unquoted path is returned as is.
 fn unquote(raw: &str) -> String {
     let Some(inner) = raw
         .strip_prefix('"')

@@ -8,18 +8,13 @@ public import OmnigentWorkspaceUI
   public import UIKit
 #endif
 
-/// Whether a session shows its chat transcript or its harness's terminal (TUI).
+/// Active display mode for a conversation view.
 nonisolated public enum SessionViewMode: String, Hashable, Sendable, CaseIterable {
-  /// The chat transcript and composer.
   case chat
-  /// The harness's terminal surface (Claude Code, Codex, Pi and other native harnesses).
   case terminal
 }
 
-/// A whole conversation, laid out like the web's session page: the toolbar header (title menu,
-/// viewers, Info, Chat/Terminal, Share, right-panel toggle), the transcript or the harness's
-/// terminal on the theme canvas, pending decisions docked above the composer, and the right
-/// panel with Files, Changes, Pull Requests, Agents and Info.
+/// Full conversation screen with toolbar header, transcript or terminal, composer, and right panel.
 public struct ConversationScreen {
   let state: ConversationViewState
   let composer: ComposerViewState
@@ -55,9 +50,7 @@ public struct ConversationScreen {
     self.actions = actions
     self.composerActions = composerActions
     self.extras = extras
-    self.liveRows = liveRows
-    self.terminal = terminal
-    self.updateTerminal = updateTerminal
+    (self.liveRows, self.terminal, self.updateTerminal) = (liveRows, terminal, updateTerminal)
   }
 
   /// Builds the retained conversation view.
@@ -71,17 +64,14 @@ public struct ConversationScreen {
   }
 }
 
-/// Reports the width remaining after the inspector and overview take their space.
 private final class ConversationViewport: NativeSlot {
   var measureWidth: ((CGFloat) -> Void)?
-
   override func arrange(in rect: CGRect) {
     super.arrange(in: rect)
     measureWidth?(rect.width)
   }
 }
 
-/// The scrolling surface stays mounted under a terminal, with independent updates for live rows.
 private final class ConversationBody: NativeSlot {
   private let observation = NativeObservation()
   private var screen: ConversationScreen
@@ -103,7 +93,6 @@ private final class ConversationBody: NativeSlot {
   private var lastGridFocus: Int
   private var presentedReplace = false
   private var measured: LayoutWidth = .regular
-
   init(_ screen: ConversationScreen, in context: NativeViewContext) {
     self.screen = screen
     self.context = context
@@ -125,10 +114,7 @@ private final class ConversationBody: NativeSlot {
     }
     apply(screen, in: context)
   }
-
-  @available(*, unavailable)
   required init?(coder: NSCoder) { nil }
-
   func apply(_ screen: ConversationScreen, in context: NativeViewContext) {
     if self.screen.state.header.id != screen.state.header.id {
       memory = ConversationMemory()
@@ -144,8 +130,7 @@ private final class ConversationBody: NativeSlot {
       if lastGridFocus > 0 { memory.focusRequest += 1 }
     }
     if self.context.isTabContentHidden && !context.isTabContentHidden { viewport.requestLayout() }
-    self.screen = screen
-    self.context = context
+    (self.screen, self.context) = (screen, context)
     self.context.presentationAnchor = self
     self.context.applyCLIPalette()
     if context.hostsSessionChrome {
@@ -158,7 +143,6 @@ private final class ConversationBody: NativeSlot {
     }
     refresh()
   }
-
   private func measure(_ width: CGFloat) {
     guard !context.isTabContentHidden, width > 0 else { return }
     let result = LayoutWidth.measuring(width, compactBelow: 560, previous: measured)
@@ -167,13 +151,10 @@ private final class ConversationBody: NativeSlot {
       Task { @MainActor [weak self] in self?.refresh() }
     }
   }
-
   private func refresh() {
     let render = ConversationRender(screen: screen, memory: memory, context: context)
-    // Track only changes that affect the containing regions or keyboard ownership.
     observation.bind({ render.signals }, update: { [weak self] _ in self?.display(render) })
   }
-
   private func display(_ render: ConversationRender) {
     _ = countsRenders("screen")
     var values = context
@@ -212,7 +193,6 @@ private final class ConversationBody: NativeSlot {
     ).publish(in: values)
     column.requestLayout()
   }
-
   private func showTranscript(
     _ render: ConversationRender, chat: Bool, in values: NativeViewContext
   ) {
@@ -233,7 +213,6 @@ private final class ConversationBody: NativeSlot {
       drop.content = transcript.makeView(in: rows)
     }
   }
-
   private func showDock(_ render: ConversationRender, chat: Bool, in values: NativeViewContext) {
     let state = screen.state
     var dockValues = values
@@ -267,7 +246,6 @@ private final class ConversationBody: NativeSlot {
       column.append(dock)
       column.append(composer)
     }
-
     private func configureFind(active: Bool, chat: Bool, in values: inout NativeViewContext) {
       values.transcriptFind = active && chat ? memory.find : nil
       if memory.find.isPresented && chat && !values.isTabContentHidden {
@@ -283,17 +261,13 @@ private final class ConversationBody: NativeSlot {
         search.content = nil
       }
     }
-
     private func configureDockLayout(
       chat: Bool, hasDecisions: Bool, in dockValues: inout NativeViewContext
     ) {}
   #else
     private lazy var inputArea = MobileConversationInput(dock: dock, composer: composer)
-
     private func appendInputViews() { column.append(inputArea) }
-
     private func configureFind(active: Bool, chat: Bool, in values: inout NativeViewContext) {}
-
     private func configureDockLayout(
       chat: Bool, hasDecisions: Bool, in dockValues: inout NativeViewContext
     ) {
@@ -330,8 +304,6 @@ private final class ConversationBody: NativeSlot {
   }
 }
 
-// MARK: - ConversationScreenParts
-
 /// Optional pieces of the conversation screen the host supplies.
 public struct ConversationExtras {
   /// Title-menu actions (Pin, Share, Fork, Rename, Mark as unread, Move, Archive, Delete).
@@ -358,11 +330,9 @@ public struct ConversationExtras {
   public var executionLogs: ExecutionLogSource?
   /// The Share sheet opened: read the current grants.
   public var shareOpened: (@MainActor () -> Void)?
-  /// Shows the right panel on a tab, where the window shows the session's panel itself; `nil`
-  /// where the conversation shows its own.
+  /// Selects a right-panel tab when the window hosts the panel externally.
   public var showPanelTab: (@MainActor (InspectorTab) -> Void)?
-  /// Shows or hides the right panel, where the window shows the session's panel itself; `nil`
-  /// where the conversation shows its own.
+  /// Toggles the externally hosted right panel, or `nil` when owned by this screen.
   public var togglePanel: (@MainActor () -> Void)?
   /// What the sandbox status panel's buttons ask the server for.
   public var sandbox: SandboxStatusActions
@@ -372,8 +342,7 @@ public struct ConversationExtras {
   public var tasksPreview: (@MainActor () -> ChatTasksPreviewState?)?
   /// Shows the Tasks tab, from the preview.
   public var showTasks: (@MainActor () -> Void)?
-  /// The Terminal view's split actions, for its owner where the server splits it; `nil` hides
-  /// them.
+  /// Split actions for the Terminal view, or `nil` to hide split controls.
   public var terminalSplit: TerminalSplitControls?
 
   /// Creates conversation extras.
@@ -388,19 +357,14 @@ public struct ConversationExtras {
     exportTranscript: (@MainActor () -> Void)? = nil,
     shareOpened: (@MainActor () -> Void)? = nil
   ) {
-    self.sessionActions = sessionActions
-    self.slots = slots
-    self.share = share
-    self.forkActions = forkActions
-    self.navigation = navigation
-    self.menuContext = menuContext
-    self.exportTranscript = exportTranscript
-    self.shareOpened = shareOpened
-    self.sandbox = sandbox
+    (self.sessionActions, self.slots, self.share) = (sessionActions, slots, share)
+    (self.forkActions, self.navigation) = (forkActions, navigation)
+    (self.menuContext, self.exportTranscript) = (menuContext, exportTranscript)
+    (self.shareOpened, self.sandbox) = (shareOpened, sandbox)
   }
 }
 
-/// What the session menu needs beyond the session itself.
+/// Project, sharing, and lineage metadata for session menu actions.
 nonisolated public struct SessionMenuContext: Hashable, Sendable {
   /// The projects the session can move to.
   public var projects: [SessionProject]
@@ -420,19 +384,15 @@ nonisolated public struct SessionMenuContext: Hashable, Sendable {
     projects: [SessionProject] = [], projectID: String? = nil, isShared: Bool = false,
     createdBy: CreatingSession? = nil, parent: CreatingSession? = nil, branch: String? = nil
   ) {
-    self.projects = projects
-    self.projectID = projectID
-    self.isShared = isShared
-    self.createdBy = createdBy
-    self.parent = parent
-    self.branch = branch
+    (self.projects, self.projectID, self.isShared) = (projects, projectID, isShared)
+    (self.createdBy, self.parent, self.branch) = (createdBy, parent, branch)
   }
 
   /// The project the session is filed in.
   public var project: SessionProject? { projects.first { $0.id == projectID } }
 }
 
-/// The session that started an independent worker, or a sub-agent's parent.
+/// Reference to the session that spawned another session.
 nonisolated public struct CreatingSession: Hashable, Sendable {
   /// Its id.
   public var id: String
@@ -446,12 +406,9 @@ nonisolated public struct CreatingSession: Hashable, Sendable {
   }
 }
 
-/// The session's actions (Pin, Share, Fork, Move session, Archive, Copy Session ID) in the
-/// toolbar, where the tabs replace the title and its menu: a menu, so its submenus nest.
 struct SessionActionsButton {
   var systemImage = "ellipsis.circle"
   let actions: @MainActor () -> [TabMenuEntry]
-
   func makeView(in context: NativeViewContext) -> NativeView {
     let button = contentMenu("Session", symbol: systemImage, in: context, entries: actions)
     button.explain("Session actions")
@@ -462,7 +419,6 @@ struct SessionActionsButton {
 struct ViewModePicker {
   @NativeValue var mode: SessionViewMode
   let status: TerminalStatus
-
   func makeView(in context: NativeViewContext) -> NativeView {
     #if os(macOS)
       let buttons = MacTabModeButtons { mode = $0 }
@@ -485,7 +441,6 @@ struct SessionMenuDialogs {
   @NativeValue var confirmingStop: SessionSummary?
   let actions: SessionListActions
   var branch: String?
-
   @discardableResult
   func present(in context: NativeViewContext) -> Bool {
     let info = confirmingDelete.map { [$0.id: SessionRowInfo(branch: branch)] } ?? [:]
@@ -499,8 +454,7 @@ struct SessionMenuDialogs {
 }
 
 extension ConversationScreen {
-  /// Creates the screen over a draft binding, for previews and the gallery whose draft is view
-  /// state. The app passes a ``ComposerDraft`` so typing does not re-render the screen.
+  /// Creates the conversation screen backed by a draft value binding.
   public init(
     state: ConversationViewState, composer: ComposerViewState, draft: NativeValue<String>,
     showsInspector: NativeValue<Bool>, inspectorTab: NativeValue<InspectorTab>? = nil,
@@ -516,9 +470,6 @@ extension ConversationScreen {
       actions: actions, composerActions: composerActions, extras: extras, liveRows: liveRows,
       updateTerminal: updateTerminal, terminal: terminal)
   }
-
-  /// ⌘Return sends the draft; with messages queued it sends them all now, the draft joining
-  /// them at the end (the composer's ⇧⌘Return when ⌘Return is the send chord).
   var sendCommand: @MainActor () -> Void {
     let extras = composerActions.extras
     guard !composer.submitWithCommandReturn, !composer.queue.isEmpty,
@@ -546,26 +497,17 @@ extension ConversationScreen {
   }
 }
 
-// MARK: - CompactHeader
-
-// The compact (iPhone) header, as the web's mobile header: the title keeps its menu, which leads
-// with Chat and Terminal and lists the right panel's tabs with their counts.
-
 extension ConversationViewState {
-  /// A sub-agent's parent session.
   var parentSessionID: String? {
     header.settings?.parentId.flatMap { $0.isEmpty || $0 == header.id ? nil : $0 }
   }
-
-  /// The session a side chat was forked from.
   var sideChatSourceID: String? {
     header.settings?.sideChatSourceId.flatMap { $0.isEmpty || $0 == header.id ? nil : $0 }
   }
 }
 
 extension SessionChrome {
-  /// Add Nested Agent (Option-Command-A) for the viewer's own top-level session that is not
-  /// archived; `nil` disables it.
+  /// Action to add a nested agent on an unarchived top-level session, or `nil` when disabled.
   public var addNestedAgentCommand: (@MainActor () -> Void)? {
     guard let summary = state.summary, let add = extras.sessionActions.addNestedAgent,
       !extras.menuContext.isShared, !summary.isArchived, state.parentSessionID == nil,
@@ -576,15 +518,12 @@ extension SessionChrome {
 }
 
 extension SessionViewMode {
-  /// The mode's label.
   var title: String {
     switch self {
     case .chat: "Chat"
     case .terminal: "Terminal"
     }
   }
-
-  /// The mode's SF Symbol.
   var systemImage: String {
     switch self {
     case .chat: "bubble.left.and.text.bubble.right"
@@ -593,7 +532,6 @@ extension SessionViewMode {
   }
 }
 
-/// Chat and Terminal at the top of the compact title menu, the current one checked.
 struct CompactViewModeItems {
   @NativeValue var mode: SessionViewMode
   var entries: [TabMenuEntry] {
@@ -610,7 +548,6 @@ struct CompactViewModeItems {
 struct CompactPanelItems {
   let labels: InspectorTabLabels
   let show: (InspectorTab) -> Void
-
   var entries: [TabMenuEntry] {
     labels.tabs.map { tab in
       .action(
@@ -621,8 +558,6 @@ struct CompactPanelItems {
     }
   }
 }
-
-// MARK: - ConversationRender
 
 final class ConversationMemory {
   let draftPresence = DraftPresence()
@@ -637,7 +572,6 @@ final class ConversationMemory {
   @NativeValue var focusRequest: Int
   @NativeValue var modelPickerRequest: Int
   @NativeValue var approveCandidate: DecisionShortcutTarget?
-
   init() {
     _localInspectorTab = .local(.files)
     _renaming = .local(nil)
@@ -671,15 +605,12 @@ struct ConversationRender {
     let target: DecisionShortcutTarget?
     let owner: CommandReturnOwner
   }
-
   var signals: Signals {
     Signals(
       mode: screen.mode, scroll: memory.scrollRequest, focus: memory.focusRequest,
       picker: memory.modelPickerRequest, find: memory.find.isPresented,
-      target: memory.approveCandidate,
-      owner: commandReturn.owner)
+      target: memory.approveCandidate, owner: commandReturn.owner)
   }
-
   var originBar: SessionOriginBar? {
     guard let open = actions.openSession,
       let source = state.sideChatSourceID ?? state.parentSessionID
@@ -690,8 +621,6 @@ struct ConversationRender {
       origin: CreatingSession(id: source, title: parent?.id == source ? parent?.title : nil),
       open: open)
   }
-
-  /// The toolbar controls and the right panel, over this conversation.
   var chrome: SessionChrome {
     var chrome = SessionChrome(
       state: state, extras: extras, actions: actions, mode: screen.$mode,
@@ -700,8 +629,6 @@ struct ConversationRender {
     configurePlatformChrome(&chrome)
     return chrome
   }
-  /// Who answers Command-Return, resolved where it is used: the draft gaining or losing its
-  /// text reaches Send and Approve without running this screen's body.
   var commandReturn: CommandReturnArbitration {
     CommandReturnArbitration(
       presence: memory.draftPresence,
@@ -710,9 +637,6 @@ struct ConversationRender {
       hasAttachedContent: !composer.attachments.isEmpty || !composer.mentions.isEmpty,
       approvableCardID: memory.approveCandidate?.cardID)
   }
-
-  /// A reply to selected text lands in the composer, focused for typing, as does a key typed
-  /// in the transcript (the web's `useTypeToComposer`).
   var transcriptActions: ConversationActions {
     var actions = actions
     if !showsTerminal, composerState.availability == .available {
@@ -729,7 +653,6 @@ struct ConversationRender {
     }
     return actions
   }
-
   var commands: SessionCommandActions {
     let chat = !showsTerminal
     var jump: (@MainActor () -> Void)?
@@ -765,20 +688,15 @@ struct ConversationRender {
           memory.$renaming, text: memory.$renameText, rename: extras.sessionActions.rename)
       }
     }
-    // As the web's Option-Command-U: an unread session reads again, any other is marked unread.
     if let summary = state.summary, let setUnread = extras.sessionActions.setUnread {
       let isUnread = extras.sessionActions.isUnread
       actions.toggleUnread = { setUnread(summary, !(isUnread?(summary.id) ?? false)) }
     }
     actions.addNestedAgent = chrome.addNestedAgentCommand
-    if offersTerminal {
-      extras.terminalSplit?.addCommands(to: &actions, isShown: showsTerminal)
-    }
+    if offersTerminal { extras.terminalSplit?.addCommands(to: &actions, isShown: showsTerminal) }
     if let summary = state.summary { addRowCommands(to: &actions, summary: summary) }
     return actions
   }
-
-  /// Pin, Archive and Fork, as the session's menus offer them (the web's desktop commands).
   private func addRowCommands(to actions: inout SessionCommandActions, summary: SessionSummary) {
     let sessionActions = extras.sessionActions
     if let setPinned = sessionActions.setPinned, summary.canPin, !summary.isArchived {
@@ -791,15 +709,11 @@ struct ConversationRender {
       actions.fork = { fork(summary) }
     }
   }
-
-  /// The composer with this screen's picker requests.
   var composerState: ComposerViewState {
     var state = composer
     state.modelPickerRequest = memory.modelPickerRequest
     return state
   }
-
-  /// Choose Model, Next Model and Next Reasoning Effort, where the session offers them.
   private func addModelCommands(
     to actions: inout SessionCommandActions, configuration: ComposerConfiguration
   ) {
@@ -813,11 +727,8 @@ struct ConversationRender {
   }
 }
 
-// MARK: - ConversationTabVisibility
-
 extension NativeViewContext {
   var isShownTabPane: Bool { isActiveTabPane && !isTabContentHidden }
-
   var publishConversationToolbar: (@MainActor (ConversationToolbarItems?) -> Void)? {
     get { self[ToolbarPublication.self] }
     set { self[ToolbarPublication.self] = newValue }
@@ -832,7 +743,6 @@ struct ActivePaneCommands {
   let commands: SessionCommandActions
   let commandReturn: CommandReturnArbitration
   let relay: FocusedActionsRelay<SessionCommandActions>
-
   func publish(in context: NativeViewContext) {
     guard context.isShownTabPane else {
       _ = relay.publish(nil)
@@ -842,23 +752,18 @@ struct ActivePaneCommands {
     output.sessionCommands = relay.publish(resolved)
     output.workspaceCommands?(output)
   }
-
-  /// Send Message while it is offered; otherwise the request's Approve may own the key.
   private var resolved: SessionCommandActions {
     var commands = commands
     let arbitration = commandReturn
     if !arbitration.offersSend {
       commands.send = nil
     } else if let send = commands.send {
-      // Checked when chosen: an empty draft is not sent.
       commands.send = { if arbitration.canSend { send() } }
     }
     commands.approveOwnsCommandReturn = arbitration.owner == .approve
     return commands
   }
 }
-
-// MARK: - Platform Conversation Helpers
 
 #if os(iOS)
   extension ConversationRender {
@@ -881,14 +786,12 @@ struct ActivePaneCommands {
     }
   }
 
-  /// Share a row with Review when the keyboard would cover the conversation.
   final class MobileConversationInput: NativeLayoutView {
     private let dock: NativeSlot
     private let composer: NativeSlot
     var inline = false {
       didSet { if inline != oldValue { invalidateMeasurement() } }
     }
-
     init(dock: NativeSlot, composer: NativeSlot) {
       self.dock = dock
       self.composer = composer
@@ -896,10 +799,7 @@ struct ActivePaneCommands {
       addSubview(dock)
       addSubview(composer)
     }
-
-    @available(*, unavailable)
     required init?(coder: NSCoder) { nil }
-
     override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
       let width = limit.width ?? bounds.width
       let request = requestSize(width)
@@ -907,7 +807,6 @@ struct ActivePaneCommands {
       let height = inline ? max(request.height, editor.height) : request.height + editor.height
       return CGSize(width: width, height: height)
     }
-
     override func arrange(in rect: CGRect) {
       let request = requestSize(rect.width)
       let edge: CGRectEdge = inline ? (isLayoutRightToLeft ? .maxXEdge : .minXEdge) : .minYEdge
@@ -916,7 +815,6 @@ struct ActivePaneCommands {
       dock.place(in: button)
       composer.place(in: input)
     }
-
     private func requestSize(_ width: CGFloat) -> CGSize {
       guard inline else { return dock.contentSizeThatFits(width: width) }
       let size = dock.contentSizeThatFits()

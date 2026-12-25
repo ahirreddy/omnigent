@@ -7,7 +7,7 @@ import OmnigentUIComponents
 
 struct AutomationsAdapter: PageAdapter {
   let connection: ConnectionStore
-  let open: (String) -> Void
+  let open: @MainActor (String) -> Void
   var defaults = UserDefaults.standard
   var openWorkflow: (@MainActor (String) -> Void)?
   var local = Fields()
@@ -320,7 +320,7 @@ struct AutomationsAdapter: PageAdapter {
     inputs.workflows = connection.workflows?.owned.value ?? []
     inputs.browseFolders = AutomationsMapping.folderBrowser(connection.creation())
     return AutomationEditorSheet(
-      draft: NativeValue(get: { local.draft }, set: { local.draft = $0 }),
+      draft: NativeValue.bind(local, \.draft),
       context: AutomationEditorMapping.context(pages: pages, inputs: inputs),
       save: { save(pages, saved: saved) }, cancel: { local.editing = nil })
   }

@@ -7,7 +7,6 @@ public enum ConnectionReachability: Equatable, Sendable {
   case reconnecting(reason: CoreError, failures: UInt32)
   case offline
   case unreachable(CoreError)
-
   /// Whether a warning is on screen.
   public var isDisrupted: Bool { self != .online }
 }
@@ -21,9 +20,7 @@ enum ReachabilitySignal: Equatable {
 struct ConnectionRecovery: Equatable {
   private(set) var server: String?
   private(set) var disruption: ConnectionReachability?
-
   var reachability: ConnectionReachability { disruption ?? .online }
-
   mutating func observe(server: String?, signal: ReachabilitySignal) -> Bool {
     let normalized = server.map(Self.normalized)
     if normalized != self.server {
@@ -36,14 +33,12 @@ struct ConnectionRecovery: Equatable {
       guard disruption != nil else { return false }
       disruption = nil
       return true
-    case .unsettled:
-      return false
+    case .unsettled: return false
     case .disrupted(let reachability):
       disruption = reachability
       return false
     }
   }
-
   static func normalized(_ server: String) -> String {
     var trimmed = server.lowercased()
     for scheme in ["https://", "http://"] where trimmed.hasPrefix(scheme) {
@@ -55,11 +50,9 @@ struct ConnectionRecovery: Equatable {
 }
 
 /// The connection's reachability, as every warning shows it.
-@Observable
-public final class ConnectionHealth {
+@Observable public final class ConnectionHealth {
   /// How long "Reconnected" shows.
   public static let reconnectedNoticeDuration: Duration = .seconds(2)
-
   /// What the connection warnings show.
   public private(set) var reachability: ConnectionReachability = .online
   /// "Reconnected" shows: the connection came back after a disruption the user could see.
@@ -73,15 +66,12 @@ public final class ConnectionHealth {
   @ObservationIgnored private var recovery = ConnectionRecovery()
   @ObservationIgnored var noticeDuration = ConnectionHealth.reconnectedNoticeDuration
   @ObservationIgnored private var noticeTask: Task<Void, Never>?
-
   /// Creates a health with nothing observed.
   public init() {}
-
   isolated deinit {
     warningTask?.cancel()
     noticeTask?.cancel()
   }
-
   func observe(server: String?, signal: ReachabilitySignal) -> Bool {
     let before = recovery
     let recovered = recovery.observe(server: server, signal: signal)
@@ -89,8 +79,7 @@ public final class ConnectionHealth {
     let wasVisible = visibleDisruption != nil
     if before.server != recovery.server || !reachability.isDisrupted {
       warningTask?.cancel()
-      warningTask = nil
-      visibleDisruption = nil
+      (warningTask, visibleDisruption) = (nil, nil)
     }
     if reachability.isDisrupted {
       scheduleWarning()
@@ -103,7 +92,6 @@ public final class ConnectionHealth {
     if wasVisible { showReconnected() }
     return true
   }
-
   private func scheduleWarning() {
     if visibleDisruption != nil || warningDelay == .zero || reachability == .offline {
       visibleDisruption = reachability
@@ -114,13 +102,11 @@ public final class ConnectionHealth {
       }
     }
   }
-
   private func showReconnected() {
     showsReconnected = true
     noticeTask?.cancel()
     noticeTask = scheduleAfter(noticeDuration) { $0.showsReconnected = false }
   }
-
   private func scheduleAfter(
     _ delay: Duration, _ action: @escaping @MainActor (ConnectionHealth) -> Void
   ) -> Task<Void, Never> {
@@ -129,7 +115,6 @@ public final class ConnectionHealth {
       action(self)
     }
   }
-
   private func hideReconnected() {
     noticeTask?.cancel()
     noticeTask = nil

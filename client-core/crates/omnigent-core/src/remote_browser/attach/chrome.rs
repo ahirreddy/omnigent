@@ -1,5 +1,4 @@
-//! Session-scoped Chrome stream. The runner sends state and independent JPEGs,
-//! including state before ready. A static page can then stay silent indefinitely.
+//! Session-scoped Chrome stream.
 
 use omnigent_protocol::remote_browser::{
     AttachMode, ControlState, Holder, MessageError, NavState, Owner, Viewport,
@@ -12,52 +11,39 @@ use super::{
     CLOSE_CONTROL_NOT_PERMITTED, CLOSE_NORMAL, CLOSE_TAB_GONE, ConnectionState, JitterSource,
     LinkError, Loss, Notice, RemoteBrowserAttach, SocketMessage, plain_resize,
 };
+use crate::macros::{pub_enums, pub_structs};
 
 mod input;
 pub(super) use input::send_input;
 
-/// A page advertised by the current runner.
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-#[cfg_attr(feature = "uniffi", uniffi(name = "ChromeBrowserPage"))]
-pub struct ChromePage {
-    /// Opaque page identifier.
-    pub id: String,
-    /// Document title.
-    #[serde(default)]
-    pub title: String,
-    /// Page address.
-    #[serde(default)]
-    pub url: String,
+pub_structs! {
+    /// A page advertised by the current runner.
+    #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+    #[cfg_attr(feature = "uniffi", derive(uniffi::Record), uniffi(name = "ChromeBrowserPage"))]
+    pub struct ChromePage {
+        pub id: String => "Opaque page identifier.",
+        #[serde(default)] pub title: String => "Document title.",
+        #[serde(default)] pub url: String => "Page address.",
+    }
+    /// The host's page list and capabilities for this connection.
+    #[derive(Debug, Default, Clone, PartialEq, Eq)]
+    #[cfg_attr(feature = "uniffi", derive(uniffi::Record), uniffi(name = "ChromeBrowserState"))]
+    pub struct ChromeState {
+        pub tab_controls: bool => "Whether this runner understands new and close.",
+        pub selected: Option<String> => "Currently shown page.",
+        pub pages: Vec<ChromePage> => "Pages belonging to the session.",
+    }
 }
 
-/// The host's page list and capabilities for this connection.
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-#[cfg_attr(feature = "uniffi", uniffi(name = "ChromeBrowserState"))]
-pub struct ChromeState {
-    /// Whether this runner understands new and close.
-    pub tab_controls: bool,
-    /// Currently shown page.
-    pub selected: Option<String>,
-    /// Pages belonging to the session.
-    pub pages: Vec<ChromePage>,
-}
-
-/// A user action on the host's pages.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(
-    feature = "uniffi",
-    derive(uniffi::Enum),
-    uniffi(name = "ChromeBrowserAction")
-)]
-pub enum ChromeTabAction {
-    /// Create and show a blank page.
-    New,
-    /// Show a page from the latest state.
-    Select(#[cfg_attr(feature = "uniffi", uniffi(name = "id"))] String),
-    /// Close a page from the latest state.
-    Close(#[cfg_attr(feature = "uniffi", uniffi(name = "id"))] String),
+pub_enums! {
+    /// A user action on the host's pages.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    #[cfg_attr(feature = "uniffi", derive(uniffi::Enum), uniffi(name = "ChromeBrowserAction"))]
+    pub enum ChromeTabAction {
+        New => "Create and show a blank page.",
+        Select(#[cfg_attr(feature = "uniffi", uniffi(name = "id"))] String) => "Show a page from the latest state.",
+        Close(#[cfg_attr(feature = "uniffi", uniffi(name = "id"))] String) => "Close a page from the latest state.",
+    }
 }
 
 #[derive(Deserialize)]

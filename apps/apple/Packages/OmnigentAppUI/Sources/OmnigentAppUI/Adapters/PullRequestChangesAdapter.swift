@@ -5,12 +5,6 @@ import OmnigentStores
 import OmnigentUIComponents
 import OmnigentWorkspaceUI
 
-#if os(macOS)
-  import AppKit
-#else
-  import UIKit
-#endif
-
 enum PullRequestChangesAdapter {
   private static let uriComponent = CharacterSet(
     charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_.!~*'()")
@@ -35,11 +29,8 @@ enum PullRequestChangesAdapter {
     let visible: [StackedDiffFile]
     let viewed: PullRequestViewedState
     init(_ panel: SessionPanelStore, canEdit: Bool, in context: NativeViewContext = .init()) {
-      environment = context
-      (self.panel, self.canEdit) = (panel, canEdit)
-      listing = Listing(panel)
-      files = panel.listedFiles
-      visible = panel.visibleFiles
+      (environment, self.panel, self.canEdit) = (context, panel, canEdit)
+      (listing, files, visible) = (Listing(panel), panel.listedFiles, panel.visibleFiles)
       viewed =
         panel.isReviewing && panel.viewedAvailable ? panel.viewedState : PullRequestViewedState()
     }
@@ -54,17 +45,14 @@ enum PullRequestChangesAdapter {
       if panel.showsPatchView {
         let patch = panel.activeStackPatch ?? panel.commitPatch
         isLoading = patch.isLoading
-        error = panel.staleStackDiff ? panel.stackDiffNotice : patch.error?.message
-        patchUnavailable = patch.value?.unavailable
-        patchReady = patch.value != nil
+        error = panel.staleStackDiff ? panel.stackDiffNotice : patch.errorMessage
+        (patchUnavailable, patchReady) = (patch.value?.unavailable, patch.value != nil)
         return
       }
-      let list = panel.changes
-      let patch = panel.files
+      let (list, patch) = (panel.changes, panel.files)
       isLoading = list.isLoading || patch.isLoading || list == .idle
-      error = list.error?.message ?? patch.error?.message
-      patchUnavailable = patch.value?.unavailable
-      patchReady = patch.value != nil
+      error = list.errorMessage ?? patch.errorMessage
+      (patchUnavailable, patchReady) = (patch.value?.unavailable, patch.value != nil)
       if let changes = list.value {
         unavailable = !changes.available || changes.hasMore || changes.warning != nil
       }
@@ -90,11 +78,8 @@ enum PullRequestChangesAdapter {
     return state
   }
   private static func toolbar(_ inputs: Inputs, into state: inout PullRequestChangesState) {
-    let panel = inputs.panel
-    let view = panel.changesView
-    let mode = panel.changesMode
-    let reviewing = panel.isReviewing
-    let files = inputs.files
+    let (panel, files) = (inputs.panel, inputs.files)
+    let (view, mode, reviewing) = (panel.changesView, panel.changesMode, panel.isReviewing)
     let threads = reviewing ? panel.reviewThreads.value?.threads ?? [] : []
     state.showsFileControls = !files.isEmpty && mode != .commits
     if panel.commitsSupported {
@@ -102,8 +87,9 @@ enum PullRequestChangesAdapter {
       if mode == .changes { state.changesSince = changesSince(panel) }
     }
     state.canNavigateThreads = threads.contains { !$0.resolved }
-    state.isLoadingThreads = reviewing && panel.reviewThreads.isLoading
-    state.layout = panel.diffLayout
+    (state.isLoadingThreads, state.layout) = (
+      reviewing && panel.reviewThreads.isLoading, panel.diffLayout
+    )
     state.allCollapsed =
       !inputs.visible.isEmpty && inputs.visible.allSatisfy { panel.isCollapsed($0.path) }
     if mode != .commits {
@@ -172,9 +158,8 @@ enum PullRequestChangesAdapter {
         action: ("Show viewed", { panel.setHideViewed(false) }))
     }
     if inputs.visible.isEmpty {
-      let query = view.pathFilter.trimmingCharacters(in: .whitespacesAndNewlines)
       return .message(
-        "No changed files match \"\(query)\"", isLoading: false,
+        "No changed files match \"\(view.pathFilter.trimmedText)\"", isLoading: false,
         action: ("Clear filter", { panel.setPathFilter("") }))
     }
     return .diff(diff(inputs))
@@ -244,7 +229,6 @@ enum PullRequestChangesAdapter {
     return actions
   }
 
-  // MARK: - Files
   static func headerActions(
     _ panel: SessionPanelStore, file: StackedDiffFile, viewed: PullRequestViewedState,
     reviewing: Bool
@@ -266,10 +250,10 @@ enum PullRequestChangesAdapter {
       }
     }
     let shown = state.earlierCommentsShown
-    let toggleEarlier: (@MainActor () -> Void)? =
-      earlier ? { @MainActor in panel.setEarlierCommentsShown(file.path, !shown) } : nil
-    let toggleViewed: (@MainActor () -> Void)? =
-      state.offersViewed ? { @MainActor in panel.toggleViewed(file.path) } : nil
+    var toggleEarlier: (@MainActor () -> Void)?
+    if earlier { toggleEarlier = { panel.setEarlierCommentsShown(file.path, !shown) } }
+    var toggleViewed: (@MainActor () -> Void)?
+    if state.offersViewed { toggleViewed = { panel.toggleViewed(file.path) } }
     return PullRequestFileActionsView(
       state: state, toggleEarlier: toggleEarlier, toggleViewed: toggleViewed)
   }
@@ -360,7 +344,6 @@ enum PullRequestChangesAdapter {
     return address.flatMap(URL.init(string:))
   }
 
-  // MARK: - Parts
   static func notices(_ inputs: Inputs, into state: inout PullRequestChangesState) {
     let panel = inputs.panel
     let files = inputs.files
@@ -401,10 +384,8 @@ enum PullRequestChangesAdapter {
     active: Int?
   ) -> PullRequestFindState {
     var find = PullRequestFindState()
-    find.isOpen = view.find.isOpen
-    find.query = view.find.query
-    find.matchCase = view.find.matchCase
-    find.regex = view.find.regex
+    (find.isOpen, find.query) = (view.find.isOpen, view.find.query)
+    (find.matchCase, find.regex) = (view.find.matchCase, view.find.regex)
     find.total = results.visible.matches.count
     find.status = DiffFind.status(
       query: view.find.query, result: results.visible, position: active.map { $0 + 1 } ?? 0)
@@ -509,35 +490,34 @@ private struct ChangesPage: PageAdapter {
   var local = Local()
   var identity: AnyHashable { ObjectIdentifier(panel) }
   final class Local {
-    lazy var header = NativeSlot()
-    lazy var body = NativeSlot()
-    lazy var column: NativeStack = {
-      let stack = NativeStack()
-      stack.append(header)
-      stack.append(body, share: 1)
-      return stack
-    }()
+    let header = NativeSlot(content: nil)
+    let body = NativeSlot(content: nil)
+    let column: NativeStack
+    init() {
+      column = NativeStack(views: [header])
+      column.append(body, share: 1)
+    }
   }
   func render(in page: PageAdapterContent<Self>) {
     let context = page.context
     var commands = PullRequestChangesAdapter.actions(panel, canEdit: canEdit)
     if commands.openCommit != nil { commands.openCommitInTab = openCommitInTab }
-    if panel.changesMode == .changes, let basis = panel.stackDiffBasis {
-      local.header.content = PullRequestStackBaseControl(panel: panel, basis: basis).makeView(
-        in: context)
-    } else {
-      local.header.content = nil
-    }
-    let changes = PullRequestChangesView(
-      state: PullRequestChangesAdapter.state(panel, canEdit: canEdit, in: context),
-      actions: commands)
-    local.body.mount(changes, in: context)
+    local.header.content =
+      panel.changesMode == .changes
+      ? panel.stackDiffBasis.map {
+        PullRequestStackBaseControl(panel: panel, basis: $0).makeView(in: context)
+      }
+      : nil
+    local.body.mount(
+      PullRequestChangesView(
+        state: PullRequestChangesAdapter.state(panel, canEdit: canEdit, in: context),
+        actions: commands),
+      in: context)
     page.show(local.column)
     page.load("stack", key: panel.desiredStackDiff) { [panel] in await panel.loadStackDiff() }
-    page.load("threads", key: panel.openPullRequest) { [panel] in await Self.watch(panel) }
-  }
-  private static func watch(_ panel: SessionPanelStore) async {
-    await panel.loadLocalComments()
-    if panel.detail.value?.capabilities.reviewThreads == true { await panel.watchReviewThreads() }
+    page.load("threads", key: panel.openPullRequest) { [panel] in
+      await panel.loadLocalComments()
+      if panel.detail.value?.capabilities.reviewThreads == true { await panel.watchReviewThreads() }
+    }
   }
 }

@@ -22,20 +22,16 @@ nonisolated public enum PullRequestDetailContent: Hashable, Sendable {
 nonisolated extension CheckBucket: @retroactive CaseIterable {
   /// All check buckets in display order.
   public static let allCases: [CheckBucket] = [.passing, .pending, .failing, .cancelled, .skipped]
+  private static let rawValues: [Self: String] = [
+    .passing: "passed", .pending: "pending", .failing: "failed", .cancelled: "cancelled",
+    .skipped: "skipped",
+  ]
   /// Alias matching UI wording for `.passing`.
   public static var passed: Self { .passing }
   /// Alias matching UI wording for `.failing`.
   public static var failed: Self { .failing }
   /// Display word appended after the bucket's check count.
-  public var rawValue: String {
-    switch self {
-    case .passing: "passed"
-    case .pending: "pending"
-    case .failing: "failed"
-    case .cancelled: "cancelled"
-    case .skipped: "skipped"
-    }
-  }
+  public var rawValue: String { Self.rawValues[self] ?? "skipped" }
 }
 nonisolated extension PullRequestCondition {
   private static let statusPairs: [(Self, PullRequestSummary.Status)] = [
@@ -170,25 +166,21 @@ nonisolated public struct PullRequestDetailViewState: Hashable, Sendable, CoreRe
     }
     set {
       var counts: [CheckBucket: UInt64] = [:]
-      var runs: [CheckRun] = []
-      for group in newValue {
+      let runs = newValue.flatMap { group in
         counts[group.bucket, default: 0] += UInt64(max(0, group.count))
-        runs += group.runs.map {
+        return group.runs.map {
           CheckRun(name: $0.name, bucket: group.bucket, url: $0.url?.absoluteString)
         }
       }
-      let total = counts.values.reduce(0, +)
       detail.checks = PullRequestChecks(
         passing: counts[.passing, default: 0], failing: counts[.failing, default: 0],
         pending: counts[.pending, default: 0], cancelled: counts[.cancelled, default: 0],
-        skipped: counts[.skipped, default: 0], total: total, partial: detail.checks.partial,
-        runs: runs)
+        skipped: counts[.skipped, default: 0], total: counts.values.reduce(0, +),
+        partial: detail.checks.partial, runs: runs)
     }
   }
   var checksNote: String? {
-    if !detail.checksSupported {
-      return "Checks can\u{2019}t be read with the signed-in account."
-    }
+    if !detail.checksSupported { return "Checks can\u{2019}t be read with the signed-in account." }
     return detail.checks.partial
       ? "Some checks are unavailable. Counts include only the checks loaded." : nil
   }
@@ -229,24 +221,22 @@ nonisolated public struct PullRequestDetailViewState: Hashable, Sendable, CoreRe
   }
   var requestedReviewers: Set<String> {
     Set(
-      (detail.reviewers ?? []).filter { $0.state == .pending }.map {
-        Self.reviewerID(login: $0.login, kind: $0.kind)
+      (detail.reviewers ?? []).compactMap {
+        $0.state == .pending ? Self.reviewerID(login: $0.login, kind: $0.kind) : nil
       })
   }
   /// Creates detail state from core ``PullRequestDetail`` and ``PullRequestInfo``.
   public init(detail: PullRequestDetail, info: PullRequestInfo, canEdit: Bool) {
     let branch = [info.branch ?? detail.headRef, detail.baseRef.map { "\u{2192} \($0)" }]
-      .compactMap(\.self).joined(separator: " ")
-    let context = [info.repository, branch.isEmpty ? nil : branch]
-      .compactMap(\.self).joined(separator: " \u{00B7} ")
+      .joinedNonNil(" ")
     var caps = info.capabilities
-    caps.detailsEditing = canEdit && caps.detailsEditing
-    caps.attachmentUploads = canEdit && caps.attachmentUploads
-    caps.labelEditing = canEdit && caps.labelEditing
-    caps.reviewerEditing = canEdit && caps.reviewerEditing
-    caps.commentPosting = canEdit && caps.commentPosting
+    if !canEdit {
+      (caps.detailsEditing, caps.attachmentUploads, caps.labelEditing) = (false, false, false)
+      (caps.reviewerEditing, caps.commentPosting) = (false, false)
+    }
     self.init(
-      detail: detail, capabilities: caps, numberPrefix: info.numberPrefix, context: context,
+      detail: detail, capabilities: caps, numberPrefix: info.numberPrefix,
+      context: [info.repository, branch.nilIfEmpty].joinedNonNil(),
       providerName: info.providerName ?? "GitHub")
     if canEdit, caps.merging, detail.status == .open || detail.status == .draft,
       detail.reportsMergeState
@@ -265,18 +255,17 @@ nonisolated public struct PullRequestDetailViewState: Hashable, Sendable, CoreRe
     (self.detail, self.capabilities, self.numberPrefix) = (detail, capabilities, numberPrefix)
     (self.context, self.providerName) = (context, providerName)
   }
+  private static let reviewerInfo: [ReviewState: (detail: String, symbol: String)] = [
+    .pending: ("Pending", "clock"), .approved: ("Approved", "checkmark.circle"),
+    .commented: ("Commented", "text.bubble"),
+    .changesRequested: ("Changes requested", "exclamationmark.bubble"),
+    .dismissed: ("Dismissed", "minus.circle"),
+  ]
   static func reviewerChip(_ reviewer: PullRequestReviewer) -> PullRequestChip {
-    let (detail, symbol): (String, String) =
-      switch reviewer.state {
-      case .pending: ("Pending", "clock")
-      case .approved: ("Approved", "checkmark.circle")
-      case .commented: ("Commented", "text.bubble")
-      case .changesRequested: ("Changes requested", "exclamationmark.bubble")
-      case .dismissed: ("Dismissed", "minus.circle")
-      }
+    let info = reviewerInfo[reviewer.state] ?? ("Dismissed", "minus.circle")
     return PullRequestChip(
       id: reviewerID(login: reviewer.login, kind: reviewer.kind), title: reviewer.login,
-      detail: detail, systemImage: reviewer.kind == .team ? "person.2" : symbol)
+      detail: info.detail, systemImage: reviewer.kind == .team ? "person.2" : info.symbol)
   }
   /// Stable reviewer chip identifier combining kind and lowercased login.
   public static func reviewerID(login: String, kind: ReviewerKind) -> String {
@@ -288,26 +277,25 @@ nonisolated public struct PullRequestDetailViewState: Hashable, Sendable, CoreRe
       id: label.name, title: label.name, detail: label.description,
       color: label.color.flatMap { UInt32($0, radix: 16) })
   }
+  private static let mergeCaveats = [
+    "UNSTABLE": "Checks that aren\u{2019}t required are failing or still running.",
+    "HAS_HOOKS": "The repository\u{2019}s pre-receive hooks run on merge and can still reject it.",
+  ]
+  private static let mergeBlocked = [
+    "BLOCKED": "Required checks or reviews haven\u{2019}t passed.",
+    "BEHIND": "Update the branch first.", "DIRTY": "Resolve conflicts first.",
+    "DRAFT": "Mark the pull request ready for review first.",
+  ]
   static func mergeState(_ pullRequest: PullRequestDetail) -> PullRequestMergeState {
     if pullRequest.autoMergeMethod != nil { return .autoMerge }
     let status = pullRequest.mergeStateStatus?.uppercased()
-    let caveats = [
-      "UNSTABLE": "Checks that aren\u{2019}t required are failing or still running.",
-      "HAS_HOOKS":
-        "The repository\u{2019}s pre-receive hooks run on merge and can still reject it.",
-    ]
-    let mergeable = status == "CLEAN" || status.map { caveats[$0] != nil } == true
-    if mergeable, pullRequest.headSha != nil { return .ready(status.flatMap { caveats[$0] }) }
+    let mergeable = status == "CLEAN" || status.flatMap { mergeCaveats[$0] } != nil
+    if mergeable, pullRequest.headSha != nil { return .ready(status.flatMap { mergeCaveats[$0] }) }
     if status == nil || status == "UNKNOWN" || mergeable {
       return .checking("Checking whether it can merge\u{2026}")
     }
-    let blocked = [
-      "BLOCKED": "Required checks or reviews haven\u{2019}t passed.",
-      "BEHIND": "Update the branch first.", "DIRTY": "Resolve conflicts first.",
-      "DRAFT": "Mark the pull request ready for review first.",
-    ]
     return .blocked(
-      status.flatMap { blocked[$0] } ?? "GitHub reports that it can\u{2019}t merge yet.")
+      status.flatMap { mergeBlocked[$0] } ?? "GitHub reports that it can\u{2019}t merge yet.")
   }
 }
 extension PullRequestDetailViewState {
@@ -316,9 +304,9 @@ extension PullRequestDetailViewState {
       detail.comments.map(PullRequestFeedEntry.comment) + timeline.map(PullRequestFeedEntry.event)
     guard !timeline.isEmpty else { return entries }
     let dates = entries.map { $0.date ?? .distantFuture }
-    return entries.indices.sorted {
-      dates[$0] == dates[$1] ? $0 < $1 : dates[$0] < dates[$1]
-    }.map { entries[$0] }
+    return entries.indices
+      .sorted { dates[$0] == dates[$1] ? $0 < $1 : dates[$0] < dates[$1] }
+      .map { entries[$0] }
   }
 }
 /// Outcome of a PR description attachment upload.
@@ -381,8 +369,6 @@ public struct PullRequestPanelActions {
   /// Creates empty actions.
   public init() {}
 }
-
-// MARK: - PullRequestCheckRow
 nonisolated enum PullRequestCheckRow: Hashable, Sendable {
   case group(PullRequestCheckGroup.Bucket)
   case run(PullRequestCheckGroup.Bucket, PullRequestCheckGroup.Run, occurrence: Int)
@@ -391,23 +377,17 @@ nonisolated enum PullRequestCheckRow: Hashable, Sendable {
     case .group(let bucket), .run(let bucket, _, _): bucket
     }
   }
-  var job: PullRequestCheckGroup.Run? {
-    if case .run(_, let run, _) = self { return run }
-    return nil
-  }
+  var job: PullRequestCheckGroup.Run? { if case .run(_, let run, _) = self { run } else { nil } }
   static func visible(
     in groups: [PullRequestCheckGroup], expanded: Set<PullRequestCheckGroup.Bucket>
   ) -> [Self] {
-    groups.flatMap { group in
-      [.group(group.bucket)] + (expanded.contains(group.bucket) ? jobs(in: group) : [])
-    }
+    groups.flatMap { [.group($0.bucket)] + (expanded.contains($0.bucket) ? jobs(in: $0) : []) }
   }
   static func jobs(in group: PullRequestCheckGroup) -> [Self] {
-    var occurrences: [PullRequestCheckGroup.Run: Int] = [:]
+    var seen: [PullRequestCheckGroup.Run: Int] = [:]
     return group.runs.map { run in
-      let occurrence = occurrences[run, default: 0]
-      occurrences[run] = occurrence + 1
-      return .run(group.bucket, run, occurrence: occurrence)
+      defer { seen[run, default: 0] += 1 }
+      return .run(group.bucket, run, occurrence: seen[run, default: 0])
     }
   }
   func restored(
@@ -416,8 +396,8 @@ nonisolated enum PullRequestCheckRow: Hashable, Sendable {
     let original = groups.first { $0.bucket == bucket }
     let fallback = original.map { Self.group($0.bucket) }
     guard case .run(_, let run, let occurrence) = self else { return fallback }
-    let containsRun: (PullRequestCheckGroup) -> Bool = { group in
-      group.runs.lazy.filter { $0 == run }.dropFirst(occurrence).first != nil
+    let containsRun: (PullRequestCheckGroup) -> Bool = {
+      $0.runs.lazy.filter { $0 == run }.dropFirst(occurrence).first != nil
     }
     guard
       let match = original.flatMap({ containsRun($0) ? $0 : nil })
@@ -427,8 +407,6 @@ nonisolated enum PullRequestCheckRow: Hashable, Sendable {
       ? .run(match.bucket, run, occurrence: occurrence) : .group(match.bucket)
   }
 }
-
-// MARK: - PullRequestRowState
 /// A signed-in provider account on the host.
 public typealias PullRequestAccountChoice = OmnigentCoreFFI.PullRequestAccount
 nonisolated extension PullRequestAccount: @retroactive Identifiable {
@@ -485,12 +463,9 @@ nonisolated public struct PullRequestProviderWording: Hashable, Sendable {
     (self.name, self.requestName) = (name, requestName)
     linkPlaceholder =
       name == "GitHub"
-      ? "https://github.com/owner/repo/pull/123"
-      : "\(requestName.prefix(1).uppercased())\(requestName.dropFirst()) URL"
+      ? "https://github.com/owner/repo/pull/123" : "\(requestName.sentenceCased) URL"
   }
 }
-
-// MARK: - PullRequestStoredState
 /// Server-stored PR summary shown while the host is offline.
 nonisolated public struct PullRequestStoredViewState: Hashable, Sendable {
   /// PR page URL.
@@ -512,9 +487,8 @@ nonisolated public struct PullRequestStoredViewState: Hashable, Sendable {
     url: String, title: String, numberLabel: String, repository: String,
     status: PullRequestSummary.Status, providerName: String, hint: String
   ) {
-    (self.url, self.title, self.numberLabel) = (url, title, numberLabel)
-    (self.repository, self.status, self.providerName) = (repository, status, providerName)
-    self.hint = hint
+    (self.providerName, self.numberLabel, self.repository) = (providerName, numberLabel, repository)
+    (self.url, self.title, self.status, self.hint) = (url, title, status, hint)
   }
 }
 /// A commit or force push in the Comments tab's feed.
@@ -543,8 +517,6 @@ nonisolated enum PullRequestFeedEntry: Hashable, Sendable, Identifiable {
     }
   }
 }
-
-// MARK: - PullRequestFileTree
 /// Folder tree of changed files with single-folder chains folded.
 nonisolated public indirect enum PullRequestFileTree: Hashable, Sendable {
   case file(name: String, file: PullRequestTreeFile)
@@ -567,7 +539,10 @@ nonisolated public indirect enum PullRequestFileTree: Hashable, Sendable {
       }
       if let name = parts.last { folder.children.append(.file(name: name, file: file)) }
     }
-    return root.children.map { $0.compacted() }.foldersFirst()
+    return Self.foldersFirst(root.children.map { $0.compacted() })
+  }
+  private static func foldersFirst(_ nodes: [Self]) -> [Self] {
+    nodes.partitioned { if case .folder = $0 { true } else { false } }
   }
   private final class Folder {
     let name: String
@@ -594,14 +569,10 @@ nonisolated public indirect enum PullRequestFileTree: Hashable, Sendable {
         if children.count == 1, case .folder(let name, let path, let grandchildren) = children[0] {
           return .folder(name: "\(folder.name)/\(name)", path: path, children: grandchildren)
         }
-        return .folder(name: folder.name, path: folder.path, children: children.foldersFirst())
+        return .folder(
+          name: folder.name, path: folder.path,
+          children: PullRequestFileTree.foldersFirst(children))
       }
     }
-  }
-}
-extension [PullRequestFileTree] {
-  nonisolated fileprivate func foldersFirst() -> Self {
-    filter { if case .folder = $0 { true } else { false } }
-      + filter { if case .file = $0 { true } else { false } }
   }
 }

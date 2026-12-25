@@ -3,8 +3,7 @@ public import Observation
 public import OmnigentCoreFFI
 
 /// The Canvas page.
-@Observable
-public final class CanvasStore {
+@Observable public final class CanvasStore {
   /// The caller's canvas sessions.
   public private(set) var sessions: CreationLoad<[SessionSummary]> = .idle
   /// The rest of the list is loading behind the sidebar's rows on screen.
@@ -25,7 +24,6 @@ public final class CanvasStore {
   public private(set) var projectBoards: [String] = []
   /// The board, and the session beside it, a `/canvas` link asks the page to show.
   public var requestedLink: CanvasLinkRequest?
-
   private let core: ClientCore
   private let defaults: UserDefaults
   @ObservationIgnored private var loadID: UUID?
@@ -33,32 +31,25 @@ public final class CanvasStore {
   @ObservationIgnored private var key: String?
   @ObservationIgnored private var projects: [ProjectSummary] = []
   @ObservationIgnored private var viewerID: String?
-
   init(core: ClientCore, defaults: UserDefaults = .standard) {
-    self.core = core
-    self.defaults = defaults
+    (self.core, self.defaults) = (core, defaults)
   }
-
   /// Loads the spots and board saved for `key` (one server and user).
   public func bind(key: String) {
     guard self.key != key else { return }
     if self.key != nil {
-      loadID = nil
-      sessions = .idle
-      isRefreshing = false
-      isPreview = false
-      refreshError = nil
-      boardOf = [:]
+      (loadID, sessions, isRefreshing, isPreview, refreshError, boardOf) = (
+        nil, .idle, false, false, nil, [:]
+      )
     }
     self.key = key
     positions = [:]
-    let stored = defaults.dictionary(forKey: positionsKey(key)) as? [String: [Int]] ?? [:]
-    saved = stored.compactMapValues { pair in
-      pair.count == 2 ? snapCanvasPosition(x: Int64(pair[0]), y: Int64(pair[1])) : nil
+    let stored = defaults.dictionary(forKey: "\(key).positions") as? [String: [Int]] ?? [:]
+    saved = stored.compactMapValues {
+      $0.count == 2 ? snapCanvasPosition(x: Int64($0[0]), y: Int64($0[1])) : nil
     }
-    activeBoard = defaults.string(forKey: boardKey(key)) ?? mainCanvasId()
+    activeBoard = defaults.string(forKey: "\(key).board") ?? mainCanvasId()
   }
-
   /// Reads the sessions, keeping the list on screen until the read lands.
   public func load(viewerID: String?, preview: [SessionSummary] = []) async {
     let id = UUID()
@@ -66,18 +57,12 @@ public final class CanvasStore {
     partialCount = 0
     let wantsProgress = sessions.value == nil || isPreview
     beginPreview(preview, viewerID: viewerID)
-    defer {
-      if loadID == id {
-        loadID = nil
-        isRefreshing = false
-      }
-    }
+    defer { if loadID == id { (loadID, isRefreshing) = (nil, false) } }
     do {
       let loaded: [SessionSummary]
       if wantsProgress {
         let listener = CanvasPageRelay { [weak self] rows in
-          Task { @MainActor in
-            self?.showPartial(rows, id: id, preview: preview, viewerID: viewerID)
+          Task { @MainActor in self?.showPartial(rows, id: id, preview: preview, viewerID: viewerID)
           }
         }
         loaded = try await core.canvasSessionsWithProgress(viewerId: viewerID, listener: listener)
@@ -101,7 +86,6 @@ public final class CanvasStore {
       }
     }
   }
-
   private func beginPreview(_ preview: [SessionSummary], viewerID: String?) {
     if sessions.value == nil {
       if preview.isEmpty {
@@ -114,25 +98,20 @@ public final class CanvasStore {
     }
     isRefreshing = isPreview
   }
-
   private func showPartial(
     _ rows: [SessionSummary], id: UUID, preview: [SessionSummary], viewerID: String?
   ) {
     guard loadID == id, rows.count > partialCount else { return }
-    partialCount = rows.count
-    isPreview = true
-    isRefreshing = true
+    (partialCount, isPreview, isRefreshing) = (rows.count, true, true)
     sessions = .loaded(rows.appendingUnseen(preview, by: \.id))
     relayout(projects: projects, viewerID: viewerID)
   }
-
   /// Shows `board`, remembered for the next visit.
   public func select(board: String) {
     guard activeBoard != board else { return }
     activeBoard = board
-    if let key { defaults.set(board, forKey: boardKey(key)) }
+    if let key { defaults.set(board, forKey: "\(key).board") }
   }
-
   /// Places every listed card on its board and, once the full list is known, saves each spot.
   public func relayout(projects: [ProjectSummary], viewerID: String?) {
     self.projects = projects
@@ -152,7 +131,6 @@ public final class CanvasStore {
     saved = next
     persist()
   }
-
   /// Drops `sessionID`'s card with its top-left corner at `(left, top)`, snapped to the grid.
   public func move(_ sessionID: String, left: Int64, top: Int64) {
     let position = snapCanvasPosition(x: left, y: top)
@@ -161,26 +139,20 @@ public final class CanvasStore {
     persist()
     if positions[sessionID] != nil { positions[sessionID] = position }
   }
-
   /// Lays the active board's cards out afresh.
   public func resetLayout() {
     guard let listed = sessions.value else { return }
     saved = resetCanvasPositions(
-      sessions: listed, projects: projects, saved: saved, viewerId: viewerID,
-      canvasId: activeBoard)
+      sessions: listed, projects: projects, saved: saved, viewerId: viewerID, canvasId: activeBoard)
     persist()
     positions = positions.filter { boardOf[$0.key] != activeBoard }
     relayout(projects: projects, viewerID: viewerID)
   }
-
   private func persist() {
     guard let key else { return }
     defaults.set(
-      saved.mapValues { [Int($0.x), Int($0.y)] } as [String: [Int]], forKey: positionsKey(key))
+      saved.mapValues { [Int($0.x), Int($0.y)] } as [String: [Int]], forKey: "\(key).positions")
   }
-
-  private func positionsKey(_ key: String) -> String { "\(key).positions" }
-  private func boardKey(_ key: String) -> String { "\(key).board" }
 }
 
 /// What a `/canvas?canvas=<board>` or `/canvas/c/<session>` link opens on the Canvas page.
@@ -189,18 +161,14 @@ public struct CanvasLinkRequest: Equatable, Sendable {
   public var board: String?
   /// The session shown beside the board.
   public var sessionID: String?
-
   /// Creates a request.
   public init(board: String?, sessionID: String?) {
-    self.board = board
-    self.sessionID = sessionID
+    (self.board, self.sessionID) = (board, sessionID)
   }
 }
 
 private nonisolated final class CanvasPageRelay: CanvasPageListener, Sendable {
   let receive: @Sendable ([SessionSummary]) -> Void
-
   init(_ receive: @escaping @Sendable ([SessionSummary]) -> Void) { self.receive = receive }
-
   func onPage(sessions: [SessionSummary]) { receive(sessions) }
 }

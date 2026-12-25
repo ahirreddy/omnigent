@@ -7,14 +7,7 @@ import OmnigentStores
 public import OmnigentUIComponents
 import OmnigentWorkspaceUI
 
-#if os(macOS)
-  import AppKit
-#else
-  import UIKit
-#endif
-
-// A session's sub-agents and forked side chats show in tabs of that session's strip, beside its
-// chat, as the web shows them in the parent's panel. They never take the window as a session.
+// Sub-agents and forked side chats live in tabs of their parent session's strip, never top-level.
 
 nonisolated struct ListedChild: Hashable, Sendable {
   let id: String
@@ -26,8 +19,8 @@ extension ConversationStore {
   var listedChildren: [ListedChild] {
     sections.compactMap { section in
       guard section.id.hasPrefix("child-"), let id = section.sessionId else { return nil }
-      let isSideChat = section.details.contains { $0.id == "kind" && $0.text == "side_chat" }
-      let name = section.details.first { $0.id == "child-name" }?.text ?? section.title
+      let isSideChat = section.detail("kind") == "side_chat"
+      let name = section.detail("child-name") ?? section.title
       return ListedChild(id: id, name: name, isSideChat: isSideChat)
     }
   }
@@ -37,12 +30,10 @@ struct KnownChildren {
   private(set) var parents: [String: String] = [:]
   private(set) var names: [String: String] = [:]
   private(set) var sideChats: Set<String> = []
-
   init(_ conversations: [ConversationStore]) {
     for conversation in conversations {
       for child in conversation.listedChildren {
-        parents[child.id] = conversation.sessionID
-        names[child.id] = child.name
+        (parents[child.id], names[child.id]) = (conversation.sessionID, child.name)
         if child.isSideChat { sideChats.insert(child.id) }
       }
       for node in conversation.tools.agentTree?.nodes ?? [] {
@@ -52,7 +43,6 @@ struct KnownChildren {
       }
     }
   }
-
   static func nameRequesters(
     _ cards: inout [OmnigentUIComponents.DecisionCard], in ancestor: String,
     connection: ConnectionStore
@@ -72,7 +62,6 @@ struct KnownChildren {
         ?? list.sessionWithoutActivity(card.targetSessionId)?.title
     }
   }
-
   func runs(
     _ sessionID: String, under ancestorID: String, listedParent: (String) -> String?
   ) -> Bool {
@@ -89,7 +78,6 @@ struct KnownChildren {
 final class ForkedSideChats {
   typealias WaitID = UUID
   typealias Withdraw = @MainActor () -> Void
-
   private struct Wait {
     let id: WaitID
     let before: Set<String>
@@ -98,21 +86,17 @@ final class ForkedSideChats {
     let gaveUp: @MainActor () -> Void
     let timeout: Task<Void, Never>
     var isLate = false
-
     func takes(_ child: ListedChild) -> Bool {
       !before.contains(child.id) && (!isLate || child.isSideChat)
     }
   }
-
   private struct Parent {
     var paired: Set<String> = []
     var waits: [Wait] = []
     var watch: Task<Void, Never>?
   }
-
   private var parents: [String: Parent] = [:]
   var patience: Duration = .seconds(60)
-
   @discardableResult
   func awaitFork(
     of conversation: ConversationStore, late: @escaping @MainActor () -> Void = {},
@@ -131,7 +115,6 @@ final class ForkedSideChats {
     parents[parentID] = parent
     return id
   }
-
   func cancel(_ id: WaitID, of parentID: String) {
     guard var parent = parents[parentID],
       let index = parent.waits.firstIndex(where: { $0.id == id })
@@ -139,7 +122,6 @@ final class ForkedSideChats {
     parent.waits.remove(at: index).timeout.cancel()
     keep(parent, for: parentID)
   }
-
   func sessionClosed(_ parentID: String) {
     guard let parent = parents.removeValue(forKey: parentID) else { return }
     parent.watch?.cancel()
@@ -148,11 +130,9 @@ final class ForkedSideChats {
       wait.gaveUp()
     }
   }
-
   func isLate(_ id: WaitID, of parentID: String) -> Bool {
     parents[parentID]?.waits.contains { $0.id == id && $0.isLate } == true
   }
-
   private func watch(_ conversation: ConversationStore) -> Task<Void, Never> {
     let parentID = conversation.sessionID
     return Task { [weak self] in
@@ -162,7 +142,6 @@ final class ForkedSideChats {
       }
     }
   }
-
   private func pair(_ children: [ListedChild], of parentID: String) {
     guard var parent = parents[parentID] else { return }
     var paired: [(wait: Wait, childID: String)] = []
@@ -177,7 +156,6 @@ final class ForkedSideChats {
       wait.forked(childID)
     }
   }
-
   private func lapse(_ id: WaitID, of parentID: String) {
     guard var parent = parents[parentID],
       let index = parent.waits.firstIndex(where: { $0.id == id })
@@ -186,7 +164,6 @@ final class ForkedSideChats {
     parents[parentID] = parent
     parent.waits[index].late()
   }
-
   private func keep(_ parent: Parent, for parentID: String) {
     if parent.waits.isEmpty {
       parent.watch?.cancel()
@@ -202,7 +179,6 @@ extension WindowTabs {
     groups.group(ownerID).open(content, title: title)
     groups.show(.session(ownerID))
   }
-
   func openChild(
     _ childID: String, from sourceID: String, in ownerID: String,
     apart: (@MainActor (String) -> Void)? = nil
@@ -217,14 +193,12 @@ extension WindowTabs {
     groups.openChild(childID, in: ownerID, isSideChat: isSideChat, name: known.names[childID])
     groups.show(.session(ownerID))
   }
-
   func moveToNewWindow(_ id: String, from store: TabStore) -> (@MainActor () -> Void)? {
     guard let openInNewWindow, let childID = store.tab(id)?.content.ownWindowSessionID else {
       return nil
     }
     return { if store.detach(id) != nil { openInNewWindow(childID) } }
   }
-
   func openSession(
     _ sessionID: String, from sourceID: String, in ownerID: String,
     openChild: @MainActor (String) -> Void
@@ -240,7 +214,6 @@ extension WindowTabs {
       groups.show(.session(sessionID))
     }
   }
-
   func showConversation(_ sessionID: String, fromTab tabID: String) {
     let ownerID = groups.tab(tabID)?.sessionID ?? sessionID
     if ownerID == sessionID {
@@ -249,7 +222,6 @@ extension WindowTabs {
       openChild(sessionID, from: ownerID, in: ownerID)
     }
   }
-
   func awaitForkedSideChat(of sessionID: String, in ownerID: String) -> ForkedSideChats.WaitID? {
     guard let conversation = session.connection.openConversation(sessionID) else { return nil }
     let groups = groups
@@ -257,7 +229,6 @@ extension WindowTabs {
       of: conversation, gaveUp: {},
       forked: { groups.openChild($0, in: ownerID, isSideChat: true, name: nil) })
   }
-
   func openPendingSideChat(
     _ sessionID: String, draft: String, sendNow: Bool, replacing id: String? = nil
   ) {
@@ -268,7 +239,6 @@ extension WindowTabs {
       PendingSideChatTab.start(session: session, tabID: tab.id, parentID: sessionID, fail: fail)
     }
   }
-
   private func knownChildren(of ownerID: String, and sourceID: String) -> KnownChildren {
     KnownChildren(Set([ownerID, sourceID]).compactMap(session.connection.openConversation))
   }
@@ -290,7 +260,6 @@ extension SessionTabGroups {
       : .subagent(parentID: ownerID, childID: childID)
     return group.open(content, select: select, title: isSideChat ? nil : name)
   }
-
   func bindSideChat(_ tabID: String, to childID: String, of parentID: String) {
     guard let (ownerID, _) = tab(tabID) else {
       openChild(childID, in: parentID, isSideChat: true, name: nil, select: false)
@@ -307,50 +276,47 @@ extension SessionTabGroups {
   }
 }
 
-// MARK: - Discover Side Chats
-
 struct SessionChatPage: PageContent {
   let chat: ConversationContainer
   let session: ServerSession
   let ownerID: String
   let source: String?
-
   func makeView(in context: NativeViewContext) -> NativeView {
-    let drop = SessionGridDropView(content: ChatSurface(frame: .zero))
+    let surface = ChatSurface(content: nil)
+    let stack = NativeStack()
+    stack.append(surface.discovery, fixed: 0)
+    stack.append(surface.chatSlot, share: 1)
+    surface.content = stack
+    let drop = SessionGridDropView(content: surface)
     update(drop, in: context)
     return drop
   }
-
   func update(_ view: NativeView, in context: NativeViewContext) {
-    guard let drop = view as? SessionGridDropView, let view = drop.content as? ChatSurface else {
-      return
-    }
+    guard let drop = view as? SessionGridDropView, let surface = drop.content as? ChatSurface
+    else { return }
     let target = chat.conversation.sessionID
     drop.configure(account: session.tabs.gridAccount) { [tabs = session.tabs] in
       tabs.gridSplit($0, beside: target, edge: $1)
     }
-    if let existing = view.content, view.conversation === chat.conversation {
+    if let existing = surface.chatSlot.content, surface.conversation === chat.conversation {
       chat.update(existing, in: context)
     } else {
-      view.conversation = chat.conversation
-      view.content = chat.makeView(in: context)
+      surface.conversation = chat.conversation
+      surface.chatSlot.content = chat.makeView(in: context)
     }
     let discovery = DiscoverSideChats(
       session: session, conversation: chat.conversation, ownerID: ownerID)
     let background = source != nil ? context.setting(\.isTabContentHidden, true) : context
-    if let host = view.discovery {
+    if let host = surface.discovery.content {
       discovery.update(host, in: background)
     } else if source == nil {
-      let host = discovery.makeView(in: background)
-      view.addSubview(host)
-      view.discovery = host
+      surface.discovery.content = discovery.makeView(in: background)
     }
   }
-
   private final class ChatSurface: NativeSlot {
+    let chatSlot = NativeSlot(content: nil)
+    let discovery = NativeSlot(content: nil)
     weak var conversation: ConversationStore?
-    weak var discovery: NativeView?
-    override func arrange(in rect: CGRect) { content?.place(in: rect) }
   }
 }
 
@@ -358,23 +324,19 @@ struct DiscoverSideChats: PageAdapter {
   let session: ServerSession
   let conversation: ConversationStore
   let ownerID: String
-
   private struct Scope: Hashable {
     var server: ConnectedServer
     var parentID: String
     var ownerID: String
   }
-
   private var scope: Scope? {
     guard session.tabs.page == .session(ownerID), let server = session.connection.connectedServer,
       SessionToolsAdapter.offersSideChat(conversation)
     else { return nil }
     return Scope(server: server, parentID: conversation.sessionID, ownerID: ownerID)
   }
-
   var local: Void = ()
   var identity: AnyHashable { TabPageOwner(session, conversation.sessionID, ownerID) }
-
   func render(in page: PageAdapterContent<Self>) {
     let scope = scope
     page.load("side chats", key: scope) {
@@ -405,8 +367,6 @@ extension TabStore {
   }
 }
 
-// MARK: - Linked Sessions
-
 struct ChildPlacement: Equatable {
   var ownerID: String
   var isSideChat: Bool
@@ -419,7 +379,6 @@ extension ServerSession {
   public func showLinkedSession(_ sessionID: String) async -> SidebarDestination {
     show(sessionID, placement: await childPlacement(of: sessionID))
   }
-
   private func show(_ sessionID: String, placement: ChildPlacement?) -> SidebarDestination {
     guard let placement else {
       tabs.showChat(sessionID)
@@ -430,7 +389,6 @@ extension ServerSession {
     tabs.show(.session(placement.ownerID))
     return .session(placement.ownerID)
   }
-
   /// Opens the linked conversation and its own workspace document, even in a parent's tab strip.
   public func showLinkedFile(_ path: String, commentID: String?, in sessionID: String) async
     -> SidebarDestination?
@@ -450,7 +408,6 @@ extension ServerSession {
     }
     return destination
   }
-
   func childPlacement(of sessionID: String) async -> ChildPlacement? {
     if let known = knownPlacement(of: sessionID) { return known }
     guard connection.sessionList.sessionWithoutActivity(sessionID) == nil,
@@ -467,7 +424,6 @@ extension ServerSession {
     return ChildPlacement(
       ownerID: tree.rootId, isSideChat: node?.isSideChat ?? false, name: node?.name)
   }
-
   func knownPlacement(of sessionID: String) -> ChildPlacement? {
     for (ownerID, group) in tabs.groups {
       if let tab = group.tabs.first(where: { $0.content.discoverableChildID == sessionID }) {
@@ -498,8 +454,6 @@ extension ServerSession {
   }
 }
 
-// MARK: - Side Chat Tabs
-
 extension PendingSideChatView: PageContent {}
 
 @Observable
@@ -512,34 +466,23 @@ final class SideChatDrafts {
     var isLate = false
     var model: String?
     var effort: String?
-
     mutating func giveBack(_ reason: String) {
       if let asked { text = text.isEmpty ? asked : "\(asked)\n\n\(text)" }
-      asked = nil
-      isStarting = false
-      isLate = false
-      failure = reason
+      (asked, isStarting, isLate, failure) = (nil, false, false, reason)
     }
   }
-
   private(set) var drafts: [String: Draft] = [:]
-
   func draft(_ tabID: String) -> Draft { drafts[tabID] ?? Draft() }
-
   func update(_ tabID: String, _ change: (inout Draft) -> Void) {
     var draft = draft(tabID)
     change(&draft)
     if drafts[tabID] != draft { drafts[tabID] = draft }
   }
-
-  func remove(_ tabID: String) {
-    if drafts[tabID] != nil { drafts[tabID] = nil }
-  }
+  func remove(_ tabID: String) { if drafts[tabID] != nil { drafts[tabID] = nil } }
 }
 
 struct SideChatNumbers {
   private var titles: [String: String] = [:]
-
   init(_ tabs: [AppTab]) {
     var counts: [String: Int] = [:]
     for tab in tabs {
@@ -549,7 +492,6 @@ struct SideChatNumbers {
       titles[tab.id] = "\(TabKind.sideChat.label) \(number)"
     }
   }
-
   subscript(_ tabID: String) -> String? { titles[tabID] }
 }
 
@@ -558,10 +500,8 @@ struct PendingSideChatTab: PageAdapter {
   let tabID: String
   let parentID: String
   let fail: @MainActor (String) -> Void
-
   var local: Void = ()
   var identity: AnyHashable { TabPageOwner(session, parentID, tabID) }
-
   func render(in page: PageAdapterContent<Self>) {
     let (drafts, tabID) = (session.sideChatDrafts, tabID)
     let draft = drafts.draft(tabID)
@@ -582,16 +522,13 @@ struct PendingSideChatTab: PageAdapter {
           Self.settings(parent: parent, draft: draft) { drafts.update(tabID, $0) }
         }))
   }
-
   static func start(
     session: ServerSession, tabID: String, parentID: String,
     fail: @escaping @MainActor (String) -> Void
   ) {
     let drafts = session.sideChatDrafts
     let text = drafts.draft(tabID).text
-    guard !drafts.draft(tabID).isStarting,
-      !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    else { return }
+    guard !drafts.draft(tabID).isStarting, !text.trimmedText.isEmpty else { return }
     guard let parent = session.connection.openConversation(parentID) else {
       drafts.update(tabID) { $0.failure = "The conversation isn't open." }
       return
@@ -599,13 +536,8 @@ struct PendingSideChatTab: PageAdapter {
     let harness = parent.header?.settings?.harness
     let asksAgent = sideChatStart(harness: harness, quote: nil).delivery == .sendToParent
     drafts.update(tabID) {
-      $0.isStarting = true
-      $0.isLate = false
-      $0.failure = nil
-      if asksAgent {
-        $0.asked = text
-        $0.text = ""
-      }
+      ($0.isStarting, $0.isLate, $0.failure) = (true, false, nil)
+      if asksAgent { ($0.asked, $0.text) = (text, "") }
     }
     let wait = asksAgent ? awaitFork(of: parent, session: session, tabID: tabID) : nil
     let choice = drafts.draft(tabID)
@@ -631,7 +563,6 @@ struct PendingSideChatTab: PageAdapter {
         tabID, with: .sideChatSession(parentID: parentID, childID: created.sessionId))
     }
   }
-
   private static func awaitFork(
     of parent: ConversationStore, session: ServerSession, tabID: String
   ) -> ForkedSideChats.WaitID {
@@ -652,7 +583,6 @@ struct PendingSideChatTab: PageAdapter {
         session.tabs.bindSideChat(tabID, to: childID, of: parentID)
       })
   }
-
   static func settings(
     parent: ConversationStore, draft: SideChatDrafts.Draft,
     update: @escaping @MainActor ((inout SideChatDrafts.Draft) -> Void) -> Void
@@ -677,15 +607,12 @@ struct PendingSideChatTab: PageAdapter {
       },
       selectEffort: { effort in update { $0.effort = effort } })
   }
-
   static func choice(over configuration: ComposerConfiguration, draft: SideChatDrafts.Draft)
     -> ComposerConfiguration
   {
     var configuration = configuration
-    configuration.harnessChoices = []
-    configuration.smartRouting = .unavailable
-    configuration.errorMessage = nil
-    configuration.busyReason = nil
+    (configuration.harnessChoices, configuration.smartRouting) = ([], .unavailable)
+    (configuration.errorMessage, configuration.busyReason) = (nil, nil)
     configuration.isApplying = draft.isStarting
     if let model = draft.model { configuration.selectedModelId = model }
     if let effort = draft.effort { configuration.selectedEffort = effort }

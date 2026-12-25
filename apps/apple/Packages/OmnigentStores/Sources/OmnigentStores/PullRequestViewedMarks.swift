@@ -8,12 +8,8 @@ nonisolated public struct PullRequestViewedScope: Hashable, Sendable {
   public var server: String
   /// The signed-in user (`local` on a single-user server).
   public var user: String
-
   /// Creates a scope.
-  public init(server: String, user: String) {
-    self.server = server
-    self.user = user
-  }
+  public init(server: String, user: String) { (self.server, self.user) = (server, user) }
 }
 
 /// A pull request as viewed marks name it: provider, host, repository and number.
@@ -26,13 +22,11 @@ nonisolated public struct PullRequestViewedIdentity: Hashable, Sendable {
   public var repository: String
   /// The number.
   public var number: UInt64
-
   /// Creates an identity.
   public init(provider: String, host: String, repository: String, number: UInt64) {
-    self.provider = provider.isEmpty ? "github" : provider
-    self.host = host
-    self.repository = repository
-    self.number = number
+    (self.provider, self.host, self.repository, self.number) = (
+      provider.isEmpty ? "github" : provider, host, repository, number
+    )
   }
 }
 
@@ -42,53 +36,40 @@ nonisolated public struct PullRequestViewedState: Equatable, Sendable {
   public var viewed: Set<String> = []
   /// Marked files whose hunks match none of them.
   public var changed: Set<String> = []
-
   /// Nothing viewed.
   public init() {}
 }
 
 /// Viewed marks for pull request files, kept on this device as the web keeps them in the browser.
-@Observable
-public final class PullRequestViewedMarks {
+@Observable public final class PullRequestViewedMarks {
   /// The app's marks.
   public static let shared = PullRequestViewedMarks(defaults: .standard)
-
   static let maxAge: TimeInterval = 90 * 24 * 60 * 60
   static let maxEntries = 500
   static let maxFingerprints = 3
   static let storageKey = "omnigent.pullRequestViewed.v2"
-
   private let defaults: UserDefaults
   private let now: @MainActor () -> Date
   private(set) var version = 0
-
   /// Marks kept in `defaults`.
   public init(defaults: UserDefaults, now: @escaping @MainActor () -> Date = { Date() }) {
-    self.defaults = defaults
-    self.now = now
+    (self.defaults, self.now) = (defaults, now)
   }
-
   private struct Entry: Codable {
     var marks: [String: [String]]
     var updatedAt: TimeInterval
   }
-
-  static func key(_ scope: PullRequestViewedScope, _ pullRequest: PullRequestViewedIdentity)
-    -> String
-  {
-    let parts: [String] = [
+  static func key(
+    _ scope: PullRequestViewedScope, _ pullRequest: PullRequestViewedIdentity
+  ) -> String {
+    [
       scope.server, scope.user, pullRequest.provider, pullRequest.host.lowercased(),
-      pullRequest.repository.lowercased(),
-      String(pullRequest.number),
-    ]
-    return parts.map { $0.replacingOccurrences(of: "\u{1}", with: "") }
-      .joined(separator: "\u{1}")
+      pullRequest.repository.lowercased(), String(pullRequest.number),
+    ].map { $0.replacingOccurrences(of: "\u{1}", with: "") }.joined(separator: "\u{1}")
   }
-
   private func entries() -> [String: Entry] {
     defaults.decodeJSON([String: Entry].self, forKey: Self.storageKey) ?? [:]
   }
-
   /// Which of a pull request's files are viewed and changed, given each file's fingerprint now.
   public func state(
     _ scope: PullRequestViewedScope, _ pullRequest: PullRequestViewedIdentity,
@@ -108,7 +89,6 @@ public final class PullRequestViewedMarks {
     }
     return state
   }
-
   /// Marks `paths` viewed at their current fingerprints, or unmarks them.
   public func set(
     _ paths: [String], viewed: Bool, _ scope: PullRequestViewedScope,
@@ -118,7 +98,7 @@ public final class PullRequestViewedMarks {
     let key = Self.key(scope, pullRequest)
     var marks = all[key]?.marks ?? [:]
     for path in paths {
-      if !viewed {
+      guard viewed else {
         marks[path] = nil
         continue
       }
@@ -130,17 +110,14 @@ public final class PullRequestViewedMarks {
     }
     let stamp = now().timeIntervalSince1970
     all[key] = Entry(marks: marks, updatedAt: stamp)
-    let kept = all.filter { $0.key == key || stamp - $0.value.updatedAt <= Self.maxAge }
-      .sorted { $0.value.updatedAt > $1.value.updatedAt }
-      .prefix(Self.maxEntries)
-    do {
-      let data = try JSONEncoder().encode(
+    let kept = all.filter { $0.key == key || stamp - $0.value.updatedAt <= Self.maxAge }.sorted {
+      $0.value.updatedAt > $1.value.updatedAt
+    }.prefix(Self.maxEntries)
+    guard
+      let data = try? JSONEncoder().encode(
         Dictionary(uniqueKeysWithValues: kept.map { ($0.key, $0.value) }))
-      defaults.set(data, forKey: Self.storageKey)
-    } catch {
-      // Encoding plain strings and numbers cannot fail; nothing is stored if it does.
-      return
-    }
+    else { return }
+    defaults.set(data, forKey: Self.storageKey)
     version += 1
   }
 }

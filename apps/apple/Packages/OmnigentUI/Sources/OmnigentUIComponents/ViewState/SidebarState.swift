@@ -9,16 +9,12 @@ nonisolated public enum SessionGrouping: String, Hashable, Sendable, CaseIterabl
   case harness
   case created
   case updated
+  private static let titles: [Self: String] = [
+    .default: "Default", .status: "Status", .harness: "Harness", .created: "Created",
+    .updated: "Updated",
+  ]
   /// Menu display title.
-  public var title: String {
-    switch self {
-    case .default: "Default"
-    case .status: "Status"
-    case .harness: "Harness"
-    case .created: "Created"
-    case .updated: "Updated"
-    }
-  }
+  public var title: String { Self.titles[self] ?? "Default" }
 }
 /// Sidebar "Sort by" option.
 nonisolated public enum SessionSort: String, Hashable, Sendable, CaseIterable, Codable {
@@ -34,16 +30,12 @@ nonisolated public enum SessionRowDetail: String, Hashable, Sendable, CaseIterab
   case environment
   case repo
   case branch
+  private static let titles: [Self: String] = [
+    .project: "Project", .updated: "Updated", .environment: "Environment", .repo: "Repo",
+    .branch: "Branch",
+  ]
   /// Menu display title.
-  public var title: String {
-    switch self {
-    case .project: "Project"
-    case .updated: "Updated"
-    case .environment: "Environment"
-    case .repo: "Repo"
-    case .branch: "Branch"
-    }
-  }
+  public var title: String { Self.titles[self] ?? "Updated" }
 }
 /// Persisted sidebar filter and display preferences.
 nonisolated public struct SessionDisplayOptions: Hashable, Sendable, Codable {
@@ -213,9 +205,7 @@ nonisolated public struct SidebarViewState: Hashable, Sendable {
       isUnread: list.unreadIds.contains(session.id), requests: list.attentionCounts[session.id])
   }
   /// Snapshot top-row badge counts.
-  public var counts: SidebarCounts {
-    SidebarCounts(inbox: inboxCount, filters: list.filterCounts)
-  }
+  public var counts: SidebarCounts { SidebarCounts(inbox: inboxCount, filters: list.filterCounts) }
 }
 /// Sidebar actions; `nil` hides or disables the corresponding item.
 public struct SidebarActions {
@@ -303,8 +293,6 @@ public struct SidebarActions {
     (self.dismissUndo, self.viewArchived) = (dismissUndo, viewArchived)
   }
 }
-
-// MARK: - SidebarChromeState
 /// Server entry available in the multi-server switcher.
 nonisolated public struct ServerChoice: Hashable, Sendable, Identifiable {
   /// Normalized origin id.
@@ -354,8 +342,6 @@ nonisolated public struct UndoBanner: Hashable, Sendable, Identifiable {
     }
   }
 }
-
-// MARK: - SidebarDestination
 /// Selected sidebar destination displayed in the detail column.
 nonisolated public enum SidebarDestination: Hashable, Sendable {
   case newSession
@@ -370,18 +356,10 @@ nonisolated public enum SidebarDestination: Hashable, Sendable {
   case session(String)
   case nestedSession(sourceID: String)
   /// Selected session id, if destination is `.session`.
-  public var sessionID: String? {
-    if case .session(let id) = self { return id }
-    return nil
-  }
+  public var sessionID: String? { if case .session(let id) = self { id } else { nil } }
   /// Selected project folder id, if destination is `.project`.
-  public var projectID: String? {
-    if case .project(let id) = self { return id }
-    return nil
-  }
+  public var projectID: String? { if case .project(let id) = self { id } else { nil } }
 }
-
-// MARK: - SidebarLive
 /// Live content rendered for a single sidebar session row.
 nonisolated public struct SidebarRowContent: Hashable, Sendable {
   /// Session summary with attention state.
@@ -434,14 +412,11 @@ public struct SidebarLive {
   public init(
     rowSource: AnyObject? = nil,
     row: @escaping @MainActor (_ sessionID: String, _ showsDraft: Bool) -> SidebarRowContent?,
-    counts: @escaping @MainActor () -> SidebarCounts,
-    inboxBadge: (@MainActor () -> String?)? = nil,
+    counts: @escaping @MainActor () -> SidebarCounts, inboxBadge: (@MainActor () -> String?)? = nil,
     filterCount: (@MainActor (SessionFilter) -> Int?)? = nil
   ) {
-    self.rowSource = rowSource ?? RowSource()
-    (self.row, self.counts) = (row, counts)
-    readInboxBadge = inboxBadge
-    readFilterCount = filterCount
+    (self.rowSource, self.row, self.counts) = (rowSource ?? RowSource(), row, counts)
+    (readInboxBadge, readFilterCount) = (inboxBadge, filterCount)
   }
   @MainActor func inboxBadge() -> String? { readInboxBadge?() ?? counts().inboxBadge }
   @MainActor func filterCount(_ filter: SessionFilter) -> Int? {
@@ -463,8 +438,6 @@ nonisolated public struct SidebarArrangement: Equatable, Sendable {
       + state.projects.map { SidebarSections.sessions(of: $0, in: state, index: index).map(\.id) }
   }
 }
-
-// MARK: - SidebarPaging
 /// Pagination state for the main session list and individual project folders.
 nonisolated public struct SidebarPaging: Hashable, Sendable {
   /// Whether more main-list sessions exist on the server.

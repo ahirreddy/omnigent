@@ -1,7 +1,7 @@
-//! A leading `!` that sends a draft to a native Claude Code or Codex session as a shell command
-//! (web `composerHighlight`): which drafts it marks, and why a send of one is refused.
+//! A leading `!` that sends a draft to a native Claude Code or Codex session as a shell command (web `composerHighlight`): which drafts it marks, and why a send of one is refused.
 
-/// The permission level of a session's owner (`LEVEL_OWNER` on the server).
+use crate::macros::pub_structs;
+
 const OWNER_LEVEL: i64 = 4;
 
 /// Why a Codex shell command from someone other than the owner is refused.
@@ -23,7 +23,6 @@ pub fn supports_native_shell_input(harness: &str) -> bool {
     harness == "claude-native" || harness == "codex-native"
 }
 
-/// Python's `str.isspace` set, which the server's `strip()`s use.
 const fn is_python_space(character: char) -> bool {
     matches!(
         character,
@@ -44,16 +43,11 @@ const fn is_python_space(character: char) -> bool {
     )
 }
 
-/// Controls the claude-native paste encoder drops before Claude Code's terminal sees the text;
-/// it keeps tab, newline, carriage return, DEL and C1.
 const fn is_dropped_by_claude(character: char) -> bool {
     matches!(character, '\u{0}'..='\u{8}' | '\u{b}' | '\u{c}' | '\u{e}'..='\u{1f}')
 }
 
 /// The byte offset of the `!` that makes `text` a shell command for `harness`, or `None`.
-///
-/// Claude Code takes a `!` first in what its terminal receives, with something after it; Codex
-/// takes one after leading whitespace, not `!!`, with something after it.
 #[must_use]
 pub fn native_shell_offset(text: &str, harness: &str) -> Option<usize> {
     match harness {
@@ -81,33 +75,24 @@ pub fn native_shell_offset(text: &str, harness: &str) -> Option<usize> {
     }
 }
 
-/// What a draft's send carries besides its text.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-#[allow(
-    clippy::struct_excessive_bools,
-    reason = "independent parts of one send, each refusing a shell command"
-)]
-pub struct ShellSendContext {
-    /// Workspace paths tagged with `@`.
-    pub mentions: bool,
-    /// Reply quotes.
-    pub quotes: bool,
-    /// Local review comments.
-    pub review_comments: bool,
+pub_structs! {
+    /// What a draft's send carries besides its text.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+    #[allow(clippy::struct_excessive_bools, reason = "independent parts of one send, each refusing a shell command")]
+    pub struct ShellSendContext {
+        pub mentions: bool => "Workspace paths tagged with `@`.",
+        pub quotes: bool => "Reply quotes.",
+        pub review_comments: bool => "Local review comments.",
+    }
+    /// A draft the session would run as a shell command.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct ShellInput {
+        pub offset: usize => "The byte offset of its `!`.",
+        pub refusal: Option<&'static str> => "Why sending it is refused; `None` when it can go out.",
+    }
 }
 
-/// A draft the session would run as a shell command.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ShellInput {
-    /// The byte offset of its `!`.
-    pub offset: usize,
-    /// Why sending it is refused; `None` when it can go out.
-    pub refusal: Option<&'static str>,
-}
-
-/// Whether `text` is a shell command in a session of `harness` that the viewer at
-/// `permission_level` (`None` when unknown, read as the owner, as the web does) sends with
-/// `context`, and why such a send is refused.
+/// Whether `text` is a shell command in a session of `harness` that the viewer at `permission_level` (`None` when unknown, read as the owner, as the web does) sends with `context`, and why such a send is refused.
 #[must_use]
 pub fn shell_input(
     text: &str,

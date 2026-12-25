@@ -1,9 +1,4 @@
-//! How often a reader re-reads a pull request's live info, as the web polls it
-//! (`computePullRequestPollInterval`, `computeLinkedPullRequestPollInterval` and
-//! `runnerOfflineRetryDelay` in `web/src/hooks`).
-//!
-//! An interval of `None` rests: nothing changes until a turn ends, the user refreshes, or the
-//! reader shows again.
+//! How often a reader re-reads a pull request's live info, as the web polls it (`computePullRequestPollInterval`, `computeLinkedPullRequestPollInterval` and `runnerOfflineRetryDelay` in `web/src/hooks`).
 
 use serde_json::{Map, Value};
 
@@ -19,7 +14,6 @@ pub const PULL_REQUEST_TRACKING_POLL_MS: u64 = 10_000;
 pub const PULL_REQUEST_LIST_POLL_MS: u64 = 30_000;
 /// The last host-offline retry before the reader rests (about two minutes of backoff).
 pub const HOST_OFFLINE_RETRIES: u32 = 12;
-/// The longest wait between host-offline retries.
 const HOST_OFFLINE_MAX_DELAY_MS: u64 = 15_000;
 
 /// The poll intervals for one `session.github.info`, in milliseconds.
@@ -35,19 +29,13 @@ pub struct PullRequestPolling {
 }
 
 impl PullRequestPolling {
-    /// Before any info was read, or after a read failed with nothing shown: the panel keeps
-    /// trying and list rows keep their cadence.
+    /// Before any info was read, or after a read failed with nothing shown: the panel keeps trying and list rows keep their cadence.
     pub const WITHOUT_INFO: Self = Self {
         panel_ms: Some(PULL_REQUEST_POLL_MS),
         list_ms: Some(PULL_REQUEST_LIST_POLL_MS),
         linked_ms: None,
     };
 
-    /// The intervals for a decoded info body.
-    ///
-    /// # Errors
-    ///
-    /// A description of the first field with the wrong shape.
     pub(super) fn of(
         object: &Map<String, Value>,
         pull_request: Option<&PullRequestDetail>,
@@ -77,12 +65,10 @@ impl PullRequestPolling {
     }
 }
 
-/// The web reads `state === "OPEN"`, which drafts share.
 const fn is_open(status: PullRequestStatus) -> bool {
     matches!(status, PullRequestStatus::Open | PullRequestStatus::Draft)
 }
 
-/// Setup states resolved outside the app and running checks poll; settled PRs rest.
 fn panel_interval(
     object: &Map<String, Value>,
     pull_request: Option<&PullRequestDetail>,
@@ -120,8 +106,7 @@ fn panel_interval(
     Ok((pr.checks.pending > 0 || pr.checks.total == 0).then_some(PULL_REQUEST_POLL_MS))
 }
 
-/// The composer's cadence over the session's linked PRs: the list cadence while any of them
-/// can still change (an unknown state counts), rest once all are merged or closed.
+/// The composer's cadence over the session's linked PRs: the list cadence while any of them can still change (an unknown state counts), rest once all are merged or closed.
 #[must_use]
 pub fn linked_poll_ms(statuses: impl IntoIterator<Item = PullRequestStatus>) -> Option<u64> {
     statuses
@@ -135,8 +120,7 @@ pub fn linked_poll_ms(statuses: impl IntoIterator<Item = PullRequestStatus>) -> 
         .then_some(PULL_REQUEST_LIST_POLL_MS)
 }
 
-/// The wait before retry `attempt` (0-based) of a read that found the host offline: 1, 2, 4
-/// and 8 seconds, then 15; `None` after retry [`HOST_OFFLINE_RETRIES`].
+/// The wait before retry `attempt` (0-based) of a read that found the host offline: 1, 2, 4 and 8 seconds, then 15; `None` after retry [`HOST_OFFLINE_RETRIES`].
 #[must_use]
 #[cfg_attr(
     feature = "uniffi",

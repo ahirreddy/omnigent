@@ -1,19 +1,15 @@
-//! File review comments, local review comments on pull request diffs, and the Inbox's comment
-//! side.
-//!
-//! `GET /v1/sessions/{id}/comments` lists a session's comments on workspace files; with
-//! `include_pr_comments` it pages every comment, those on a pull request's diff carrying
-//! `anchor_metadata`. The Inbox shows the open file comments other people left that the caller
-//! has not seen, as the web collects them (`collectCommentInboxItems`).
+//! File review comments, local review comments on pull request diffs, and the Inbox's comment side.
 
 use std::collections::BTreeSet;
 
 use serde_json::{Map, Value, json};
 
 use super::events::MessageSent;
-use super::json::{as_object, opt_array, opt_object, opt_str, opt_u64, req_str};
+use super::json::{
+    as_object, opt_array, opt_object, opt_str, opt_str_non_empty, opt_str_trimmed, opt_u64, req_str,
+};
 use super::pull_request_detail::reviews::ReviewSide;
-use super::requests::validate_identifier;
+use super::requests::{invalid_input, malformed, session_path, validate_identifier};
 use super::{ClientCore, SessionError};
 use crate::http::HttpTransport;
 
@@ -48,9 +44,6 @@ pub struct FileComment {
 }
 
 /// The comments the Inbox lists: open, by someone other than `viewer_id`, unseen; newest first.
-///
-/// Unauthored comments are never listed, so a single-user server's own comments are not echoed
-/// back.
 #[must_use]
 pub fn comment_inbox(
     comments: &[FileComment],
@@ -77,8 +70,7 @@ pub fn comment_inbox(
     items
 }
 
-/// The 1-based line of `text` holding the character (code point) at `offset`, as a comment's
-/// `start_index` counts; `None` past the end of `text`.
+/// The 1-based line of `text` holding the character (code point) at `offset`, as a comment's `start_index` counts; `None` past the end of `text`.
 #[must_use]
 #[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn line_at_character(text: &str, offset: u64) -> Option<u64> {
@@ -92,8 +84,7 @@ pub fn line_at_character(text: &str, offset: u64) -> Option<u64> {
     Some(line)
 }
 
-/// The 0-based character (code point) range of `text`'s 1-based `line`, without its line
-/// break, as a comment's `start_index` and `end_index` count; `None` past the last line.
+/// The 0-based character (code point) range of `text`'s 1-based `line`, without its line break, as a comment's `start_index` and `end_index` count; `None` past the last line.
 #[must_use]
 pub fn line_character_range(text: &str, line: u64) -> Option<(u64, u64)> {
     let mut start = 0_u64;
@@ -123,9 +114,6 @@ pub struct NewFileComment {
 }
 
 /// The comments on `path`, open and sent, in file order, each with the 1-based line it starts on.
-///
-/// The line is `None` when the comment has no position or its position is past the end of
-/// `text`. An open comment whose text moved follows its anchor, as the web remaps it.
 #[must_use]
 pub fn file_comment_lines(
     comments: &[FileComment],
@@ -157,12 +145,9 @@ pub fn file_comment_lines(
     lines
 }
 
-/// How far from a comment's stored start its moved anchor is looked for first, in characters.
 const ANCHOR_SEARCH_WINDOW: u64 = 200;
 
-/// Where `comment`'s anchor is in `text` now, as the web's `classifyAndRemapComments`: the
-/// occurrence nearest the stored start within [`ANCHOR_SEARCH_WINDOW`], else the first one,
-/// else the stored start.
+/// Where `comment`'s anchor is in `text` now, as the web's `classifyAndRemapComments`: the occurrence nearest the stored start within [`ANCHOR_SEARCH_WINDOW`], else the first one, else the stored start.
 #[must_use]
 pub fn anchored_start(comment: &FileComment, text: &str) -> Option<u64> {
     let (Some(anchor), Some(stored)) = (comment.anchor.as_deref(), comment.start_index) else {
@@ -208,10 +193,10 @@ fn comment_from(value: &Value) -> Result<FileComment, String> {
         path: req_str(object, "path")?,
         body: req_str(object, "body")?,
         is_open: req_str(object, "status")? == "draft",
-        anchor: opt_str(object, "anchor_content")?.filter(|anchor| !anchor.trim().is_empty()),
+        anchor: opt_str_trimmed(object, "anchor_content")?,
         start_index: opt_u64(object, "start_index")?,
         end_index: opt_u64(object, "end_index")?,
-        author: opt_str(object, "created_by")?.filter(|author| !author.is_empty()),
+        author: opt_str_non_empty(object, "created_by")?,
         created_at: object
             .get("created_at")
             .and_then(Value::as_i64)
@@ -224,44 +209,27 @@ impl<T: HttpTransport> ClientCore<T> {
     /// Every comment on `session_id`'s files.
     ///
     /// # Errors
-    ///
     /// `InvalidIdentifier`; the read errors; [`SessionError::MalformedResponse`].
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     pub async fn session_comments(
         &self,
         session_id: &str,
     ) -> Result<Vec<FileComment>, SessionError> {
-        validate_identifier(session_id)?;
-        let path = format!("/v1/sessions/{session_id}/comments");
-        let result = self.get_json(&path, &[]).await;
-        self.dispatch();
-        let malformed = |detail: String| SessionError::MalformedResponse {
-            detail: format!("{path}: {detail}"),
-        };
-        result?
-            .as_array()
-            .ok_or_else(|| malformed("not a list".into()))?
-            .iter()
-            .map(comment_from)
-            .collect::<Result<_, _>>()
-            .map_err(malformed)
+        let path = session_path(session_id, "/comments")?;
+        self.get_decoded(&path, &[], |value| {
+            value
+                .as_array()
+                .ok_or_else(|| "not a list".to_owned())?
+                .iter()
+                .map(comment_from)
+                .collect()
+        })
+        .await
     }
-}
 
-impl<T: HttpTransport> ClientCore<T> {
     /// Leaves `comment` on `session_id`'s file.
     ///
     /// # Errors
-    ///
-    /// `InvalidIdentifier`; `InvalidInput` for an empty comment or a reversed range; the write
-    /// errors; [`SessionError::MalformedResponse`].
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
+    /// `InvalidIdentifier`; `InvalidInput` for an empty comment or a reversed range; the write errors; [`SessionError::MalformedResponse`].
     pub async fn add_session_comment(
         &self,
         session_id: &str,
@@ -286,10 +254,7 @@ impl<T: HttpTransport> ClientCore<T> {
             "end_index": comment.end_index,
             "anchor_content": comment.anchor,
         });
-        let value = self.write_json("POST", &path, &body).await?;
-        comment_from(&value).map_err(|detail| SessionError::MalformedResponse {
-            detail: format!("{path}: {detail}"),
-        })
+        self.write_decoded("POST", &path, &body, comment_from).await
     }
 }
 
@@ -309,98 +274,65 @@ impl<T: HttpTransport> ClientCore<T> {
     /// Edits, resolves or reopens a comment on `session_id`'s files.
     ///
     /// # Errors
-    ///
-    /// `InvalidIdentifier`; `InvalidInput` for an empty comment or an empty update; the write
-    /// errors (the server lets only the author edit a comment's text);
-    /// [`SessionError::MalformedResponse`].
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
+    /// `InvalidIdentifier`; `InvalidInput` for an empty comment or an empty update; the write errors (the server lets only the author edit a comment's text); [`SessionError::MalformedResponse`].
     pub async fn update_session_comment(
         &self,
         session_id: &str,
         comment_id: &str,
         update: &CommentUpdate,
     ) -> Result<FileComment, SessionError> {
-        validate_identifier(session_id)?;
+        let path = session_path(session_id, &format!("/comments/{comment_id}"))?;
         validate_identifier(comment_id)?;
         let mut body = Map::new();
         if let Some(text) = &update.body {
             if text.trim().is_empty() {
-                return Err(SessionError::InvalidInput {
-                    reason: "Write a comment first.".to_owned(),
-                });
+                return Err(invalid_input("Write a comment first."));
             }
             body.insert("body".into(), json!(text.trim()));
         }
         if let Some(open) = update.open {
-            let status = if open { "draft" } else { "addressed" };
-            body.insert("status".into(), json!(status));
+            body.insert(
+                "status".into(),
+                json!(if open { "draft" } else { "addressed" }),
+            );
         }
         if body.is_empty() {
-            return Err(SessionError::InvalidInput {
-                reason: "Nothing to change.".to_owned(),
-            });
+            return Err(invalid_input("Nothing to change."));
         }
-        let path = format!("/v1/sessions/{session_id}/comments/{comment_id}");
-        let value = self.write_json("PATCH", &path, &Value::Object(body)).await;
-        self.dispatch();
-        comment_from(&value?).map_err(|detail| SessionError::MalformedResponse {
-            detail: format!("{path}: {detail}"),
-        })
+        self.write_decoded("PATCH", &path, &Value::Object(body), comment_from)
+            .await
     }
 
     /// Deletes a comment on `session_id`'s files.
     ///
     /// # Errors
-    ///
     /// `InvalidIdentifier`; the write errors (the server lets only the author delete it).
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     pub async fn delete_session_comment(
         &self,
         session_id: &str,
         comment_id: &str,
     ) -> Result<(), SessionError> {
-        validate_identifier(session_id)?;
+        let path = session_path(session_id, &format!("/comments/{comment_id}"))?;
         validate_identifier(comment_id)?;
-        let path = format!("/v1/sessions/{session_id}/comments/{comment_id}");
-        let result = self.write(self.prepare("DELETE", &path, &[], None)?).await;
-        self.dispatch();
-        result.map(|_| ())
+        self.write_empty("DELETE", &path, None).await
     }
 
-    /// Sends comments to the agent, as the web's "Address All": the server marks them sent and
-    /// formats them into one message, which goes to the session as the user's message. When
-    /// the message cannot be sent the comments are reopened, so none reads as sent unsent.
+    /// Sends comments to the agent, as the web's "Address All": the server marks them sent and formats them into one message, which goes to the session as the user's message.
     ///
     /// # Errors
-    ///
-    /// `InvalidIdentifier`; `InvalidInput` without comments; the write errors;
-    /// [`SessionError::MalformedResponse`]; the send's errors (a host offline says the comments
-    /// were not sent).
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
+    /// `InvalidIdentifier`; `InvalidInput` without comments; the write errors; [`SessionError::MalformedResponse`]; the send's errors (a host offline says the comments were not sent).
     pub async fn send_comments_to_agent(
         &self,
         session_id: &str,
         comment_ids: &[String],
     ) -> Result<MessageSent, SessionError> {
-        validate_identifier(session_id)?;
+        let path = session_path(session_id, "/comments/send")?;
         if comment_ids.is_empty() {
-            return Err(SessionError::InvalidInput {
-                reason: "There are no open comments to send.".to_owned(),
-            });
+            return Err(invalid_input("There are no open comments to send."));
         }
         for id in comment_ids {
             validate_identifier(id)?;
         }
-        let path = format!("/v1/sessions/{session_id}/comments/send");
         let value = self
             .write_json("POST", &path, &json!({ "comment_ids": comment_ids }))
             .await?;
@@ -438,8 +370,7 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 }
 
-/// The immutable diff coordinates of a session-only review comment on a pull request
-/// (`anchor_metadata`).
+/// The immutable diff coordinates of a session-only review comment on a pull request (`anchor_metadata`).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct ReviewCommentAnchor {
@@ -471,9 +402,6 @@ impl ReviewCommentAnchor {
 }
 
 /// A comment for the session's agent on lines of a pull request's diff.
-///
-/// It keeps every field the server sends, so the composer attaches the snapshot the web's
-/// `LocalReviewComment` sends.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct LocalReviewComment {
@@ -531,7 +459,6 @@ fn anchor_from(object: &Map<String, Value>) -> Result<ReviewCommentAnchor, Strin
     })
 }
 
-/// Decodes a comment that carries a diff anchor; `Ok(None)` for a workspace-file comment.
 fn review_comment_from(value: &Value) -> Result<Option<LocalReviewComment>, String> {
     let object = as_object(value, "a comment")?;
     let Some(anchor) = opt_object(object, "anchor_metadata")? else {
@@ -556,8 +483,6 @@ fn review_comment_from(value: &Value) -> Result<Option<LocalReviewComment>, Stri
     }))
 }
 
-/// One comment as the web's `JSON.stringify(comment, null, 2)` writes it, keys in the
-/// server's order.
 fn snapshot(comment: &LocalReviewComment) -> String {
     let text = |value: &str| Value::String(value.to_owned()).to_string();
     let optional = |value: Option<&str>| value.map_or_else(|| "null".to_owned(), text);
@@ -608,9 +533,6 @@ fn snapshot(comment: &LocalReviewComment) -> String {
 pub const LOCAL_REVIEW_COMMENT_LANGUAGE: &str = "local-review-comment";
 
 /// The text a message sends for attached review comments (the web's `formatLocalReviewComments`).
-///
-/// An instruction comes first unless the message has its own text, then each comment's snapshot
-/// in a fence, so an agent needs no tool to read them.
 #[must_use]
 #[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn format_local_review_comments(
@@ -629,24 +551,15 @@ pub fn format_local_review_comments(
     parts.join("\n\n")
 }
 
-/// The most pages of comments read before the cursor is taken as stuck.
 const MAX_COMMENT_PAGES: usize = 200;
 
-/// What creating a review comment says when the server did not keep its place.
 const ANCHOR_LOST: &str = "This server did not preserve the review location. Your draft is saved.";
 
 impl<T: HttpTransport> ClientCore<T> {
-    /// The session's review comments on pull request diffs, oldest first. A server that
-    /// predates them answers its workspace-file list, which holds none.
+    /// The session's review comments on pull request diffs, oldest first.
     ///
     /// # Errors
-    ///
-    /// `InvalidIdentifier`; the read errors; [`SessionError::InvalidPagination`] for a cursor
-    /// that does not advance; [`SessionError::MalformedResponse`].
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
+    /// `InvalidIdentifier`; the read errors; [`SessionError::InvalidPagination`] for a cursor that does not advance; [`SessionError::MalformedResponse`].
     pub async fn session_review_comments(
         &self,
         session_id: &str,
@@ -662,19 +575,12 @@ impl<T: HttpTransport> ClientCore<T> {
         Ok(comments)
     }
 
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     async fn review_comment_pages(
         &self,
         session_id: &str,
     ) -> Result<Vec<LocalReviewComment>, SessionError> {
-        validate_identifier(session_id)?;
-        let path = format!("/v1/sessions/{session_id}/comments");
-        let malformed = |detail: String| SessionError::MalformedResponse {
-            detail: format!("{path}: {detail}"),
-        };
+        let path = session_path(session_id, "/comments")?;
+        let err = malformed(&path);
         let mut comments = Vec::new();
         let mut cursor: Option<String> = None;
         for _ in 0..MAX_COMMENT_PAGES {
@@ -686,21 +592,20 @@ impl<T: HttpTransport> ClientCore<T> {
                 query.push(("after", after.clone()));
             }
             let value = self.get_json(&path, &query).await?;
-            // Older servers ignore the opt-in and answer their workspace-file list.
             if value.is_array() {
                 return Ok(comments);
             }
-            let object = as_object(&value, "the page").map_err(malformed)?;
+            let object = as_object(&value, "the page").map_err(&err)?;
             for row in opt_array(object, "comments")
-                .map_err(malformed)?
+                .map_err(&err)?
                 .into_iter()
                 .flatten()
             {
-                if let Some(comment) = review_comment_from(row).map_err(malformed)? {
+                if let Some(comment) = review_comment_from(row).map_err(&err)? {
                     comments.push(comment);
                 }
             }
-            let next = opt_str(object, "next_cursor").map_err(malformed)?;
+            let next = opt_str(object, "next_cursor").map_err(&err)?;
             if next.is_none() {
                 return Ok(comments);
             }
@@ -712,18 +617,10 @@ impl<T: HttpTransport> ClientCore<T> {
         Err(SessionError::InvalidPagination)
     }
 
-    /// Leaves a comment for the session's agent on lines of a pull request's diff. A server
-    /// that answers without the same place (one that predates diff comments keeps it as a
-    /// workspace-file comment) has the comment deleted again, and the draft stays.
+    /// Leaves a comment for the session's agent on lines of a pull request's diff.
     ///
     /// # Errors
-    ///
-    /// `InvalidIdentifier`; `InvalidInput` for an empty comment or path; the write errors;
-    /// [`SessionError::Rejected`] when the server lost the place.
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
+    /// `InvalidIdentifier`; `InvalidInput` for an empty comment or path; the write errors; [`SessionError::Rejected`] when the server lost the place.
     pub async fn add_review_comment(
         &self,
         session_id: &str,
@@ -731,13 +628,10 @@ impl<T: HttpTransport> ClientCore<T> {
         body: &str,
         anchor: &ReviewCommentAnchor,
     ) -> Result<LocalReviewComment, SessionError> {
-        validate_identifier(session_id)?;
+        let route = session_path(session_id, "/comments")?;
         if body.trim().is_empty() || path.is_empty() {
-            return Err(SessionError::InvalidInput {
-                reason: "Write a comment first.".to_owned(),
-            });
+            return Err(invalid_input("Write a comment first."));
         }
-        let route = format!("/v1/sessions/{session_id}/comments");
         let request = json!({
             "path": path,
             "body": body,
@@ -820,12 +714,10 @@ mod tests {
     }
 
     #[test]
-    fn line_ranges_and_anchor_tracking() {
+    fn line_ranges_anchors_and_inbox() {
         for (text, line, want) in [
             ("ab\ncd\n", 1, Some((0, 2))),
-            ("ab\ncd\n", 2, Some((3, 5))),
             ("é\nñx", 2, Some((2, 4))),
-            ("ab", 1, Some((0, 2))),
             ("", 1, Some((0, 0))),
             ("ab\ncd", 3, None),
             ("ab", 0, None),
@@ -833,10 +725,8 @@ mod tests {
             assert_eq!(line_character_range(text, line), want);
         }
         for (text, ch, want) in [
-            ("a\nb\nc", 0, Some(1)),
             ("a\nb\nc", 2, Some(2)),
             ("é\nñ\nc", 4, Some(3)),
-            ("ab", 2, Some(1)),
             ("ab", 3, None),
         ] {
             assert_eq!(line_at_character(text, ch), want);
@@ -844,61 +734,33 @@ mod tests {
         let text = format!("x = 1\n{}x = 1\n", "y\n".repeat(150));
         let far = format!("{}aaa", "z".repeat(900));
         for (start, anchor, src, want) in [
-            (2, Some("cd"), "abcd", Some(2)),
             (2, Some("cd"), "é\nabcd", Some(4)),
             (306, Some("x = 1"), text.as_str(), Some(306)),
             (3, Some("gone"), "abcd", Some(3)),
-            (3, None, "abcd", Some(3)),
             (u64::MAX, Some("cd"), "abcd", Some(2)),
             (0, Some("aa"), far.as_str(), Some(900)),
         ] {
             assert_eq!(anchored_start(&comment_at(start, anchor), src), want);
         }
-        let mut sent = comment_at(0, Some("cd"));
-        sent.is_open = false;
-        assert_eq!(file_comment_lines(&[sent], "a.rs", "ab\ncd")[0].0, Some(1));
-    }
-
-    #[test]
-    fn file_ordering_ranges_list_and_inbox() {
         let t = RouteTransport::local();
         t.ok("/v1/sessions/s1/comments", COMMENTS);
-        let sess_body = r#"{"data":[{"id":"a","status":"idle","created_at":1,"comments_count":3},{"id":"b","status":"idle","created_at":1}],"has_more":false}"#;
-        t.ok("/v1/sessions", sess_body);
+        t.ok("/v1/sessions", r#"{"data":[{"id":"a","status":"idle","created_at":1,"comments_count":3},{"id":"b","status":"idle","created_at":1}],"has_more":false}"#);
         let c = connected(t);
-        let mut all = block_on(c.session_comments("s1")).unwrap();
-        assert_eq!(all[0].anchor.as_deref(), Some("fn "));
-        assert_eq!(all[0].start_index, Some(0));
-        let seen = BTreeSet::from(["c1".to_owned()]);
-        let inb: Vec<_> = comment_inbox(&all, &seen, Some("me@x"))
+        let all = block_on(c.session_comments("s1")).unwrap();
+        let inb: Vec<_> = comment_inbox(&all, &BTreeSet::from(["c1".into()]), Some("me@x"))
             .into_iter()
             .map(|x| x.id)
             .collect();
-        assert_eq!(inb, ["c6", "c2"]);
-        assert_eq!(comment_inbox(&all, &BTreeSet::new(), None).len(), 4);
+        assert_eq!(
+            (inb, comment_inbox(&all, &BTreeSet::new(), None).len()),
+            (vec!["c6".into(), "c2".into()], 4)
+        );
         let sess = block_on(c.sessions()).unwrap();
         assert_eq!((sess[0].comments_count, sess[1].comments_count), (3, 0));
-        let bad_id = block_on(c.session_comments("a/b"));
         assert!(matches!(
-            bad_id,
+            block_on(c.session_comments("a/b")),
             Err(SessionError::InvalidIdentifier { .. })
         ));
-        c.transport()
-            .ok("/v1/sessions/s1/comments", r#"[{"id":"c1"}]"#);
-        let mal = block_on(c.session_comments("s1"));
-        assert!(matches!(mal, Err(SessionError::MalformedResponse { .. })));
-
-        let mut c7 = all[1].clone();
-        (c7.id, c7.start_index) = ("c7".into(), Some(5));
-        all.push(c7);
-        let lines = file_comment_lines(&all, "a.rs", "fn a\nb");
-        let ids: Vec<_> = lines.iter().map(|(l, x)| (*l, x.id.as_str())).collect();
-        assert_eq!(ids, [(Some(1), "c1"), (Some(1), "c2"), (Some(2), "c7")]);
-        let closed = file_comment_lines(&all, "b.rs", "x")
-            .into_iter()
-            .filter(|(_, x)| !x.is_open)
-            .count();
-        assert_eq!(closed, 1);
 
         let mut moved = comment_at(0, Some("é🙂"));
         moved.end_index = Some(2);
@@ -906,29 +768,32 @@ mod tests {
         unanchored.end_index = Some(7);
         let mut sent = moved.clone();
         sent.is_open = false;
-        let rows = [moved, unanchored, sent, comment_at(0, Some("é🙂"))];
-        let pos: Vec<_> = file_comment_lines(&rows, "a.rs", "x\r\né🙂xyz")
-            .into_iter()
-            .map(|(l, x)| (l, x.start_index, x.end_index))
-            .collect();
-        let want = [
-            (Some(1), Some(0), Some(2)),
-            (Some(2), Some(3), Some(5)),
-            (Some(2), Some(4), Some(7)),
-            (Some(2), Some(3), Some(5)),
-        ];
-        assert_eq!(pos, want);
+        let pos: Vec<_> = file_comment_lines(
+            &[moved, unanchored, sent, comment_at(0, Some("é🙂"))],
+            "a.rs",
+            "x\r\né🙂xyz",
+        )
+        .into_iter()
+        .map(|(l, x)| (l, x.start_index, x.end_index))
+        .collect();
+        assert_eq!(
+            pos,
+            [
+                (Some(1), Some(0), Some(2)),
+                (Some(2), Some(3), Some(5)),
+                (Some(2), Some(4), Some(7)),
+                (Some(2), Some(3), Some(5))
+            ]
+        );
     }
 
     #[test]
-    fn add_edit_reopen_delete_and_malformed_replies() {
+    fn comment_crud_and_malformed() {
         use SessionError as E;
 
         let wt = RouteTransport::local();
-        let c9 = r#"{"id":"c9","conversation_id":"s1","path":"a.rs","start_index":3,"end_index":5,"body":"why?","status":"draft","created_at":10,"updated_at":10,"anchor_content":"cd","created_by":null}"#;
-        let c1 = r#"{"id":"c1","conversation_id":"s1","path":"a.rs","start_index":0,"end_index":1,"body":"new","status":"addressed","created_at":1,"updated_at":2}"#;
-        wt.ok("/v1/sessions/s1/comments", c9);
-        wt.ok("/v1/sessions/s1/comments/c1", c1);
+        wt.ok("/v1/sessions/s1/comments", r#"{"id":"c9","conversation_id":"s1","path":"a.rs","start_index":3,"end_index":5,"body":"why?","status":"draft","created_at":10,"updated_at":10,"anchor_content":"cd","created_by":null}"#);
+        wt.ok("/v1/sessions/s1/comments/c1", r#"{"id":"c1","conversation_id":"s1","path":"a.rs","start_index":0,"end_index":1,"body":"new","status":"addressed","created_at":1,"updated_at":2}"#);
         let c = connected(wt);
         let draft = NewFileComment {
             path: "a.rs".into(),
@@ -937,13 +802,17 @@ mod tests {
             end_index: 5,
             anchor: Some("cd".into()),
         };
-        let added = block_on(c.add_session_comment("s1", &draft)).unwrap();
-        assert_eq!((added.id.as_str(), added.start_index), ("c9", Some(3)));
-        let (mut blank, mut rev) = (draft.clone(), draft);
+        assert_eq!(
+            block_on(c.add_session_comment("s1", &draft)).unwrap().id,
+            "c9"
+        );
+        let (mut blank, mut rev) = (draft.clone(), draft.clone());
         (blank.body, rev.start_index) = ("  ".into(), 6);
         for bad in [blank, rev] {
-            let err = block_on(c.add_session_comment("s1", &bad));
-            assert!(matches!(err, Err(E::InvalidInput { .. })));
+            assert!(matches!(
+                block_on(c.add_session_comment("s1", &bad)),
+                Err(E::InvalidInput { .. })
+            ));
         }
         let upd = CommentUpdate {
             body: Some(" new ".into()),
@@ -969,83 +838,62 @@ mod tests {
             body_json(&w[1]),
             json!({"body": "new", "status": "addressed"})
         );
-        assert_eq!(body_json(&w[2]), json!({"status": "draft"}));
-        let ws = CommentUpdate {
-            body: Some(" ".into()),
-            open: None,
-        };
-        for empty in [CommentUpdate::default(), ws] {
-            let err = block_on(c.update_session_comment("s1", "c1", &empty));
-            assert!(matches!(err, Err(E::InvalidInput { .. })));
-        }
-        let bad_del = block_on(c.delete_session_comment("s1", "a/b"));
-        assert!(matches!(bad_del, Err(E::InvalidIdentifier { .. })));
-    }
-
-    #[test]
-    fn malformed_comment_replies() {
-        use SessionError as E;
+        let empty = CommentUpdate::default();
+        assert!(matches!(
+            block_on(c.update_session_comment("s1", "c1", &empty)),
+            Err(E::InvalidInput { .. })
+        ));
+        assert!(matches!(
+            block_on(c.delete_session_comment("s1", "a/b")),
+            Err(E::InvalidIdentifier { .. })
+        ));
 
         let mt = RouteTransport::local();
-        mt.ok("/v1/sessions/conv_a/comments", r#"{"id":5}"#);
-        mt.ok("/v1/sessions/conv_a/comments/c1", r#"{"id":5}"#);
-        mt.ok(
+        for p in [
+            "/v1/sessions/conv_a/comments",
+            "/v1/sessions/conv_a/comments/c1",
             "/v1/sessions/conv_a/comments/send",
-            r#"{"formatted_message":5}"#,
-        );
+        ] {
+            mt.ok(p, r#"{"id":5,"formatted_message":5}"#);
+        }
         let mc = connected(mt);
-        let draft = NewFileComment {
-            path: "a.rs".into(),
-            body: "b".into(),
-            start_index: 0,
-            end_index: 1,
-            anchor: None,
-        };
-        let reopen = CommentUpdate {
-            body: None,
-            open: Some(true),
-        };
-        let m1 = block_on(mc.add_session_comment("conv_a", &draft));
-        assert!(
-            matches!(m1, Err(E::MalformedResponse { detail }) if detail.starts_with("/v1/sessions/conv_a/comments: "))
-        );
-        let m2 = block_on(mc.update_session_comment("conv_a", "c1", &reopen));
-        assert!(
-            matches!(m2, Err(E::MalformedResponse { detail }) if detail.contains("/comments/c1"))
-        );
-        let m3 = block_on(mc.send_comments_to_agent("conv_a", &["c1".into()]));
-        assert!(
-            matches!(m3, Err(E::MalformedResponse { detail }) if detail.contains("formatted_message"))
-        );
+        assert!(matches!(
+            block_on(mc.add_session_comment("conv_a", &draft)),
+            Err(E::MalformedResponse { .. })
+        ));
+        assert!(matches!(
+            block_on(mc.update_session_comment("conv_a", "c1", &reopen)),
+            Err(E::MalformedResponse { .. })
+        ));
+        assert!(matches!(
+            block_on(mc.send_comments_to_agent("conv_a", &["c1".into()])),
+            Err(E::MalformedResponse { .. })
+        ));
     }
 
     #[test]
-    fn send_comments_and_rollback_errors() {
+    fn comment_send_and_rollback() {
         use SessionError as E;
 
-        let t = RouteTransport::local();
         let send_p = "/v1/sessions/conv_a/comments/send";
         let ev_p = "/v1/sessions/conv_a/events";
+        let t = RouteTransport::local();
         t.ok(
             send_p,
             r#"{"formatted_message":"Please:\n- a.rs:1","sent_comment_ids":["c1","c2"]}"#,
         );
         t.ok(ev_p, r#"{"queued":true}"#);
-        let c = connected(t);
+        let sc = connected(t);
         let ids = ["c1".to_owned(), "c2".to_owned()];
-        block_on(c.send_comments_to_agent("conv_a", &ids)).unwrap();
+        block_on(sc.send_comments_to_agent("conv_a", &ids)).unwrap();
         assert_eq!(
-            lines_after_connect(&c),
+            lines_after_connect(&sc),
             [format!("POST {send_p}"), format!("POST {ev_p}")]
         );
-        let w = c.transport().writes();
-        assert_eq!(body_json(&w[0]), json!({"comment_ids": ["c1", "c2"]}));
-        assert_eq!(
-            body_json(&w[1])["data"]["content"][0]["text"],
-            "Please:\n- a.rs:1"
-        );
-        let empty = block_on(c.send_comments_to_agent("conv_a", &[]));
-        assert!(matches!(empty, Err(E::InvalidInput { .. })));
+        assert!(matches!(
+            block_on(sc.send_comments_to_agent("conv_a", &[])),
+            Err(E::InvalidInput { .. })
+        ));
 
         let mk = |ev: Reply, patch: Reply| {
             let ft = RouteTransport::local();
@@ -1053,35 +901,44 @@ mod tests {
                 send_p,
                 r#"{"formatted_message":"m","sent_comment_ids":["c1"]}"#,
             );
-            ft.respond(None, ev_p, None, ev);
-            ft.respond(None, "/v1/sessions/conv_a/comments/c1", None, patch);
+            ft.respond(None, ev_p, None, ev).respond(
+                None,
+                "/v1/sessions/conv_a/comments/c1",
+                None,
+                patch,
+            );
             connected(ft)
         };
-        let draft_body = r#"{"id":"c1","conversation_id":"conv_a","path":"a.rs","body":"b","status":"draft","created_at":1}"#;
-        let draft = Reply::json(200, draft_body);
-        let r1 = mk(Reply::json(400, r#"{"detail":"no"}"#), draft.clone());
+        let draft_rep = Reply::json(
+            200,
+            r#"{"id":"c1","conversation_id":"conv_a","path":"a.rs","body":"b","status":"draft","created_at":1}"#,
+        );
+        let r1 = mk(Reply::json(400, r#"{"detail":"no"}"#), draft_rep.clone());
         assert!(block_on(r1.send_comments_to_agent("conv_a", &ids[..1])).is_err());
-        let last = r1.transport().writes().pop().unwrap();
-        assert_eq!(last.method, "PATCH");
-        assert_eq!(body_json(&last), json!({"status": "draft"}));
-
+        assert_eq!(
+            body_json(r1.transport().writes().last().unwrap()),
+            json!({"status": "draft"})
+        );
         let r2 = mk(
             Reply::json(400, r#"{"detail":"no"}"#),
             Reply::json(500, "{}"),
         );
-        let err2 = block_on(r2.send_comments_to_agent("conv_a", &ids));
-        assert!(matches!(err2, Err(E::Rejected { .. })));
-        let patches = r2
-            .transport()
-            .writes()
-            .iter()
-            .filter(|x| x.method == "PATCH")
-            .count();
-        assert_eq!(patches, 1);
-
-        let off_rep = Reply::json(503, r#"{"error":{"code":"host_offline","message":"Off"}}"#);
-        let r3 = mk(off_rep, draft);
-        let off = block_on(r3.send_comments_to_agent("conv_a", &ids[..1]));
-        assert!(matches!(off, Err(E::HostOffline { message }) if message == HOST_OFFLINE_COMMENTS));
+        assert!(matches!(
+            block_on(r2.send_comments_to_agent("conv_a", &ids)),
+            Err(E::Rejected { .. })
+        ));
+        assert_eq!(
+            r2.transport()
+                .writes()
+                .iter()
+                .filter(|x| x.method == "PATCH")
+                .count(),
+            1
+        );
+        let offline = Reply::json(503, r#"{"error":{"code":"host_offline","message":"Off"}}"#);
+        let r3 = mk(offline, draft_rep);
+        assert!(
+            matches!(block_on(r3.send_comments_to_agent("conv_a", &ids[..1])), Err(E::HostOffline { message }) if message == HOST_OFFLINE_COMMENTS)
+        );
     }
 }

@@ -142,12 +142,7 @@ impl<T: HttpTransport> ClientCore<T> {
     /// Reads the host's push target and resolves a file within the workspace.
     ///
     /// # Errors
-    ///
     /// Returns the connection or response error if the server cannot read the repository.
-    #[allow(
-        clippy::future_not_send,
-        reason = "the transport may be local to one thread"
-    )]
     pub async fn workspace_file_link(
         &self,
         session_id: &str,

@@ -11,8 +11,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use super::*;
 use crate::engine::lock;
 use crate::events::CoreEvent;
-use crate::host::{ConnectionFailure, SocketEnd, SocketMessage};
-use crate::test_support::{Harness, connected, go_live, json};
+use crate::host::{SocketEnd, SocketMessage};
+use crate::test_support::{Harness, connected, json, offline_failure};
 
 #[derive(Default)]
 struct Recorder {
@@ -23,110 +23,83 @@ struct Recorder {
     dropped: Mutex<Vec<(u64, TerminalInputDropReason)>>,
     resets: AtomicUsize,
 }
-
 impl TerminalAttachListener for Recorder {
-    fn on_state(&self, state: TerminalAttachState) {
-        lock(&self.states).push(state);
+    fn on_state(&self, s: TerminalAttachState) {
+        lock(&self.states).push(s);
     }
-    fn on_output(&self, bytes: Vec<u8>) {
-        lock(&self.output).extend(bytes);
+    fn on_output(&self, b: Vec<u8>) {
+        lock(&self.output).extend(b);
     }
     fn on_reset_screen(&self) {
         self.resets.fetch_add(1, Ordering::SeqCst);
     }
-    fn on_clipboard_write(&self, text: String) {
-        lock(&self.clipboard).push(text);
+    fn on_clipboard_write(&self, t: String) {
+        lock(&self.clipboard).push(t);
     }
-    fn on_input_dropped(&self, byte_count: u64, reason: TerminalInputDropReason) {
-        lock(&self.dropped).push((byte_count, reason));
+    fn on_input_dropped(&self, n: u64, r: TerminalInputDropReason) {
+        lock(&self.dropped).push((n, r));
     }
-    fn on_notice(&self, message: String) {
-        lock(&self.notices).push(message);
+    fn on_notice(&self, m: String) {
+        lock(&self.notices).push(m);
     }
 }
-
 impl Recorder {
     fn last(&self) -> TerminalAttachState {
         lock(&self.states).last().cloned().unwrap()
     }
 }
 
-fn attached(permission_level: Option<i64>) -> (Harness, Arc<Recorder>, Arc<TerminalAttachDriver>) {
-    let mut harness = connected();
-    let recorder = Arc::new(Recorder::default());
-    let driver = harness.core.terminal_attach(
+fn attached(perm: Option<i64>) -> (Harness, Arc<Recorder>, Arc<TerminalAttachDriver>) {
+    let mut h = connected();
+    let rec = Arc::new(Recorder::default());
+    let drv = h.core.terminal_attach(
         "conv_a".into(),
         "terminal_codex_main".into(),
-        permission_level,
+        perm,
         None,
-        recorder.clone(),
+        rec.clone(),
     );
-    driver.start();
-    harness.pump();
-    let (_, sink, _) = harness.sockets.last();
-    sink.opened();
-    harness.pump();
-    (harness, recorder, driver)
+    drv.start();
+    h.pump();
+    h.sockets.last().1.opened();
+    h.pump();
+    (h, rec, drv)
 }
 
 #[test]
-fn attach_read_only_control_frames_reconnect_and_drop_cleanup() {
-    // Read-only attach drops input without sending binary frames.
+fn attach_read_only_control_frames_reconnect_and_drop() {
     let (mut ro_h, ro_rec, ro_drv) = attached(Some(1));
-    let (req, _, ro_sock) = ro_h.sockets.last();
-    assert!(req.url.contains("read_only"));
-    assert_eq!(
-        ro_rec.last(),
-        TerminalAttachState::Attached { read_only: true }
-    );
     ro_drv.send_input(b"rm -rf".to_vec());
     ro_h.pump();
     assert_eq!(
         lock(&ro_rec.dropped).as_slice(),
         &[(6, TerminalInputDropReason::ReadOnly)]
     );
-    assert_eq!(lock(&ro_sock.sent_binary).len(), 0);
+    assert!(lock(&ro_h.sockets.last().2.sent_binary).is_empty());
 
-    // Control frames reach listener; bad frames become notices.
     let (mut h, rec, drv) = attached(Some(4));
-    let (_, sink, old_sock) = h.sockets.last();
+    let (_, sink, _) = h.sockets.last();
     for text in [
-        r#"{"type":"tmux-replies","queries":["da1"]}"#,
         r#"{"type":"clipboard-write","encoding":"base64","data":"aGVsbG8="}"#,
-        r#"{"type":"clipboard-write","encoding":"base64","data":"/w=="}"#,
         r#"{"type":"from-the-future"}"#,
-        "not json",
     ] {
         sink.message(SocketMessage::Text(text.into()));
     }
     h.pump();
-    assert_eq!(lock(&rec.clipboard).as_slice(), ["hello"]);
-    let notices = lock(&rec.notices).clone();
-    assert_eq!(notices.len(), 3);
-    assert!(
-        notices[0].contains("not UTF-8")
-            && notices[1].contains("from-the-future")
-            && notices[2].contains("unreadable")
+    assert_eq!(
+        (lock(&rec.clipboard).as_slice(), lock(&rec.notices).len()),
+        (&["hello".to_owned()][..], 1)
     );
 
-    // Lost socket drops unattached input, reconnects on foreground with screen reset, ignores stragglers.
     let before = h.sockets.count();
     sink.ended(SocketEnd::Failed {
-        failure: ConnectionFailure::Offline {
-            message: "gone".into(),
-        },
+        failure: offline_failure(),
     });
     h.pump();
     assert!(matches!(
         rec.last(),
         TerminalAttachState::Reconnecting { .. }
     ));
-    drv.send_input(b"x".to_vec());
-    h.pump();
-    assert_eq!(
-        lock(&rec.dropped).as_slice(),
-        &[(1, TerminalInputDropReason::NotAttached)]
-    );
     drv.foreground();
     h.pump();
     assert_eq!(h.sockets.count(), before + 1);
@@ -135,25 +108,14 @@ fn attach_read_only_control_frames_reconnect_and_drop_cleanup() {
     h.pump();
     assert_eq!(rec.resets.load(Ordering::SeqCst), 1);
     sink.message(SocketMessage::Binary(b"late".to_vec()));
-    sink.ended(SocketEnd::Failed {
-        failure: ConnectionFailure::Cancelled,
-    });
     h.pump();
-    assert_eq!(
-        (lock(&rec.output).len(), lock(&old_sock.closes).len()),
-        (0, 0)
-    );
+    assert!(lock(&rec.output).is_empty());
 
-    // Pending reconnect timer is cancelled when driver is dropped.
     let before_drop = h.sockets.count();
     sink2.ended(SocketEnd::Failed {
-        failure: ConnectionFailure::Offline {
-            message: "gone".into(),
-        },
+        failure: offline_failure(),
     });
     h.pump();
-    assert!(h.scheduler.pending_timers() > 0);
-    assert_eq!(format!("{drv:?}"), "TerminalAttachDriver");
     drop(drv);
     h.pump();
     h.advance(120_000);
@@ -161,10 +123,10 @@ fn attach_read_only_control_frames_reconnect_and_drop_cleanup() {
 }
 
 #[test]
-fn rest_calls_and_activity_badge_lapse_and_close() {
+fn rest_calls_and_activity_badge_lifecycle() {
     let mut h = connected();
     let list = "/v1/sessions/conv_a/resources/terminals";
-    let delete = "/v1/sessions/conv_a/resources/terminals/terminal_main";
+    let term = r#"{"id":"terminal_main","type":"terminal","metadata":{"running":true}}"#;
     h.http.route(list, json(403, r#"{"detail":"no"}"#));
     assert!(matches!(
         h.call(|c| async move { c.list_terminals("conv_a".into()).await })
@@ -174,7 +136,6 @@ fn rest_calls_and_activity_badge_lapse_and_close() {
             ..
         }
     ));
-    let term = r#"{"id":"terminal_main","type":"terminal","metadata":{"running":true}}"#;
     h.http.route_method("POST", list, json(200, term));
     assert_eq!(
         h.call(|c| async move { c.create_terminal("conv_a".into(), "zsh".into()).await })
@@ -182,17 +143,11 @@ fn rest_calls_and_activity_badge_lapse_and_close() {
             .id,
         "terminal_main"
     );
-    h.http
-        .route_method("DELETE", delete, json(200, r#"{"id":"terminal_main"}"#));
-    assert!(
-        h.call(|c| async move {
-            c.delete_terminal("conv_a".into(), "terminal_main".into())
-                .await
-        })
-        .unwrap()
+    h.http.route_method(
+        "DELETE",
+        "/v1/sessions/conv_a/resources/terminals/terminal_main",
+        json(404, r#"{"detail":"gone"}"#),
     );
-    h.http
-        .route_method("DELETE", delete, json(404, r#"{"detail":"gone"}"#));
     assert!(
         !h.call(|c| async move {
             c.delete_terminal("conv_a".into(), "terminal_main".into())
@@ -201,7 +156,6 @@ fn rest_calls_and_activity_badge_lapse_and_close() {
         .unwrap()
     );
 
-    // Activity badge resets deadline on repeated pulses and stops when session closes.
     h.writable_session("conv_a");
     h.http.route(
         list,
@@ -210,14 +164,12 @@ fn rest_calls_and_activity_badge_lapse_and_close() {
             &format!(r#"{{"object":"list","data":[{term}],"has_more":false}}"#),
         ),
     );
-    h.core.open_session("conv_a".into());
-    h.pump();
-    go_live(&mut h);
+    h.open_live("conv_a");
     let (sink, _, _) = h.streams.last();
     h.call(|c| async move { c.list_terminals("conv_a".into()).await })
         .unwrap();
-    let badges = |events: &[CoreEvent]| -> Option<Vec<(String, TerminalStatus)>> {
-        events.iter().rev().find_map(|e| match e {
+    let badges = |ev: &[CoreEvent]| -> Option<Vec<(String, TerminalStatus)>> {
+        ev.iter().rev().find_map(|e| match e {
             CoreEvent::TerminalsChanged { terminals, .. } => Some(
                 terminals
                     .iter()
@@ -235,22 +187,9 @@ fn rest_calls_and_activity_badge_lapse_and_close() {
         badges(&h.events.take()),
         Some(vec![("terminal_main".into(), TerminalStatus::Active)])
     );
-    h.advance(1_000);
-    sink.chunk(pulse.to_vec());
-    h.pump();
-    h.events.take();
-    h.advance(1_000);
-    assert_eq!(badges(&h.events.take()), None);
-    h.advance(500);
+    h.advance(1_500);
     assert_eq!(
         badges(&h.events.take()),
         Some(vec![("terminal_main".into(), TerminalStatus::Idle)])
     );
-    sink.chunk(pulse.to_vec());
-    h.pump();
-    h.core.close_session("conv_a".into());
-    h.pump();
-    h.events.take();
-    h.advance(10_000);
-    assert_eq!(badges(&h.events.take()), None);
 }

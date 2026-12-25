@@ -3,16 +3,14 @@
   import OmnigentCoreFFI
   import OmnigentPlatform
 
-  /// Full-width Show more button below the loaded portion of an expanded project.
   final class MacSidebarMoreCell: NSTableCellView {
     let button = NSButton()
-    private let name = NSTextField(labelWithString: "")
+    private let name = NativeLabel("", lines: 1)
     private let activity = SidebarActivityView()
     private var observation = MacSidebarProjectActivity()
     private var source: SidebarProjectMore?
     private var environment = NativeViewContext()
     private var marker: SidebarMarker?
-
     override var isFlipped: Bool { true }
 
     static func reusing(in table: NSTableView) -> MacSidebarMoreCell {
@@ -27,14 +25,13 @@
       button.isBordered = false
       button.target = self
       button.action = #selector(loadMore)
-      name.lineBreakMode = .byTruncatingTail
       for view in [name, activity] as [NSView] {
-        view.setAccessibilityElement(false)
+        view.configureAccessibility(isElement: false)
         addSubview(view)
       }
       addSubview(button)
-      setAccessibilityElement(false)
-      setAccessibilityChildren([button])
+      configureAccessibility(isElement: false)
+      setAccessibleElements([button])
     }
 
     @available(*, unavailable)
@@ -47,11 +44,11 @@
       }
       source = next
       self.environment = environment
-      name.stringValue = next.title
+      name.value = next.title
       name.font = .systemFont(ofSize: fontSize)
       button.isEnabled = !next.isWaiting && environment.isEnabled
       name.textColor = button.isEnabled ? .secondaryLabelColor : .disabledControlTextColor
-      button.setAccessibilityIdentifier("project-show-more-\(next.projectID)")
+      button.identify("project-show-more-\(next.projectID)")
       showMarker(marker)
       if unsafe window != nil { observe() }
     }
@@ -91,12 +88,12 @@
       let leading = trailing + SessionFamilyMetrics.folderNoteIndent
       let mark = activity.isHidden ? CGSize.zero : activity.idealSize
       let rtl = userInterfaceLayoutDirection == .rightToLeft
-      name.alignment = rtl ? .right : .left
+      name.align(rtl ? .right : .left)
       let height = ceil(name.intrinsicContentSize.height)
-      let text = CGRect(
-        x: rtl ? trailing + mark.width : leading, y: (bounds.height - height) / 2,
-        width: max(0, bounds.width - leading - trailing - mark.width), height: height)
-      name.frame = name.frame(forAlignmentRect: text)
+      name.frame = name.frame(
+        forAlignmentRect: CGRect(
+          x: rtl ? trailing + mark.width : leading, y: (bounds.height - height) / 2,
+          width: max(0, bounds.width - leading - trailing - mark.width), height: height))
       activity.frame = CGRect(
         x: rtl ? trailing : bounds.width - trailing - mark.width,
         y: (bounds.height - mark.height) / 2, width: mark.width, height: mark.height)
@@ -110,15 +107,9 @@
       }
     }
 
-    @objc private func loadMore() {
-      guard button.isEnabled else { return }
-      source?.more()
-    }
+    @objc private func loadMore() { if button.isEnabled { source?.more() } }
   }
 
-  // MARK: - MacSidebarNoticeCell
-
-  /// Project list notices and the selected draft within a folder.
   final class MacSidebarNoticeCell: NSTableCellView {
     enum Notice: Equatable {
       case noProjects, noSessions, loadingSessions
@@ -132,7 +123,7 @@
       let direction: InterfaceDirection
     }
 
-    private let label = NSTextField(labelWithString: "")
+    private let label = NativeLabel("", secondary: true, lines: 1)
     private var draft: NativeIcon?
     private var highlight: MacSidebarRowHighlight?
     override var isFlipped: Bool { true }
@@ -145,10 +136,8 @@
 
     override init(frame frameRect: NSRect) {
       super.init(frame: frameRect)
-      label.textColor = .secondaryLabelColor
-      label.lineBreakMode = .byTruncatingTail
       addSubview(label)
-      setAccessibilityElement(false)
+      configureAccessibility(isElement: false)
     }
 
     @available(*, unavailable) required init?(coder: NSCoder) {
@@ -171,53 +160,51 @@
       guard rendered != next else { return }
       rendered = next
       draft?.isHidden = true
-      label.setAccessibilityIdentifier(nil)
+      label.identify(nil)
       label.setAccessibilitySelected(false)
       label.textColor = .secondaryLabelColor
       if notice == .loadingSessions {
-        if progress == nil {
-          let indicator = NativeSpinner(size: .small, spinning: true)
-          indicator.identify(nil, label: String(localized: "Loading sessions"))
-          addSubview(indicator)
-          progress = indicator
-        }
+        let indicator =
+          progress
+          ?? {
+            let s = NativeSpinner(size: .small, spinning: true)
+            s.identify(nil, label: String(localized: "Loading sessions"))
+            addSubview(s)
+            progress = s
+            return s
+          }()
         label.isHidden = true
-        progress?.isHidden = false
-        progress?.isSpinning = true
-        if let progress { setAccessibilityChildren([progress]) }
+        indicator.isHidden = false
+        indicator.isSpinning = true
+        setAccessibleElements([indicator])
       } else {
         progress?.isSpinning = false
         progress?.isHidden = true
         label.isHidden = false
         let font = NSFont.systemFont(ofSize: fontSize, weight: next.bold ? .semibold : .regular)
         if case .composing(let project, _) = notice {
-          showDraft(project, font: font)
+          if draft == nil {
+            let icon = NativeIcon(symbol: "plus.bubble", tintColor: .labelColor)
+            addSubview(icon)
+            draft = icon
+          }
+          draft?.isHidden = false
+          label.font = NSFontManager.shared.convert(font, toHaveTrait: .italicFontMask)
+          label.textColor = .labelColor
+          label.value = String(localized: "New session")
+          label.configureAccessibility(id: "sidebar-project-new-session-\(project)", selected: true)
         } else {
-          label.stringValue =
+          label.value =
             notice == .noProjects
             ? String(localized: "No projects") : String(localized: "No sessions")
           label.font = font
         }
-        label.alignment = next.direction == .rightToLeft ? .right : .left
-        setAccessibilityChildren([label])
+        label.align(next.direction == .rightToLeft ? .right : .left)
+        setAccessibleElements([label])
       }
       invalidateIntrinsicContentSize()
       needsLayout = true
       needsDisplay = true
-    }
-
-    private func showDraft(_ project: String, font: NSFont) {
-      if draft == nil {
-        let icon = NativeIcon(symbol: "plus.bubble", tintColor: .labelColor)
-        addSubview(icon)
-        draft = icon
-      }
-      draft?.isHidden = false
-      label.font = NSFontManager.shared.convert(font, toHaveTrait: .italicFontMask)
-      label.textColor = .labelColor
-      label.stringValue = String(localized: "New session")
-      label.setAccessibilityIdentifier("sidebar-project-new-session-\(project)")
-      label.setAccessibilitySelected(true)
     }
 
     override var intrinsicContentSize: NSSize {
@@ -239,8 +226,8 @@
       if let draft, !draft.isHidden {
         let size = SessionFamilyMetrics.markWidth
         draft.frame = CGRect(
-          x: rtl ? bounds.width - leading - size : leading, y: bounds.midY - size / 2,
-          width: size, height: size)
+          x: rtl ? bounds.width - leading - size : leading, y: bounds.midY - size / 2, width: size,
+          height: size)
         leading += size + Theme.Spacing.small
       }
       if rendered.notice == .loadingSessions, let progress {
@@ -258,22 +245,18 @@
 
     override func draw(_ dirtyRect: NSRect) {
       super.draw(dirtyRect)
-      if let rendered, rendered.notice != .noProjects,
+      guard let rendered, rendered.notice != .noProjects,
         let context = NSGraphicsContext.current?.cgContext
-      {
-        if case .composing(_, let box) = rendered.notice {
-          box.draw(in: bounds, context: context)
-          highlight?.draw(in: bounds, box: box, indent: 0)
-        } else {
-          SidebarBoxPart.bottom.draw(in: bounds, context: context)
-        }
+      else { return }
+      if case .composing(_, let box) = rendered.notice {
+        box.draw(in: bounds, context: context)
+        highlight?.draw(in: bounds, box: box, indent: 0)
+      } else {
+        SidebarBoxPart.bottom.draw(in: bounds, context: context)
       }
     }
   }
 
-  // MARK: - MacSidebarPagingCell
-
-  /// Scoped server search and paging actions at the end of the sessions table.
   final class MacSidebarPagingCell: NSTableCellView {
     private let search = NSButton()
     private let more = NSButton()
@@ -303,17 +286,17 @@
       search.image = NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: nil)
       search.imagePosition = .imageLeading
       search.bezelStyle = .rounded
-      search.setAccessibilityIdentifier("sidebar-search-all")
+      search.identify("sidebar-search-all")
       search.target = self
       search.action = #selector(runSearch)
       more.isBordered = false
       more.contentTintColor = .secondaryLabelColor
-      more.setAccessibilityIdentifier("sidebar-load-more")
+      more.identify("sidebar-load-more")
       more.target = self
       more.action = #selector(loadMore)
       spinner.configureAccessibility(isElement: false)
       for view in [search, more, spinner] as [NSView] { addSubview(view) }
-      setAccessibilityElement(false)
+      configureAccessibility(isElement: false)
     }
 
     @available(*, unavailable)
@@ -341,18 +324,16 @@
       search.isHidden = next.search == nil
       more.isHidden = next.nextPage == nil
       search.isEnabled = environment.isEnabled
-      let font = NSFont.systemFont(
-        ofSize: fontSize, weight: environment.legibilityWeight == .bold ? .semibold : .regular)
+      let font = NSFont.systemFont(ofSize: fontSize, weight: appearance.bold ? .semibold : .regular)
       if search.font != font { search.font = font }
       if more.font != font { more.font = font }
       if let page = next.nextPage {
         more.title = page.isLoading ? String(localized: "Loading…") : page.title
         more.isEnabled = environment.isEnabled && !page.isLoading
-        more.setAccessibilityLabel(page.accessibilityLabel)
-        more.setAccessibilityValue(page.accessibilityValue)
+        more.configureAccessibility(label: page.accessibilityLabel, value: page.accessibilityValue)
       }
       spinner.isSpinning = appearance.loading
-      setAccessibilityChildren([search, more].filter { !$0.isHidden })
+      setAccessibleElements([search, more].filter { !$0.isHidden })
       invalidateIntrinsicContentSize()
       needsLayout = true
       needsDisplay = true
@@ -364,10 +345,10 @@
       let searchHeight = search.isHidden ? 0 : search.intrinsicContentSize.height
       let searchWidth = min(max(0, bounds.width - 2 * inset), search.intrinsicContentSize.width)
       let rtl = rendered?.direction == .rightToLeft
-      let searchY = more.isHidden ? (bounds.height - searchHeight) / 2 : 0
       search.frame = CGRect(
-        x: rtl ? bounds.width - inset - searchWidth : inset, y: searchY, width: searchWidth,
-        height: searchHeight)
+        x: rtl ? bounds.width - inset - searchWidth : inset,
+        y: more.isHidden ? (bounds.height - searchHeight) / 2 : 0,
+        width: searchWidth, height: searchHeight)
       more.frame = CGRect(
         x: inset, y: searchHeight, width: max(0, bounds.width - 2 * inset),
         height: max(0, bounds.height - searchHeight))
@@ -403,11 +384,7 @@
     }
 
     @objc private func runSearch() { commands.search?() }
-
-    @objc private func loadMore() {
-      guard more.isEnabled else { return }
-      paging.loadManually(commands.nextPage)
-    }
+    @objc private func loadMore() { if more.isEnabled { paging.loadManually(commands.nextPage) } }
   }
 
   extension MacSidebarTable.Coordinator {
@@ -425,8 +402,6 @@
       return nil
     }
   }
-
-  // MARK: - MacSidebarPlaceholderCell
 
   struct MacSidebarPlaceholder {
     enum Message: Equatable {
@@ -446,8 +421,7 @@
     }
 
     init?(
-      _ empty: SidebarEmptyState.Content,
-      setQuickFilter: (@MainActor (SessionFilter?) -> Void)?
+      _ empty: SidebarEmptyState.Content, setQuickFilter: (@MainActor (SessionFilter?) -> Void)?
     ) {
       switch empty {
       case .filteredOut(let title):
@@ -461,7 +435,6 @@
     }
   }
 
-  /// Nonselectable rows with their own optional action, independent of the table selection.
   final class MacSidebarPlaceholderCell: NSTableCellView {
     private struct Appearance: Equatable {
       let message: MacSidebarPlaceholder.Message
@@ -487,7 +460,6 @@
 
     override init(frame: NSRect) {
       super.init(frame: frame)
-      // A compact filter message can replace a tall search result in the same automatic row.
       setContentHuggingPriority(.defaultHigh, for: .vertical)
       detail.textColor = .secondaryLabelColor
       detail.alignment = .center
@@ -523,12 +495,10 @@
       toolTip = nil
       setAccessibilityIdentifier("")
       configure(next, in: environment)
-      setAccessibilityElement(toolTip != nil)
-      setAccessibilityRole(.group)
-      setAccessibilityHelp(toolTip)
+      configureAccessibility(help: toolTip, role: .group, isElement: toolTip != nil)
       spinner.isSpinning = next.message == .loading
-      let children: [NSView] = spinner.isHidden ? [title, detail, button] : [spinner]
-      setAccessibilityChildren(children.filter { !$0.isHidden })
+      setAccessibleElements(
+        (spinner.isHidden ? [title, detail, button] : [spinner]).filter { !$0.isHidden })
       invalidateIntrinsicContentSize()
       needsLayout = true
       return bounds.height != intrinsicContentSize.height
@@ -539,7 +509,8 @@
       case .pagesFailure(let failure):
         setAccessibilityIdentifier("sidebar-pages-failure")
         toolTip = failure
-        symbol("exclamationmark.circle", size: environment.font(.body).pointSize)
+        icon.show(symbol: "exclamationmark.circle", pointSize: environment.font(.body).pointSize)
+        icon.isHidden = false
         title.stringValue = SidebarNavigationItem.pagesFailureText
         title.font = environment.font(.caption1)
         title.maximumNumberOfLines = 2
@@ -548,7 +519,7 @@
         button.controlSize = .small
         button.font = .systemFont(ofSize: NSFont.systemFontSize(for: .small))
         button.title = String(localized: "Retry", locale: next.locale)
-        button.setAccessibilityIdentifier("sidebar-pages-retry")
+        button.identify("sidebar-pages-retry")
       case .filteredOut(let text):
         title.stringValue = text
         title.font = environment.font(.callout)
@@ -557,7 +528,7 @@
         button.controlSize = .regular
         button.font = title.font
         button.title = String(localized: "Show All Sessions", locale: next.locale)
-        button.setAccessibilityIdentifier("sidebar-clear-filter")
+        button.identify("sidebar-clear-filter")
       case .loading:
         title.stringValue = String(localized: "Loading sessions…", locale: next.locale)
         title.font = environment.font(.body)
@@ -575,15 +546,11 @@
         } else if case .empty(let text) = next.message {
           title.stringValue = text
         }
-        symbol(
-          detail.isHidden ? "bubble.left.and.bubble.right" : "magnifyingglass",
-          size: environment.font(.largeTitle).pointSize * 1.5)
+        icon.show(
+          symbol: detail.isHidden ? "bubble.left.and.bubble.right" : "magnifyingglass",
+          pointSize: environment.font(.largeTitle).pointSize * 1.5)
+        icon.isHidden = false
       }
-    }
-
-    private func symbol(_ name: String, size: CGFloat) {
-      icon.show(symbol: name, pointSize: size)
-      icon.isHidden = false
     }
 
     override func prepareForReuse() {
@@ -592,11 +559,7 @@
       rendered = nil
       spinner.isSpinning = false
     }
-
-    @objc private func press() {
-      if button.isEnabled { action?() }
-    }
-
+    @objc private func press() { if button.isEnabled { action?() } }
     override var isFlipped: Bool { true }
 
     override func setFrameSize(_ newSize: NSSize) {
@@ -608,15 +571,16 @@
     override var intrinsicContentSize: NSSize {
       NSSize(width: NSView.noIntrinsicMetric, height: measure(place: false))
     }
-
     override func layout() {
       super.layout()
       _ = measure(place: true)
     }
 
     private func size(_ label: NSTextField, _ width: CGFloat) -> NSSize {
-      let rect = NSRect(x: 0, y: 0, width: max(1, width), height: .greatestFiniteMagnitude)
-      let height = label.cell?.cellSize(forBounds: rect).height ?? 0
+      let height =
+        label.cell?.cellSize(
+          forBounds: NSRect(x: 0, y: 0, width: max(1, width), height: .greatestFiniteMagnitude)
+        ).height ?? 0
       return NSSize(width: max(0, width), height: ceil(height))
     }
 
@@ -627,8 +591,9 @@
       let width = max(0, bounds.width - 2 * inset)
       func placeView(_ view: NSView, _ leading: CGFloat, _ top: CGFloat, _ size: NSSize) {
         guard place else { return }
-        let left = rendered.rtl ? bounds.width - leading - size.width : leading
-        view.frame = NSRect(origin: NSPoint(x: floor(left), y: floor(top)), size: size)
+        view.frame = NSRect(
+          x: floor(rendered.rtl ? bounds.width - leading - size.width : leading), y: floor(top),
+          width: size.width, height: size.height)
       }
       var buttonSize = button.isHidden ? .zero : button.intrinsicContentSize
       let image = icon.intrinsicContentSize
@@ -653,9 +618,10 @@
         return max(Theme.Control.sidebarRow, height)
       case .loading:
         let text = size(title, width)
-        let caption = min(width, title.intrinsicContentSize.width)
         let spinSize = spinner.intrinsicContentSize
-        placeView(spinner, inset + (caption - spinSize.width) / 2, 0, spinSize)
+        placeView(
+          spinner, inset + (min(width, title.intrinsicContentSize.width) - spinSize.width) / 2, 0,
+          spinSize)
         let top = spinSize.height + Theme.Spacing.extraSmall
         placeView(title, inset, top, text)
         return top + text.height
@@ -663,7 +629,6 @@
         let text = size(title, width)
         let hint = detail.isHidden ? .zero : size(detail, width)
         let total = image.height + gap + text.height + (detail.isHidden ? 0 : gap + hint.height)
-        // Match the system unavailable view at standard type sizes, allowing longer text to grow.
         let height = max(detail.isHidden ? 150 : 173, total + 2 * inset)
         let top = (height - total) / 2
         placeView(icon, (bounds.width - image.width) / 2, top, image)

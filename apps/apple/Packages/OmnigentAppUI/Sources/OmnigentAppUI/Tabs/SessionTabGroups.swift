@@ -22,12 +22,9 @@ public import OmnigentUIComponents
 public final class SessionTabGroups {
   /// How many recently shown sessions stay open unless a window says otherwise.
   public static let liveLimit = AppPlatform.isMac ? 6 : 3
-
   var previews = TabPreviewCapture(enabled: false)
-
   /// How many recently shown sessions this window keeps open.
   @ObservationIgnored public var liveLimit = SessionTabGroups.liveLimit
-
   /// What the window shows: a session's tabs or a session-less page; `nil` for nothing.
   public private(set) var page: SidebarDestination? {
     didSet {
@@ -52,7 +49,6 @@ public final class SessionTabGroups {
   @ObservationIgnored var viewChoices: [String: SessionViewChoice] = [:]
   @ObservationIgnored var readingPlaces: [String: [String: TranscriptReadingPlace]] = [:]
   @ObservationIgnored var chromes: [String: SessionChromeState] = [:]
-
   var sideChatStopFailure: String?
   @ObservationIgnored var stopSideChat: (@MainActor (String) async -> Bool)?
   /// Reads a session's saved tabs when its group is made.
@@ -81,29 +77,22 @@ public final class SessionTabGroups {
   @ObservationIgnored public var willClose: (@MainActor (AppTab) -> AppTab)? {
     didSet { for group in groups.values { group.willClose = willClose } }
   }
-
   var gridLibrary = SessionGridLibrary.shared
   var gridAccount: String?
   var gridFocus: String?
-
   /// Creates an empty window.
   public init() {}
-
   /// The shown session's tabs; `nil` on a session-less page.
   public var current: TabStore? { currentSessionID.flatMap { groups[$0] } }
-
   /// The shown session.
   public var currentSessionID: String? {
     guard let grid = currentGrid else { return page?.sessionID }
     return gridFocus.flatMap { grid.sessions.contains($0) ? $0 : nil } ?? grid.lastActive
   }
-
   /// The tabs of the session shown last.
   public var lastShown: TabStore? { recentSessions.first.flatMap { groups[$0] } }
-
   /// The selected tab of the shown session.
   public var selected: AppTab? { current?.selected }
-
   /// Sessions to keep open.
   public var liveSessionIDs: Set<String> {
     let recent = recentSessions.prefix(liveLimit)
@@ -113,9 +102,6 @@ public final class SessionTabGroups {
     if let quickViewSessionID { live.insert(quickViewSessionID) }
     return live.union(agentHeldSessions).union(currentGrid?.sessions ?? [])
   }
-
-  // MARK: Showing
-
   /// Shows a page: a session's tabs (made on first show) or a session-less page.
   public func show(_ destination: SidebarDestination?) {
     if let sessionID = destination?.sessionID { _ = group(sessionID) }
@@ -124,29 +110,20 @@ public final class SessionTabGroups {
     if let page { history.leave(page) }
     present(destination)
   }
-
   /// Goes back to the page shown before this one (Command-[).
-  public func goBack() {
-    if let target = history.goBack(from: page) { present(target) }
-  }
-
+  public func goBack() { if let target = history.goBack(from: page) { present(target) } }
   /// Goes forward to the page Back left (Command-]).
-  public func goForward() {
-    if let target = history.goForward(from: page) { present(target) }
-  }
-
+  public func goForward() { if let target = history.goForward(from: page) { present(target) } }
   private func present(_ destination: SidebarDestination?) {
     if let sessionID = destination?.sessionID { _ = group(sessionID) }
     // A quick view belongs to the board it opened on.
     if destination != page, let id = current?.selectedID { previews.capture(id) }
-    quickViewSessionID = nil
-    page = destination
+    (quickViewSessionID, page) = (nil, destination)
     gridFocus = currentGrid?.lastActive
     restoreGridCells()
     if let sessionID = destination?.sessionID { noteShown(sessionID) }
     onChange?(nil)
   }
-
   /// Leaves the shown session for the most recently shown other one, keeping its tabs.
   @discardableResult
   public func showAway(from sessionIDs: Set<String>) -> Bool {
@@ -154,13 +131,11 @@ public final class SessionTabGroups {
     show(recentSessions.first { !sessionIDs.contains($0) }.map(SidebarDestination.session))
     return true
   }
-
   /// Shows a session with its primary chat selected, as links to its conversation do.
   public func showChat(_ sessionID: String) {
     group(sessionID).open(.chat(sessionID: sessionID))
     show(.session(sessionID))
   }
-
   /// Opens content in its session. Browser and new-tab pages use the currently shown session.
   @discardableResult
   public func open(
@@ -178,26 +153,22 @@ public final class SessionTabGroups {
     if select { show(.session(sessionID)) }
     return tab
   }
-
   /// Selects a tab of any session and shows that session.
   public func select(_ id: String) {
     guard let (sessionID, _) = tab(id) else { return }
     groups[sessionID]?.select(id)
     show(.session(sessionID))
   }
-
   /// Shows other content in a tab of any session, in place.
   public func replace(_ id: String, with content: AppTabContent) {
     guard let (sessionID, _) = tab(id) else { return }
     groups[sessionID]?.replace(id, with: content)
   }
-
   /// Closes a tab of any session.
   public func close(_ id: String) {
     guard let (sessionID, _) = tab(id) else { return }
     groups[sessionID]?.close(id)
   }
-
   /// A session's group, made from its saved tabs when it has none yet.
   public func group(_ sessionID: String) -> TabStore {
     if let group = groups[sessionID] { return group }
@@ -207,16 +178,11 @@ public final class SessionTabGroups {
     var saved = Self.normalized(loaded ?? TabWindowSnapshot(), for: sessionID)
     if let pageInUse { saved = Self.reassigningPages(saved, inUse: pageInUse) }
     let group = TabStore(saved, tilingEnabled: tilingEnabled)
-    group.previews = previews
-    group.willClose = willClose
-    group.stopSideChat = stopSideChat
+    (group.previews, group.willClose, group.stopSideChat) = (previews, willClose, stopSideChat)
     observe(group, sessionID: sessionID)
     groups[sessionID] = group
     return group
   }
-
-  // MARK: Removing
-
   /// Removes sessions' groups without remembering them: the sessions were archived or deleted.
   public func removeSessions(_ sessionIDs: Set<String>) {
     if let displacedSession, sessionIDs.contains(displacedSession) { self.displacedSession = nil }
@@ -224,7 +190,6 @@ public final class SessionTabGroups {
     discardGroups(sessionIDs, release: retire)
     onRemove?(sessionIDs)
   }
-
   func discardGroups(_ sessionIDs: Set<String>, release: (TabStore) -> Void) {
     for sessionID in sessionIDs {
       readingPlaces[sessionID] = nil
@@ -239,12 +204,10 @@ public final class SessionTabGroups {
       onChange?(nil)
     }
   }
-
   func forgetGrid(_ id: String, from account: String) {
     gridLibrary.remove(id, from: account)
     history.remove(sessions: [], grids: [id])
   }
-
   /// Drops every group and the page, closing their pages, when the window moves to another server.
   public func reset() {
     previews.clear()
@@ -252,26 +215,17 @@ public final class SessionTabGroups {
     let previous = groups
     groups = [:]
     for group in previous.values { releaseGroup(group) }
-    recentSessions = []
-    readingPlaces = [:]
-    recentTabs = []
-    viewChoices = [:]
-    chromes = [:]
-    gridFocus = nil
+    (recentSessions, readingPlaces, recentTabs) = ([], [:], [])
+    (viewChoices, chromes, gridFocus) = ([:], [:], nil)
     if page != nil { page = nil }
   }
-
-  // MARK: Internals
-
   func groupChanged(_ sessionID: String) {
     if sessionID == currentSessionID, let current { noteShownTabs(of: current, in: sessionID) }
     onChange?(sessionID)
   }
-
   private func noteShownTabs(of group: TabStore, in sessionID: String) {
     for tab in group.shownTabs.reversed() { noteTab(tab.id, in: sessionID) }
   }
-
   private func noteShown(_ sessionID: String) {
     let group = group(sessionID)
     if recentSessions.first != sessionID {
@@ -282,14 +236,12 @@ public final class SessionTabGroups {
     }
     noteShownTabs(of: group, in: sessionID)
   }
-
   private func noteTab(_ id: String, in sessionID: String) {
     guard recentTabs.first?.id != id || recentTabs.first?.sessionID != sessionID else { return }
     recentTabs.removeAll { $0.id == id }
     recentTabs.insert((id, sessionID), at: 0)
     if recentTabs.count > 32 { recentTabs.removeLast(recentTabs.count - 32) }
   }
-
   nonisolated static func belongsInGroup(_ content: AppTabContent) -> Bool {
     switch content {
     case .newSession, .nestedSession, .inbox, .canvas, .automations, .workflows, .usage, .project,
@@ -298,7 +250,6 @@ public final class SessionTabGroups {
     default: true
     }
   }
-
   nonisolated static func normalized(_ snapshot: TabWindowSnapshot, for sessionID: String)
     -> TabWindowSnapshot
   {
@@ -333,9 +284,6 @@ public final class SessionTabGroups {
     normalized.alternatePanes = snapshot.alternatePanes
     return normalized
   }
-
-  // MARK: Keep Alive
-
   /// A tab of any session, with its session.
   public func tab(_ id: String) -> (sessionID: String, tab: AppTab)? {
     // A titlebar status reader for the shown group need only observe that group's tabs.
@@ -346,7 +294,6 @@ public final class SessionTabGroups {
     }
     return nil
   }
-
   func readingPlace(for tab: AppTab) -> TranscriptReadingPlace? {
     guard tab.content.conversationID != nil, let owner = tab.content.sessionID else { return nil }
     if let place = readingPlaces[owner]?[tab.id] { return place }
@@ -354,7 +301,6 @@ public final class SessionTabGroups {
     readingPlaces[owner, default: [:]][tab.id] = place
     return place
   }
-
   /// The tabs whose content stays built.
   public func keptAlive(limit: Int = TabStore.keptAliveLimit) -> [AppTab] {
     var places = KeptPlaces(conversations: limit)
@@ -381,41 +327,33 @@ public final class SessionTabGroups {
       groups[sessionID]?.tabs.filter { kept.contains($0.id) } ?? []
     }
   }
-
   func replacePreviewScope() {
     previews.invalidate()
     previews = TabPreviewCapture(enabled: savedTabAccount != nil)
     for group in groups.values { group.previews = previews }
   }
-
   func setTilingEnabled(_ enabled: Bool) {
     guard tilingEnabled != enabled else { return }
     tilingEnabled = enabled
     for store in groups.values { store.setTilingEnabled(enabled) }
   }
-
   func viewChoice(_ sessionID: String) -> SessionViewChoice {
     if let choice = viewChoices[sessionID] { return choice }
     let choice = SessionViewChoice()
     viewChoices[sessionID] = choice
     return choice
   }
-
   func viewMode(_ sessionID: String) -> SessionViewMode { viewChoice(sessionID).mode ?? .chat }
-
   func setViewMode(_ mode: SessionViewMode, for sessionID: String) {
     let choice = viewChoice(sessionID)
     if choice.mode != mode { choice.mode = mode }
   }
-
   nonisolated static func selectsHarness(_ snapshot: TabWindowSnapshot) -> Bool {
     snapshot.tabs.contains { $0.id == snapshot.selectedID && $0.content.kind == .agentTerminal }
   }
-
   func matchesSavedAccount(server: String, viewer: String) -> Bool {
     savedTabAccount?.server == server && savedTabAccount?.viewer == viewer
   }
-
   func suspendSessions(_ sessionIDs: Set<String>) {
     onUnavailable?(sessionIDs)
     let shown = page?.sessionID
@@ -423,7 +361,6 @@ public final class SessionTabGroups {
     discardGroups(sessionIDs, release: releaseGroup)
     if page == nil, let shown, sessionIDs.contains(shown) { displacedSession = shown }
   }
-
   func reconcileListed(_ listed: [String: Bool]) {
     if onListed?(listed) == true { restoreUntouchedGroups() }
     guard let id = displacedSession, let archived = listed[id] else { return }
@@ -437,11 +374,8 @@ final class SessionViewChoice {
   var mode: SessionViewMode?
 }
 
-// MARK: - Lifecycle
-
 struct SessionTabsLifecycle {
   let session: ServerSession
-
   func reconcile(_ latest: SessionPresence, known: inout SessionPresence) {
     let current = latest.account == known.account ? latest.holding(known) : latest
     defer { known = current }
@@ -465,14 +399,12 @@ struct SessionTabsLifecycle {
     let absent = gone.subtracting(archived)
     if !absent.isEmpty { tabs.suspendSessions(absent) }
   }
-
   func suspendMissing(_ missing: Set<String>) {
     guard !missing.isEmpty, let server = session.connection.connectedServer,
       session.tabs.matchesSavedAccount(server: server.baseUrl, viewer: server.userId)
     else { return }
     session.tabs.suspendSessions(missing)
   }
-
   var missingSessions: Set<String> {
     let list = session.connection.sessionList
     let answers = session.openSessionIDs.compactMap { id in
@@ -483,23 +415,17 @@ struct SessionTabsLifecycle {
       }
     }
     let listed = Set(
-      answers.lazy.filter(\.answeredNotFound).map(\.id).filter {
-        list.archivedByID[$0] != nil
-      })
+      answers.lazy.filter(\.answeredNotFound).map(\.id).filter { list.archivedByID[$0] != nil })
     return Self.missing(answers, isListLoaded: list.isLoaded, listed: listed)
   }
-
   static func missing(
     _ answers: [SessionAnswer], isListLoaded: Bool, listed: Set<String>
   ) -> Set<String> {
     Set(
-      answers.filter { answer in
-        if answer.isClosed { return true }
-        return answer.answeredNotFound && isListLoaded && !listed.contains(answer.id)
-      }
-      .map(\.id))
+      answers.filter {
+        $0.isClosed || ($0.answeredNotFound && isListLoaded && !listed.contains($0.id))
+      }.map(\.id))
   }
-
   var presence: SessionPresence {
     let list = session.connection.sessionList
     guard list.isLoaded else { return SessionPresence() }
@@ -509,11 +435,9 @@ struct SessionTabsLifecycle {
     }
     return SessionPresence(
       account: account, live: !connection.isShowingSavedList && !connection.isOffline,
-      isLoaded: true, loadRevision: list.loadRevision,
-      archivedByID: list.archivedByID,
+      isLoaded: true, loadRevision: list.loadRevision, archivedByID: list.archivedByID,
       departing: list.departing)
   }
-
   static func departed(previous: [String: Bool], current: [String: Bool]) -> Set<String> {
     Set(
       previous.compactMap { id, wasArchived in
@@ -540,15 +464,12 @@ struct SessionPresence: Equatable {
   var loadRevision = 0
   var archivedByID: [String: Bool] = [:]
   var departing: Set<String> = []
-
   func holding(_ known: Self) -> Self {
     var held = self
     for id in departing { held.archivedByID[id] = known.archivedByID[id] }
     return held
   }
 }
-
-// MARK: - Session Grids
 
 nonisolated struct SessionGrid: Codable, Equatable, Identifiable {
   let id: String
@@ -557,9 +478,7 @@ nonisolated struct SessionGrid: Codable, Equatable, Identifiable {
   var terminalSessions: Set<String> = []
   var showsWorkspace = false
   var lastActive: String
-
   var sessions: [String] { layout.keys }
-
   func title(_ sessionTitle: (String) -> String?) -> String {
     name ?? sessions.map { sessionTitle($0) ?? $0 }.joined(separator: " + ")
   }
@@ -570,29 +489,21 @@ final class SessionGridLibrary {
   static let shared = SessionGridLibrary()
   private let defaults: UserDefaults
   private var accounts: [String: [SessionGrid]] = [:]
-
   init(defaults: UserDefaults = .standard) { self.defaults = defaults }
-
   func load(_ account: String) {
     guard accounts[account] == nil else { return }
-    let saved =
-      defaults.data(forKey: key(account)).flatMap {
-        try? JSONDecoder().decode([SessionGrid].self, from: $0)
-      } ?? []
+    let saved = DefaultsJSON.load(forKey: key(account), from: defaults, fallback: [SessionGrid]())
     accounts[account] = saved.filter {
       $0.layout.isValid && (2...4).contains($0.sessions.count)
         && $0.sessions.contains($0.lastActive)
     }
   }
-
   func grids(_ account: String?) -> [SessionGrid] { account.flatMap { accounts[$0] } ?? [] }
-
   func add(_ grid: SessionGrid, to account: String) {
     load(account)
     accounts[account, default: []].append(grid)
     save(account)
   }
-
   func update(_ id: String, in account: String, _ edit: (inout SessionGrid) -> Void) {
     guard var rows = accounts[account], let index = rows.firstIndex(where: { $0.id == id }) else {
       return
@@ -602,35 +513,30 @@ final class SessionGridLibrary {
     accounts[account] = rows
     save(account)
   }
-
   func remove(_ id: String, from account: String) {
     accounts[account]?.removeAll { $0.id == id }
     save(account)
   }
-
   private func key(_ account: String) -> String { "OmnigentSessionGrids.\(account)" }
-
   private func save(_ account: String) {
-    guard let rows = accounts[account], let data = try? JSONEncoder().encode(rows) else { return }
-    defaults.set(data, forKey: key(account))
+    guard let rows = accounts[account] else { return }
+    DefaultsJSON.save(rows, forKey: key(account), to: defaults, label: "session grids") {
+      try JSONEncoder().encode($0)
+    }
   }
 }
 
 extension SessionTabGroups {
   var savedGrids: [SessionGrid] { gridLibrary.grids(gridAccount) }
-
   var currentGrid: SessionGrid? {
-    guard let id = currentGridID else { return nil }
-    return savedGrids.first { $0.id == id }
+    currentGridID.flatMap { id in savedGrids.first { $0.id == id } }
   }
-
   func useGrids(account: String?) {
     if let account { gridLibrary.load(account) }
     guard gridAccount != account else { return }
     gridAccount = account
     restoreGridCells()
   }
-
   func restoreGridCells() {
     guard let grid = currentGrid else { return }
     for id in grid.sessions {
@@ -639,14 +545,12 @@ extension SessionTabGroups {
     }
     chrome(grid.lastActive).panel.startsShown(grid.showsWorkspace)
   }
-
   func stepGridCell(_ step: Int) {
     guard let grid = currentGrid, let active = currentSessionID,
       let index = grid.sessions.firstIndex(of: active)
     else { return }
     focusGridCell(grid.sessions[(index + step + grid.sessions.count) % grid.sessions.count])
   }
-
   func gridSplit(_ added: String, beside target: String, edge: TabPaneEdge) {
     guard let account = gridAccount, target != added else { return }
     if let grid = currentGrid {
@@ -674,7 +578,6 @@ extension SessionTabGroups {
       show(.grid(id))
     }
   }
-
   func focusGridCell(_ id: String) {
     guard let grid = currentGrid, let account = gridAccount, grid.sessions.contains(id) else {
       return
@@ -686,19 +589,16 @@ extension SessionTabGroups {
       $0.showsWorkspace = shows
     }
   }
-
   private func inheritGridWorkspace(to id: String, shown: Bool) -> Bool {
     gridFocus = id
     let destination = chrome(id).panel
     destination.startsShown(shown)
     return destination.isShown
   }
-
   func moveGridCell(_ source: String, beside target: String, edge: TabPaneEdge?) {
     guard let grid = currentGrid, source != target, grid.sessions.contains(target) else { return }
     arrangeGrid(grid.id, layout: grid.layout.moving(source, to: target, edge: edge), focus: source)
   }
-
   func arrangeGrid(_ id: String, layout: PaneLayout<String>, focus: String) {
     guard let grid = currentGrid, grid.id == id, let account = gridAccount,
       layout.isValid, Set(layout.keys) == Set(grid.sessions), grid.sessions.contains(focus)
@@ -706,17 +606,14 @@ extension SessionTabGroups {
     gridLibrary.update(id, in: account) { $0.layout = layout }
     focusGridCell(focus)
   }
-
   func removeGridCell(_ id: String) {
     if let grid = currentGrid { trimGrid(grid, removing: [id]) }
   }
-
   func trimGrids(removing ids: Set<String>) {
     for grid in savedGrids where !ids.isDisjoint(with: grid.sessions) {
       trimGrid(grid, removing: ids)
     }
   }
-
   private func trimGrid(_ grid: SessionGrid, removing ids: Set<String>) {
     guard let account = gridAccount else { return }
     let remaining = ids.reduce(Optional(grid.layout)) { $0?.removing($1) }
@@ -732,22 +629,17 @@ extension SessionTabGroups {
       closingFocus.map { inheritGridWorkspace(to: active, shown: chrome($0).panel.isShown) }
       ?? grid.showsWorkspace
     gridLibrary.update(grid.id, in: account) {
-      $0.layout = remaining
-      $0.lastActive = active
-      $0.showsWorkspace = showsWorkspace
+      ($0.layout, $0.lastActive, $0.showsWorkspace) = (remaining, active, showsWorkspace)
       $0.terminalSessions.subtract(ids)
     }
   }
-
   func deleteGrid(_ id: String) {
     guard let account = gridAccount else { return }
     if currentGrid?.id == id { show(currentSessionID.map(SidebarDestination.session)) }
     forgetGrid(id, from: account)
   }
-
   func renameGrid(_ id: String, to name: String) {
     guard let account = gridAccount else { return }
-    let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-    gridLibrary.update(id, in: account) { $0.name = trimmed.isEmpty ? nil : trimmed }
+    gridLibrary.update(id, in: account) { $0.name = name.trimmedNonEmpty }
   }
 }

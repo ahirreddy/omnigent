@@ -14,11 +14,7 @@ nonisolated extension OmnigentCoreFFI.SessionListStatus: @retroactive CaseIterab
   public static let allCases: [Self] = [.idle, .running, .needsResponse]
   /// Stable string key matching the wire status name.
   public var rawValue: String {
-    switch self {
-    case .idle: "idle"
-    case .running: "running"
-    case .needsResponse: "needsResponse"
-    }
+    self == .idle ? "idle" : self == .running ? "running" : "needsResponse"
   }
 }
 /// One session row backed by ``OmnigentCoreFFI/SessionSummary`` plus attention and mute flags.
@@ -78,24 +74,22 @@ nonisolated extension OmnigentCoreFFI.SessionFilter: @retroactive CaseIterable,
 {
   /// All session filters.
   public static let allCases: [Self] = [.all, .running, .needsResponse, .archived]
+  private static let info: [Self: (raw: String, title: String, symbol: String)] = [
+    .all: ("all", "All sessions", "tray.full"),
+    .running: ("running", "Running", "circle.dotted.circle"),
+    .needsResponse: ("needsResponse", "Needs you", "hand.raised"),
+    .archived: ("archived", "Archived", "archivebox"),
+  ]
   /// Identity initializer for callers converting from the core record.
   public init(_ filter: Self) { self = filter }
   /// The filter itself.
   public var id: Self { self }
   /// Stable wire filter name.
-  public var rawValue: String { metadata.raw }
+  public var rawValue: String { Self.info[self]?.raw ?? "all" }
   /// Display title.
-  public var title: String { metadata.title }
+  public var title: String { Self.info[self]?.title ?? "All sessions" }
   /// SF Symbol for the filter.
-  public var systemImage: String { metadata.symbol }
-  private var metadata: (raw: String, title: String, symbol: String) {
-    switch self {
-    case .all: ("all", "All sessions", "tray.full")
-    case .running: ("running", "Running", "circle.dotted.circle")
-    case .needsResponse: ("needsResponse", "Needs you", "hand.raised")
-    case .archived: ("archived", "Archived", "archivebox")
-    }
-  }
+  public var systemImage: String { Self.info[self]?.symbol ?? "tray.full" }
 }
 /// Load phase of a session list.
 nonisolated public enum SessionListPhase: Hashable, Sendable {
@@ -125,9 +119,8 @@ nonisolated public struct SessionListViewState: Hashable, Sendable {
     attentionCounts: [String: Int] = [:], filterCounts: [SessionFilter: Int] = [:],
     phase: SessionListPhase = .loaded, now: Date? = nil
   ) {
-    (self.sessions, self.filter, self.unreadIds) = (sessions, filter, unreadIds)
-    (self.attentionCounts, self.filterCounts, self.phase) = (attentionCounts, filterCounts, phase)
-    self.now = now
+    (self.attentionCounts, self.filterCounts, self.filter) = (attentionCounts, filterCounts, filter)
+    (self.sessions, self.unreadIds, self.phase, self.now) = (sessions, unreadIds, phase, now)
   }
 }
 /// Session list actions; `nil` hides or disables the corresponding control.
@@ -212,15 +205,12 @@ public struct SessionListActions {
     webURL: (@MainActor (SessionSummary) -> URL?)? = nil,
     newSession: (@MainActor () -> Void)? = nil, retry: (@MainActor () -> Void)? = nil
   ) {
-    (self.setPinned, self.setArchived, self.rename) = (setPinned, setArchived, rename)
-    (self.setUnread, self.share, self.fork) = (setUnread, share, fork)
-    (self.moveToProject, self.stop, self.delete) = (moveToProject, stop, delete)
-    (self.leave, self.openInNewWindow, self.webURL) = (leave, openInNewWindow, webURL)
-    (self.newSession, self.retry) = (newSession, retry)
+    (self.openInNewWindow, self.moveToProject, self.share) = (openInNewWindow, moveToProject, share)
+    (self.setPinned, self.setArchived, self.newSession) = (setPinned, setArchived, newSession)
+    (self.setUnread, self.rename, self.delete, self.webURL) = (setUnread, rename, delete, webURL)
+    (self.fork, self.stop, self.leave, self.retry) = (fork, stop, leave, retry)
   }
 }
-
-// MARK: - SessionGroupSort
 /// Ordering mode for a sidebar group (Pinned or a project).
 nonisolated public enum SessionGroupSort: String, Hashable, Sendable, CaseIterable, Codable {
   case recent
@@ -229,12 +219,8 @@ nonisolated public enum SessionGroupSort: String, Hashable, Sendable, CaseIterab
   case custom
   /// Menu display title.
   public var title: String {
-    switch self {
-    case .recent: "Recent activity"
-    case .name: "Name"
-    case .created: "Date created"
-    case .custom: "Custom"
-    }
+    self == .recent
+      ? "Recent activity" : self == .name ? "Name" : self == .created ? "Date created" : "Custom"
   }
 }
 /// Sidebar group with independent session sorting.
@@ -242,12 +228,7 @@ nonisolated public enum SessionGroup: Hashable, Sendable {
   case pinned
   case project(String)
   /// Persistence key for this group's sort and custom order.
-  public var key: String {
-    switch self {
-    case .pinned: "pinned"
-    case .project(let id): "project:\(id)"
-    }
-  }
+  public var key: String { if case .project(let id) = self { "project:\(id)" } else { "pinned" } }
 }
 /// Per-group sort selection and per-project custom session order persisted per server.
 nonisolated public struct SessionGroupSorts: Hashable, Sendable, Codable {
@@ -316,41 +297,39 @@ nonisolated public struct SessionGroupSorts: Hashable, Sendable, Codable {
   /// Prunes deleted projects and removed sessions from saved sorts and custom orders.
   public mutating func prune(to state: SidebarViewState, isSearching: Bool) {
     guard state.display.groupBy == .default else { return }
-    let hidesSessions = isSearching || state.quickFilter != nil || state.display.show == .archived
-    let complete = state.projects.filter { project in
-      !hidesSessions && customOrder[SessionGroup.project(project.id).key] != nil
-        && state.paging.loadedProjects.contains(project.id)
-        && !state.paging.projectsWithMore.contains(project.id)
-    }
     if state.projectSort != nil { keep(projects: Set(state.projects.map(\.id))) }
+    guard !isSearching, state.quickFilter == nil, state.display.show != .archived else { return }
+    let complete = state.projects.filter {
+      customOrder[SessionGroup.project($0.id).key] != nil
+        && state.paging.loadedProjects.contains($0.id)
+        && !state.paging.projectsWithMore.contains($0.id)
+    }
     let families = Dictionary(
-      state.list.sessions.compactMap { session in session.family.map { (session.id, $0.id) } },
+      state.list.sessions.compactMap { row in row.family.map { (row.id, $0.id) } },
       uniquingKeysWith: { first, _ in first })
     keep(
-      members: Dictionary(
-        complete.map { project in
-          (project.id, Set(project.sessionIds + project.sessionIds.compactMap { families[$0] }))
-        }, uniquingKeysWith: { first, _ in first }))
+      members: complete.keyed(by: \.id).mapValues {
+        Set($0.sessionIds + $0.sessionIds.compactMap { families[$0] })
+      })
   }
 }
 nonisolated extension SessionGroupSort {
   func ordered(
     _ sessions: [SessionSummary], createdAt: (SessionSummary) -> Int64, custom: [String]
   ) -> [SessionSummary] {
-    switch self {
-    case .recent: return Self.stablySorted(sessions) { $0.updatedAt > $1.updatedAt }
-    case .name:
-      return Self.stablySorted(sessions) {
-        $0.title.localizedStandardCompare($1.title) == .orderedAscending
-      }
-    case .created: return Self.stablySorted(sessions) { createdAt($0) > createdAt($1) }
-    case .custom:
-      let place = Dictionary(
-        zip(custom, custom.indices), uniquingKeysWith: { first, _ in first })
+    if self == .custom {
+      let place = Dictionary(zip(custom, custom.indices), uniquingKeysWith: { first, _ in first })
       return sessions.filter { place[$0.orderKey] == nil }
         + Self.stablySorted(sessions.filter { place[$0.orderKey] != nil }) {
           (place[$0.orderKey] ?? 0) < (place[$1.orderKey] ?? 0)
         }
+    }
+    return Self.stablySorted(sessions) {
+      self == .recent
+        ? $0.updatedAt > $1.updatedAt
+        : self == .created
+          ? createdAt($0) > createdAt($1)
+          : $0.title.localizedStandardCompare($1.title) == .orderedAscending
     }
   }
   private static func stablySorted(
@@ -373,51 +352,34 @@ nonisolated extension Array where Element: Identifiable {
   }
   func moved(_ id: Element.ID, _ move: ProjectMove) -> [Element] {
     guard let from = firstIndex(where: { $0.id == id }) else { return [] }
-    let to =
-      switch move {
-      case .upOne: from - 1
-      case .downOne: from + 1
-      case .top: 0
-      case .bottom: count - 1
-      }
+    let to = move == .upOne ? from - 1 : move == .downOne ? from + 1 : move == .top ? 0 : count - 1
     return indices.contains(to) ? reordered(moving: id, onto: self[to].id) : []
   }
 }
-
-// MARK: - SessionAttention
 nonisolated extension OmnigentCoreFFI.AttentionState: @retroactive CaseIterable,
   @retroactive Comparable
 {
   /// All attention states in urgency precedence order.
   public static let allCases: [Self] = [.needsYou, .failed, .working, .unread, .idle]
+  private static let info: [Self: (rank: Int, label: String)] = [
+    .needsYou: (0, "Needs you"), .failed: (1, "Failed"), .working: (2, "Running"),
+    .unread: (3, "Unread"), .idle: (4, "Idle"),
+  ]
   /// Identity initializer for callers converting from the core record.
   public init(_ state: Self) { self = state }
   /// Derives attention state from list status and optional failure message.
   public init(status: SessionListStatus, failure: String?) {
-    switch status {
-    case .needsResponse: self = .needsYou
-    case .running: self = .working
-    case .idle: self = failure == nil ? .idle : .failed
-    }
+    self =
+      status == .needsResponse
+      ? .needsYou : status == .running ? .working : failure == nil ? .idle : .failed
   }
   /// Precedence rank (`0` is most urgent).
-  public var rawValue: Int { metadata.rank }
+  public var rawValue: Int { Self.info[self]?.rank ?? 4 }
   /// Short accessibility and tooltip label.
-  public var label: String { metadata.label }
+  public var label: String { Self.info[self]?.label ?? "Idle" }
   /// Orders more urgent states first.
   public static func < (lhs: Self, rhs: Self) -> Bool { lhs.rawValue < rhs.rawValue }
-  private var metadata: (rank: Int, label: String) {
-    switch self {
-    case .needsYou: (0, "Needs you")
-    case .failed: (1, "Failed")
-    case .working: (2, "Running")
-    case .unread: (3, "Unread")
-    case .idle: (4, "Idle")
-    }
-  }
 }
-
-// MARK: - SessionFamilyInfo
 nonisolated extension OmnigentCoreFFI.SessionFamily {
   /// Representative session id.
   public var representativeID: String? { representativeId }
@@ -436,8 +398,6 @@ nonisolated extension OmnigentCoreFFI.SessionFamily {
       pinned: isPinned, pinnedAt: pinnedAt)
   }
 }
-
-// MARK: - SessionProject
 /// A project folder in the sidebar's Projects section.
 nonisolated public struct SessionProject: Hashable, Sendable, Identifiable {
   /// Stable folder identifier.
@@ -464,8 +424,7 @@ nonisolated public struct SessionProject: Hashable, Sendable, Identifiable {
       return nil
     }
     if let id = info.projectID, let project = projectsByID[id] { return project }
-    guard let name = info.projectLabel, !name.isEmpty else { return nil }
-    return Self(id: name, name: name, sessionIds: [])
+    return info.projectLabel?.nilIfEmpty.map { Self(id: $0, name: $0, sessionIds: []) }
   }
   /// Creates a sidebar project folder.
   public init(
@@ -476,24 +435,17 @@ nonisolated public struct SessionProject: Hashable, Sendable, Identifiable {
     (self.icon, self.isMuted) = (icon, isMuted)
   }
 }
-
-// MARK: - SessionRowPullRequest
 /// Stored PR summary shown in a sidebar row tooltip, backed by ``OmnigentCoreFFI/RowPullRequest``.
 nonisolated public struct SessionRowPullRequest: Hashable, Sendable {
+  private static let statusLabels: [PullRequestStatus: String] = [
+    .open: "Open", .draft: "Draft", .merged: "Merged", .closed: "Closed",
+  ]
   /// Core pull request record.
   public var record: OmnigentCoreFFI.RowPullRequest
   /// Pull request number.
   public var number: UInt64 { record.number }
   /// Display status label (`"Open"`, `"Draft"`, `"Merged"`, `"Closed"`), or `nil`.
-  public var status: String? {
-    switch record.status {
-    case .open: "Open"
-    case .draft: "Draft"
-    case .merged: "Merged"
-    case .closed: "Closed"
-    case .unknown: nil
-    }
-  }
+  public var status: String? { Self.statusLabels[record.status] }
   /// Timestamp when the host last fetched this PR.
   public var checkedAt: Date? { record.checkedAt?.unixDate }
   /// Wraps a core pull request record directly.

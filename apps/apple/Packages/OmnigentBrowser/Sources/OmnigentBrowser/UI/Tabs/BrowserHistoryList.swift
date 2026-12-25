@@ -8,8 +8,9 @@ public import OmnigentPlatform
 #endif
 
 enum HistoryVisitAction: CaseIterable {
-  case open, newTab, remove
-
+  case open
+  case newTab
+  case remove
   func title(locale: Locale) -> String {
     switch self {
     case .open: String(localized: "Open", locale: locale)
@@ -22,7 +23,6 @@ enum HistoryVisitAction: CaseIterable {
 /// Search, visit selection and removal for one profile's history.
 public final class BrowserHistoryController: NativeViewController {
   private let panel: BrowserHistoryPanel
-
   /// Opens a visit in this tab or a new one, and optionally offers data management.
   public init(
     store: BrowserHistoryStore, open: @escaping (URL, Bool) -> Void,
@@ -31,11 +31,8 @@ public final class BrowserHistoryController: NativeViewController {
     panel = BrowserHistoryPanel(store: store, open: open, clearData: clearData)
     super.init(nibName: nil, bundle: nil)
   }
-
   @available(*, unavailable)
   required init?(coder: NSCoder) { nil }
-
-  /// Keeps table selection and query through store changes.
   public override func loadView() { view = panel }
 }
 
@@ -46,7 +43,6 @@ final class BrowserHistoryPanel: NativeLayoutView {
   private let observation = NativeObservation()
   private var localeChange: NotificationCenter.ObservationToken?
   private var timeZoneChange: (any NSObjectProtocol)?
-
   private let heading = NativeLabel.browser("", style: .title2)
   private let search = NativeSearchField(id: "browser.history.search")
   private let list: NativeListView<Date, UUID>
@@ -56,7 +52,6 @@ final class BrowserHistoryPanel: NativeLayoutView {
   private let done = NativeButton.bordered("Done", role: .primary, id: "browser.history.done")
   private let error = NativeLabel.browser("", lines: 2, style: .caption1)
   private let root = NativeStack(.vertical)
-
   private var query = ""
   private var visitByID: [UUID: BrowserHistoryVisit] = [:]
   private var hasLoaded = false
@@ -65,20 +60,16 @@ final class BrowserHistoryPanel: NativeLayoutView {
   private var locale = Locale.current
   private var timeFormat = Date.FormatStyle(date: .omitted, time: .shortened)
   private var dayFormat = Date.FormatStyle(date: .complete, time: .omitted)
-
   init(
-    store: BrowserHistoryStore, open: @escaping (URL, Bool) -> Void,
-    clearData: (() -> Void)? = nil
+    store: BrowserHistoryStore, open: @escaping (URL, Bool) -> Void, clearData: (() -> Void)? = nil
   ) {
-    self.store = store
-    self.open = open
-    self.clearDataAction = clearData
+    (self.store, self.open, self.clearDataAction) = (store, open, clearData)
     list = NativeListView(
       style: browserValue(mac: .inset, touch: .insetGrouped),
       rowHeight: browserValue(mac: .fixed(38), touch: .automatic(estimated: 66)))
     super.init(frame: .zero)
     configureAccessibility(id: "browser.history", role: .group, isElement: true)
-    applyGroupedBackground()
+    applyTouchBackground(.grouped)
     heading.font = NativeFont.preferredFont(forTextStyle: .title2).boldVariant()
     heading.isHeading = true
     error.textColor = .systemRed
@@ -86,16 +77,13 @@ final class BrowserHistoryPanel: NativeLayoutView {
     remove.isEnabled = false
     configureList()
     configureActions()
-
     let header = NativeStack(
-      .horizontal, spacing: 12, insets: ContentInsets(horizontal: 14, vertical: 10),
-      alignment: .center)
+      .horizontal, spacing: 12, insets: ContentInsets(horizontal: 14, vertical: 10))
     header.append(heading)
     header.appendSpace()
     header.append(search, fixed: 220)
     let footer = NativeStack(
-      .horizontal, spacing: 8, insets: ContentInsets(horizontal: 12, vertical: 10),
-      alignment: .center)
+      .horizontal, spacing: 8, insets: ContentInsets(horizontal: 12, vertical: 10))
     footer.append(remove)
     footer.append(clear)
     footer.append(error, share: 1)
@@ -105,7 +93,6 @@ final class BrowserHistoryPanel: NativeLayoutView {
     root.append(NativeRule(.horizontal))
     root.append(footer)
     addSubview(root)
-
     updateLocale()
     localeChange = NotificationCenter.default.addObserver(
       of: Locale.self, for: .currentLocaleDidChange
@@ -115,11 +102,9 @@ final class BrowserHistoryPanel: NativeLayoutView {
     ) { [weak self] _ in MainActor.assumeIsolated { self?.updateLocale() } }
     observation.observe { [weak self] in self?.refresh() }
   }
-
   isolated deinit {
     if let timeZoneChange { NotificationCenter.default.removeObserver(timeZoneChange) }
   }
-
   private func configureList() {
     list.selectionMode = .multiple
     list.activationPolicy = .doubleClick
@@ -133,8 +118,9 @@ final class BrowserHistoryPanel: NativeLayoutView {
       guard let self, let visit = visitByID[id], let row = view as? HistoryVisitRowView else {
         return
       }
-      let summary = row.configure(visit, timeFormat: timeFormat)
-      row.configureAccessibility(label: summary, isElement: browserValue(mac: false, touch: true))
+      row.configureAccessibility(
+        label: row.configure(visit, timeFormat: timeFormat),
+        isElement: browserValue(mac: false, touch: true))
       row.setMobileCustomActions(
         HistoryVisitAction.allCases.map { action in
           (
@@ -145,7 +131,14 @@ final class BrowserHistoryPanel: NativeLayoutView {
     }
     list.onSelectionChanged = { [weak self] _ in self?.syncSelectionState() }
     list.onActivate = { [weak self] id, _ in _ = self?.perform(.open, id: id) }
-    list.contextMenu = { [weak self] id in self?.contextMenuActions(for: id) ?? [] }
+    list.contextMenu = { [weak self] id in
+      guard let self, visitByID[id] != nil else { return [] }
+      return HistoryVisitAction.allCases.map { action in
+        NativeListAction(title: action.title(locale: locale), isDestructive: action == .remove) {
+          [weak self] in _ = self?.perform(action, id: id)
+        }
+      }
+    }
     list.trailingSwipeActions = { [weak self] id in
       guard let self, visitByID[id] != nil else { return [] }
       return [
@@ -156,7 +149,6 @@ final class BrowserHistoryPanel: NativeLayoutView {
       ]
     }
   }
-
   private func configureActions() {
     search.onChange = { [weak self] text in
       guard let self, query != text else { return }
@@ -175,32 +167,20 @@ final class BrowserHistoryPanel: NativeLayoutView {
       }
     }
     remove.onPress = { [weak self] in
-      guard let self else { return }
-      let selected = selectedVisitIDs
-      guard !selected.isEmpty else { return }
-      store.remove(visitIDs: selected)
+      guard let self, !selectedVisitIDs.isEmpty else { return }
+      store.remove(visitIDs: selectedVisitIDs)
       list.setSelection([])
       syncSelectionState()
     }
     clear.onPress = { [weak self] in
-      guard let self, let action = clearDataAction else { return }
-      BrowserSheets.dismiss(from: self, completion: action)
+      if let self, let action = clearDataAction {
+        BrowserSheets.dismiss(from: self, completion: action)
+      }
     }
     done.onPress = { [weak self] in if let self { BrowserSheets.dismiss(from: self) } }
   }
-
   private var selectedVisitIDs: Set<UUID> { list.selection.filter { visitByID[$0] != nil } }
   private func syncSelectionState() { remove.isEnabled = !selectedVisitIDs.isEmpty }
-
-  private func contextMenuActions(for id: UUID) -> [NativeListAction] {
-    guard visitByID[id] != nil else { return [] }
-    return HistoryVisitAction.allCases.map { action in
-      NativeListAction(title: action.title(locale: locale), isDestructive: action == .remove) {
-        [weak self] in _ = self?.perform(action, id: id)
-      }
-    }
-  }
-
   private func perform(_ action: HistoryVisitAction, id: UUID) -> Bool {
     guard let visit = visitByID[id] else { return false }
     switch action {
@@ -211,10 +191,8 @@ final class BrowserHistoryPanel: NativeLayoutView {
     }
     return true
   }
-
   private func updateLocale() {
-    calendar = .current
-    locale = .current
+    (calendar, locale) = (.current, .current)
     dayFormat = Date.FormatStyle(
       date: .complete, time: .omitted, locale: locale, calendar: calendar,
       timeZone: calendar.timeZone)
@@ -233,19 +211,16 @@ final class BrowserHistoryPanel: NativeLayoutView {
     hasLoaded = false
     refresh()
   }
-
   private func refresh() {
     let visits = store.visits(matching: query)
     if !hasLoaded || visits != lastVisits {
-      hasLoaded = true
-      lastVisits = visits
+      (hasLoaded, lastVisits) = (true, visits)
       visitByID = Dictionary(visits.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-      let sections = BrowserHistoryStore.visitsByDay(visits, calendar: calendar).map { group in
-        NativeListSection(
-          id: group.day, header: .title(group.day.formatted(dayFormat)),
-          rows: group.visits.map(\.id))
-      }
-      list.apply(sections: sections)
+      list.apply(
+        sections: BrowserHistoryStore.visitsByDay(visits, calendar: calendar).map {
+          NativeListSection(
+            id: $0.day, header: .title($0.day.formatted(dayFormat)), rows: $0.visits.map(\.id))
+        })
       let retained = selectedVisitIDs
       if retained != list.selection { list.setSelection(retained) }
     }
@@ -259,7 +234,6 @@ final class BrowserHistoryPanel: NativeLayoutView {
     syncSelectionState()
     requestLayout()
   }
-
   override func arrange(in rect: CGRect) { root.place(in: keyboardAdjustedBounds(in: rect)) }
 }
 
@@ -268,20 +242,16 @@ private final class HistoryVisitRowView: NativeLayoutView {
   private let page = NativeLabel.browser()
   private let address = NativeLabel.browser("", secondary: true, style: .caption1)
   private var isAccessibilitySize = false
-
   init() {
     super.init(frame: .zero)
-    for label in [clock, page, address] {
-      label.configureAccessibility(isElement: false)
-      addSubview(label)
-    }
+    for label in [clock, page, address] { label.configureAccessibility(isElement: false) }
+    addSubviews([clock, page, address])
     applyFonts()
     onAppearanceChange { [weak self] in
       self?.applyFonts()
       self?.invalidateMeasurement()
     }
   }
-
   @discardableResult
   func configure(_ visit: BrowserHistoryVisit, timeFormat: Date.FormatStyle) -> String {
     let time = visit.date.formatted(timeFormat)
@@ -291,79 +261,66 @@ private final class HistoryVisitRowView: NativeLayoutView {
     address.value = url
     requestLayout()
     return [time, visit.title.isEmpty || visit.title == url ? nil : visit.title, url]
-      .compactMap { $0 }.joined(separator: ", ")
+      .compactMap(\.self).joined(separator: ", ")
   }
-
-  #if os(macOS)
-    private func applyFonts() {
-      clock.font = .monospacedDigit(
-        size: NativeFont.preferredFont(forTextStyle: .caption1).pointSize)
+  private func applyFonts() {
+    let caption = preferredFont(for: .caption1)
+    if browserValue(mac: false, touch: true) {
+      page.font = preferredFont(for: .body)
+      address.font = caption
     }
-
-    override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
-      CGSize(width: limit.width ?? (bounds.width > 0 ? bounds.width : 320), height: 38)
-    }
-
-    override func arrange(in rect: CGRect) {
-      arrangeHorizontal(
-        in: rect, clockSize: clock.intrinsicContentSize, clockWidth: min(rect.width, 64))
-    }
-  #else
-    private func applyFonts() {
-      let traits = traitCollection
-      page.font = .preferredFont(forTextStyle: .body, compatibleWith: traits)
-      address.font = .preferredFont(forTextStyle: .caption1, compatibleWith: traits)
-      clock.font = .monospacedDigit(size: address.font.pointSize)
-      isAccessibilitySize = traits.preferredContentSizeCategory.isAccessibilityCategory
-      page.maximumNumberOfLines = isAccessibilitySize ? 0 : 1
-      address.maximumNumberOfLines = isAccessibilitySize ? 0 : 1
-    }
-
-    override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
-      let totalWidth = limit.width ?? (bounds.width > 0 ? bounds.width : 320)
-      let contentWidth = max(1, totalWidth - 32)
-      if isAccessibilitySize {
-        let height =
-          clock.height(for: contentWidth) + 8 + page.height(for: contentWidth) + 1
-          + address.height(for: contentWidth)
-        return CGSize(width: totalWidth, height: ceil(29 + height))
-      }
-      let clockSize = clock.contentSizeThatFits(width: contentWidth)
-      let clockWidth = min(contentWidth, max(64, clockSize.width))
-      let textWidth = max(1, contentWidth - clockWidth - min(max(0, contentWidth - clockWidth), 8))
+    clock.font = .monospacedDigit(size: caption.pointSize)
+    isAccessibilitySize = isAccessibilityTextSize
+    page.maximumNumberOfLines = isAccessibilitySize ? 0 : 1
+    address.maximumNumberOfLines = isAccessibilitySize ? 0 : 1
+  }
+  override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
+    let totalWidth = limit.width ?? (bounds.width > 0 ? bounds.width : 320)
+    if browserValue(mac: true, touch: false) { return CGSize(width: totalWidth, height: 38) }
+    let contentWidth = max(1, totalWidth - 32)
+    if isAccessibilitySize {
       return CGSize(
         width: totalWidth,
         height: ceil(
-          29
-            + max(
-              clockSize.height, page.height(for: textWidth) + 1 + address.height(for: textWidth))))
+          38 + clock.height(for: contentWidth) + page.height(for: contentWidth)
+            + address.height(for: contentWidth)))
     }
-
-    override func arrange(in rect: CGRect) {
-      let area = rect.insetBy(dx: 16, dy: 14.5)
-      guard area.width > 0, area.height > 0 else { return }
-      if isAccessibilitySize {
-        let clockHeight = clock.height(for: area.width)
-        let pageHeight = page.height(for: area.width)
-        clock.place(x: area.minX, y: area.minY, width: area.width, height: clockHeight)
-        page.place(
-          x: area.minX, y: area.minY + clockHeight + 8, width: area.width, height: pageHeight)
-        address.place(
-          x: area.minX, y: area.minY + clockHeight + 8 + pageHeight + 1, width: area.width,
-          height: address.height(for: area.width))
-        return
-      }
-      let clockSize = clock.contentSizeThatFits(width: area.width)
+    let clockSize = clock.contentSizeThatFits(width: contentWidth)
+    let clockWidth = min(contentWidth, max(64, clockSize.width))
+    let textWidth = max(1, contentWidth - clockWidth - min(max(0, contentWidth - clockWidth), 8))
+    return CGSize(
+      width: totalWidth,
+      height: ceil(
+        29 + max(clockSize.height, page.height(for: textWidth) + 1 + address.height(for: textWidth))
+      ))
+  }
+  override func arrange(in rect: CGRect) {
+    if browserValue(mac: true, touch: false) {
       arrangeHorizontal(
-        in: area, clockSize: clockSize, clockWidth: min(area.width, max(64, clockSize.width)))
+        in: rect, clockSize: clock.intrinsicContentSize, clockWidth: min(rect.width, 64))
+      return
     }
-  #endif
-
+    let area = rect.insetBy(dx: 16, dy: 14.5)
+    guard area.width > 0, area.height > 0 else { return }
+    if isAccessibilitySize {
+      let clockHeight = clock.height(for: area.width)
+      let pageHeight = page.height(for: area.width)
+      clock.place(x: area.minX, y: area.minY, width: area.width, height: clockHeight)
+      page.place(
+        x: area.minX, y: area.minY + clockHeight + 8, width: area.width, height: pageHeight)
+      address.place(
+        x: area.minX, y: area.minY + clockHeight + 9 + pageHeight, width: area.width,
+        height: address.height(for: area.width))
+      return
+    }
+    let clockSize = clock.contentSizeThatFits(width: area.width)
+    arrangeHorizontal(
+      in: area, clockSize: clockSize, clockWidth: min(area.width, max(64, clockSize.width)))
+  }
   private func arrangeHorizontal(in area: CGRect, clockSize: CGSize, clockWidth: CGFloat) {
     let gap = min(max(0, area.width - clockWidth), 8)
     let remaining = max(0, area.width - clockWidth - gap)
-    let pageHeight = page.height(for: remaining)
-    let addressHeight = address.height(for: remaining)
+    let (pageHeight, addressHeight) = (page.height(for: remaining), address.height(for: remaining))
     let top = floor(area.midY - (pageHeight + addressHeight + 1) / 2)
     let rtl = isLayoutRightToLeft
     let textX = rtl ? area.minX : area.minX + clockWidth + gap

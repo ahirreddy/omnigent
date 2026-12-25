@@ -7,43 +7,32 @@
     typealias Coordinator = Void
     typealias Control = InspectorSplitController
     let content: NSView
-
     func makeControl(context: Context) -> InspectorSplitController {
       let controller = InspectorSplitController()
       controller.install(content)
       return controller
     }
-
     func refresh(_ control: InspectorSplitController, context: Context) {
       control.main.content = content
     }
   }
 
-  /// Hidden conversations keep the viewport used for their latest text layout.
   final class ConversationColumn: NativeSlot {
-    // The split controller sets the column width, independently of its last viewport.
     override var intrinsicContentSize: NSSize {
       NSSize(width: NSView.noIntrinsicMetric, height: NSView.noIntrinsicMetric)
     }
-
-    var hiddenTab = false {
-      didSet { if oldValue != hiddenTab { requestLayout() } }
-    }
-
+    var hiddenTab = false { didSet { if oldValue != hiddenTab { requestLayout() } } }
     override func arrange(in rect: CGRect) {
       if !hiddenTab || content?.frame.isEmpty != false { super.arrange(in: rect) }
     }
   }
 
-  /// AppKit also posts divider notifications during ordinary layout. Save only a user drag.
   private final class InspectorSplitView: NSSplitView {
     var didDrag: (() -> Void)?
-
     override func mouseDown(with event: NSEvent) {
-      let commit = didDrag
       let before = arrangedSubviews.last?.frame.width
       super.mouseDown(with: event)
-      if before != arrangedSubviews.last?.frame.width { commit?() }
+      if before != arrangedSubviews.last?.frame.width { didDrag?() }
     }
   }
 
@@ -63,47 +52,43 @@
     private var defaults: NativeDefaultsObservation?
     private var enabled = false
     private var column: NSSplitViewItem { splitViewItems[1] }
+    var outgoingPanel: NSView? { slide.outgoingInspector }
+    func stopSlide() { slide.finish() }
+
+    private func splitItem(for view: NSView) -> NSSplitViewItem {
+      let controller = NSViewController()
+      controller.view = view
+      return NSSplitViewItem(viewController: controller)
+    }
 
     func install(_ content: NSView) {
       splitView = divider
-      splitView.isVertical = true
-      splitView.dividerStyle = .thin
-      splitView.wantsLayer = true
-      main.wantsLayer = true
-      inspector.wantsLayer = true
-      let primary = NSViewController()
-      primary.view = main
+      (divider.isVertical, divider.dividerStyle) = (true, .thin)
+      for view in [splitView, main, inspector] { view.wantsLayer = true }
       main.content = content
-      let mainItem = NSSplitViewItem(viewController: primary)
+      let mainItem = splitItem(for: main)
       mainItem.minimumThickness = 1
       let readable = main.widthAnchor.constraint(
         greaterThanOrEqualToConstant: UnmeasuredMinimum.column.width)
-      readable.priority = .init(NSLayoutConstraint.Priority.required.rawValue - 1)
-      readable.isActive = true
+      (readable.priority, readable.isActive) = (
+        .init(NSLayoutConstraint.Priority.required.rawValue - 1), true
+      )
       addSplitViewItem(mainItem)
-      let secondary = NSViewController()
-      secondary.view = inspector
-      // A standard split item lets the panel's own surface travel with its controls.
-      let item = NSSplitViewItem(viewController: secondary)
-      item.minimumThickness = 180
-      item.maximumThickness = NSSplitViewItem.unspecifiedDimension
-      item.canCollapse = true
-      item.canCollapseFromWindowResize = false
-      // The workspace owns window growth. This nested split stays inside the chat column.
-      item.collapseBehavior = .preferResizingSiblingsWithFixedSplitView
-      // Keep the preferred width through window resizes, below AppKit's divider drag priority.
+      let item = splitItem(for: inspector)
+      (item.minimumThickness, item.maximumThickness) = (180, NSSplitViewItem.unspecifiedDimension)
+      (item.canCollapse, item.canCollapseFromWindowResize, item.collapseBehavior) = (
+        true, false, .preferResizingSiblingsWithFixedSplitView
+      )
       inspector.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-      width.priority = .init(item.holdingPriority.rawValue + 1)
-      width.isActive = true
+      (width.priority, width.isActive) = (.init(item.holdingPriority.rawValue + 1), true)
       addSplitViewItem(item)
       collapse = item.observe(\.isCollapsed, options: [.new]) { [weak self] _, change in
-        guard let collapsed = change.newValue else { return }
-        MainActor.assumeIsolated { self?.relay.report(!collapsed) }
+        if let collapsed = change.newValue {
+          MainActor.assumeIsolated { self?.relay.report(!collapsed) }
+        }
       }
       readPreference()
-      defaults = NativeDefaultsObservation(.standard) { [weak self] in
-        self?.readPreference()
-      }
+      defaults = NativeDefaultsObservation(.standard) { [weak self] in self?.readPreference() }
     }
 
     override func splitView(
@@ -113,8 +98,7 @@
       let area = super.splitView(
         splitView, effectiveRect: proposedEffectiveRect, forDrawnRect: drawnRect,
         ofDividerAt: dividerIndex)
-      guard !area.isEmpty else { return area }
-      return area.union(drawnRect.insetBy(dx: -5, dy: 0))
+      return area.isEmpty ? area : area.union(drawnRect.insetBy(dx: -5, dy: 0))
     }
 
     private func readPreference() {
@@ -123,10 +107,6 @@
       enabled = next
       updateWindowSize()
     }
-
-    var outgoingPanel: NSView? { slide.outgoingInspector }
-
-    func stopSlide() { slide.finish() }
 
     private func centeredWidth(in context: NativeViewContext) -> CGFloat {
       let appearance = context.transcriptAppearance
@@ -140,8 +120,7 @@
     }
 
     func setColumn(in host: InspectorChrome, visible: Bool, allowsSlide: Bool) {
-      let model = host.model
-      let id = model.state.header.id
+      let (model, id) = (host.model, host.model.state.header.id)
       let choice = model.preferredWidth
       if choice != nil || session != id {
         let requested = choice?.value ?? Self.initialWidth
@@ -172,19 +151,14 @@
 
   // MARK: - InspectorWindowSize
 
-  /// Keeps a chat's width when its workspace opens, up to the screen's usable width.
   struct InspectorWindowSize: NativeControlConfiguration {
     var isPresented: Bool
     var width: CGFloat
     var enabled: Bool
-
     typealias Coordinator = Void
     typealias Control = Probe
     func makeControl(context: Context) -> Probe { Probe() }
-
-    func refresh(_ view: Probe, context: Context) {
-      view.update(self)
-    }
+    func refresh(_ view: Probe, context: Context) { view.update(self) }
 
     final class Probe: NSView {
       private var presentation: InspectorWindowSize?
@@ -221,16 +195,15 @@
 
       private var needsResize: Bool {
         guard let presentation else { return false }
-        if !presentation.isPresented { return growth != nil }
-        return presentation.enabled && presentation.width > 0 && growth == nil
+        return presentation.isPresented
+          ? presentation.enabled && presentation.width > 0 && growth == nil : growth != nil
       }
 
       private func schedule() {
         guard pending == nil, needsResize else { return }
         pending = Task { @MainActor [weak self] in
-          guard let self else { return }
-          self.pending = nil
-          self.apply()
+          self?.pending = nil
+          self?.apply()
         }
       }
 
@@ -246,8 +219,7 @@
         guard extra > 0 else { return }
         frame.size.width += extra
         let moved = frame.maxX > area.maxX ? max(area.minX, area.maxX - frame.width) : frame.minX
-        growth = (extra, moved - frame.minX)
-        frame.origin.x = moved
+        (growth, frame.origin.x) = ((extra, moved - frame.minX), moved)
         window.setFrame(frame, display: true)
       }
 
@@ -255,11 +227,10 @@
         guard let growth, let area = window.screen?.visibleFrame, canResize(window) else { return }
         self.growth = nil
         var frame = window.frame
-        let minWidth = max(
-          window.minSize.width,
-          window.frameRect(forContentRect: CGRect(origin: .zero, size: window.contentMinSize)).width
-        )
-        frame.size.width = max(minWidth, frame.width - growth.width)
+        let contentMin = window.frameRect(
+          forContentRect: CGRect(origin: .zero, size: window.contentMinSize)
+        ).width
+        frame.size.width = max(max(window.minSize.width, contentMin), frame.width - growth.width)
         if growth.shift != 0 {
           frame.origin.x = max(area.minX, min(frame.minX - growth.shift, area.maxX - frame.width))
         }
@@ -275,14 +246,9 @@
 
   // MARK: - FullScreenEscape
 
-  /// Takes Escape in this window while `isActive` (a file fills the window in full screen), so
-  /// it leaves full screen wherever the user clicked last, as the web's file viewer does. An
-  /// editable text view keeps its own Escape.
   enum FullScreenEscapeWatcher {
     final class WatcherView: NSView {
-      /// The Escape key's virtual key code.
       static let escapeKeyCode: UInt16 = 53
-
       var isActive = false
       var exit: (@MainActor () -> Void)?
       private var monitor: Any?
@@ -292,7 +258,6 @@
       override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         stop()
-        // AppKit declares `window` unowned(unsafe); it is only compared here, never retained.
         guard unsafe window != nil else { return }
         monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
           guard let self, unsafe event.window === self.window,
@@ -309,9 +274,6 @@
         monitor = nil
       }
 
-      /// Leaves full screen for a bare Escape while active, unless an editable text view has
-      /// the keyboard (a find field or an editor, whose Escape is its own).
-      /// - Returns: Whether the key was used.
       func handle(keyCode: UInt16, modifiers: NSEvent.ModifierFlags, responder: NSResponder?)
         -> Bool
       {
@@ -322,16 +284,12 @@
         return true
       }
 
-      /// Escape with no modifier.
       static func isBareEscape(keyCode: UInt16, modifiers: NSEvent.ModifierFlags) -> Bool {
         keyCode == escapeKeyCode
           && modifiers.isDisjoint(with: [.shift, .command, .control, .option])
       }
-
-      /// The keyboard is in editable text: a text view or a field's editor.
       static func isEditing(_ responder: NSResponder?) -> Bool {
-        guard let textView = responder as? NSTextView else { return false }
-        return textView.isEditable
+        (responder as? NSTextView)?.isEditable == true
       }
     }
   }

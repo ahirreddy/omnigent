@@ -8,9 +8,7 @@ public import OmnigentPlatform
   public import UIKit
 #endif
 
-/// Device-local transcript preferences, stored in `UserDefaults` beside the theme keys: the
-/// style, and per style the content width and output rendering, plus the CLI font size and the
-/// chat text size.
+/// Device-local transcript preferences stored in `UserDefaults`.
 @Observable
 public final class TranscriptPreferences {
   /// `omnigent:transcript-style`: `chat` or `cli`.
@@ -44,7 +42,6 @@ public final class TranscriptPreferences {
   }
   /// Problems found reading stored values, for Settings to show.
   public private(set) var readErrors: [ThemePreferences.ReadError] = []
-
   private var widths: [TranscriptStyle: TranscriptContentWidth]
   private var renderings: [TranscriptStyle: OutputRendering]
   private let defaults: UserDefaults
@@ -68,8 +65,7 @@ public final class TranscriptPreferences {
       widths[style] = read(Self.widthKey(style), as: TranscriptContentWidth.self)
       renderings[style] = read(Self.renderingKey(style), as: OutputRendering.self)
     }
-    self.widths = widths
-    self.renderings = renderings
+    (self.widths, self.renderings) = (widths, renderings)
     func readSize(_ key: String, in range: ClosedRange<Double>, default value: Double) -> Double {
       guard let stored = defaults.object(forKey: key) else { return value }
       guard let size = stored as? Double, range.contains(size) else {
@@ -90,9 +86,7 @@ public final class TranscriptPreferences {
   /// The content width for `style`: the stored choice or the style's default.
   public func contentWidth(for style: TranscriptStyle, hasHinge: Bool = false)
     -> TranscriptContentWidth
-  {
-    widths[style] ?? (hasHinge ? .edgeToEdge : .defaultValue(for: style))
-  }
+  { widths[style] ?? (hasHinge ? .edgeToEdge : .defaultValue(for: style)) }
 
   /// Stores the content width for `style`.
   public func setContentWidth(_ width: TranscriptContentWidth, for style: TranscriptStyle) {
@@ -135,13 +129,9 @@ public final class TranscriptPreferences {
   }
 }
 
-// MARK: - TranscriptAppearance
-
-/// How the transcript lays out turns.
+/// Visual presentation style for a conversation transcript.
 nonisolated public enum TranscriptStyle: String, Hashable, Sendable, CaseIterable, Identifiable {
-  /// User bubbles on the right, prose on the left (the default).
   case chat
-  /// A terminal look: user input in full-width bands, `•` output blocks, monospaced text.
   case cli
 
   /// The style itself.
@@ -159,15 +149,12 @@ nonisolated public enum TranscriptStyle: String, Hashable, Sendable, CaseIterabl
   public var toggled: Self { self == .chat ? .cli : .chat }
 }
 
-/// How wide the transcript, dock and composer may grow.
+/// Column width preference for chat and CLI transcripts.
 nonisolated public enum TranscriptContentWidth: String, Hashable, Sendable, CaseIterable,
   Identifiable
 {
-  /// A comfortable reading column.
   case reading
-  /// A wider column for tables and code.
   case wide
-  /// The full width of the window, with modest padding.
   case edgeToEdge
 
   /// The width itself.
@@ -182,7 +169,7 @@ nonisolated public enum TranscriptContentWidth: String, Hashable, Sendable, Case
     }
   }
 
-  /// The column's maximum width.
+  /// Maximum column width in points for this setting.
   @MainActor public var maxWidth: CGFloat {
     switch self {
     case .reading: Theme.transcriptWidth
@@ -197,13 +184,10 @@ nonisolated public enum TranscriptContentWidth: String, Hashable, Sendable, Case
   }
 }
 
-/// How agent output text renders.
+/// Markdown rendering mode used for assistant output.
 nonisolated public enum OutputRendering: String, Hashable, Sendable, CaseIterable, Identifiable {
-  /// The text exactly as emitted, monospaced, with light syntax tinting only.
   case plain
-  /// Terminal-style markdown: literal heading markers, accent colors, ruled tables.
   case styled
-  /// The chat view's rich markdown: code cards, tables, typeset headings.
   case rich
 
   /// The rendering itself.
@@ -233,7 +217,7 @@ nonisolated public enum OutputRendering: String, Hashable, Sendable, CaseIterabl
   }
 }
 
-/// The resolved transcript presentation a window renders with.
+/// Resolved typography, style, and layout settings for a transcript.
 nonisolated public struct TranscriptAppearance: Hashable, Sendable {
   /// The CLI font size range, in points.
   public static let fontSizes: ClosedRange<Double> = 10...22
@@ -283,8 +267,6 @@ extension NativeViewContext {
   }
 }
 
-// MARK: - TranscriptSettings
-
 /// The key window's controls, shared by the View and session title menus.
 public final class TranscriptWindowControls: Equatable {
   /// The window's style.
@@ -293,18 +275,13 @@ public final class TranscriptWindowControls: Equatable {
   public let preferences: TranscriptPreferences
   let window: TranscriptWindowStyleStore
   let hasHinge: Bool
-
   init(
     style: TranscriptStyle, preferences: TranscriptPreferences, window: TranscriptWindowStyleStore,
     hasHinge: Bool = false
   ) {
     self.style = style
-    self.preferences = preferences
-    self.window = window
-    self.hasHinge = hasHinge
+    (self.preferences, self.window, self.hasHinge) = (preferences, window, hasHinge)
   }
-
-  /// Changes the active transcript style by the requested number of points.
   func adjustTextSize(by delta: Double) {
     if style == .cli {
       let range = TranscriptAppearance.fontSizes
@@ -326,7 +303,7 @@ public final class TranscriptWindowControls: Equatable {
     }
   }
 
-  /// Sets the window's style without changing the device default.
+  /// Overrides the window's transcript style, or clears it when matching default.
   @MainActor public func setStyle(_ style: TranscriptStyle) {
     window.setStyle(style == preferences.style ? "" : style.rawValue)
   }
@@ -338,17 +315,14 @@ public final class TranscriptWindowControls: Equatable {
   }
 }
 
-/// Opens Settings › Appearance: a sheet on iPhone and iPad, the window's Settings page on the Mac.
-/// Like ``TranscriptWindowControls`` it holds no closure, so it stays equal across updates.
+/// Action opening Settings › Appearance; holds no closure to stay value-equal across updates.
 public struct OpenAppearanceSettingsAction: Equatable {
   let presenter: AppearanceSettingsPresenter
 
   /// Creates the action for a host that presents Appearance settings.
-  public init(presenter: AppearanceSettingsPresenter) {
-    self.presenter = presenter
-  }
+  public init(presenter: AppearanceSettingsPresenter) { self.presenter = presenter }
 
-  /// Opens the settings.
+  /// Opens the transcript appearance settings presenter.
   @MainActor public func callAsFunction() { presenter.open?() }
 
   /// Equal for the same scene's presenter.
@@ -366,8 +340,7 @@ public final class AppearanceSettingsPresenter {
 }
 
 extension NativeViewContext {
-  /// Opens Settings › Appearance. Supplied by the window, `nil`
-  /// hides the menu items.
+  /// Opens Settings › Appearance. Supplied by the window, `nil` hides the menu items.
   public var openAppearanceSettings: OpenAppearanceSettingsAction? {
     get { self[OpenAppearanceSettingsOption.self] }
     set { self[OpenAppearanceSettingsOption.self] = newValue }
@@ -398,7 +371,6 @@ extension NativeViewContext {
   }
 }
 
-/// Transcript actions for the session title menu.
 struct TranscriptTitleMenu: Equatable {
   let window: TranscriptWindowControls?
   let openAppearance: OpenAppearanceSettingsAction?
@@ -426,16 +398,12 @@ func transcriptTitleMenuItems(_ menu: TranscriptTitleMenu) -> [TabMenuEntry] {
   return entries
 }
 
-// MARK: - TranscriptSettingsSection
-
 /// Transcript options for each style, including its own output, width and type size.
 public struct TranscriptSettingsSection: SettingsContent {
   private let preferences: TranscriptPreferences
 
   /// Binds the transcript controls to the supplied device preferences.
-  public init(preferences: TranscriptPreferences) {
-    self.preferences = preferences
-  }
+  public init(preferences: TranscriptPreferences) { self.preferences = preferences }
 
   /// Creates the transcript style, width, output and type controls.
   public func makeView(in context: NativeViewContext = .init()) -> NativeView {
@@ -533,17 +501,11 @@ public struct AppearanceSettingsView: SettingsContent {
   }
 }
 
-// MARK: - TranscriptWindowStyle
-
-/// Writes a window's style to its owner's storage.
 @MainActor @Observable
 final class TranscriptWindowStyleStore {
-  /// The storage binding, refreshed by the host on each update.
   @ObservationIgnored var storage: NativeValue<String>?
   private var localStyle = ""
-
   var style: String { storage?.value ?? localStyle }
-
   func setStyle(_ rawValue: String) {
     if let storage { storage.value = rawValue } else { localStyle = rawValue }
   }
@@ -584,8 +546,6 @@ extension NativeViewContext {
   }
 }
 
-// MARK: - Platform Transcript Appearance
-
 #if os(macOS)
   nonisolated extension TranscriptAppearance {
     /// The default CLI font size: the Mac terminal's.
@@ -610,9 +570,7 @@ extension NativeViewContext {
     private let textSizeShortcuts: Bool
 
     /// Leave Command-Plus and Command-Minus to a browser while it owns zoom.
-    public init(textSizeShortcuts: Bool = true) {
-      self.textSizeShortcuts = textSizeShortcuts
-    }
+    public init(textSizeShortcuts: Bool = true) { self.textSizeShortcuts = textSizeShortcuts }
 
     /// Rebuilds the choices from the currently selected window.
     public func append(to menu: NSMenu) {
@@ -632,7 +590,6 @@ extension NativeViewContext {
   struct TranscriptMenuItems {
     let window: TranscriptWindowControls
     var textSizeShortcuts = true
-
     func append(to menu: NSMenu) {
       let preferences = window.preferences
       addPicker(
@@ -655,7 +612,6 @@ extension NativeViewContext {
       }
       menu.addItem(.separator())
     }
-
     private func addPicker<Value: TranscriptMenuChoice>(
       _ title: String, to menu: NSMenu, options: [Value], selected: Value,
       set: @escaping @MainActor (Value) -> Void
@@ -667,7 +623,6 @@ extension NativeViewContext {
       }
       menu.addItem(withTitle: title, action: nil, keyEquivalent: "").submenu = submenu
     }
-
     @discardableResult
     private func add(
       _ title: String, to menu: NSMenu, key: String = "",

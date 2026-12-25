@@ -1,14 +1,12 @@
-//! `sessions.listPage` and `sessions.getCached`: the caller's sessions as an extension sees
-//! them, a bounded projection of the server's rows (the web's `services/sessions.ts`).
+//! `sessions.listPage` and `sessions.getCached`: the caller's sessions as an extension sees them, a bounded projection of the server's rows (the web's `services/sessions.ts`).
 
 use serde_json::{Map, Value, json};
 
 use super::messages::within_budget;
 use super::{ExtensionHostError, bounded};
+use crate::macros::pub_structs;
 
-/// Sessions a page has when the extension does not say.
 const DEFAULT_PAGE_LIMIT: u32 = 25;
-/// The most sessions a page may ask for.
 const MAX_PAGE_LIMIT: u32 = 1_000;
 const MAX_CURSOR_CHARS: usize = 256;
 const MAX_ID_CHARS: usize = 256;
@@ -28,9 +26,7 @@ pub struct SessionPageRequest {
 }
 
 /// The page `params` asks for.
-///
 /// # Errors
-///
 /// `InvalidParams` for a bad cursor or limit.
 pub fn session_page_request(
     params: Option<&Value>,
@@ -67,30 +63,22 @@ pub fn session_page_request(
     Ok(SessionPageRequest { after, limit })
 }
 
-/// One session as an extension sees it.
-#[derive(Debug, Clone, PartialEq)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-pub struct ExtensionSessionRow {
-    /// Id.
-    pub id: String,
-    /// Title, cut to 256 characters; `None` before the server names it.
-    pub title: Option<String>,
-    /// The title is the client's placeholder, not the server's.
-    pub title_provisional: bool,
-    /// `idle`, `running`, `waiting` or `failed`.
-    pub status: String,
-    /// A finished turn the caller has not seen.
-    pub unread: bool,
-    /// Workspace, cut to 512 characters.
-    pub workspace: Option<String>,
-    /// Git branch, cut to 256 characters.
-    pub git_branch: Option<String>,
-    /// Project id.
-    pub project_id: Option<String>,
-    /// Created, as the server stamps it.
-    pub created_at: f64,
-    /// Last changed, as the server stamps it.
-    pub updated_at: f64,
+pub_structs! {
+    /// One session as an extension sees it.
+    #[derive(Debug, Clone, PartialEq)]
+    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+    pub struct ExtensionSessionRow {
+        pub id: String => "Id.",
+        pub title: Option<String> => "Title, cut to 256 characters; `None` before the server names it.",
+        pub title_provisional: bool => "The title is the client's placeholder, not the server's.",
+        pub status: String => "`idle`, `running`, `waiting` or `failed`.",
+        pub unread: bool => "A finished turn the caller has not seen.",
+        pub workspace: Option<String> => "Workspace, cut to 512 characters.",
+        pub git_branch: Option<String> => "Git branch, cut to 256 characters.",
+        pub project_id: Option<String> => "Project id.",
+        pub created_at: f64 => "Created, as the server stamps it.",
+        pub updated_at: f64 => "Last changed, as the server stamps it.",
+    }
 }
 
 impl ExtensionSessionRow {
@@ -110,23 +98,19 @@ impl ExtensionSessionRow {
     }
 }
 
-/// A page of the server's session list.
-#[derive(Debug, Clone, PartialEq)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-#[cfg_attr(feature = "uniffi", uniffi(name = "ExtensionSessionRows"))]
-pub struct SessionRows {
-    /// The sessions, newest change first; none is unread yet.
-    pub rows: Vec<ExtensionSessionRow>,
-    /// More follow.
-    pub has_more: bool,
-    /// Where the next page starts, when the server says.
-    pub last_id: Option<String>,
+pub_structs! {
+    /// A page of the server's session list.
+    #[derive(Debug, Clone, PartialEq)]
+    #[cfg_attr(feature = "uniffi", derive(uniffi::Record), uniffi(name = "ExtensionSessionRows"))]
+    pub struct SessionRows {
+        pub rows: Vec<ExtensionSessionRow> => "The sessions, newest change first; none is unread yet.",
+        pub has_more: bool => "More follow.",
+        pub last_id: Option<String> => "Where the next page starts, when the server says.",
+    }
 }
 
 /// The rows of a `GET /v1/sessions` page asked with `limit`.
-///
 /// # Errors
-///
 /// `HostError` naming the first malformed part.
 pub fn decode_session_rows(value: &Value, limit: u32) -> Result<SessionRows, ExtensionHostError> {
     let page = value
@@ -235,11 +219,8 @@ fn page_value(
     })
 }
 
-/// `sessions.listPage`'s answer: `{sessions, nextCursor, hasMore}`. A page over the session page
-/// budget keeps as many leading sessions as fit and continues after the last one kept.
-///
+/// `sessions.listPage`'s answer: `{sessions, nextCursor, hasMore}`.
 /// # Errors
-///
 /// `HostError` when not even one session fits, or more follow and nothing says where.
 pub fn session_page_result(page: &SessionRows) -> Result<Value, ExtensionHostError> {
     let rows = &page.rows;
@@ -286,8 +267,7 @@ pub fn session_page_result(page: &SessionRows) -> Result<Value, ExtensionHostErr
     Ok(result)
 }
 
-/// `sessions.getCached`'s answer: the first `limit` of the sessions the app already lists, or
-/// `null` when they don't fit the budget.
+/// `sessions.getCached`'s answer: the first `limit` of the sessions the app already lists, or `null` when they don't fit the budget.
 #[must_use]
 pub fn cached_sessions_result(rows: &[ExtensionSessionRow], limit: u32) -> Value {
     let count = usize::try_from(limit).map_or(rows.len(), |limit| limit.min(rows.len()));

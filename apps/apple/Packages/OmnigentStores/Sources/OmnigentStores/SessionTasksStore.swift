@@ -2,8 +2,7 @@ public import Observation
 public import OmnigentCoreFFI
 
 /// One session's journal for the Tasks tab (web `useSessionJournal`).
-@Observable
-public final class SessionTasksStore {
+@Observable public final class SessionTasksStore: CoreBackedStore {
   /// Where the journal read stands.
   public enum Journal: Equatable {
     case idle
@@ -12,7 +11,6 @@ public final class SessionTasksStore {
     case loaded([JournalEntry])
     case failed(CoreError)
   }
-
   /// The session.
   public let sessionID: String
   /// The journal.
@@ -21,34 +19,21 @@ public final class SessionTasksStore {
   public var taskToShow: String?
   /// The plan's latest Stop pressed here.
   public private(set) var planStop: PlanStop?
-
-  private let core: ClientCore
+  let core: ClientCore
   @ObservationIgnored weak var panel: SessionPanelStore?
   @ObservationIgnored private var generation = 0
   @ObservationIgnored private var catchingUp = false
   @ObservationIgnored private var stopCount = 0
   @ObservationIgnored private var settlement = PlanStopSettlement()
-
-  init(sessionID: String, core: ClientCore) {
-    self.sessionID = sessionID
-    self.core = core
-  }
-
+  init(sessionID: String, core: ClientCore) { (self.sessionID, self.core) = (sessionID, core) }
   /// The entries read, oldest first; none until the journal is read.
   public var entries: [JournalEntry] {
-    if case .loaded(let entries) = journal { return entries }
-    return []
+    if case .loaded(let entries) = journal { entries } else { [] }
   }
-
   /// Learns whether the server keeps journals, then reads this one; once, until a failure.
-  public func load() async {
-    guard journal == .idle else { return }
-    await start(refresh: false)
-  }
-
+  public func load() async { if journal == .idle { await start(refresh: false) } }
   /// Reads the journal again, after a failure.
   public func retry() async { await start(refresh: true) }
-
   private func start(refresh: Bool) async {
     generation += 1
     let current = generation
@@ -59,9 +44,7 @@ public final class SessionTasksStore {
       } else {
         features = try await core.panelFeatures()
       }
-    } catch is CancellationError {
-      return
-    } catch {
+    } catch is CancellationError { return } catch {
       if current == generation { journal = .failed(coreError(error)) }
       return
     }
@@ -72,7 +55,6 @@ public final class SessionTasksStore {
       journal = .unsupported
     }
   }
-
   func entryAppended(_ entry: JournalEntry?) async {
     guard case .loaded(let entries) = journal else { return }
     guard let entry else {
@@ -81,25 +63,20 @@ public final class SessionTasksStore {
     }
     journal = .loaded(mergeJournalEntries(entries: entries, added: [entry]))
   }
-
   func streamReopened() async { await catchUp() }
-
   func journalAppended(_ entry: JournalEntry?) { Task { await entryAppended(entry) } }
-
   func linkChanged(_ state: LinkState) { if state == .live { Task { await streamReopened() } } }
-
   private func read() async {
     generation += 1
     let current = generation
     journal = .loading
-    let result = await coreResult { try await core.sessionJournal(sessionId: sessionID) }
+    let result = await coreTry { try await $0.sessionJournal(sessionId: sessionID) }
     guard current == generation else { return }
     switch result {
     case .success(let entries): journal = .loaded(entries)
     case .failure(let error): journal = .failed(error)
     }
   }
-
   private func catchUp() async {
     guard !catchingUp, case .loaded(let entries) = journal else { return }
     guard let newest = entries.last else {
@@ -114,7 +91,6 @@ public final class SessionTasksStore {
       guard
         let caught = try await core.sessionJournalSince(sessionId: sessionID, afterId: newest.id)
       else {
-        // Too many were missed to merge: read the journal again.
         if current == generation { await read() }
         return
       }
@@ -123,10 +99,10 @@ public final class SessionTasksStore {
       if current == generation { journal = .failed(coreError(error)) }
       return
     }
-    guard current == generation, case .loaded(let known) = journal else { return }
-    if !missed.isEmpty { journal = .loaded(mergeJournalEntries(entries: known, added: missed)) }
+    if current == generation, case .loaded(let known) = journal, !missed.isEmpty {
+      journal = .loaded(mergeJournalEntries(entries: known, added: missed))
+    }
   }
-
   /// Starts a Stop, before its message goes out.
   public func beginPlanStop(latest: LatestRequest?) -> PlanStop {
     stopCount += 1
@@ -134,13 +110,11 @@ public final class SessionTasksStore {
     planStop = stop
     return stop
   }
-
   /// The stop message went out (`taken`), or didn't, which brings Stop back.
   public func planStopDelivered(_ stop: PlanStop, taken: Bool) {
     guard planStop?.id == stop.id else { return }
     if taken { planStop?.sent = true } else { planStop = nil }
   }
-
   /// Whether the run is stopping.
   public func isPlanStopping(working: Bool, latest: LatestRequest?) -> Bool {
     settlement.stopping(planStop, working: working, latest: latest)
@@ -149,15 +123,14 @@ public final class SessionTasksStore {
 
 extension ConnectionStore {
   func dropStores(of sessionID: String) {
-    workspaceStores[sessionID] = nil
-    terminalStores[sessionID] = nil
-    tasksStores[sessionID] = nil
+    (workspaceStores[sessionID], terminalStores[sessionID], tasksStores[sessionID]) = (
+      nil, nil, nil
+    )
   }
-
   /// The Tasks tab's journal of `sessionID`, created on first use.
-  public func tasks(_ sessionID: String, sharingFeaturesWith panel: SessionPanelStore? = nil)
-    -> SessionTasksStore?
-  {
+  public func tasks(
+    _ sessionID: String, sharingFeaturesWith panel: SessionPanelStore? = nil
+  ) -> SessionTasksStore? {
     guard let core else { return nil }
     let store = tasksStores[sessionID] ?? SessionTasksStore(sessionID: sessionID, core: core)
     if let panel, panel.sessionID == sessionID, panel.core === core { store.panel = panel }

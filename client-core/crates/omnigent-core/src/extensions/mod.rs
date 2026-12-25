@@ -1,12 +1,4 @@
 //! Server extensions and the host side of an extension page's bridge.
-//!
-//! The pages and sidebar entries installed extensions contribute, and the bridge an extension
-//! page talks through. Port of the web's `web/src/extensions` (`catalog.ts`, `rpc/*`,
-//! `services/*`).
-//!
-//! An extension page runs its browser bundle in a sandboxed `srcdoc` frame with no network
-//! access. Everything it reads or changes goes through host methods, granted by the permissions
-//! its manifest declares, over a `MessageChannel` the host opens once the frame loads.
 
 mod catalog;
 mod document;
@@ -14,6 +6,7 @@ mod messages;
 mod params;
 mod sessions;
 
+use crate::macros::pub_structs;
 pub(crate) use catalog::asset_path;
 pub use catalog::{
     Extension, ExtensionBundle, ExtensionNavigation, ExtensionNavigationEntry, ExtensionPage,
@@ -47,33 +40,24 @@ pub const HOST_REQUEST_TIMEOUT_SECONDS: u32 = 10;
 /// The longest error text sent to an extension or shown for one.
 pub const MAX_ERROR_CHARS: usize = 512;
 
-/// Who a bridge message is for: one mount of one page. The nonce is new for every mount.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-pub struct ExtensionIdentity {
-    /// The extension.
-    pub extension_id: String,
-    /// The page.
-    pub page_id: String,
-    /// The view the bundle renders for the page.
-    pub view: String,
-    /// The mount's nonce: lowercase hex.
-    pub nonce: String,
-    /// The bridge version, [`EXTENSION_RPC_VERSION`].
-    pub api_version: u32,
-}
-
-/// Why a host method failed, as the extension sees it.
-///
-/// One of the web's codes (`InvalidParams`, `PermissionDenied`, `Unavailable`, `HostError`,
-/// `InvalidKey`, `InvalidValue`, `QuotaExceeded`, `StaleCursor`...) and a message.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, thiserror::Error)]
-#[error("{code}: {message}")]
-pub struct ExtensionHostError {
-    /// The code the SDK raises.
-    pub code: String,
-    /// What went wrong.
-    pub message: String,
+pub_structs! {
+    /// Who a bridge message is for: one mount of one page. The nonce is new for every mount.
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+    pub struct ExtensionIdentity {
+        pub extension_id: String => "The extension.",
+        pub page_id: String => "The page.",
+        pub view: String => "The view the bundle renders for the page.",
+        pub nonce: String => "The mount's nonce: lowercase hex.",
+        pub api_version: u32 => "The bridge version, [`EXTENSION_RPC_VERSION`].",
+    }
+    /// Why a host method failed, as the extension sees it.
+    #[derive(Debug, Clone, PartialEq, Eq, Hash, thiserror::Error)]
+    #[error("{code}: {message}")]
+    pub struct ExtensionHostError {
+        pub code: String => "The code the SDK raises.",
+        pub message: String => "What went wrong.",
+    }
 }
 
 impl ExtensionHostError {
@@ -96,7 +80,6 @@ impl ExtensionHostError {
     }
 }
 
-/// `text` cut to `limit` characters.
 pub(crate) fn bounded(text: &str, limit: usize) -> String {
     text.chars().take(limit).collect()
 }

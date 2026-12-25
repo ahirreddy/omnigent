@@ -246,14 +246,12 @@ struct ComposerTrayView {
           "\(percent)% context", font: values.font(.caption1),
           color: fraction > 0.85 ? Theme.warning.resolve(in: values) : .secondaryText, lines: 1))
     }
+    row.configureAccessibility(isElement: true)
     #if os(macOS)
-      row.setAccessibilityElement(true)
       row.setAccessibilityRole(.progressIndicator)
       row.setAccessibilityValue(percent)
       row.setAccessibilityMinValue(0)
       row.setAccessibilityMaxValue(100)
-    #else
-      row.isAccessibilityElement = true
     #endif
     row.explain(Self.contextHelp(fraction, tokens: tokens))
     row.describeContent("Context used, \(percent) percent")
@@ -286,9 +284,7 @@ struct ComposerControlParts {
   @NativeValue var isExpanded: Bool
   let loadProviders: ([NSItemProvider]) -> Void
   let perform: (ComposerSendIntent) -> Void
-  /// Mic: the host's dictation, else the system's (speech recognition on touch).
   var pillDictate: (@MainActor () -> Void)?
-  /// Shows the send chord beside Send, as the web's New Agent panel does.
   var showsSendChord = false
 
   var addMenu: AddMenu? {
@@ -312,7 +308,6 @@ struct ComposerControlParts {
   func approvals(in context: NativeViewContext, collapsed: Bool) -> NativeApprovalMenu? {
     guard let modes = state.approvalModes else { return nil }
     let fullAccess = modes.selected?.risk == .fullAccess
-    if collapsed && !fullAccess { return nil }
     if context.showsApprovalsInSessionToolbar && !(context.usesPhonePortraitComposer && fullAccess)
     {
       return nil
@@ -485,13 +480,10 @@ final class ComposerInputButtons {
   }
 }
 
-/// What Send does in the composer's current state, and why it cannot.
 struct ComposerSendRules {
   let state: ComposerViewState
   let draft: String
-  /// The host keeps a queue.
   let canQueue: Bool
-  /// Touch has no Escape key to mention.
   var layout: ComposerLayoutStyle = .platformDefault
 
   private var offersQueue: Bool { canQueue && (!state.isRunning || state.canQueueWhileRunning) }
@@ -500,7 +492,6 @@ struct ComposerSendRules {
     draft.unicodeScalars.first { !CharacterSet.whitespacesAndNewlines.contains($0) }
   }
 
-  /// What Send does now.
   var intent: ComposerSendIntent {
     let regularIntent = ComposerSendIntent.resolve(
       isRunning: state.isRunning, canSteer: state.canSteer, hasQueue: !state.queue.isEmpty,
@@ -521,21 +512,16 @@ struct ComposerSendRules {
     return regularIntent
   }
 
-  /// The other choice while the agent works (⌥⌘Return and the Send button's menu).
   var alternative: ComposerSendIntent? {
     intent.alternative(canSteer: state.canSteer, canQueue: offersQueue)
   }
 
-  /// Why nothing can be sent now, or `nil`.
   var sendBlockedReason: String? {
     if let reason = state.availability.reason { return reason }
-    // A `/btw` answer holds the composer until it is closed, as on the web.
     if state.quickAnswer != nil { return "Close the quick answer to send." }
-    // A shell command that can't go out keeps the draft; the hint under the card says why.
     if let refusal = state.shellHint?.refusal { return refusal }
     switch state.delivery {
     case .sending:
-      // A message sent while another is on its way waits in the queue behind it.
       if state.purpose == .start { return "Starting session" }
       if state.isRunning { return "Sending" }
       if !canQueue || !hasContent { return "Sending" }
@@ -558,7 +544,6 @@ struct ComposerSendRules {
     return nil
   }
 
-  /// Why `intent` cannot run now, or `nil`. A queued message takes the draft's files with it.
   func blockedReason(for intent: ComposerSendIntent) -> String? {
     if let reason = sendBlockedReason { return reason }
     if state.isRunning, intent == .queue, !state.canQueueWhileRunning {
@@ -567,15 +552,11 @@ struct ComposerSendRules {
     return nil
   }
 
-  /// The draft has text, files, `@` paths or quotes.
   var hasContent: Bool {
     state.sendsWithoutText || !draft.isEmpty || !state.attachments.isEmpty
       || !state.mentions.isEmpty || !state.quotes.isEmpty || !state.reviewComments.isEmpty
   }
 
-  /// The placeholder, in the web's words: what needs the user first, why sending waits, or what
-  /// a send does while a turn runs. The Mac's default one also names the keys ("↵ to send now,
-  /// ⌥⌘↵ to queue for later", ⌘↵ with the Command-Return setting) and Esc while running.
   var placeholder: String { prompts.full }
 
   var prompts: (full: String, compact: String?) {
@@ -596,7 +577,6 @@ struct ComposerSendRules {
     return (full, compact)
   }
 
-  /// What Return does, then Option-Command-Return's alternative (or the newline key while idle).
   private var keyHints: String {
     let send = state.submitWithCommandReturn ? "\u{2318}\u{21B5}" : "\u{21B5}"
     let primary = "\(send) to \(Self.verb(intent))"
@@ -616,7 +596,6 @@ struct ComposerSendRules {
     }
   }
 
-  /// The Send button's accessibility label.
   func title(for intent: ComposerSendIntent) -> String {
     switch intent {
     case .send: state.purpose == .start ? "Start session" : "Send"
@@ -627,8 +606,6 @@ struct ComposerSendRules {
 }
 
 extension DeliveryState {
-  /// Whether a send may start, were there something to send: not while an unclear send awaits
-  /// review, and during a send only where the message can wait in the queue behind it.
   func acceptsSend(canQueue: Bool) -> Bool {
     switch self {
     case .idle, .failed: true
@@ -638,9 +615,6 @@ extension DeliveryState {
   }
 }
 
-/// Stop and Send. While the agent works Stop is always there, and Send says what it will do
-/// ("Send now · steer" or "Queued · after this turn"); its menu offers the other choice. The
-/// Mac's pill keeps Send in place as the draft crosses the empty boundary.
 struct ComposerSendControls {
   let state: ComposerViewState
   let rules: ComposerSendRules

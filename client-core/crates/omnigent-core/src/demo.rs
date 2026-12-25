@@ -1,25 +1,4 @@
-//! The offline sample workspace, served as a server: an [`HttpTransport`] that answers the
-//! session REST routes from in-memory state, for previews, snapshots and the offline demo.
-//!
-//! Port of `NativeLab`'s `DemoSessionClient`, `DemoFixtures` and `DemoConfiguration`, moved one
-//! layer down: instead of a second client, the demo is a fake server, so the real
-//! [`crate::ClientCore`] (every guard, ledger and decoder) runs unchanged on top of it. Connect
-//! with [`demo_endpoint`] and no bearer.
-//!
-//! The sample sessions come from `fixtures/sessions/DemoFixtures--*.json`. State is a
-//! [`Workspace`], so it saves and restores through [`crate::workspace_store`]; a restored
-//! workspace is recovered first, and sessions saved before configuration existed are upgraded to
-//! [`demo_configuration`].
-//!
-//! The demo never reads a clock or sleeps: [`DemoTransport::set_now`] sets the time stamped on
-//! activity, and [`DemoTransport::advance_replies`] streams the next word of every running
-//! sample reply (the host calls it on a timer). Ids come from a counter that restarts above every
-//! id in the loaded state, so a relaunch never reuses one.
-//!
-//! The server rules the demo enforces (the client enforces its own on top): read-only sessions
-//! (permission below edit) reject writes with 403 and archive needs owner; a message to an
-//! archived session, a session with a pending decision, or a session already replying is a 409;
-//! `PATCH` rejects unknown fields with 422, as the real server does.
+//! The offline sample workspace, served as a server: an [`HttpTransport`] that answers the session REST routes from in-memory state, for previews, snapshots and the offline demo.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::{Future, ready};
@@ -51,8 +30,7 @@ const DEMO_PROJECT_ID: &str = "demo-mobile";
 const DEMO_PROJECT_NAME: &str = "Mobile release";
 /// The sample reply the demo streams for a message.
 pub const DEMO_REPLY_TEXT: &str = "Got it. This is a sample reply from the offline demo. Your message stayed in this conversation. You can try another message or create a new session.";
-/// The reply to a message that asks for detail: long and slow enough to queue follow-ups, with
-/// files, while it streams.
+/// The reply to a message that asks for detail: long and slow enough to queue follow-ups, with files, while it streams.
 pub const DEMO_DETAILED_REPLY_TEXT: &str = "Here is the detailed version. The offline demo streams this answer one word at a time so there \
 is time to try what a running turn allows: type a follow-up and queue it for after this turn, \
 attach a file or an image to it, steer the agent with Send now, or stop the reply. Queued \
@@ -85,15 +63,12 @@ date for each item, or draft the message that asks each owner to confirm. Either
 decisions are small enough to make in one meeting if the owners read the notes beforehand. \
 Nothing here reaches a real agent or host, and every session stays on this device until you \
 connect to a server.";
-/// Ticks per word of [`DEMO_DETAILED_REPLY_TEXT`].
 const DETAILED_REPLY_TICKS_PER_WORD: usize = 3;
 /// The text appended to a reply the user stopped.
 pub const REPLY_STOPPED: &str = "Reply stopped.";
 /// The title of a session created without one.
 pub const DEFAULT_TITLE: &str = "New conversation";
-/// Seconds between the Swift reference date (2001-01-01) and the Unix epoch.
 const SWIFT_REFERENCE_OFFSET: f64 = 978_307_200.0;
-/// The `PATCH /v1/sessions/{id}` fields the demo supports; anything else is a 422.
 const PATCH_FIELDS: [&str; 7] = [
     "title",
     "labels",
@@ -113,9 +88,7 @@ const FIXTURES: [&str; 3] = [
 ];
 
 /// The endpoint to connect a [`crate::ClientCore`] over a [`DemoTransport`] with.
-///
 /// # Errors
-///
 /// Never in practice; [`ServerEndpoint::new`]'s error type.
 pub fn demo_endpoint() -> Result<ServerEndpoint, HostedAuthError> {
     ServerEndpoint::new(DEMO_SERVER_URL)
@@ -207,13 +180,11 @@ fn wrapper_for(harness: &str) -> &'static str {
     }
 }
 
-/// The sample runner confirms model changes immediately.
 fn confirm_model(snapshot: &mut Map<String, Value>, model: Value) {
     snapshot.insert("llm_model".into(), model.clone());
     snapshot.insert("reported_model".into(), model);
 }
 
-/// Writes the demo configuration's fields onto a snapshot object.
 fn configure_snapshot(object: &mut Map<String, Value>) {
     let configuration = demo_configuration();
     object.insert("agent_id".into(), json!(configuration.agent_id));
@@ -248,8 +219,6 @@ fn fixture_error(message: impl Into<String>) -> WorkspaceError {
     }
 }
 
-/// Converts one `DemoFixtures--*.json` (a Swift `ConversationSnapshot`) into a demo session
-/// with no configuration yet; loading upgrades it.
 fn fixture_session(text: &str) -> Result<WorkspaceSession, WorkspaceError> {
     let fixture: Value =
         serde_json::from_str(text).map_err(|error| fixture_error(error.to_string()))?;
@@ -327,8 +296,6 @@ fn fixture_session(text: &str) -> Result<WorkspaceSession, WorkspaceError> {
     })
 }
 
-/// A fixture decision as the elicitation the server would have sent: a binary approval, or a
-/// single-choice question over its options.
 fn fixture_decision(decision: &Value) -> Value {
     let text = |key: &str| {
         decision
@@ -382,9 +349,7 @@ const fn unix_seconds(value: f64) -> i64 {
 }
 
 /// The sample workspace from the fixtures, before recovery and upgrade.
-///
 /// # Errors
-///
 /// [`WorkspaceError::Corrupt`] when a fixture does not convert.
 pub fn sample_workspace() -> Result<Workspace, WorkspaceError> {
     let sessions = FIXTURES
@@ -399,7 +364,6 @@ struct ActiveReply {
     item_id: String,
     words_sent: usize,
     text: &'static str,
-    /// Ticks between words, and the ticks since the last one.
     ticks_per_word: usize,
     idle_ticks: usize,
 }
@@ -410,11 +374,9 @@ struct DemoState {
     replies: BTreeMap<String, ActiveReply>,
     next_id: u64,
     now: i64,
-    /// The viewer's read state per session (`last_seen`, `unread`), in memory like the server's.
     reads: BTreeMap<String, (i64, bool)>,
 }
 
-/// Why a demo route failed: an HTTP status and a `detail`.
 #[derive(Debug)]
 struct Reject(u16, &'static str);
 
@@ -457,9 +419,7 @@ impl DemoTransport {
     }
 
     /// The demo serving the sample workspace.
-    ///
     /// # Errors
-    ///
     /// As [`sample_workspace`].
     pub fn sample() -> Result<Self, WorkspaceError> {
         Ok(Self::new(sample_workspace()?))
@@ -506,8 +466,7 @@ impl DemoTransport {
         !self.lock().replies.is_empty()
     }
 
-    /// Streams the next word of every running reply, finishing those with none left. Returns the
-    /// sessions that changed.
+    /// Streams the next word of every running reply, finishing those with none left.
     #[allow(
         clippy::significant_drop_tightening,
         reason = "the whole step is applied under one guard"
@@ -664,9 +623,6 @@ impl HttpTransport for DemoTransport {
     }
 }
 
-/// The demo host's folders: its home is `/`, which holds the `/demo` workspace (empty) and a
-/// file. The folder browser asks for the home (no path), for `/` (an empty last segment) and
-/// for the folders it is shown.
 fn demo_directory(directory: &[&str]) -> Routed {
     match directory {
         [] | [""] => Ok((
@@ -699,7 +655,6 @@ fn agents() -> Value {
     json!({"data": data, "has_more": false})
 }
 
-/// One sample agent, which a session reads for its Agent info. The samples declare no tools.
 fn agent(id: &str) -> Routed {
     demo_agents()
         .iter()
@@ -708,7 +663,6 @@ fn agent(id: &str) -> Routed {
         .ok_or(Reject(404, "Not Found"))
 }
 
-/// Gives a session saved before configuration existed the demo configuration.
 fn upgrade(session: &mut WorkspaceSession) {
     if let Some(snapshot) = configured_snapshot(&session.snapshot) {
         session.snapshot = snapshot;
@@ -716,19 +670,16 @@ fn upgrade(session: &mut WorkspaceSession) {
     }
 }
 
-/// `snapshot` with the demo configuration; `None` leaves a session that won't round-trip as saved.
 fn configured_snapshot(snapshot: &SessionSnapshot) -> Option<SessionSnapshot> {
     let mut object = snapshot_fields(snapshot).ok()?;
     configure_snapshot(&mut object);
     SessionSnapshot::from_value(Value::Object(object)).ok()
 }
 
-/// A snapshot's JSON fields.
 fn snapshot_fields(snapshot: &SessionSnapshot) -> Result<Map<String, Value>, Reject> {
     encoded_fields(serde_json::to_value(snapshot))
 }
 
-/// The fields of an encoded session; anything but an object is the server's fault.
 fn encoded_fields(encoded: Result<Value, serde_json::Error>) -> Result<Map<String, Value>, Reject> {
     match encoded {
         Ok(Value::Object(fields)) => Ok(fields),
@@ -736,7 +687,6 @@ fn encoded_fields(encoded: Result<Value, serde_json::Error>) -> Result<Map<Strin
     }
 }
 
-/// A session object's labels, created when absent.
 fn labels_mut(object: &mut Map<String, Value>) -> Result<&mut Map<String, Value>, Reject> {
     match object
         .entry("labels")
@@ -747,7 +697,6 @@ fn labels_mut(object: &mut Map<String, Value>) -> Result<&mut Map<String, Value>
     }
 }
 
-/// One past the largest numeric id suffix in `sessions`, so new ids never collide.
 fn next_sequence(sessions: &[WorkspaceSession]) -> u64 {
     let suffix = |id: &str| {
         id.rsplit_once('-')
@@ -780,7 +729,6 @@ fn append_word(item: &mut ConversationItem, word: &str) {
     }];
 }
 
-/// A session as the list shows it: the summary fields plus the viewer's read state.
 fn list_row(mut row: Value, pending_count: usize, read: Option<&(i64, bool)>) -> Value {
     if let Value::Object(object) = &mut row {
         object.remove("items");
@@ -815,7 +763,6 @@ fn permission(session: &WorkspaceSession) -> i64 {
         .unwrap_or(0)
 }
 
-/// `"default"`, `"off"` and `"reset"` clear an override, as the server's aliases do.
 fn clearable(value: &Value) -> Result<Value, Reject> {
     match value {
         Value::Null => Ok(Value::Null),
@@ -825,6 +772,38 @@ fn clearable(value: &Value) -> Result<Value, Reject> {
         Value::String(_) => Ok(value.clone()),
         _ => Err(Reject(422, "Expected a string")),
     }
+}
+
+fn list_envelope<T>(
+    items: &[T],
+    query: &BTreeMap<String, String>,
+    default_limit: usize,
+    id_of: impl Fn(&T) -> &str,
+    encode: impl Fn(&T) -> Value,
+) -> (u16, Value) {
+    let limit = query
+        .get("limit")
+        .and_then(|limit| limit.parse::<usize>().ok())
+        .unwrap_or(default_limit);
+    let start = query.get("after").map_or(0, |after| {
+        items
+            .iter()
+            .position(|item| id_of(item) == after)
+            .map_or(items.len(), |index| index.saturating_add(1))
+    });
+    let page: Vec<Value> = items.iter().skip(start).take(limit).map(encode).collect();
+    let has_more = start.saturating_add(page.len()) < items.len();
+    let id_at = |row: Option<&Value>| row.and_then(|row| row.get("id")).cloned();
+    (
+        200,
+        json!({
+            "object": "list",
+            "first_id": id_at(page.first()),
+            "last_id": id_at(page.last()),
+            "has_more": has_more,
+            "data": page,
+        }),
+    )
 }
 
 impl DemoState {
@@ -842,6 +821,22 @@ impl DemoState {
             .ok_or(Reject(404, "Session not found"))
     }
 
+    fn require_write(&self, id: &str) -> Result<&WorkspaceSession, Reject> {
+        let session = self.find(id)?;
+        if permission(session) < 2 {
+            return Err(Reject(403, "You have read-only access to this session."));
+        }
+        Ok(session)
+    }
+
+    fn commit_snapshot(&mut self, id: &str, object: Map<String, Value>, err: Reject) -> Routed {
+        let snapshot = SessionSnapshot::from_value(Value::Object(object)).map_err(|_| err)?;
+        let session = self.find_mut(id)?;
+        session.snapshot = snapshot;
+        session.revision = session.revision.saturating_add(1);
+        Ok((200, snapshot_json(session, false)))
+    }
+
     const fn allocate(&mut self) -> u64 {
         let id = self.next_id;
         self.next_id = self.next_id.saturating_add(1);
@@ -850,10 +845,6 @@ impl DemoState {
 
     fn list(&self, query: &BTreeMap<String, String>) -> (u16, Value) {
         let include_archived = query.get("include_archived").map(String::as_str) == Some("true");
-        let limit = query
-            .get("limit")
-            .and_then(|limit| limit.parse::<usize>().ok())
-            .unwrap_or(20);
         let mut rows: Vec<&WorkspaceSession> = self
             .sessions
             .iter()
@@ -878,39 +869,21 @@ impl DemoState {
                     .then_with(|| left.snapshot.id.cmp(&right.snapshot.id))
             });
         }
-        let start = query.get("after").map_or(0, |after| {
-            rows.iter()
-                .position(|session| &session.snapshot.id == after)
-                .map_or(rows.len(), |index| index.saturating_add(1))
-        });
-        let page: Vec<Value> = rows
-            .iter()
-            .skip(start)
-            .take(limit)
-            .map(|session| {
+        list_envelope(
+            &rows,
+            query,
+            20,
+            |session| session.snapshot.id.as_str(),
+            |session| {
                 list_row(
                     snapshot_json(session, false),
                     session.snapshot.pending_elicitations.len(),
                     self.reads.get(&session.snapshot.id),
                 )
-            })
-            .collect();
-        let has_more = start.saturating_add(page.len()) < rows.len();
-        let id_at = |row: Option<&Value>| row.and_then(|row| row.get("id")).cloned();
-        (
-            200,
-            json!({
-                "object": "list",
-                "first_id": id_at(page.first()),
-                "last_id": id_at(page.last()),
-                "has_more": has_more,
-                "data": page,
-            }),
+            },
         )
     }
 
-    /// `PUT /v1/sessions/{id}/read-state`: stores `{last_seen, unread}` verbatim, as the server
-    /// does.
     fn read_state(&mut self, id: &str, body: &Value) -> Routed {
         self.find(id)?;
         let last_seen = body
@@ -931,10 +904,6 @@ impl DemoState {
 
     fn items(&self, id: &str, query: &BTreeMap<String, String>) -> Routed {
         let session = self.find(id)?;
-        let limit = query
-            .get("limit")
-            .and_then(|limit| limit.parse::<usize>().ok())
-            .unwrap_or(100);
         let mut items: Vec<&ConversationItem> = session.snapshot.items.iter().collect();
         if query.get("type").map(String::as_str) == Some("message") {
             items.retain(|item| matches!(item.data, ItemData::Message(_)));
@@ -942,29 +911,12 @@ impl DemoState {
         if query.get("order").map(String::as_str) == Some("desc") {
             items.reverse();
         }
-        let start = query.get("after").map_or(0, |after| {
-            items
-                .iter()
-                .position(|item| &item.id == after)
-                .map_or(items.len(), |index| index.saturating_add(1))
-        });
-        let page: Vec<Value> = items
-            .iter()
-            .skip(start)
-            .take(limit)
-            .map(|item| serde_json::to_value(item).unwrap_or(Value::Null))
-            .collect();
-        let has_more = start.saturating_add(page.len()) < items.len();
-        let id_at = |row: Option<&Value>| row.and_then(|row| row.get("id")).cloned();
-        Ok((
-            200,
-            json!({
-                "object": "list",
-                "first_id": id_at(page.first()),
-                "last_id": id_at(page.last()),
-                "has_more": has_more,
-                "data": page,
-            }),
+        Ok(list_envelope(
+            &items,
+            query,
+            100,
+            |item| item.id.as_str(),
+            |item| serde_json::to_value(item).unwrap_or(Value::Null),
         ))
     }
 
@@ -1032,12 +984,7 @@ impl DemoState {
                 }
             }
         }
-        let snapshot = SessionSnapshot::from_value(Value::Object(object))
-            .map_err(|_| Reject(422, "Invalid update"))?;
-        let session = self.find_mut(id)?;
-        session.snapshot = snapshot;
-        session.revision = session.revision.saturating_add(1);
-        Ok((200, snapshot_json(session, false)))
+        self.commit_snapshot(id, object, Reject(422, "Invalid update"))
     }
 
     fn delete(&mut self, id: &str) -> Routed {
@@ -1051,10 +998,7 @@ impl DemoState {
     }
 
     fn event(&mut self, id: &str, body: &Value) -> Routed {
-        let session = self.find(id)?;
-        if permission(session) < 2 {
-            return Err(Reject(403, "You have read-only access to this session."));
-        }
+        self.require_write(id)?;
         match body.get("type").and_then(Value::as_str) {
             Some("message") => self.message(id, body),
             Some("interrupt") => {
@@ -1168,10 +1112,7 @@ impl DemoState {
     }
 
     fn resolve(&mut self, id: &str, decision_id: &str, body: &Value) -> Routed {
-        let session = self.find(id)?;
-        if permission(session) < 2 {
-            return Err(Reject(403, "You have read-only access to this session."));
-        }
+        let session = self.require_write(id)?;
         let request = session
             .snapshot
             .pending_elicitations
@@ -1290,8 +1231,6 @@ impl DemoState {
         Ok((201, response))
     }
 
-    /// `POST /v1/sessions/{id}/rewind`, as the server's: a new session of the same agent with
-    /// the history before the chosen prompt, which comes back for its composer.
     fn rewind(&mut self, id: &str, body: &Value) -> Routed {
         let item_id = body
             .get("item_id")
@@ -1361,10 +1300,7 @@ impl DemoState {
     }
 
     fn switch_agent(&mut self, id: &str, body: &Value) -> Routed {
-        let session = self.find(id)?;
-        if permission(session) < 2 {
-            return Err(Reject(403, "You have read-only access to this session."));
-        }
+        let session = self.require_write(id)?;
         let target = body
             .get("agent_id")
             .and_then(Value::as_str)
@@ -1381,12 +1317,7 @@ impl DemoState {
         if let Some(Value::Object(labels)) = object.get_mut("labels") {
             labels.insert("omnigent.wrapper".into(), json!(wrapper_for(&harness)));
         }
-        let snapshot = SessionSnapshot::from_value(Value::Object(object))
-            .map_err(|_| Reject(500, "Could not switch"))?;
-        let session = self.find_mut(id)?;
-        session.snapshot = snapshot;
-        session.revision = session.revision.saturating_add(1);
-        Ok((200, snapshot_json(session, false)))
+        self.commit_snapshot(id, object, Reject(500, "Could not switch"))
     }
 }
 

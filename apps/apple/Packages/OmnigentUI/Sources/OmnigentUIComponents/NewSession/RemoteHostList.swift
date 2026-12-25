@@ -63,20 +63,17 @@ struct RemoteHostList {
       }
       let button = ContentAction(
         "Refresh hosts", symbol: "arrow.clockwise", iconOnly: true, in: context
-      ) {
-        Task { await readings.refresh(live, historical: historical) }
-      }.named("remote-host-refresh")
+      ) { Task { await readings.refresh(live, historical: historical) } }
+      .named("remote-host-refresh")
       header.append(
         ObservedContent(
           reading: { readings.refreshing },
           render: { working in
             button.isEnabled = !working && context.isEnabled
-            if working {
-              return NativeStack(
+            return working
+              ? NativeStack(
                 .horizontal, spacing: Theme.Spacing.small, alignment: .center,
-                views: [NativeSpinner(size: .small), button])
-            }
-            return button
+                views: [NativeSpinner(size: .small), button]) : button
           }))
     }
     return header
@@ -87,29 +84,28 @@ struct RemoteHostList {
       return NativeSlot(frame: .zero)
     }
     let form = context.formSection()
-    form.append(inventoryHeader(for: form))
-    form.append(
+    form.setViews([
+      inventoryHeader(for: form),
       ObservedContent {
         let messages = [
           readings.discoveryError, readings.aliases.configError.map { "Configured hosts: \($0)" },
           readings.aliases.sshError.map { "SSH aliases: \($0)" },
         ].compactMap(\.self)
         return messages.isEmpty ? nil : context.formDetail(messages.joined(separator: "\n"))
-      })
-    form.append(
+      },
       SearchField(
-        String(localized: "Find hosts by name or hostname", locale: locale),
-        text: search, identifier: "remote-host-search"
-      ).makeView(in: context))
-    form.append(ObservedContent(reading: { results() }, render: { matches in rows(matches) }))
-    form.append(
+        String(localized: "Find hosts by name or hostname", locale: locale), text: search,
+        identifier: "remote-host-search"
+      ).makeView(in: context),
+      ObservedContent(reading: { results() }, render: { rows($0) }),
       ObservedContent(
         reading: { readings.updated },
         render: { date in
           date.map {
             context.formDetail("Checked \($0.formatted(date: .omitted, time: .standard))")
           }
-        }))
+        }),
+    ])
     return form
   }
 
@@ -130,9 +126,8 @@ struct RemoteHostList {
     var matches = Matches(searching: !term.isEmpty)
     for name in historical.union(readings.discovered.keys).sorted() {
       if !term.isEmpty {
-        let parts = [displayName(name), hostname(for: name), aliases.byHost[name]?.id].compactMap {
-          $0
-        }
+        let parts = [displayName(name), hostname(for: name), aliases.byHost[name]?.id]
+          .compactMap { $0 }
         guard parts.contains(where: { $0.localizedCaseInsensitiveContains(term) }) else { continue }
       }
       if term.isEmpty, aliases.byHost[name]?.state == .archived {
@@ -162,9 +157,7 @@ struct RemoteHostList {
       stack.append(
         contentDisclosure(
           "Archived hosts (\(matches.archived.count))", expanded: archived, in: context
-        ) {
-          hostRows(matches.archived)
-        })
+        ) { hostRows(matches.archived) })
     }
     return stack
   }
@@ -176,10 +169,9 @@ struct RemoteHostList {
       case .alias(let alias): RemoteHostAliasDetail(alias: alias).makeView(in: context)
       }
     }
-    if entries.count > 8 {
-      return VirtualizedInventoryList(count: entries.count, estimatedHeight: 104, build: row)
-    }
-    return NativeStack(.vertical, spacing: Theme.Spacing.large, views: entries.indices.map(row))
+    return entries.count > 8
+      ? VirtualizedInventoryList(count: entries.count, estimatedHeight: 104, build: row)
+      : NativeStack(.vertical, spacing: Theme.Spacing.large, views: entries.indices.map(row))
   }
 
   private func hostActions(_ name: String) -> NativeView {
@@ -197,8 +189,8 @@ struct RemoteHostList {
     let summary = RemoteHostSummaryView(
       reading: {
         RemoteHostSummary(
-          title: displayName(name), live: provider.live != nil,
-          hostname: hostname(for: name), reading: reading)
+          title: displayName(name), live: provider.live != nil, hostname: hostname(for: name),
+          reading: reading)
       }, in: context)
     let stack = NativeStack(
       .vertical, spacing: Theme.Spacing.small, views: [ContentPair(summary, hostActions(name))])
@@ -224,9 +216,7 @@ struct RemoteHostList {
     }
     return stack
   }
-}
 
-extension RemoteHostList {
   private func forward(_ name: String) {
     context.presentSheet("Forward Port", size: CGSize(width: 380, height: 320)) { sheet in
       RemoteHostForwardForm(name: displayName(name)) { local, remote, reverse in
@@ -239,9 +229,7 @@ extension RemoteHostList {
     context.confirm(
       "\(operation.label) \(displayName(name))?", message: message, accept: operation.label,
       destructive: true
-    ) {
-      run(operation, name)
-    }
+    ) { run(operation, name) }
   }
 
   private func hostname(for name: String) -> String? {
@@ -269,11 +257,12 @@ extension RemoteHostList {
     }
     entries.append(action("Start and connect") { run(.start(instanceType(for: name)), name) })
     if !provider.extensionModes.isEmpty {
-      let modes = provider.extensionModes.map { mode in
-        NativeMenuItem(title: mode.capitalized) { run(.extend(mode), name) }
-      }
       entries.append(
-        NativeMenuItem(title: String(localized: "Extend", locale: locale), children: modes))
+        NativeMenuItem(
+          title: String(localized: "Extend", locale: locale),
+          children: provider.extensionModes.map { mode in
+            NativeMenuItem(title: mode.capitalized) { run(.extend(mode), name) }
+          }))
     }
     if provider.canRestart {
       entries.append(
@@ -292,11 +281,10 @@ extension RemoteHostList {
         })
     }
     if let tools = provider.live?.tools, !tools.isEmpty {
-      let commands = tools.map { toolCommand($0, for: name) }
       entries.append(
         NativeMenuItem(
           title: String(localized: "Tools", locale: locale), separatorBefore: true,
-          children: commands))
+          children: tools.map { toolCommand($0, for: name) }))
     }
     return entries
   }
@@ -313,8 +301,7 @@ extension RemoteHostList {
   }
 
   private func instanceType(for name: String) -> String {
-    let reported = readings.reading(for: name).report?.type
-    if let reported,
+    if let reported = readings.reading(for: name).report?.type,
       let size = provider.instanceTypes.first(where: {
         $0.caseInsensitiveCompare(reported) == .orderedSame
       })
@@ -333,7 +320,6 @@ extension RemoteHostList {
   private func displayName(_ name: String) -> String { name.isEmpty ? "Default instance" : name }
 }
 
-/// Display strings shared by the live and remembered inventory rows.
 struct RemoteHostSummary: Equatable {
   let title: String
   let hostname: String?
@@ -345,13 +331,12 @@ struct RemoteHostSummary: Equatable {
     self.title = title
     self.live = live
     self.hostname = hostname
-    self.report = reading.report
-    self.error = reading.failure
+    report = reading.report
+    error = reading.failure
   }
 
   var status: String? {
-    guard live else { return nil }
-    return error == nil ? report?.state.capitalized ?? "Checking…" : "Status unavailable"
+    live ? (error == nil ? report?.state.capitalized ?? "Checking…" : "Status unavailable") : nil
   }
 
   var hardware: String? {
@@ -378,8 +363,7 @@ struct RemoteHostSummary: Equatable {
   }
 }
 
-/// Retained selectable host summary that updates each line in place without disturbing selection.
-private final class RemoteHostSummaryView: NativeLayoutView {
+private final class RemoteHostSummaryView: NativeSlot {
   private let observation = NativeObservation()
   private let stack = NativeStack(.vertical, spacing: 3)
   private let titleField: NativeSelectableText
@@ -392,10 +376,9 @@ private final class RemoteHostSummaryView: NativeLayoutView {
       NativeSelectableText("", font: caption, secondary: $0)
     }
     super.init(frame: .zero)
-    stack.append(titleField)
-    for field in detailFields { stack.append(field) }
-    addSubview(stack)
-    observation.bind(reading) { [weak self] summary in self?.apply(summary) }
+    stack.setViews([titleField] + detailFields)
+    content = stack
+    observation.bind(reading, update: { [weak self] summary in self?.apply(summary) })
   }
 
   @available(*, unavailable)
@@ -414,16 +397,9 @@ private final class RemoteHostSummaryView: NativeLayoutView {
     stack.invalidateMeasurement()
     invalidateMeasurement()
   }
-
-  override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
-    stack.preferredSize(in: limit)
-  }
-
-  override func arrange(in rect: CGRect) { stack.place(in: rect) }
 }
 
-/// Cross-platform virtualized list for long host and activity inventories backed by ``NativeListView``.
-final class VirtualizedInventoryList: NativeLayoutView {
+final class VirtualizedInventoryList: NativeSlot {
   private let list: NativeListView<Int, Int>
   private let build: @MainActor (Int) -> NativeView
   private var built: [Int: NativeView] = [:]
@@ -441,8 +417,8 @@ final class VirtualizedInventoryList: NativeLayoutView {
     list.allowsInnerControlFocus = true
     list.rowHeight = .measured(estimated: estimatedHeight) { [weak self] index, width in
       guard let self else { return estimatedHeight }
-      let row = self.rowView(for: index)
-      return ceil(row.contentSizeThatFits(width: width).height) + Theme.Spacing.large
+      return ceil(self.rowView(for: index).contentSizeThatFits(width: width).height)
+        + Theme.Spacing.large
     }
     list.makeRow = { _ in NativeSlot(frame: .zero) }
     list.configureRow = { [weak self] view, index, _ in
@@ -450,7 +426,7 @@ final class VirtualizedInventoryList: NativeLayoutView {
       let row = self.rowView(for: index)
       if slot.content !== row { slot.content = row }
     }
-    addSubview(list)
+    content = list
     list.apply(rows: Array(0..<count))
   }
 
@@ -466,10 +442,4 @@ final class VirtualizedInventoryList: NativeLayoutView {
     built[index] = created
     return created
   }
-
-  override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
-    list.preferredSize(in: limit)
-  }
-
-  override func arrange(in rect: CGRect) { list.place(in: rect) }
 }

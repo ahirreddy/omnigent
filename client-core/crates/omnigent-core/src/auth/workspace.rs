@@ -1,10 +1,4 @@
 //! Databricks workspace mount discovery by probe.
-//!
-//! Port of `WorkspaceURLExpander.expandIfNeeded` and `SameOriginRedirectHandler`. A bare https
-//! root whose `HEAD /` answers `server: databricks` is a workspace, so the Omnigent UI lives
-//! under [`server_url::WORKSPACE_UI_PATH`]. The host transport never follows redirects, so the
-//! core follows only same-origin ones itself: a cross-origin 3xx is the final answer and the
-//! probe never talks to a host the user did not approve.
 
 use url::Url;
 
@@ -16,14 +10,8 @@ use crate::server_url;
 pub const MAX_PROBE_REDIRECTS: usize = 5;
 
 /// The workspace UI URL for `url`, or `url` unchanged.
-///
-/// No probe is sent for non-https URLs, URLs that already carry a path, or Databricks Apps hosts
-/// (which share the workspace server header but serve their UI at the root).
-///
 /// # Errors
-///
-/// The host transport's error: an unreachable server is reported, not mistaken for "not a
-/// workspace".
+/// The host transport's error: an unreachable server is reported, not mistaken for "not a workspace".
 #[allow(
     clippy::future_not_send,
     reason = "Send-ness follows the host transport; WASM transports are !Send by design"
@@ -67,8 +55,7 @@ pub fn probe_request(target: &str) -> HttpRequest {
     }
 }
 
-/// The same-origin target a 3xx points at, or `None` when the response is final (not a
-/// redirect, no usable `Location`, or a different origin).
+/// The same-origin target a 3xx points at, or `None` when the response is final (not a redirect, no usable `Location`, or a different origin).
 #[must_use]
 pub fn next_probe_target(origin: &str, current: &str, response: &HttpResponse) -> Option<String> {
     if !(300..=399).contains(&response.status) {

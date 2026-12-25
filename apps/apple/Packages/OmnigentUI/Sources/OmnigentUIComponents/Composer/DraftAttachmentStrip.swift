@@ -48,13 +48,7 @@ struct DraftAttachmentStyle: Equatable {
   var titleHeight: CGFloat { ceil(titleFont.lineHeight) }
   var detailHeight: CGFloat { ceil(detailFont.lineHeight) }
   var iconSize: CGFloat { max(Theme.Control.icon, textSize) }
-  var target: CGFloat {
-    #if os(macOS)
-      max(20, textSize + 6)
-    #else
-      max(Theme.Control.target, textSize + 6)
-    #endif
-  }
+  var target: CGFloat { max(ComposerPlatform.attachmentMinTarget, textSize + 6) }
   var height: CGFloat { max(target, titleHeight + 2 * detailHeight + 2 * Theme.Spacing.extraSmall) }
   var stripHeight: CGFloat { height + 2 * Theme.Spacing.tiny }
 
@@ -82,36 +76,19 @@ final class DraftAttachmentChip: NativeLayoutView {
   private let icon = DraftAttachmentIcon(frame: .zero)
   private let name = NativeLabel("", lines: 1)
   private let status = NativeLabel("", lines: 2)
-  private let retry = ContentButton(frame: .zero)
-  private let remove = ContentButton(frame: .zero)
+  private let retry = NativeButton("", symbol: "arrow.clockwise", iconOnly: true)
+  private let remove = NativeButton("", symbol: "xmark.circle.fill", iconOnly: true)
 
   override init(frame: CGRect) {
     super.init(frame: frame)
     name.lineBreakMode = .byTruncatingMiddle
     status.lineBreakMode = .byTruncatingTail
-    setAccessibilityGroup()
-    for button in [retry, remove] {
-      let selector = button === retry ? #selector(retryFile) : #selector(removeFile)
-      let symbol = button === retry ? "arrow.clockwise" : "xmark.circle.fill"
-      #if os(macOS)
-        button.configureAccessibility(role: .button, isElement: true)
-        button.cell?.setAccessibilityElement(false)
-        button.title = ""
-        button.isBordered = false
-        button.imagePosition = .imageOnly
-        button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
-        button.target = self
-        button.action = selector
-      #else
-        button.setImage(UIImage(systemName: symbol), for: .normal)
-        button.addTarget(self, action: selector, for: .primaryActionTriggered)
-      #endif
-    }
+    configureSemanticGroup()
+    retry.onPress = { [weak self] in self?.invoke?(true) }
+    remove.onPress = { [weak self] in self?.invoke?(false) }
+    for button in [retry, remove] { button.hideControlCellAccessibility() }
     for child in [icon, name, status, retry, remove] as [NativeView] { addSubview(child) }
   }
-
-  @objc private func retryFile() { invoke?(true) }
-  @objc private func removeFile() { invoke?(false) }
 
   func apply(
     _ next: DraftAttachment, style nextStyle: DraftAttachmentStyle, retry canRetry: Bool,
@@ -145,8 +122,8 @@ final class DraftAttachmentChip: NativeLayoutView {
     let border =
       failure && !nextStyle.highContrast
       ? warning.withAlphaComponent(0.4) : nextStyle.border
-    retry.setButtonTint(ink)
-    remove.setButtonTint(secondary)
+    retry.setSymbolTint(ink)
+    remove.setSymbolTint(secondary)
     setSurface(
       background: nextStyle.surface, border: border,
       borderWidth: nextStyle.highContrast ? 1.5 : 0.5, cornerRadius: Theme.Radius.medium,
@@ -173,8 +150,6 @@ final class DraftAttachmentChip: NativeLayoutView {
     retry.configureAccessibility(label: label)
     remove.configureAccessibility(label: next.removalLabel)
     if identityChanged {
-      retry.cancelActivePress()
-      remove.cancelActivePress()
       identify("draft-attachment-\(next.id)")
       retry.identify("draft-attachment-retry-\(next.id)")
       remove.identify("draft-attachment-remove-\(next.id)")

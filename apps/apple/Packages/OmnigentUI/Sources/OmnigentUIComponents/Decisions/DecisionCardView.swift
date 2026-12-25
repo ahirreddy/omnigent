@@ -9,25 +9,15 @@ public import OmnigentPlatform
   public import UIKit
 #endif
 
-/// How a ``DecisionCardView`` lays out.
+/// Presentation layout for ``DecisionCardView``.
 public enum DecisionCardStyle: Hashable, Sendable {
-  /// The whole card: payload first, then the actions.
+  /// Full card showing payload followed by actions.
   case full
-  /// One line ("Run `cargo test`", "Edit 3 files") with inline Approve and Reject (or the
-  /// answers) when the payload fits there; "Review" expands it to the full card in place.
+  /// Single-line compact summary with inline actions or a Review trigger.
   case compact
 }
 
-/// One decision card: approvals (with the Codex, Antigravity and Claude permission variants),
-/// plan review, single choices, typed forms, and requests the app cannot answer.
-///
-/// Payload first, then one pink primary action. Approvals offer Approve, Reject, "Tell the agent
-/// instead" (when the card can carry a reply) and "More approval options…"; every choice that
-/// changes standing permissions asks "Change approval behavior?" first. An answered card
-/// collapses to one line.
-///
-/// Use `.compact` to resolve in place from a list (the Inbox); `.decisionApproveShortcut(_:)`
-/// gives one card's Approve the Command-Return shortcut.
+/// Interactive decision card for approvals, plan reviews, choices, typed forms, and handoffs.
 public struct DecisionCardView {
   fileprivate let card: DecisionCard
   fileprivate let phase: DecisionPhase
@@ -70,11 +60,7 @@ public struct DecisionCardView {
   }
 
   private var availability: DecisionAvailability { DecisionAvailability(card) }
-
-  private var isAnswered: Bool {
-    if case .answered = phase { return true }
-    return false
-  }
+  private var isAnswered: Bool { if case .answered = phase { true } else { false } }
 
   fileprivate var canRespond: Bool {
     guard respond != nil, !isReadOnly else { return false }
@@ -106,8 +92,8 @@ public struct DecisionCardView {
     }
     if style == .compact, !panel.isExpanded {
       let row = DecisionSummaryRow(
-        card: card, phase: phase, context: context, canRespond: canRespond,
-        showsActions: true, act: act, open: { [weak panel] in panel?.setExpanded(true) })
+        card: card, phase: phase, context: context, canRespond: canRespond, showsActions: true,
+        act: act, open: { [weak panel] in panel?.setExpanded(true) })
       let stack = NativeStack(
         insets: .init(horizontal: Theme.Spacing.medium, vertical: Theme.Spacing.small),
         views: [row.makeView(in: values)])
@@ -115,17 +101,20 @@ public struct DecisionCardView {
       return stack
     }
     if isAnswered { return AnsweredApprovalLine(card: card, phase: phase).makeView(in: values) }
-    let stack = NativeStack(spacing: Theme.Spacing.medium, insets: .init(Theme.Spacing.card))
-    stack.backdrop = ThemeBackdrop(.card(), in: values, radius: Theme.Radius.large)
-    stack.append(header(title, panel: panel, in: values))
-    if card.isMirrored { stack.append(DecisionRequesterLine(card: card).makeView(in: values)) }
-    stack.append(DecisionPayloadView(card: card).makeView(in: values))
-    stack.append(controls(panel.draft, act: act, in: values))
+    var rows: [NativeView] = [header(title, panel: panel, in: values)]
+    if card.isMirrored { rows.append(DecisionRequesterLine(card: card).makeView(in: values)) }
+    rows += [
+      DecisionPayloadView(card: card).makeView(in: values),
+      controls(panel.draft, act: act, in: values),
+    ]
     if isReadOnly || respond == nil || phase != .pending {
-      stack.append(
+      rows.append(
         DecisionFooter(card: card, phase: phase, isReadOnly: isReadOnly || respond == nil)
           .makeView(in: values))
     }
+    let stack = NativeStack(
+      spacing: Theme.Spacing.medium, insets: .init(Theme.Spacing.card), views: rows)
+    stack.backdrop = ThemeBackdrop(.card(), in: values, radius: Theme.Radius.large)
     return stack
   }
 
@@ -145,32 +134,34 @@ public struct DecisionCardView {
     {
       row.append(
         ContentAction(
-          "Review full screen", symbol: "arrow.up.left.and.arrow.down.right",
-          iconOnly: true, in: values
+          "Review full screen", symbol: "arrow.up.left.and.arrow.down.right", iconOnly: true,
+          in: values
         ) { [weak panel] in
           guard let panel else { return }
           values.presentSheet(
-            DecisionSummary(card).plain, size: CGSize(width: 640, height: 720),
-            fullScreen: true, showsDone: false
+            DecisionSummary(card).plain, size: CGSize(width: 640, height: 720), fullScreen: true,
+            showsDone: false
           ) { review in
-            DecisionReviewScreen(
-              card: card, phase: phase, isReadOnly: isReadOnly, context: context,
-              respond: respond.map { _ in
+            let reviewRespond: ((DecisionResponse) -> Void)? =
+              if respond != nil {
                 { [weak panel] response in
                   review.dismiss()
                   panel?.send(response, for: card)
                 }
-              }, validate: validate, draft: panel.draft, close: review.dismiss
+              } else {
+                nil
+              }
+            return DecisionReviewScreen(
+              card: card, phase: phase, isReadOnly: isReadOnly, context: context,
+              respond: reviewRespond, validate: validate, draft: panel.draft, close: review.dismiss
             ).makeView(in: review)
           }
         }.named("\(values.decisionIDPrefix)decision-review-full-\(card.id)"))
     }
     if style == .compact {
       row.append(
-        ContentAction(
-          "Collapse", symbol: "chevron.up", iconOnly: true, in: values
-        ) { [weak panel] in
-          panel?.setExpanded(false)
+        ContentAction("Collapse", symbol: "chevron.up", iconOnly: true, in: values) {
+          [weak panel] in panel?.setExpanded(false)
         }.named("\(values.decisionIDPrefix)decision-collapse-\(card.id)"))
     }
     return row
@@ -187,20 +178,18 @@ public struct DecisionCardView {
           in: values)
       }
       return ApprovalControls(
-        card: card, availability: availability, canRespond: canRespond,
-        draft: draft, act: act
+        card: card, availability: availability, canRespond: canRespond, draft: draft, act: act
       ).makeView(in: values)
     case .choice(_, let options):
       return DecisionOptions(
-        options: options, cardID: card.id, expanded: true, enabled: canRespond,
-        act: act
+        options: options, cardID: card.id, expanded: true, enabled: canRespond, act: act
       ).makeView(in: values)
     case .form(let fields):
       return formControls(fields, draft: draft, act: act, in: values)
     case .externalPage(let address):
       return pageControls(
-        address, message: "Finish this on its page, then choose Done.", responds: true,
-        act: act, in: values)
+        address, message: "Finish this on its page, then choose Done.", responds: true, act: act,
+        in: values)
     case .unsupported(let reason, let externalURL):
       return pageControls(externalURL, message: reason, responds: false, act: act, in: values)
     }
@@ -214,45 +203,47 @@ public struct DecisionCardView {
     let state = FormValidation(
       fields: fields, draft: draft, asQuestions: question, validate: validate)
     let usable = values.setting(\.isEnabled, canRespond && values.isEnabled)
-    let stack = NativeStack(spacing: Theme.Spacing.medium)
-    stack.append(
-      DecisionFormFields(
-        fields: fields, draft: draft, cardID: card.id, isQuestion: question,
-        validatorProblem: {
-          guard let key = state.result.field, let message = state.result.validator else {
-            return nil
+    return NativeStack(
+      spacing: Theme.Spacing.medium,
+      views: [
+        DecisionFormFields(
+          fields: fields, draft: draft, cardID: card.id, isQuestion: question,
+          validatorProblem: {
+            guard let key = state.result.field, let message = state.result.validator else {
+              return nil
+            }
+            return (key: key, message: message)
           }
-          return (key: key, message: message)
-        }
-      ).makeView(in: usable))
-    stack.append(
-      ObservedContent(
-        reading: { state.result },
-        render: { result in
-          let section = NativeStack(spacing: Theme.Spacing.small)
-          let prefix = values.decisionIDPrefix
-          if let message = result.validator, result.field == nil {
-            section.append(
-              contentCaption(message, symbol: "exclamationmark.circle", in: values)
-                .named("\(prefix)decision-form-validation-\(card.id)"))
-          }
-          let row = NativeStack(.horizontal, spacing: Theme.Spacing.small)
-          let submit = DecisionActionButton(
-            title: "Submit", enabled: canRespond && result.blocked == nil, shortcut: false,
-            identifier: "\(prefix)decision-form-submit-\(card.id)", size: .large, prominent: true
-          ) {
-            guard canRespond, state.current().blocked == nil else { return }
-            act(draft.value.response(for: fields))
-          }.makeView(in: usable)
-          submit.explain(canRespond ? result.blocked : nil)
-          row.append(submit)
-          row.append(
-            ContentAction("Cancel", in: usable) { act(.decline) }.named(
-              "\(prefix)decision-cancel-\(card.id)"))
-          section.append(row)
-          return section
-        }))
-    return stack
+        ).makeView(in: usable),
+        ObservedContent(
+          reading: { state.result },
+          render: { result in
+            var rows: [NativeView] = []
+            let prefix = values.decisionIDPrefix
+            if let message = result.validator, result.field == nil {
+              rows.append(
+                contentCaption(message, symbol: "exclamationmark.circle", in: values)
+                  .named("\(prefix)decision-form-validation-\(card.id)"))
+            }
+            let submit = DecisionActionButton(
+              title: "Submit", enabled: canRespond && result.blocked == nil, shortcut: false,
+              identifier: "\(prefix)decision-form-submit-\(card.id)", size: .large, prominent: true
+            ) {
+              guard canRespond, state.current().blocked == nil else { return }
+              act(draft.value.response(for: fields))
+            }.makeView(in: usable)
+            submit.explain(canRespond ? result.blocked : nil)
+            rows.append(
+              NativeStack(
+                .horizontal, spacing: Theme.Spacing.small,
+                views: [
+                  submit,
+                  ContentAction("Cancel", in: usable) { act(.decline) }
+                    .named("\(prefix)decision-cancel-\(card.id)"),
+                ]))
+            return NativeStack(spacing: Theme.Spacing.small, views: rows)
+          }),
+      ])
   }
 
   private func pageControls(
@@ -266,30 +257,29 @@ public struct DecisionCardView {
     if let address, let url = MarkdownParser.safeURL(address) {
       stack.append(
         ContentAction(
-          responds ? "Open page" : "Open approval page",
-          symbol: "arrow.up.forward.app", in: responds ? usable : values
-        ) { values.openURL(url) }
-        .named("\(prefix)decision-open-page-\(card.id)"))
+          responds ? "Open page" : "Open approval page", symbol: "arrow.up.forward.app",
+          in: responds ? usable : values
+        ) { values.openURL(url) }.named("\(prefix)decision-open-page-\(card.id)"))
       stack.append(
         contentLabel(url.host() ?? address, font: values.font(.caption1), color: .secondaryText))
     }
     if responds {
-      let row = NativeStack(.horizontal, spacing: Theme.Spacing.small)
-      row.append(
-        DecisionActionButton(
-          title: "Done", enabled: canRespond, shortcut: false,
-          identifier: "\(prefix)decision-page-done-\(card.id)", size: .large, prominent: true
-        ) { act(.approve) }.makeView(in: usable))
-      row.append(
-        ContentAction("Decline", in: usable) { act(.decline) }
-          .named("\(prefix)decision-page-decline-\(card.id)"))
-      stack.append(row)
+      stack.append(
+        NativeStack(
+          .horizontal, spacing: Theme.Spacing.small,
+          views: [
+            DecisionActionButton(
+              title: "Done", enabled: canRespond, shortcut: false,
+              identifier: "\(prefix)decision-page-done-\(card.id)", size: .large, prominent: true
+            ) { act(.approve) }.makeView(in: usable),
+            ContentAction("Decline", in: usable) { act(.decline) }
+              .named("\(prefix)decision-page-decline-\(card.id)"),
+          ]))
     }
     return stack
   }
 }
 
-/// Keeps confirmation bound to the exact permissions reviewed, even when a row is reused.
 private final class DecisionPanel: NativeSlot {
   private var source: DecisionCardView
   private var values: NativeViewContext
@@ -338,7 +328,7 @@ private final class DecisionPanel: NativeSlot {
         accept: "Approve and Apply",
         identifier: "\(values.decisionIDPrefix)approval-confirm-\(card.id)"
       ) { [weak self] in
-        guard let self, contentIsAttached else { return }
+        guard let self, isAttachedToWindow else { return }
         send(response, for: card)
       }
     }
@@ -392,8 +382,6 @@ private final class DecisionPanel: NativeSlot {
   }
 }
 
-/// What will actually happen, first: the command with its directory, the files with their line
-/// counts, the plan, Antigravity's action, or the request's own text.
 struct DecisionPayloadView {
   let card: DecisionCard
 
@@ -446,7 +434,6 @@ struct DecisionPayloadView {
     switch card.kind {
     case .approval: return first
     case .form:
-      // A question titled by its own message ("Codex needs input", a workflow's task) says it once.
       let titled =
         DecisionSummary.isGeneric(card.title)
         && card.detail == DecisionQuestionTitle.title(for: card)
@@ -455,7 +442,6 @@ struct DecisionPayloadView {
     }
   }
 
-  /// The rest of a plain approval's detail (for example the gated tool's input), monospaced.
   private var preview: String? {
     guard case .approval = card.kind, permissions.command == nil, permissions.antigravity == nil
     else { return nil }
@@ -465,7 +451,6 @@ struct DecisionPayloadView {
   }
 }
 
-/// Inline Markdown (bold tool names, code spans) on one text run.
 struct InlineMarkdownText {
   let markdown: String
 
@@ -482,16 +467,10 @@ struct InlineMarkdownText {
         markdown: $0, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))
     }
   ) -> AttributedString {
-    do {
-      return try parse(markdown)
-    } catch {
-      // Text that is not valid Markdown is shown exactly as the agent wrote it.
-      return AttributedString(markdown)
-    }
+    do { return try parse(markdown) } catch { return AttributedString(markdown) }
   }
 }
 
-/// `$ command`, monospaced and selectable, with the working directory and reason below.
 struct CommandPayload {
   let command: CommandApproval
 
@@ -500,10 +479,9 @@ struct CommandPayload {
     let stack = NativeStack(spacing: Theme.Spacing.small)
     let row = NativeStack(
       .horizontal, spacing: Theme.Spacing.small,
-      insets:
-        .init(
-          top: Theme.Spacing.extraSmall, leading: Theme.Spacing.medium,
-          bottom: Theme.Spacing.extraSmall))
+      insets: .init(
+        top: Theme.Spacing.extraSmall, leading: Theme.Spacing.medium,
+        bottom: Theme.Spacing.extraSmall))
     row.backdrop = ThemeBackdrop(.card(), in: context, radius: Theme.Radius.medium)
     row.append(contentLabel("$ \(command.command)", font: code, selectable: true), share: 1)
     row.append(contentCopy(command.command, label: "Copy command", in: context))
@@ -620,11 +598,9 @@ struct ApprovalControls {
     if availability.canReject {
       row.addSubview(
         secondaryAction(
-          availability.rejectTitle,
-          identifier: id("decline", plan: "decline", in: context), borderless: false, in: context
-        ) {
-          act(.decline)
-        })
+          availability.rejectTitle, identifier: id("decline", plan: "decline", in: context),
+          borderless: false, in: context
+        ) { act(.decline) })
     }
     if availability.canTellAgent, !composing {
       row.addSubview(
@@ -632,9 +608,7 @@ struct ApprovalControls {
           String(localized: "Tell the agent instead"),
           identifier: id("tell-agent", plan: "tell-agent", in: context), borderless: true,
           hint: "Rejects this request and sends your reply to the agent", in: context
-        ) {
-          draft.isComposingFeedback = true
-        })
+        ) { draft.isComposingFeedback = true })
     }
     if !availability.widening.isEmpty {
       row.hasMenu = true
@@ -663,8 +637,8 @@ struct ApprovalControls {
     in context: NativeViewContext, action: @escaping @MainActor () -> Void
   ) -> NativeView {
     DecisionActionButton(
-      title: title, enabled: canRespond, shortcut: false, identifier: identifier,
-      size: .large, prominent: false, borderless: borderless, hint: hint, action: action
+      title: title, enabled: canRespond, shortcut: false, identifier: identifier, size: .large,
+      prominent: false, borderless: borderless, hint: hint, action: action
     ).makeView(in: context)
   }
 
@@ -675,38 +649,36 @@ struct ApprovalControls {
       else { return }
       act(response)
     }
-    let stack = NativeStack(spacing: Theme.Spacing.small)
     let editor = ContentField(
       isPlan ? "What should change about the plan?" : "What should the agent do instead?",
       text: $draft.feedback, lines: 1...5, in: context.setting(\.isEnabled, canRespond)
-    )
-    .navigatingWithTab()
+    ).navigatingWithTab()
     editor.onSubmit = send
     editor.attachmentDidChange = { [weak editor] attached in
       guard attached, canRespond else { return }
       editor?.attachmentDidChange = nil
       Task { @MainActor [weak editor] in editor?.focus() }
     }
-    stack.append(editor.named(id("feedback", plan: "feedback", in: context)))
-    let row = NativeStack(.horizontal, spacing: Theme.Spacing.small)
-    row.append(
-      ObservedContent(
-        reading: {
-          canRespond
-            && DecisionAvailability.feedbackResponse(for: card, text: draft.feedback) != nil
-        },
-        render: { enabled in
-          let button = ContentAction("Reject and send", in: context, action: send)
-          button.isEnabled = enabled && context.isEnabled
-          button.explain("Rejects this request and sends your reply to the agent")
-          return button.named(id("feedback-send", plan: "reject", in: context))
-        }))
-    row.append(
-      ContentAction("Cancel", in: context) {
-        draft.isComposingFeedback = false
-      }.named(id("feedback-cancel", plan: "feedback-cancel", in: context)))
-    stack.append(row)
-    return stack
+    let buttons = NativeStack(
+      .horizontal, spacing: Theme.Spacing.small,
+      views: [
+        ObservedContent(
+          reading: {
+            canRespond
+              && DecisionAvailability.feedbackResponse(for: card, text: draft.feedback) != nil
+          },
+          render: { enabled in
+            let button = ContentAction("Reject and send", in: context, action: send)
+            button.isEnabled = enabled && context.isEnabled
+            button.explain("Rejects this request and sends your reply to the agent")
+            return button.named(id("feedback-send", plan: "reject", in: context))
+          }),
+        ContentAction("Cancel", in: context) { draft.isComposingFeedback = false }
+          .named(id("feedback-cancel", plan: "feedback-cancel", in: context)),
+      ])
+    return NativeStack(
+      spacing: Theme.Spacing.small,
+      views: [editor.named(id("feedback", plan: "feedback", in: context)), buttons])
   }
 }
 
@@ -771,7 +743,6 @@ struct DecisionStateGlyph {
   }
 }
 
-/// Align overflow actions to the trailing edge when the buttons fit on a single line.
 final class ApprovalActionLayout: FlowLayout {
   var hasMenu = false
 
@@ -787,10 +758,9 @@ final class ApprovalActionLayout: FlowLayout {
     for (index, button) in buttons.enumerated() {
       let size = sizes[index]
       if hasMenu && index == buttons.count - 1 { leading = rect.width - size.width }
-      let originX = isLayoutRightToLeft ? rect.maxX - leading - size.width : rect.minX + leading
       button.place(
-        in: CGRect(
-          x: originX, y: rect.midY - size.height / 2, width: size.width, height: size.height))
+        x: isLayoutRightToLeft ? rect.maxX - leading - size.width : rect.minX + leading,
+        y: rect.midY - size.height / 2, width: size.width, height: size.height)
       leading += size.width + spacing
     }
   }

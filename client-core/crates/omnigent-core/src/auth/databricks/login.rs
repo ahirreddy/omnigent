@@ -1,22 +1,4 @@
-//! Single-flight interactive sign-in policy. Port of
-//! `web/ios/Omnigent/DatabricksLoginManager.swift`.
-//!
-//! The host presents the browser and sends the exchange; this machine decides which results
-//! count. Only one login runs at a time, a cancelled login's late browser callback or exchange
-//! result is ignored, and a login only commits if no newer login or clear superseded it.
-//!
-//! # Host flow
-//!
-//! 1. [`LoginManager::start`] → present `authorization_url` in the sign-in browser, intercepting
-//!    the HTTPS callback host and path.
-//! 2. [`LoginManager::browser_finished`] with the browser's outcome → a [`PendingExchange`].
-//! 3. Send the exchange ([`super::OAuthClient::exchange`]) and pass its result to
-//!    [`LoginManager::exchange_finished`] → a [`LoginCommit`].
-//! 4. Perform the commit's write, report it to [`super::TokenManager::write_finished`], answer
-//!    the invalidated waiters, and pass the write result to [`LoginManager::commit_finished`].
-//!
-//! [`LoginManager::cancel`] at any point returns the login to tear down (dismiss the browser,
-//! cancel the exchange task).
+//! Single-flight interactive sign-in policy.
 
 use std::fmt;
 
@@ -28,23 +10,21 @@ use super::error::DatabricksError;
 use super::token_manager::{Mutation, SignIn, TokenManager};
 use super::tokens::DatabricksTokens;
 use crate::auth::EntropySource;
+use crate::macros::{pub_enums, pub_structs};
 
 /// One interactive login.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct LoginId(u64);
 
-/// What the host needs to present the sign-in browser. `Debug` hides the authorize URL, which
-/// carries the attempt's `state`.
-#[derive(Clone, PartialEq, Eq)]
-pub struct LoginStart {
-    /// The login, for the follow-up calls.
-    pub id: LoginId,
-    /// The `/oidc/v1/authorize` URL to open.
-    pub authorization_url: String,
-    /// The HTTPS callback host the browser intercepts.
-    pub callback_host: String,
-    /// The HTTPS callback path the browser intercepts.
-    pub callback_path: String,
+pub_structs! {
+    /// What the host needs to present the sign-in browser.
+    #[derive(Clone, PartialEq, Eq)]
+    pub struct LoginStart {
+        pub id: LoginId => "The login, for the follow-up calls.",
+        pub authorization_url: String => "The `/oidc/v1/authorize` URL to open.",
+        pub callback_host: String => "The HTTPS callback host the browser intercepts.",
+        pub callback_path: String => "The HTTPS callback path the browser intercepts.",
+    }
 }
 
 impl fmt::Debug for LoginStart {
@@ -58,41 +38,33 @@ impl fmt::Debug for LoginStart {
     }
 }
 
-/// How the sign-in browser finished.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum BrowserOutcome {
-    /// The browser reached the callback URL.
-    Callback(Url),
-    /// The user (or the host) cancelled.
-    Cancelled,
-    /// The browser could not be presented.
-    Unavailable,
-    /// Another browser session was already running.
-    InProgress,
-    /// The browser failed. Its platform message is deliberately not passed on.
-    Failed,
-    /// The browser finished without a callback URL.
-    MissingCallback,
+pub_enums! {
+    /// How the sign-in browser finished.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub enum BrowserOutcome {
+        Callback(Url) => "The browser reached the callback URL.",
+        Cancelled => "The user (or the host) cancelled.",
+        Unavailable => "The browser could not be presented.",
+        InProgress => "Another browser session was already running.",
+        Failed => "The browser failed. Its platform message is deliberately not passed on.",
+        MissingCallback => "The browser finished without a callback URL.",
+    }
 }
 
-/// A validated callback, ready to exchange.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PendingExchange {
-    /// The login.
-    pub id: LoginId,
-    /// The attempt (scope, verifier).
-    pub attempt: OAuthAttempt,
-    /// The code and the issuer that must receive it.
-    pub authorization: AuthorizationResponse,
-}
-
-/// Tokens to persist before the login succeeds.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LoginCommit {
-    /// The login.
-    pub id: LoginId,
-    /// The write (and invalidated refresh waiters) to apply through the token manager.
-    pub mutation: Mutation,
+pub_structs! {
+    /// A validated callback, ready to exchange.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct PendingExchange {
+        pub id: LoginId => "The login.",
+        pub attempt: OAuthAttempt => "The attempt (scope, verifier).",
+        pub authorization: AuthorizationResponse => "The code and the issuer that must receive it.",
+    }
+    /// Tokens to persist before the login succeeds.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct LoginCommit {
+        pub id: LoginId => "The login.",
+        pub mutation: Mutation => "The write (and invalidated refresh waiters) to apply through the token manager.",
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -131,11 +103,8 @@ impl LoginManager {
     }
 
     /// Starts a login for `workspace_url` (its `o=` is kept in the authorize URL and the scope).
-    ///
     /// # Errors
-    ///
-    /// [`DatabricksError::LoginInProgress`] while another login runs; otherwise see
-    /// [`OAuthAttempt::new`].
+    /// [`DatabricksError::LoginInProgress`] while another login runs; otherwise see [`OAuthAttempt::new`].
     pub fn start(
         &mut self,
         tokens: &mut TokenManager,
@@ -172,13 +141,8 @@ impl LoginManager {
     }
 
     /// Applies the browser's outcome.
-    ///
     /// # Errors
-    ///
-    /// [`DatabricksError::Cancelled`] for a login that is not waiting for its browser (cancelled,
-    /// superseded, or already called back); nothing changes. Otherwise the mapped browser error
-    /// or the callback validation error from [`OAuthAttempt::authorization_response`], which end
-    /// the login without any token request.
+    /// [`DatabricksError::Cancelled`] for a login that is not waiting for its browser (cancelled, superseded, or already called back); nothing changes.
     pub fn browser_finished(
         &mut self,
         tokens: &mut TokenManager,
@@ -217,12 +181,8 @@ impl LoginManager {
     }
 
     /// Applies the exchange result and prepares the commit.
-    ///
     /// # Errors
-    ///
-    /// [`DatabricksError::Cancelled`] for a login that is no longer exchanging (its late result is
-    /// discarded and never stored) or whose sign-in a newer login or clear superseded; the
-    /// exchange error itself; or [`DatabricksError::InvalidCredentialData`].
+    /// [`DatabricksError::Cancelled`] for a login that is no longer exchanging (its late result is discarded and never stored) or whose sign-in a newer login or clear superseded; the exchange error itself; or [`DatabricksError::InvalidCredentialData`].
     pub fn exchange_finished(
         &mut self,
         tokens: &mut TokenManager,
@@ -252,12 +212,9 @@ impl LoginManager {
         }
     }
 
-    /// Finishes the login once the commit's write was reported. The login ends either way.
-    ///
+    /// Finishes the login once the commit's write was reported.
     /// # Errors
-    ///
-    /// The write's error (a persistence failure is never a successful login), or
-    /// [`DatabricksError::Cancelled`] when the login was cancelled meanwhile.
+    /// The write's error (a persistence failure is never a successful login), or [`DatabricksError::Cancelled`] when the login was cancelled meanwhile.
     pub fn commit_finished(
         &mut self,
         tokens: &mut TokenManager,
@@ -276,8 +233,7 @@ impl LoginManager {
         write.map(|()| committed)
     }
 
-    /// Cancels the running login, returning it so the host can dismiss its browser and cancel
-    /// its exchange. Saved credentials are untouched.
+    /// Cancels the running login, returning it so the host can dismiss its browser and cancel its exchange.
     pub fn cancel(&mut self, tokens: &mut TokenManager) -> Option<LoginId> {
         self.end(tokens)
     }

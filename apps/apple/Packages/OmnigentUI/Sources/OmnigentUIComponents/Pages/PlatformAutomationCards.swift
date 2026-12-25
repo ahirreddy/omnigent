@@ -8,12 +8,6 @@ import OmnigentPlatform
   import UIKit
 #endif
 
-#if os(macOS)
-  typealias MacAutomationCard = AutomationCardView
-#endif
-
-/// Cross-platform retained automation card built on ``NativeBlurSurface``, ``NativeMenuButton``,
-/// ``NativeSpinner``, and ``NativeView/onHover(_:)``.
 final class AutomationCardView: NativeBlurSurface {
   let title = NativeLabel(font: AutomationCardView.titleFont, lines: 1)
   let detail = NativeLabel(font: AutomationCardView.detailFont, secondary: true, lines: 1)
@@ -23,128 +17,66 @@ final class AutomationCardView: NativeBlurSurface {
   let paused = NativeLabel(
     String(localized: "Paused"), font: AutomationCardView.pausedFont, secondary: true, lines: 1)
   let activity = NativeSpinner(size: .small, spinning: false)
-
   private let hoverOverlay = NativeView(frame: .zero)
   private var hoverTracker: NativeHoverTracker?
   private var row: AutomationRow?
-  private var actions = AutomationRowView.Actions()
+  private var actions = AutomationCardActions()
   private var isHovered = false
   var rightToLeft = false
-
-  #if os(iOS)
-    private let primaryButton = AutomationCardOpenButton(type: .custom)
-    private lazy var editTap: UITapGestureRecognizer = {
-      let tap = UITapGestureRecognizer(target: self, action: #selector(triggerEdit))
-      tap.numberOfTapsRequired = 2
-      tap.cancelsTouchesInView = false
-      return tap
-    }()
-  #endif
 
   static var titleFont: NativeFont { .preferredFont(forTextStyle: .headline) }
   static var detailFont: NativeFont { .preferredFont(forTextStyle: .subheadline) }
   static var pausedFont: NativeFont {
-    #if os(macOS)
-      .systemFont(ofSize: NSFont.smallSystemFontSize, weight: .medium)
-    #else
-      .preferredFont(forTextStyle: .caption1)
-    #endif
+    platformValue(
+      mac: .systemFont(ofSize: 11, weight: .medium), ios: .preferredFont(forTextStyle: .caption1))
   }
-
   static var height: CGFloat {
-    let lines = titleFont.lineHeight + Theme.Spacing.tiny + detailFont.lineHeight
-    return max(Theme.Control.target, lines) + 2 * Theme.Spacing.medium
+    max(Theme.Control.target, titleFont.lineHeight + Theme.Spacing.tiny + detailFont.lineHeight)
+      + 2 * Theme.Spacing.medium
   }
 
   init(frame: CGRect = .zero) {
     super.init(style: .popover, cornerRadius: AutomationStyle.cardRadius)
     if frame != .zero { self.frame = frame }
-    #if os(macOS)
-      focusRingType = .exterior
-      configureAccessibility(role: .group, isElement: true)
-    #else
-      hoverOverlay.isUserInteractionEnabled = false
-      primaryButton.addTarget(self, action: #selector(triggerOpen), for: .primaryActionTriggered)
-      primaryButton.activate = { [weak self] in self?.invokePrimary() ?? false }
-      primaryButton.addGestureRecognizer(editTap)
-      primaryButton.isPointerInteractionEnabled = true
-      title.configureAccessibility(isElement: false)
-      registerForTraitChanges([UITraitUserInterfaceStyle.self, UITraitAccessibilityContrast.self]) {
-        (view: Self, _: UITraitCollection) in view.applyColors()
-      }
-    #endif
-
+    hoverOverlay.setInteractionEnabled(false)
     hoverOverlay.isHidden = true
     contentView.addSubview(hoverOverlay)
-    #if os(iOS)
-      contentView.addSubview(primaryButton)
-    #endif
-    contentView.addSubview(title)
-    contentView.addSubview(detail)
-
-    menuButton.show(
-      String(localized: "Actions"), symbol: "ellipsis.circle", iconOnly: true,
-      help: String(localized: "Actions"))
+    configurePlatform()
+    for child in [title, detail, menuButton] as [NativeView] { contentView.addSubview(child) }
+    let menuTitle = String(localized: "Actions")
+    menuButton.show(menuTitle, symbol: "ellipsis.circle", iconOnly: true, help: menuTitle)
     menuButton.items = { [weak self] in self?.menuItems() ?? [] }
-    #if os(macOS)
-      menuButton.symbolConfiguration = .init(pointSize: 15, weight: .regular)
-      menuButton.setAccessibilityRole(.popUpButton)
-    #else
-      menuButton.isPointerInteractionEnabled = true
-    #endif
-    contentView.addSubview(menuButton)
-
     let failure = String(localized: "Last run failed")
     warning.setToolTip(failure)
     warning.configureAccessibility(label: failure, role: .image, isElement: true)
     paused.align(.center)
-
     attachContextMenu { [weak self] in self?.menuItems() ?? [] }
-    hoverTracker = onHover { [weak self] hovered in self?.applyHover(hovered) }
+    hoverTracker = onHover { [weak self] in self?.applyHover($0) }
+    onAppearanceChange { [weak self] in self?.applyColors() }
     applyColors()
   }
 
   @available(*, unavailable)
   required init?(coder: NSCoder) { nil }
 
-  func show(row: AutomationRow, actions: AutomationRowView.Actions, rightToLeft: Bool) {
+  func show(row: AutomationRow, actions: AutomationCardActions, rightToLeft: Bool) {
     self.actions = actions
     let changed = self.row != row || self.rightToLeft != rightToLeft
-    #if os(iOS)
-      let primaryEnabled = actions.open != nil || (!row.isReadOnly && actions.edit != nil)
-      primaryButton.isEnabled = primaryEnabled
-      primaryButton.accessibilityTraits = primaryEnabled ? .button : .staticText
-      editTap.isEnabled = actions.open == nil && !row.isReadOnly && actions.edit != nil
-    #endif
+    syncPrimaryAccess(row: row)
     guard changed else { return }
-    self.row = row
-    self.rightToLeft = rightToLeft
-
+    (self.row, self.rightToLeft) = (row, rightToLeft)
     let alignment: NSTextAlignment = rightToLeft ? .right : .left
     title.align(alignment)
     detail.align(alignment)
-    title.value = row.name
-    detail.value = row.subtitle
+    (title.value, detail.value) = (row.name, row.subtitle)
     title.configureAccessibility(label: row.name)
     detail.identify("automation-schedule-\(row.id)")
     warning.identify("automation-failed-\(row.id)")
     paused.identify("automation-paused-\(row.id)")
-    let menuLabel = String(localized: "Actions for \(row.name)")
-    menuButton.identify("automation-menu-\(row.id)", label: menuLabel)
+    menuButton.identify(
+      "automation-menu-\(row.id)", label: String(localized: "Actions for \(row.name)"))
     menuButton.isEnabled = !row.isBusy
-
-    #if os(macOS)
-      detail.cell?.setAccessibilityIdentifier("automation-schedule-\(row.id)")
-      paused.cell?.setAccessibilityIdentifier("automation-paused-\(row.id)")
-      identify("automation-\(row.id)", label: row.name)
-    #else
-      primaryButton.identify("automation-\(row.id)", label: row.name)
-      var elements: [UIView] = [primaryButton]
-      if row.lastRunFailed { elements.append(warning) }
-      if row.isPaused { elements.append(paused) }
-      accessibilityElements = elements + [detail, menuButton]
-    #endif
-
+    syncPlatformRow(row)
     contentView.display(warning, when: row.lastRunFailed)
     contentView.display(paused, when: row.isPaused)
     contentView.display(activity, when: row.isBusy)
@@ -155,77 +87,53 @@ final class AutomationCardView: NativeBlurSurface {
   private var primaryAction: (@MainActor () -> Void)? {
     actions.open ?? (row?.isReadOnly == false ? actions.edit : nil)
   }
-
   @discardableResult
   private func invokePrimary() -> Bool {
     guard let primaryAction else { return false }
     primaryAction()
     return true
   }
-
   private func menuItems() -> [NativeMenuItem] {
     guard let row, !row.isBusy else { return [] }
-    return actions.commands(for: row).map { command in
-      NativeMenuItem(
-        title: String(localized: String.LocalizationValue(command.title)),
-        symbol: command.symbol,
-        identifier: "automation-\(command.id)",
-        isEnabled: command.perform != nil,
-        isDestructive: command.destructive,
-        help: command.reason,
-        separatorBefore: command.destructive,
-        perform: { command.perform?() })
-    }
+    return actions.menuItems(for: row)
   }
-
   private func applyHover(_ hovered: Bool) {
     guard isHovered != hovered else { return }
-    isHovered = hovered
-    hoverOverlay.isHidden = !hovered
+    (isHovered, hoverOverlay.isHidden) = (hovered, !hovered)
     applyColors()
   }
-
   private func applyColors() {
-    let menuTint: NativeColor = isHovered ? .primaryLabel : .secondaryLabel
-    #if os(macOS)
-      menuButton.contentTintColor = menuTint
-      let hoverTint = NativeColor.quaternaryFill.withAlphaComponent(0.05)
-    #else
-      menuButton.tintColor = menuTint
-      let hoverTint = NativeColor.quaternaryFill
-    #endif
+    menuButton.setButtonTint(isHovered ? .primaryLabel : .secondaryLabel)
+    let hoverTint = platformValue(
+      mac: NativeColor.quaternaryFill.withAlphaComponent(0.05), ios: .quaternaryFill)
     hoverOverlay.setSurface(background: hoverTint, cornerRadius: AutomationStyle.cardRadius)
     effectView.setSurface(
       border: .separator, borderWidth: 0.5, cornerRadius: AutomationStyle.cardRadius)
-    paused.setSurface(
-      background: .quaternaryFill, cornerRadius: max(6, ceil(paused.intrinsicContentSize.height) / 2))
+    let pillRadius = max(6, ceil(paused.intrinsicContentSize.height) / 2)
+    paused.setSurface(background: .quaternaryFill, cornerRadius: pillRadius)
   }
 
   override func arrange(in rect: CGRect) {
     super.arrange(in: rect)
     let area = contentView.bounds
     hoverOverlay.place(in: area)
-
     let target = Theme.Control.target
     let gap = Theme.Spacing.small
     let leading = Theme.Spacing.large
     var trailing = max(0, area.width - gap - target)
-
-    func place(_ view: NativeView, _ start: CGFloat, _ top: CGFloat, _ width: CGFloat, _ height: CGFloat) {
+    func place(
+      _ view: NativeView, _ start: CGFloat, _ top: CGFloat, _ width: CGFloat, _ height: CGFloat
+    ) {
       view.place(
         x: rightToLeft ? area.width - start - width : start, y: top, width: width, height: height)
     }
-
     place(menuButton, trailing, (area.height - target) / 2, target, target)
-    #if os(iOS)
-      place(primaryButton, 0, 0, max(0, trailing), area.height)
-    #endif
+    placePrimaryTarget(width: trailing, height: area.height, using: place)
     if row?.isBusy == true {
       let size = activity.intrinsicContentSize
       trailing -= size.width + Theme.Spacing.medium
       place(activity, trailing, (area.height - size.height) / 2, size.width, size.height)
     }
-
     let available = max(0, trailing - Theme.Spacing.medium - leading)
     let titleHeight = Self.titleFont.lineHeight
     let detailHeight = Self.detailFont.lineHeight
@@ -234,11 +142,7 @@ final class AutomationCardView: NativeBlurSurface {
     let warningWidth: CGFloat = row?.lastRunFailed == true ? 13 : 0
     let marks =
       (badgeWidth > 0 ? badgeWidth + gap : 0) + (warningWidth > 0 ? warningWidth + gap : 0)
-    #if os(macOS)
-      let labelInset: CGFloat = 2
-    #else
-      let labelInset: CGFloat = 0
-    #endif
+    let labelInset: CGFloat = platformValue(mac: 2, ios: 0)
     let nameWidth = min(title.lineWidth, max(0, available - marks + labelInset))
     let textStart = leading - labelInset
     place(title, textStart, titleTop, nameWidth, titleHeight)
@@ -248,33 +152,43 @@ final class AutomationCardView: NativeBlurSurface {
       markX += gap + warningWidth
     }
     if badgeWidth > 0 {
-      let badgeHeight = ceil(paused.intrinsicContentSize.height)
-      place(paused, markX, titleTop + floor((titleHeight - badgeHeight) / 2), badgeWidth, badgeHeight)
+      let badgeH = ceil(paused.intrinsicContentSize.height)
+      place(paused, markX, titleTop + floor((titleHeight - badgeH) / 2), badgeWidth, badgeH)
     }
     place(detail, textStart, titleTop + titleHeight + Theme.Spacing.tiny, available, detailHeight)
   }
 
   #if os(macOS)
+    private func configurePlatform() {
+      focusRingType = .exterior
+      configureAccessibility(role: .group, isElement: true)
+      menuButton.symbolConfiguration = .init(pointSize: 15, weight: .regular)
+      menuButton.setAccessibilityRole(.popUpButton)
+    }
+    private func syncPrimaryAccess(row: AutomationRow) {}
+    private func syncPlatformRow(_ row: AutomationRow) {
+      detail.cell?.setAccessibilityIdentifier("automation-schedule-\(row.id)")
+      paused.cell?.setAccessibilityIdentifier("automation-paused-\(row.id)")
+      identify("automation-\(row.id)", label: row.name)
+    }
+    private func placePrimaryTarget(
+      width: CGFloat, height: CGFloat,
+      using place: (NativeView, CGFloat, CGFloat, CGFloat, CGFloat) -> Void
+    ) {}
     override var acceptsFirstResponder: Bool { primaryAction != nil }
-
     override func accessibilityPerformPress() -> Bool { invokePrimary() }
-
+    override var focusRingMaskBounds: NSRect { bounds }
     override func hitTest(_ point: NSPoint) -> NSView? {
       guard let hit = super.hitTest(point) else { return nil }
       return hit === menuButton || hit.isDescendant(of: menuButton) ? hit : self
     }
-
-    override func mouseDown(with event: NSEvent) {
-      if acceptsFirstResponder { unsafe window?.makeFirstResponder(self) }
-    }
-
+    override func mouseDown(with event: NSEvent) { if acceptsFirstResponder { focusKeyboard() } }
     override func mouseUp(with event: NSEvent) {
       guard event.clickCount == (actions.open == nil ? 2 : 1),
         bounds.contains(convert(event.locationInWindow, from: nil))
       else { return }
       _ = invokePrimary()
     }
-
     override func keyDown(with event: NSEvent) {
       if event.modifierFlags.isDisjoint(with: [.command, .control, .option]),
         [36, 49, 76].contains(event.keyCode), invokePrimary()
@@ -283,14 +197,6 @@ final class AutomationCardView: NativeBlurSurface {
       }
       super.keyDown(with: event)
     }
-
-    override func viewDidChangeEffectiveAppearance() {
-      super.viewDidChangeEffectiveAppearance()
-      applyColors()
-    }
-
-    override var focusRingMaskBounds: NSRect { bounds }
-
     override func drawFocusRingMask() {
       NSBezierPath(
         roundedRect: bounds, xRadius: AutomationStyle.cardRadius,
@@ -298,16 +204,50 @@ final class AutomationCardView: NativeBlurSurface {
       ).fill()
     }
   #else
+    private let primaryButton = AutomationCardOpenButton(type: .custom)
+    private lazy var editTap: UITapGestureRecognizer = {
+      let tap = UITapGestureRecognizer(target: self, action: #selector(triggerEdit))
+      (tap.numberOfTapsRequired, tap.cancelsTouchesInView) = (2, false)
+      return tap
+    }()
+    private func configurePlatform() {
+      primaryButton.addTarget(self, action: #selector(triggerOpen), for: .primaryActionTriggered)
+      primaryButton.activate = { [weak self] in self?.invokePrimary() ?? false }
+      primaryButton.addGestureRecognizer(editTap)
+      (primaryButton.isPointerInteractionEnabled, menuButton.isPointerInteractionEnabled) = (
+        true, true
+      )
+      title.configureAccessibility(isElement: false)
+      contentView.addSubview(primaryButton)
+    }
+    private func syncPrimaryAccess(row: AutomationRow) {
+      let enabled = actions.open != nil || (!row.isReadOnly && actions.edit != nil)
+      (primaryButton.isEnabled, primaryButton.accessibilityTraits) = (
+        enabled, enabled ? .button : .staticText
+      )
+      editTap.isEnabled = actions.open == nil && !row.isReadOnly && actions.edit != nil
+    }
+    private func syncPlatformRow(_ row: AutomationRow) {
+      primaryButton.identify("automation-\(row.id)", label: row.name)
+      var elements: [NativeView] = [primaryButton]
+      if row.lastRunFailed { elements.append(warning) }
+      if row.isPaused { elements.append(paused) }
+      setAccessibleElements(elements + [detail, menuButton])
+    }
+    private func placePrimaryTarget(
+      width: CGFloat, height: CGFloat,
+      using place: (NativeView, CGFloat, CGFloat, CGFloat, CGFloat) -> Void
+    ) { place(primaryButton, 0, 0, max(0, width), height) }
     @objc private func triggerOpen() { actions.open?() }
-
     @objc private func triggerEdit() {
-      guard actions.open == nil, row?.isReadOnly == false else { return }
-      actions.edit?()
+      if actions.open == nil, row?.isReadOnly == false { actions.edit?() }
     }
   #endif
 }
 
-#if os(iOS)
+#if os(macOS)
+  typealias MacAutomationCard = AutomationCardView
+#else
   private final class AutomationCardOpenButton: UIButton {
     var activate: (() -> Bool)?
     override func accessibilityActivate() -> Bool { activate?() ?? false }

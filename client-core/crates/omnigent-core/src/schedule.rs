@@ -1,112 +1,66 @@
 //! Automation schedules and their text.
-//!
-//! The RFC 5545 rules the scheduled-task API stores, the editor model the web's schedule builder
-//! produces (`web/src/lib/scheduleBuilder.ts`), the human summary (`describeSchedule`) and the
-//! next-run label (`formatNextRunAt`).
-//!
-//! The next fire instant is always the server's (`next_run_at`); only its distance from now is
-//! formatted here.
 
+use crate::macros::{enum_table, pub_enums, pub_structs};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::RangeInclusive;
 
-/// A day of the week, Monday first as RFC 5545 counts them.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-pub enum Weekday {
-    /// Monday.
-    Monday,
-    /// Tuesday.
-    Tuesday,
-    /// Wednesday.
-    Wednesday,
-    /// Thursday.
-    Thursday,
-    /// Friday.
-    Friday,
-    /// Saturday.
-    Saturday,
-    /// Sunday.
-    Sunday,
+pub_enums! {
+    /// A day of the week, Monday first as RFC 5545 counts them.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+    pub enum Weekday {
+        Monday => "Monday.",
+        Tuesday => "Tuesday.",
+        Wednesday => "Wednesday.",
+        Thursday => "Thursday.",
+        Friday => "Friday.",
+        Saturday => "Saturday.",
+        Sunday => "Sunday.",
+    }
 }
 
-impl Weekday {
+enum_table! {
+    impl Weekday;
     /// Every day, Monday first.
-    pub const ALL: [Self; 7] = [
-        Self::Monday,
-        Self::Tuesday,
-        Self::Wednesday,
-        Self::Thursday,
-        Self::Friday,
-        Self::Saturday,
-        Self::Sunday,
-    ];
-
-    const fn code(self) -> &'static str {
-        match self {
-            Self::Monday => "MO",
-            Self::Tuesday => "TU",
-            Self::Wednesday => "WE",
-            Self::Thursday => "TH",
-            Self::Friday => "FR",
-            Self::Saturday => "SA",
-            Self::Sunday => "SU",
-        }
-    }
-
+    pub const ALL: [Self; 7];
+    const fn code;
     /// The English name.
-    #[must_use]
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::Monday => "Monday",
-            Self::Tuesday => "Tuesday",
-            Self::Wednesday => "Wednesday",
-            Self::Thursday => "Thursday",
-            Self::Friday => "Friday",
-            Self::Saturday => "Saturday",
-            Self::Sunday => "Sunday",
-        }
-    }
-
-    fn from_code(code: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|day| day.code() == code)
+    #[must_use] pub const fn name;
+    fn from_code;
+    {
+        Monday => ("MO", "Monday"),
+        Tuesday => ("TU", "Tuesday"),
+        Wednesday => ("WE", "Wednesday"),
+        Thursday => ("TH", "Thursday"),
+        Friday => ("FR", "Friday"),
+        Saturday => ("SA", "Saturday"),
+        Sunday => ("SU", "Sunday"),
     }
 }
 
-/// The schedule picker's choice.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-pub enum SchedulePreset {
-    /// Every hour at a minute.
-    Hourly,
-    /// Every day at a time.
-    Daily,
-    /// Monday to Friday at a time.
-    Weekdays,
-    /// Chosen weekdays at a time.
-    Weekly,
-    /// Any frequency with an interval.
-    Custom,
-}
-
-/// A custom schedule's unit.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-pub enum ScheduleFrequency {
-    /// Minutes: the web's Interval schedules and trigger polling.
-    Minutely,
-    /// Hours.
-    Hourly,
-    /// Days.
-    Daily,
-    /// Weeks.
-    Weekly,
-    /// Months.
-    Monthly,
-    /// Years.
-    Yearly,
-    /// RRULE text the visual controls can't show ([`ScheduleModel::rule`]).
-    Rule,
+pub_enums! {
+    /// The schedule picker's choice.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+    #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+    pub enum SchedulePreset {
+        Hourly => "Every hour at a minute.",
+        Daily => "Every day at a time.",
+        Weekdays => "Monday to Friday at a time.",
+        Weekly => "Chosen weekdays at a time.",
+        Custom => "Any frequency with an interval.",
+    }
+    /// A custom schedule's unit.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+    #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+    pub enum ScheduleFrequency {
+        Minutely => "Minutes: the web's Interval schedules and trigger polling.",
+        Hourly => "Hours.",
+        Daily => "Days.",
+        Weekly => "Weeks.",
+        Monthly => "Months.",
+        Yearly => "Years.",
+        Rule => "RRULE text the visual controls can't show ([`ScheduleModel::rule`]).",
+    }
 }
 
 impl ScheduleFrequency {
@@ -123,48 +77,36 @@ impl ScheduleFrequency {
     }
 }
 
-/// When a schedule stops firing.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-pub enum ScheduleEnd {
-    /// It never ends.
-    #[default]
-    Never,
-    /// After this many runs, 2 or more (`COUNT`).
-    Count(#[cfg_attr(feature = "uniffi", uniffi(name = "count"))] u32),
-    /// At this instant, Unix seconds (`UNTIL`, written in UTC).
-    Until(#[cfg_attr(feature = "uniffi", uniffi(name = "at"))] i64),
+pub_enums! {
+    /// When a schedule stops firing.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+    #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+    pub enum ScheduleEnd {
+        #[default] Never => "It never ends.",
+        Count(#[cfg_attr(feature = "uniffi", uniffi(name = "count"))] u32) => "After this many runs, 2 or more (`COUNT`).",
+        Until(#[cfg_attr(feature = "uniffi", uniffi(name = "at"))] i64) => "At this instant, Unix seconds (`UNTIL`, written in UTC).",
+    }
 }
 
-/// What the schedule editor holds. [`build_rrule`] and [`parse_rrule`] convert it.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-pub struct ScheduleModel {
-    /// The picker's choice.
-    pub preset: SchedulePreset,
-    /// Hour of day, 0-23 (unused hourly).
-    pub hour: u8,
-    /// Minute, 0-59.
-    pub minute: u8,
-    /// Weekly days.
-    pub weekdays: Vec<Weekday>,
-    /// A custom schedule's unit.
-    pub frequency: ScheduleFrequency,
-    /// A custom schedule's interval, 1 or more.
-    pub interval: u16,
-    /// Monthly and yearly days of the month, 1-31.
-    pub month_days: Vec<u16>,
-    /// The yearly month, 1-12.
-    pub month: u8,
-    /// A [`ScheduleFrequency::Rule`] schedule's RRULE text, without `COUNT` or `UNTIL`, which
-    /// `end` holds.
-    pub rule: String,
-    /// When it stops.
-    pub end: ScheduleEnd,
+pub_structs! {
+    /// What the schedule editor holds. [`build_rrule`] and [`parse_rrule`] convert it.
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+    pub struct ScheduleModel {
+        pub preset: SchedulePreset => "The picker's choice.",
+        pub hour: u8 => "Hour of day, 0-23 (unused hourly).",
+        pub minute: u8 => "Minute, 0-59.",
+        pub weekdays: Vec<Weekday> => "Weekly days.",
+        pub frequency: ScheduleFrequency => "A custom schedule's unit.",
+        pub interval: u16 => "A custom schedule's interval, 1 or more.",
+        pub month_days: Vec<u16> => "Monthly and yearly days of the month, 1-31.",
+        pub month: u8 => "The yearly month, 1-12.",
+        pub rule: String => "A [`ScheduleFrequency::Rule`] schedule's RRULE text, without `COUNT` or `UNTIL`, which `end` holds.",
+        pub end: ScheduleEnd => "When it stops.",
+    }
 }
 
 impl Default for ScheduleModel {
-    /// The web's default: every day at 9:00 AM.
     fn default() -> Self {
         Self {
             preset: SchedulePreset::Daily,
@@ -240,10 +182,8 @@ pub fn build_rrule(model: &ScheduleModel) -> String {
     }
 }
 
-/// The fewest runs an end condition can name, as the web's form.
 const MIN_COUNT: u32 = 2;
 
-/// The most runs an end condition can name: the server's 32-bit limit.
 const MAX_COUNT: u32 = 2_147_483_647;
 
 /// The longest minute interval: 366 days.
@@ -255,15 +195,14 @@ pub const MIN_SUBHOUR_MINUTE_INTERVAL: u16 = 10;
 /// The shortest minute interval elsewhere: an hour.
 pub const MIN_HOURLY_MINUTE_INTERVAL: u16 = 60;
 
-/// What decides how short a minute schedule may be (the web's `minimumScheduleInterval`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub struct ScheduleLimits {
-    /// The server runs schedules under an hour (`scheduled_task_subhour`).
-    pub subhour_supported: bool,
-    /// Every run starts its own managed sandbox.
-    pub opens_new_sandbox: bool,
-    /// The subhour capability also covers runs in a new sandbox.
-    pub new_sandbox_subhour_supported: bool,
+pub_structs! {
+    /// What decides how short a minute schedule may be (the web's `minimumScheduleInterval`).
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+    pub struct ScheduleLimits {
+        pub subhour_supported: bool => "The server runs schedules under an hour (`scheduled_task_subhour`).",
+        pub opens_new_sandbox: bool => "Every run starts its own managed sandbox.",
+        pub new_sandbox_subhour_supported: bool => "The subhour capability also covers runs in a new sandbox.",
+    }
 }
 
 impl ScheduleLimits {
@@ -337,9 +276,7 @@ pub fn parse_until(value: &str) -> Option<i64> {
     parse_iso8601(&iso).filter(|&seconds| format_until(seconds) == value)
 }
 
-/// Why the editor cannot save `model`, in the web's words, or `None`. `now` is Unix seconds; an
-/// unchanged schedule may keep an end in the past (`allow_past_end`); `limits` bound minute
-/// intervals.
+/// Why the editor cannot save `model`, in the web's words, or `None`.
 #[must_use]
 pub fn validate_schedule(
     model: &ScheduleModel,
@@ -370,7 +307,6 @@ pub fn validate_schedule(
     end_problem(model, now, allow_past_end)
 }
 
-/// Why `model`'s ending can't be saved, or `None`.
 fn end_problem(model: &ScheduleModel, now: i64, allow_past_end: bool) -> Option<String> {
     match model.end {
         ScheduleEnd::Count(count) if !(MIN_COUNT..=MAX_COUNT).contains(&count) => {
@@ -398,30 +334,15 @@ pub fn normalize_rule_text(rule: &str) -> String {
     body.to_uppercase()
 }
 
-/// The frequencies the server's parser accepts.
 const RULE_FREQUENCIES: [&str; 7] = [
     "SECONDLY", "MINUTELY", "HOURLY", "DAILY", "WEEKLY", "MONTHLY", "YEARLY",
 ];
 
-/// The fields the server's parser accepts; `COUNT` and `UNTIL` belong to the ending.
-const RULE_FIELDS: [&str; 13] = [
-    "FREQ",
-    "INTERVAL",
-    "WKST",
-    "BYSECOND",
-    "BYMINUTE",
-    "BYHOUR",
-    "BYDAY",
-    "BYMONTHDAY",
-    "BYYEARDAY",
-    "BYWEEKNO",
-    "BYMONTH",
-    "BYSETPOS",
-    "BYEASTER",
-];
+const RULE_FIELDS: &str = "\
+    FREQ INTERVAL WKST BYSECOND BYMINUTE BYHOUR BYDAY BYMONTHDAY BYYEARDAY BYWEEKNO BYMONTH \
+    BYSETPOS BYEASTER";
 
-/// What is wrong with the shape of RRULE editor text, in the web's words, or `None`. Whether
-/// the rule runs, how often, and its values' ranges are the server's to judge on save.
+/// What is wrong with the shape of RRULE editor text, in the web's words, or `None`.
 #[must_use]
 pub fn validate_rule_text(rule: &str) -> Option<String> {
     let text = normalize_rule_text(rule);
@@ -449,7 +370,7 @@ pub fn validate_rule_text(rule: &str) -> Option<String> {
     }
     if let Some((unknown, _)) = parts
         .iter()
-        .find(|(key, _)| !RULE_FIELDS.contains(&key.as_str()))
+        .find(|(key, _)| !RULE_FIELDS.split(' ').any(|field| field == key))
     {
         return Some(format!("{unknown} isn't a supported rule field."));
     }
@@ -469,7 +390,6 @@ pub fn recurring_rule(model: &ScheduleModel) -> String {
     build_recurrence(model)
 }
 
-/// Why a custom `interval` of `frequency` is out of range under `limits`, in the web's words.
 fn interval_problem(
     frequency: ScheduleFrequency,
     interval: u16,
@@ -496,8 +416,7 @@ fn interval_problem(
     ))
 }
 
-/// Whether `model` needs a server with anchored scheduling (`automations_v2`): custom schedules
-/// and run-count endings.
+/// Whether `model` needs a server with anchored scheduling (`automations_v2`): custom schedules and run-count endings.
 #[must_use]
 #[cfg_attr(
     feature = "uniffi",
@@ -546,7 +465,6 @@ fn build_recurrence(model: &ScheduleModel) -> String {
     }
 }
 
-/// The rule's `KEY=VALUE` parts, or `None` when it is not one well-formed rule.
 fn rule_parts(rrule: &str) -> Option<BTreeMap<String, String>> {
     let body = rrule.trim();
     let body = body.strip_prefix(RULE_PREFIX).unwrap_or(body);
@@ -554,8 +472,6 @@ fn rule_parts(rrule: &str) -> Option<BTreeMap<String, String>> {
     parts.contains_key("FREQ").then_some(parts)
 }
 
-/// `body`'s `KEY=VALUE` parts in order, upper case, or `None` when a part is malformed or a key
-/// repeats. Empty parts (a trailing `;`) are skipped where `skip_empty`, else malformed.
 fn rule_segments(body: &str, skip_empty: bool) -> Option<Vec<(String, String)>> {
     let mut parts: Vec<(String, String)> = Vec::new();
     let mut seen = BTreeSet::new();
@@ -603,10 +519,6 @@ fn month_days_part(value: &str) -> Option<Vec<u16>> {
 }
 
 /// The editor model for a stored rule, as the web reads one.
-///
-/// The visual controls when they show it exactly, else its RRULE text. `None` when the ending
-/// can't show the rule's `COUNT` or `UNTIL` (a one-time `COUNT=1`, both, or a malformed value)
-/// or the rule is malformed; the editor then keeps the rule as it is.
 #[must_use]
 #[cfg_attr(feature = "uniffi", uniffi::export(name = "parse_schedule_rrule"))]
 pub fn parse_rrule(rrule: &str) -> Option<ScheduleModel> {
@@ -642,7 +554,6 @@ pub fn parse_rrule(rrule: &str) -> Option<ScheduleModel> {
     Some(ScheduleModel { end, ..model })
 }
 
-/// The visual controls for a rule without `COUNT` or `UNTIL`, or `None` when they can't show it.
 fn parse_visual_rule(parts: &BTreeMap<String, String>) -> Option<ScheduleModel> {
     let frequency = ScheduleFrequency::from_code(parts.get("FREQ")?)?;
     let mut allowed = vec!["FREQ", "INTERVAL"];
@@ -773,8 +684,7 @@ const MONTH_NAMES: [&str; 12] = [
     "December",
 ];
 
-/// A readable summary of `rrule`: "Weekdays at 8:00 AM", "Every 2 hours at :15", "Monthly on the
-/// 1st and 15th at 6:00 AM". A rule this cannot read is returned as it is.
+/// A readable summary of `rrule`: "Weekdays at 8:00 AM", "Every 2 hours at :15", "Monthly on the 1st and 15th at 6:00 AM".
 #[must_use]
 #[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn describe_schedule(rrule: &str) -> String {
@@ -782,9 +692,6 @@ pub fn describe_schedule(rrule: &str) -> String {
 }
 
 /// [`describe_schedule`] for a rule kept in `timezone`, which a one-time rule names.
-///
-/// As the web's: "Once on November 12 at 11:00 PM (Asia/Tokyo)", "Once on November 12 at
-/// 11:00 PM UTC"; a one-time rule of another shape reads "Once: Every day at 9:00 AM".
 #[must_use]
 pub fn describe_schedule_in(rrule: &str, timezone: Option<&str>) -> String {
     describe_once(rrule, timezone)
@@ -792,8 +699,6 @@ pub fn describe_schedule_in(rrule: &str, timezone: Option<&str>) -> String {
         .unwrap_or_else(|| rrule.to_owned())
 }
 
-/// A one-time rule (`COUNT=1`): a literal date for the reminder shape (yearly, one month, one
-/// positive day, at most one time), else the rule without its count after "Once: ".
 fn describe_once(rrule: &str, timezone: Option<&str>) -> Option<String> {
     let parts = rule_parts(rrule)?;
     if parts.get("COUNT").map(String::as_str) != Some("1") {
@@ -841,7 +746,6 @@ fn describe_once(rrule: &str, timezone: Option<&str>) -> Option<String> {
     Some(format!("Once: {}", describe_schedule(&recurring.join(";"))))
 }
 
-/// The first of a comma-separated list of numbers up to `high`, or 0 when the part is absent.
 fn first_number(value: Option<&String>, high: u8) -> Option<u8> {
     match value {
         None => Some(0),
@@ -901,15 +805,12 @@ fn describe(rrule: &str) -> Option<String> {
     })
 }
 
-/// A part's comma-separated values; none when the rule lacks it.
 fn rule_values<'a>(parts: &'a BTreeMap<String, String>, key: &str) -> Vec<&'a str> {
     parts
         .get(key)
         .map_or_else(Vec::new, |value| value.split(',').collect())
 }
 
-/// Whether the summaries state every field of a rule: the shapes the visual controls make. A
-/// rule with, say, `BYSETPOS` or several hours shows as written, as the web's.
 fn phrases_state_every_field(parts: &BTreeMap<String, String>) -> bool {
     if ["BYSETPOS", "BYYEARDAY", "BYWEEKNO", "BYEASTER"]
         .iter()
@@ -962,7 +863,6 @@ fn phrases_state_every_field(parts: &BTreeMap<String, String>) -> bool {
     }
 }
 
-/// "Every minute", "Every 10 minutes"; a minute rule with `BY` filters stays raw, as the web.
 fn describe_minutely(parts: &BTreeMap<String, String>) -> Option<String> {
     if parts.keys().any(|key| key.starts_with("BY")) {
         return None;
@@ -988,7 +888,6 @@ fn describe_hourly(interval: u16, minute: u8) -> String {
     }
 }
 
-/// The weekly text before its time: shorthands for weekdays, every day and weekends.
 fn describe_weekly(interval: u16, days: &[Weekday]) -> String {
     if interval > 1 {
         if days.is_empty() {
@@ -1025,8 +924,7 @@ fn plural(count: i64, noun: &str) -> String {
     }
 }
 
-/// How far the server's next fire is from `now`, both Unix seconds: `soon`, `in 8 mins`,
-/// `in 3 hours`, `in 2 days`. Each unit rounds to nearest and promotes when it rounds up.
+/// How far the server's next fire is from `now`, both Unix seconds: `soon`, `in 8 mins`, `in 3 hours`, `in 2 days`.
 #[must_use]
 #[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn format_next_run(next_run_at: i64, now: i64) -> String {
@@ -1049,10 +947,8 @@ pub fn format_next_run(next_run_at: i64, now: i64) -> String {
     format!("in {}", plural(rounded(DAY), "day"))
 }
 
-/// The latest year a server date may name; beyond it the day arithmetic could overflow an `i64`.
 pub(crate) const MAX_DATE_YEAR: i64 = 1_000_000;
 
-/// Days from 1970-01-01 to a proleptic Gregorian date (Howard Hinnant's `days_from_civil`).
 pub(crate) const fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
     let year = if month <= 2 { year - 1 } else { year };
     let era = if year >= 0 { year } else { year - 399 } / 400;
@@ -1063,8 +959,7 @@ pub(crate) const fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
     era * 146_097 + day_of_era - 719_468
 }
 
-/// Unix seconds of an ISO 8601 date-time with a zone (`2026-11-05T08:00:00+00:00`, `...Z`,
-/// fractional seconds allowed), or `None`.
+/// Unix seconds of an ISO 8601 date-time with a zone (`2026-11-05T08:00:00+00:00`, `...Z`, fractional seconds allowed), or `None`.
 #[must_use]
 pub fn parse_iso8601(value: &str) -> Option<i64> {
     let value = value.trim();

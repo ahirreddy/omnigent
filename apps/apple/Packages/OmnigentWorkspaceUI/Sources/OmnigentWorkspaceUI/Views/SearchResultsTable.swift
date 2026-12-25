@@ -7,14 +7,6 @@ import OmnigentPlatform
   import UIKit
 #endif
 
-struct SearchResultsContent {
-  let result: ContentSearchResult
-  let model: ContentSearchModel
-  let source: any WorkspaceDataSource
-  let actions: WorkspaceActions
-  let onOpen: (ContentMatch) -> Void
-}
-
 nonisolated struct SearchResultRowID: Hashable, Sendable {
   let section: Int
   let match: Int
@@ -24,19 +16,19 @@ struct SearchResultFonts: Equatable {
   let body = CodeTypography.shared.nativeFont(size: 12)
   let gutter = CodeTypography.shared.nativeFont(size: 11)
   let bold: NativeFont
-
   init() { bold = body.boldVariant() }
-
   var rowHeight: CGFloat { ceil(max(body.lineHeight, gutter.lineHeight)) + 6 }
 }
 
 final class SearchResultsTable: NativeLayoutView {
   private static let headerHeight: CGFloat = 24
-
   let list = NativeListView<Int, SearchResultRowID>(style: .plain, scrolls: true)
   private var files: [ContentSearchFile] = []
   private var locations: [String: SearchResultRowID] = [:]
-  private var content: SearchResultsContent?
+  private var model: ContentSearchModel?
+  private var source: (any WorkspaceDataSource)?
+  private var actions = WorkspaceActions.none
+  private var onOpen: ((ContentMatch) -> Void)?
   private var currentSelection: String?
   private var hasUpdated = false
   private var updating = false
@@ -46,36 +38,27 @@ final class SearchResultsTable: NativeLayoutView {
   override init(frame: CGRect) {
     super.init(frame: frame)
     addSubview(list)
-    configureList()
-  }
-
-  private func configureList() {
-    list.floatsGroupRows = true
-    list.headerHeight = Self.headerHeight
-    list.selectionMode = .single(allowsEmpty: true)
-    list.activationPolicy = .singleClick
-    list.activatesOnReturn = true
-    list.preserveScrollAnchor = true
+    (list.floatsGroupRows, list.headerHeight) = (true, Self.headerHeight)
+    (list.selectionMode, list.activationPolicy) = (.single(allowsEmpty: true), .singleClick)
+    (list.activatesOnReturn, list.preserveScrollAnchor) = (true, true)
     list.reuseID = { _ in "search-line" }
     list.rowHeight = .fixed(fonts.rowHeight)
     list.tableView.configureAccessibility(id: "workspace.search.results", label: "Search results")
-    configureTouchTable()
+    list.disableTouchEstimates(sectionHeaderHeight: Self.headerHeight)
     list.sectionContextMenu = { [weak self] section in
-      guard let self, let content, files.indices.contains(section) else { return [] }
-      return PathMenu(path: files[section].path, source: content.source, actions: content.actions)
-        .listActions
+      guard let self, files.indices.contains(section) else { return [] }
+      return pathMenu(for: files[section].path)?.listActions ?? []
     }
     list.contextMenu = { [weak self] id in
-      guard let self, let content, let match = match(for: id) else { return [] }
-      return PathMenu(path: match.path, source: content.source, actions: content.actions)
-        .listActions
+      guard let self, let match = match(for: id) else { return [] }
+      return pathMenu(for: match.path)?.listActions ?? []
     }
     list.makeHeader = { _ in SearchFileHeaderView(frame: .zero) }
     list.configureHeader = { [weak self] view, section in
       guard let self, let header = view as? SearchFileHeaderView, files.indices.contains(section)
       else { return }
       header.show(files[section])
-      header.pathMenu = { [weak self] path in self?.pathMenu(for: path) }
+      header.pathMenu = { [weak self] in self?.pathMenu(for: $0) }
     }
     list.makeRow = { _ in SearchMatchRowView(frame: .zero) }
     list.configureRow = { [weak self] view, id, _ in
@@ -83,64 +66,58 @@ final class SearchResultsTable: NativeLayoutView {
         return
       }
       cell.open = { [weak self] in self?.open($0) }
-      cell.pathMenu = { [weak self] path in self?.pathMenu(for: path) }
+      cell.pathMenu = { [weak self] in self?.pathMenu(for: $0) }
       cell.show(match, fonts: fonts, scheme: scheme)
     }
     list.onSelectionChanged = { [weak self] selected in
       guard let self, !updating else { return }
-      content?.model.selection = selected.first.flatMap { match(for: $0)?.id }
+      model?.selection = selected.first.flatMap { match(for: $0)?.id }
     }
     list.onActivate = { [weak self] id, activation in
-      guard let self, !updating else { return }
-      if activation.trigger == .keyboard && activation.commandModifier { return }
-      if let match = match(for: id) {
-        list.requestFocus()
-        open(match)
-      }
+      guard let self, !updating, !(activation.trigger == .keyboard && activation.commandModifier),
+        let match = match(for: id)
+      else { return }
+      list.requestFocus()
+      open(match)
     }
     list.onKeyDown = { [weak self] key in
       guard let self else { return false }
       switch key {
-      case .up:
-        content?.model.moveSelection(by: -1)
-        return true
-      case .down:
-        content?.model.moveSelection(by: 1)
-        return true
+      case .up: model?.moveSelection(by: -1)
+      case .down: model?.moveSelection(by: 1)
       case .activate:
-        guard let id = content?.model.selection, let row = locations[id],
-          let match = match(for: row)
-        else { return false }
+        guard let id = model?.selection, let row = locations[id], let match = match(for: row) else {
+          return false
+        }
         open(match)
-        return true
       default: return false
       }
+      return true
     }
   }
 
-  func update(_ next: SearchResultsContent, environment: NativeViewContext) {
+  func update(
+    result: ContentSearchResult, model: ContentSearchModel, source: any WorkspaceDataSource,
+    actions: WorkspaceActions, onOpen: @escaping (ContentMatch) -> Void,
+    environment: NativeViewContext
+  ) {
     updating = true
     defer { updating = false }
-
-    let selectionChanged = !hasUpdated || currentSelection != next.model.selection
-    hasUpdated = true
-    currentSelection = next.model.selection
-    content = next
-
-    let filesChanged = files != next.result.files
+    let selectionChanged = !hasUpdated || currentSelection != model.selection
+    (hasUpdated, currentSelection, self.model, self.source, self.actions, self.onOpen) = (
+      true, model.selection, model, source, actions, onOpen
+    )
+    let filesChanged = files != result.files
     let reshaped =
       filesChanged
-      && (files.count != next.result.files.count
-        || zip(files, next.result.files).contains { $0.matches.count != $1.matches.count })
-
+      && (files.count != result.files.count
+        || zip(files, result.files).contains { $0.matches.count != $1.matches.count })
     let nextFonts = SearchResultFonts()
     let resized = fonts != nextFonts
     let styleChanged = resized || scheme != environment.colorScheme
-    fonts = nextFonts
-    scheme = environment.colorScheme
-
+    (fonts, scheme) = (nextFonts, environment.colorScheme)
     if filesChanged {
-      files = next.result.files
+      files = result.files
       locations.removeAll(keepingCapacity: true)
       for (section, file) in files.enumerated() {
         for (row, match) in file.matches.enumerated() where locations[match.id] == nil {
@@ -148,68 +125,35 @@ final class SearchResultsTable: NativeLayoutView {
         }
       }
     }
-
     if resized { list.rowHeight = .fixed(fonts.rowHeight) }
-
-    let sections = files.enumerated().map { section, file in
-      NativeListSection(
-        id: section,
-        header: .custom(reuseID: "search-file", height: Self.headerHeight),
-        rows: file.matches.indices.map { SearchResultRowID(section: section, match: $0) })
-    }
-    list.apply(sections: sections)
+    list.apply(
+      sections: files.enumerated().map { section, file in
+        NativeListSection(
+          id: section, header: .custom(reuseID: "search-file", height: Self.headerHeight),
+          rows: file.matches.indices.map { SearchResultRowID(section: section, match: $0) })
+      })
     if resized { list.invalidateRowHeights() }
     if styleChanged && !reshaped { list.reconfigureVisible() }
-    if filesChanged || styleChanged { refreshVisibleTouchHeaders() }
-
-    let target = next.model.selection.flatMap { locations[$0] }
-    list.setSelection(target.map { [$0] } ?? [])
-    if selectionChanged, let target { list.reveal(target, position: .nearest) }
+    if filesChanged || styleChanged {
+      list.refreshVisibleTouchHeaders(as: SearchFileHeaderView.self) {
+        [weak self] header, section in
+        if let self, files.indices.contains(section) { header.show(files[section]) }
+      }
+    }
+    list.syncSelection(model.selection.flatMap { locations[$0] }, moved: selectionChanged)
   }
-
-  override func arrange(in rect: CGRect) { list.place(in: rect) }
-
   private func match(for id: SearchResultRowID) -> ContentMatch? {
-    guard files.indices.contains(id.section),
-      files[id.section].matches.indices.contains(id.match)
+    guard files.indices.contains(id.section), files[id.section].matches.indices.contains(id.match)
     else { return nil }
     return files[id.section].matches[id.match]
   }
-
   private func open(_ match: ContentMatch) {
-    content?.model.selection = match.id
-    content?.onOpen(match)
+    model?.selection = match.id
+    onOpen?(match)
   }
-
   private func pathMenu(for path: String) -> PathMenu? {
-    guard let content else { return nil }
-    return PathMenu(path: path, source: content.source, actions: content.actions)
+    source.map { PathMenu(path: path, source: $0, actions: actions) }
   }
-
-  #if os(iOS)
-    private func configureTouchTable() {
-      list.tableView.sectionHeaderHeight = Self.headerHeight
-      list.tableView.estimatedSectionHeaderHeight = 0
-      list.tableView.sectionFooterHeight = 0
-      list.tableView.estimatedSectionFooterHeight = 0
-      list.tableView.estimatedRowHeight = 0
-    }
-
-    private func refreshVisibleTouchHeaders() {
-      let tableView = list.tableView
-      for section in Set((tableView.indexPathsForVisibleRows ?? []).map(\.section)) {
-        guard files.indices.contains(section),
-          let host = tableView.headerView(forSection: section),
-          let header = host.contentView.subviews.first(where: { $0 is SearchFileHeaderView })
-            as? SearchFileHeaderView
-        else { continue }
-        header.show(files[section])
-      }
-    }
-  #else
-    private func configureTouchTable() {}
-    private func refreshVisibleTouchHeaders() {}
-  #endif
 }
 
 final class SearchMatchRowView: WorkspaceInteractiveRow {
@@ -223,26 +167,19 @@ final class SearchMatchRowView: WorkspaceInteractiveRow {
 
   override init(frame: CGRect) {
     super.init(frame: frame)
-    number.textColor = .tertiaryLabel
-    previewLabel.lineBreakMode = .byTruncatingTail
-    for child in [number, previewLabel] {
-      child.configureAccessibility(isElement: false)
-      addSubview(child)
-    }
+    (number.textColor, previewLabel.lineBreakMode) = (.tertiaryLabel, .byTruncatingTail)
+    for child in [number, previewLabel] { child.configureAccessibility(isElement: false) }
+    addSubviews([number, previewLabel])
     configureAccessibility(role: .button, isElement: true)
     setMobileAccessibilityActions { [weak self] in
       guard let self, let path = match?.path else { return [] }
       return pathMenu?(path)?.menuItems ?? []
     }
   }
-
   func show(_ match: ContentMatch, fonts: SearchResultFonts, scheme: InterfaceScheme) {
     guard self.match != match || self.fonts != fonts || self.scheme != scheme else { return }
-    self.match = match
-    self.fonts = fonts
-    self.scheme = scheme
-    number.font = fonts.gutter
-    number.value = String(match.line)
+    (self.match, self.fonts, self.scheme) = (match, fonts, scheme)
+    (number.font, number.value) = (fonts.gutter, String(match.line))
     let paragraph = NSMutableParagraphStyle()
     paragraph.lineBreakMode = .byTruncatingTail
     let text = NSMutableAttributedString(
@@ -259,26 +196,21 @@ final class SearchMatchRowView: WorkspaceInteractiveRow {
     configureAccessibility(label: "Line \(match.line): \(match.text)")
     requestLayout()
   }
-
   override func performAccessibilityActivate() -> Bool {
     guard let match, let open else { return false }
     open(match)
     return true
   }
-
   override func arrange(in rect: CGRect) {
-    let rtl = isLayoutRightToLeft
     let gutter = max(28, number.lineWidth)
     let numberHeight = ceil(fonts?.gutter.lineHeight ?? 14)
     let bodyHeight = ceil(fonts?.body.lineHeight ?? 16)
-    number.align(rtl ? .left : .right)
-    number.place(
-      x: rtl ? rect.width - 10 - gutter : 10, y: floor((rect.height - numberHeight) / 2),
-      width: gutter, height: numberHeight)
-    let leading = 10 + gutter + 8
-    previewLabel.place(
-      x: rtl ? 10 : leading, y: floor((rect.height - bodyHeight) / 2),
-      width: max(0, rect.width - leading - 10), height: bodyHeight)
+    number.align(isLayoutRightToLeft ? .left : .right)
+    placeCentered(number, leading: 10, width: gutter, height: numberHeight, in: rect)
+    let leading = 18 + gutter
+    placeCentered(
+      previewLabel, leading: leading, width: rect.width - leading - 10, height: bodyHeight,
+      in: rect)
   }
 }
 
@@ -300,8 +232,7 @@ final class SearchFileHeaderView: NativeLayoutView {
       return pathMenu?(path)?.menuItems ?? []
     }
     name.font = .systemFont(ofSize: 12, weight: .semibold)
-    folder.font = .systemFont(ofSize: 11)
-    folder.lineBreakMode = .byTruncatingHead
+    (folder.font, folder.lineBreakMode) = (.systemFont(ofSize: 11), .byTruncatingHead)
     count.font = .systemFont(ofSize: 10, weight: .semibold)
     count.align(.center)
     count.setSurface(background: .quaternaryFill, cornerRadius: 7)
@@ -309,20 +240,18 @@ final class SearchFileHeaderView: NativeLayoutView {
     onAppearanceChange { [weak self] in
       self?.count.setSurface(background: .quaternaryFill, cornerRadius: 7)
     }
-    for child in [icon, name, folder, count] as [NativeView] {
-      child.configureAccessibility(isElement: false)
-      addSubview(child)
-    }
+    let children: [NativeView] = [icon, name, folder, count]
+    for child in children { child.configureAccessibility(isElement: false) }
+    addSubviews(children)
     configureAccessibility(role: .header, isElement: true)
   }
-
   func show(_ file: ContentSearchFile) {
     guard path != file.path || matchCount != file.matches.count else { return }
-    path = file.path
-    matchCount = file.matches.count
-    name.value = WorkspacePaths.name(of: file.path)
-    folder.value = WorkspacePaths.directory(of: file.path)
-    count.value = String(matchCount)
+    (path, matchCount) = (file.path, file.matches.count)
+    (name.value, folder.value, count.value) = (
+      WorkspacePaths.name(of: file.path), WorkspacePaths.directory(of: file.path),
+      String(matchCount)
+    )
     let nextSymbol = FileIcons.symbol(forName: name.value)
     if nextSymbol != symbol {
       symbol = nextSymbol
@@ -331,20 +260,14 @@ final class SearchFileHeaderView: NativeLayoutView {
     configureAccessibility(label: file.path, value: count.value)
     requestLayout()
   }
-
   override func arrange(in rect: CGRect) {
-    let rtl = isLayoutRightToLeft
-    func place(_ view: NativeView, leading: CGFloat, width: CGFloat, height: CGFloat) {
-      view.place(
-        x: rtl ? rect.width - leading - width : leading, y: floor((rect.height - height) / 2),
-        width: max(0, width), height: height)
-    }
     let badgeWidth = count.lineWidth + 10
     let trailing = max(0, rect.width - 10 - badgeWidth)
     let nameWidth = min(name.lineWidth, max(0, trailing - 34))
-    place(icon, leading: 10, width: 13, height: 14)
-    place(name, leading: 29, width: nameWidth, height: 17)
-    place(folder, leading: 35 + nameWidth, width: trailing - nameWidth - 39, height: 16)
-    place(count, leading: trailing, width: badgeWidth, height: 15)
+    placeCentered(icon, leading: 10, width: 13, height: 14, in: rect)
+    placeCentered(name, leading: 29, width: nameWidth, height: 17, in: rect)
+    placeCentered(
+      folder, leading: 35 + nameWidth, width: trailing - nameWidth - 39, height: 16, in: rect)
+    placeCentered(count, leading: trailing, width: badgeWidth, height: 15, in: rect)
   }
 }

@@ -8,67 +8,37 @@ public import OmnigentPlatform
   public import UIKit
 #endif
 
-/// The session inspector: configuration, usage, plan, viewers, changed files, subagents,
-/// environment, other sections the core reports, and the lifecycle history.
+/// Session inspector showing configuration, usage, plan, viewers, files, subagents, and lifecycle.
 public struct SessionInspectorView {
   private let sections: SessionInspectorSections
   private let actions: ConversationActions
 
   /// Creates the session inspector for `state` and `actions`.
   public init(state: ConversationViewState, actions: ConversationActions = ConversationActions()) {
-    sections = SessionInspectorSections(state)
-    self.actions = actions
+    (sections, self.actions) = (SessionInspectorSections(state), actions)
   }
 
   /// Builds the session information panel from its sections.
   public func makeView(in context: NativeViewContext = .init()) -> NativeView {
-    SessionInspectorContent(sections: sections, in: environment(context))
+    let view = SessionInspectorListView(frame: .zero)
+    update(view, in: context)
+    return view
   }
 
   /// Refreshes the displayed session details and their available actions.
   public func update(_ view: NativeView, in context: NativeViewContext) {
-    (view as? SessionInspectorContent)?.show(sections, in: environment(context))
-  }
-
-  private func environment(_ input: NativeViewContext) -> NativeViewContext {
-    var context = input
-    context.conversationActions = actions
-    return context
-  }
-}
-
-private final class SessionInspectorContent: NativeLayoutView {
-  private let panel: BoundControl<SessionInspectorList>
-  private var observer: NativeDefaultsObservation?
-  private var wrapsCode: Bool
-  private static let wrap = NativeValue(
-    get: { UserDefaults.standard.object(forKey: codeBlockWordWrapKey) as? Bool ?? true },
-    set: { UserDefaults.standard.set($0, forKey: codeBlockWordWrapKey) })
-
-  init(sections: SessionInspectorSections, in context: NativeViewContext) {
-    wrapsCode = Self.wrap.value
-    panel = SessionInspectorList(sections: sections, wrap: Self.wrap).makeView(in: context)
-    super.init(frame: .zero)
-    addSubview(panel)
-    identify("session-inspector")
-    observer = NativeDefaultsObservation(.standard) { [weak self] in
-      guard let self, self.wrapsCode != Self.wrap.value else { return }
-      self.show(self.panel.configuration.sections, in: self.panel.context.environment)
-    }
-  }
-
-  func show(_ sections: SessionInspectorSections, in context: NativeViewContext) {
-    wrapsCode = Self.wrap.value
-    panel.apply(SessionInspectorList(sections: sections, wrap: Self.wrap), in: context)
+    var environment = context
+    environment.conversationActions = actions
+    (view as? SessionInspectorListView)?.update(sections, environment: environment)
   }
 }
 
 // MARK: - SessionInspectorFacts
 
-/// The ordered facts in the inspector's Session group, including facts arriving after connection.
 struct SessionInspectorFact: Identifiable, Equatable {
   enum Face: Equatable {
     case text
+    case active
     case status(StatusPresentation)
     case harness(String?)
     case dot(ThemeColor)
@@ -84,52 +54,41 @@ struct SessionInspectorFact: Identifiable, Equatable {
   static func rows(_ state: ConversationViewState) -> [Self] {
     let header = state.header
     let status = StatusPresentation.turn(header, pending: state.pendingDecisions.count)
-    var rows = [
-      Self(
-        id: "status", title: String(localized: "Status"), value: status.label, face: .status(status)
-      )
-    ]
+    var rows: [Self] = []
+    func add(_ id: String, _ title: String, _ value: String, _ face: Face = .text) {
+      rows.append(Self(id: id, title: title, value: value, face: face))
+    }
+    add("status", String(localized: "Status"), status.label, .status(status))
     if let settings = header.settings {
-      rows += [
-        Self(
-          id: "harness", title: String(localized: "Harness"),
-          value: HarnessAppearance(harness: settings.harness).label,
-          face: .harness(settings.harness)),
-        Self(id: "model", title: String(localized: "Model"), value: settings.modelLabel),
-        Self(
-          id: "reasoning", title: String(localized: "Reasoning"),
-          value: state.effortTitle ?? reported(settings.reasoningEffort)),
-      ]
+      add(
+        "harness", String(localized: "Harness"),
+        HarnessAppearance(harness: settings.harness).label, .harness(settings.harness))
+      add("model", String(localized: "Model"), settings.modelLabel)
+      add(
+        "reasoning", String(localized: "Reasoning"),
+        state.effortTitle ?? reported(settings.reasoningEffort))
       if let routing = settings.routingMode {
-        rows.append(
-          Self(id: "routing", title: String(localized: "Routing"), value: routing.capitalized))
+        add("routing", String(localized: "Routing"), routing.capitalized)
       }
-      rows.append(
-        Self(
-          id: "host", title: String(localized: "Host"), value: connectivity(settings.hostOnline),
-          face: .dot(dotColor(settings.hostOnline))))
-      rows.append(
-        Self(
-          id: "runner", title: String(localized: "Runner"),
-          value: settings.runnerBound == false ? "Not bound" : connectivity(settings.runnerOnline),
-          face: .dot(dotColor(settings.runnerOnline))))
+      add(
+        "host", String(localized: "Host"), connectivity(settings.hostOnline),
+        .dot(dotColor(settings.hostOnline)))
+      add(
+        "runner", String(localized: "Runner"),
+        settings.runnerBound == false ? "Not bound" : connectivity(settings.runnerOnline),
+        .dot(dotColor(settings.runnerOnline)))
     }
     for id in ["permission", "approval", "collaboration"] {
       if let section = state.section(id) {
-        rows.append(
-          Self(
-            id: id, title: section.title,
-            value: id == "collaboration"
-              ? section.summary : state.approvalModeTitle ?? section.summary))
+        let value =
+          id == "collaboration" ? section.summary : state.approvalModeTitle ?? section.summary
+        add(id, section.title, value)
       }
     }
     if let failure = header.failureMessage {
-      rows.append(
-        Self(
-          id: "failure", title: String(localized: "Last failure"), value: failure, face: .failure))
+      add("failure", String(localized: "Last failure"), failure, .failure)
     }
-    rows.append(
-      Self(id: "id", title: String(localized: "Session ID"), value: header.id, face: .sessionID))
+    add("id", String(localized: "Session ID"), header.id, .sessionID)
     return rows
   }
 
@@ -137,33 +96,23 @@ struct SessionInspectorFact: Identifiable, Equatable {
     switch value {
     case .notReported: "Not reported"
     case .harnessDefault: "Harness default"
-    case .value(let value): value.capitalized
+    case .value(let text): text.capitalized
     }
   }
 
-  // The core can omit the reported connectivity.
   // swiftlint:disable:next discouraged_optional_boolean
   private static func connectivity(_ online: Bool?) -> String {
-    switch online {
-    case true?: "Online"
-    case false?: "Offline"
-    case nil: "Unknown"
-    }
+    online == true ? "Online" : (online == false ? "Offline" : "Unknown")
   }
 
   // swiftlint:disable:next discouraged_optional_boolean
   private static func dotColor(_ online: Bool?) -> ThemeColor {
-    switch online {
-    case true?: Theme.running
-    case false?: Theme.failure
-    case nil: Theme.secondary
-    }
+    online == true ? Theme.running : (online == false ? Theme.failure : Theme.secondary)
   }
 }
 
 // MARK: - SessionInspectorSections
 
-/// The same grouping and ordering for the Mac form and the mobile table.
 struct SessionInspectorSections: Equatable {
   let sessionID: String
   let facts: [SessionInspectorFact]
@@ -177,27 +126,20 @@ struct SessionInspectorSections: Equatable {
   private(set) var others: [EventSection] = []
 
   init(_ state: ConversationViewState) {
-    sessionID = state.header.id
-    facts = SessionInspectorFact.rows(state)
-    lifecycle = state.lifecycleRows
+    (sessionID, facts, lifecycle) = (
+      state.header.id, SessionInspectorFact.rows(state), state.lifecycleRows
+    )
     for section in state.sections {
       switch section.id {
-      case "status", "collaboration", "permission", "approval", "superseded", "startup":
-        continue
+      case "status", "collaboration", "permission", "approval", "superseded", "startup": continue
       case "usage": usage = SectionReading.usage(section)
       case "todos": todos = SectionReading.todos(section)
       case "presence": viewers = SectionReading.viewers(section)
       case "sandbox", "mcp", "terminal-pending": environment.append(section)
-      default:
-        if section.id.hasPrefix("files-") {
-          files.append(section)
-        } else if section.id.hasPrefix("child-") {
-          children.append(section)
-        } else if section.id.hasPrefix("resource-") {
-          environment.append(section)
-        } else {
-          others.append(section)
-        }
+      case let id where id.hasPrefix("files-"): files.append(section)
+      case let id where id.hasPrefix("child-"): children.append(section)
+      case let id where id.hasPrefix("resource-"): environment.append(section)
+      default: others.append(section)
       }
     }
   }
@@ -207,19 +149,14 @@ extension SectionReading.Usage {
   var contextLabel: String {
     "\(contextTokens?.formatted() ?? "?") of \(contextWindow?.formatted() ?? "?") context tokens"
   }
-
   var costLabel: String? { totalCost?.formatted(.currency(code: "USD")) }
 }
 
-/// Session resources and recorded activities share the same native disclosure and details.
 struct SessionInspectorResource: Equatable {
   let section: EventSection
   let activitySymbol: String?
 
-  init(_ section: EventSection) {
-    self.section = section
-    activitySymbol = nil
-  }
+  init(_ section: EventSection) { (self.section, activitySymbol) = (section, nil) }
 
   init(activity row: Row, expanded: Bool) {
     let activity = row.activity ?? Activity(kind: .unknown, title: "", summary: row.text)
@@ -245,8 +182,6 @@ struct SessionInspectorResource: Equatable {
 
 // MARK: - SectionReading
 
-/// Reads the core's `EventSection`s (`reducer::presentation::sections`) by their stable ids.
-/// Only display parsing lives here; the sections are built by the core.
 nonisolated enum SectionReading {
   enum TodoState: Hashable {
     case pending
@@ -265,7 +200,6 @@ nonisolated enum SectionReading {
     var contextWindow: Int?
     var totalCost: Double?
     var byModel: [String]
-
     var fraction: Double? {
       guard let contextTokens, let contextWindow, contextWindow > 0 else { return nil }
       return min(1, Double(contextTokens) / Double(contextWindow))
@@ -276,8 +210,6 @@ nonisolated enum SectionReading {
     let path: String
     let status: String
     var id: String { path }
-
-    /// A one-letter status, like `git status --short`.
     var letter: String {
       switch status.lowercased() {
       case "added", "new", "created", "untracked": "A"
@@ -289,16 +221,22 @@ nonisolated enum SectionReading {
     }
   }
 
-  /// Todos from the `todos` section, whose detail titles read `<Status>: <content>`.
+  struct Viewer: Hashable, Identifiable {
+    let id: String
+    let name: String
+    let isIdle: Bool
+    var initials: String {
+      let local = name.split(separator: "@").first.map(String.init) ?? name
+      return local.split(whereSeparator: { " ._-+".contains($0) })
+        .prefix(2).compactMap(\.first).map(String.init).joined().uppercased()
+    }
+  }
+
   static func todos(_ section: EventSection) -> [Todo] {
     section.details.map { detail in
-      let prefix = detail.title.split(separator: ":", maxSplits: 1).first.map(String.init) ?? ""
+      let prefix = detail.title.split(separator: ":", maxSplits: 1).first?.lowercased() ?? ""
       let state: TodoState =
-        switch prefix.lowercased() {
-        case "completed": .completed
-        case "in progress": .inProgress
-        default: .pending
-        }
+        prefix == "completed" ? .completed : (prefix == "in progress" ? .inProgress : .pending)
       return Todo(id: detail.id, state: state, text: detail.text)
     }
   }
@@ -306,28 +244,14 @@ nonisolated enum SectionReading {
   static func usage(_ section: EventSection) -> Usage {
     func detail(_ id: String) -> String? { section.details.first { $0.id == id }?.text }
     return Usage(
-      contextTokens: detail("context_tokens").flatMap { Int($0) },
-      contextWindow: detail("context_window").flatMap { Int($0) },
-      totalCost: detail("total_cost_usd").flatMap { Double($0) },
+      contextTokens: detail("context_tokens").flatMap(Int.init),
+      contextWindow: detail("context_window").flatMap(Int.init),
+      totalCost: detail("total_cost_usd").flatMap(Double.init),
       byModel: detail("usage_by_model")?.split(separator: "\n").map(String.init) ?? [])
   }
 
   static func changedFiles(_ section: EventSection) -> [ChangedFile] {
     section.details.map { ChangedFile(path: $0.title, status: $0.text) }
-  }
-
-  struct Viewer: Hashable, Identifiable {
-    let id: String
-    let name: String
-    let isIdle: Bool
-
-    /// As the web's: an email's local part, split on `.`, `_`, `-` and `+` ("alice.smith@x" is
-    /// "AS", "bob@x" is "B"); a name splits on spaces.
-    var initials: String {
-      let local = name.split(separator: "@").first.map(String.init) ?? name
-      let parts = local.split(whereSeparator: { " ._-+".contains($0) })
-      return parts.prefix(2).compactMap(\.first).map(String.init).joined().uppercased()
-    }
   }
 
   static func viewers(_ section: EventSection) -> [Viewer] {
@@ -344,8 +268,7 @@ public struct SessionHeaderView {
 
   /// Configures a session header and whether it includes the title.
   public init(state: ConversationViewState, showsTitle: Bool = true) {
-    self.state = state
-    self.showsTitle = showsTitle
+    (self.state, self.showsTitle) = (state, showsTitle)
   }
 
   /// Builds a header for the session title, status and metadata.
@@ -357,17 +280,16 @@ public struct SessionHeaderView {
 
   /// Updates the header as session status or available space changes.
   public func update(_ view: NativeView, in context: NativeViewContext) {
-    guard let header = view as? SessionHeaderContent else { return }
-    header.show(primary: primary(context), secondary: secondary(context), in: context)
+    (view as? SessionHeaderContent)?.show(
+      primary: primary(context), secondary: secondary(context), in: context)
   }
 
   private func primary(_ context: NativeViewContext) -> NativeStack {
     let row = NativeStack(.horizontal, spacing: Theme.Spacing.small)
     if showsTitle {
-      let text = NativeStack(spacing: Theme.Spacing.tiny)
       let title = contentLabel(state.header.title, font: context.font(.headline), lines: 1)
       title.configureAccessibility(role: .header)
-      text.append(title)
+      let text = NativeStack(spacing: Theme.Spacing.tiny, views: [title])
       if let project = state.projectName {
         text.append(
           contentLabel(project, font: Theme.Typography.section, color: .secondaryText, lines: 1))
@@ -411,28 +333,19 @@ public struct SessionHeaderView {
   private func gauge(_ usage: SectionReading.Usage, fraction: Double, in context: NativeViewContext)
     -> NativeView
   {
-    let tokens = usage.contextTokens.map { $0.formatted() } ?? "?"
-    let window = usage.contextWindow.map { $0.formatted() } ?? "?"
-    let help = "\(tokens) of \(window) context tokens"
-    let size = context.font(.caption1).pointSize
-    let label = contentLabel(
-      fraction.formatted(.percent.precision(.fractionLength(0))),
-      font: .monospacedDigitSystemFont(ofSize: size, weight: .regular), color: .secondaryText)
+    let help = usage.contextLabel
     let gauge = NativeStack(
       .horizontal, spacing: Theme.Spacing.extraSmall,
       views: [
         ProgressRing(fraction: fraction, size: 14, warnsNearFull: true).makeView(in: context),
-        label,
+        contentLabel(
+          fraction.formatted(.percent.precision(.fractionLength(0))),
+          font: .monospacedDigit(size: context.font(.caption1).pointSize), color: .secondaryText),
       ])
     gauge.explain(help)
-    gauge.describeContent("Context used")
+    gauge.configureAccessibility(label: "Context used", value: help, isElement: true)
     #if os(macOS)
-      gauge.setAccessibilityElement(true)
       gauge.setAccessibilityRole(.levelIndicator)
-      gauge.setAccessibilityValue(help)
-    #else
-      gauge.isAccessibilityElement = true
-      gauge.accessibilityValue = help
     #endif
     return gauge
   }
@@ -444,21 +357,20 @@ public struct SessionHeaderView {
     for viewer in viewers.prefix(4) {
       let avatar = AuthorAvatar(
         name: viewer.name, initials: viewer.initials, size: 24, isIdle: viewer.isIdle
-      )
-      .makeView(in: context)
-      #if os(macOS)
-        let borderColor = NSColor.windowBackgroundColor
-      #else
-        let borderColor = UIColor.systemBackground
-      #endif
-      avatar.setSurface(border: borderColor, borderWidth: 1.5, cornerRadius: 12, continuous: false)
+      ).makeView(in: context)
+      avatar.setSurface(
+        border: .windowBackground, borderWidth: 1.5, cornerRadius: 12, continuous: false)
       stack.append(avatar)
     }
     if viewers.count > 4 {
-      let count = contentLabel(
-        "+\(viewers.count - 4)", font: context.font(.caption2, weight: .semibold),
-        color: .secondaryText)
-      stack.append(NativeStack(insets: .init(leading: Theme.Spacing.medium), views: [count]))
+      stack.append(
+        NativeStack(
+          insets: .init(leading: Theme.Spacing.medium),
+          views: [
+            contentLabel(
+              "+\(viewers.count - 4)", font: context.font(.caption2, weight: .semibold),
+              color: .secondaryText)
+          ]))
     }
     let names = viewers.map(\.name).joined(separator: ", ")
     stack.explain(names)
@@ -475,88 +387,49 @@ private final class SessionHeaderContent: NativeLayoutView {
 
   override init(frame: CGRect) {
     super.init(frame: frame)
-    addSubview(primary)
-    addSubview(secondary)
+    addSubviews([primary, secondary])
     identify("session-header")
   }
 
   func show(primary: NativeView, secondary: NativeView?, in context: NativeViewContext) {
-    margin = context.layoutWidth == .compact ? 14 : 18
-    rtl = context.isRightToLeft
-    self.primary.content = primary
-    self.secondary.content = secondary
+    (margin, rtl) = (context.layoutWidth == .compact ? 14 : 18, context.isRightToLeft)
+    (self.primary.content, self.secondary.content) = (primary, secondary)
   }
 
   override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
     measure(width: limit.width, placing: false)
   }
-
-  override func arrange(in rect: CGRect) {
-    _ = measure(width: rect.width, placing: true)
-  }
+  override func arrange(in rect: CGRect) { _ = measure(width: rect.width, placing: true) }
 
   private func measure(width: CGFloat?, placing: Bool) -> CGSize {
     let inset = Theme.Spacing.small
-    let first = primary.preferredSize(in: .init())
-    let second = secondary.preferredSize(in: .init())
+    let (first, second) = (primary.preferredSize(in: .init()), secondary.preferredSize(in: .init()))
     let ideal = first.width + (second.width > 0 ? second.width + Theme.Spacing.medium : 0)
     let available = max(0, width.map { $0 - 2 * margin } ?? ideal)
     let stacked = second.width > 0 && ideal > available
     let height = stacked ? first.height + inset + second.height : max(first.height, second.height)
     if placing {
-      let leading = min(available, first.width)
-      let trailing = min(available, second.width)
+      let (leading, trailing) = (min(available, first.width), min(available, second.width))
       primary.place(
-        in: CGRect(
-          x: margin + (rtl ? available - leading : 0),
-          y: inset + (stacked ? 0 : (height - first.height) / 2), width: leading,
-          height: first.height))
+        x: margin + (rtl ? available - leading : 0),
+        y: inset + (stacked ? 0 : (height - first.height) / 2), width: leading,
+        height: first.height)
       secondary.place(
-        in: CGRect(
-          x: margin + (rtl == stacked ? available - trailing : 0),
-          y: inset + (stacked ? first.height + inset : (height - second.height) / 2),
-          width: trailing, height: second.height))
+        x: margin + (rtl == stacked ? available - trailing : 0),
+        y: inset + (stacked ? first.height + inset : (height - second.height) / 2),
+        width: trailing, height: second.height)
     }
     return CGSize(width: available + 2 * margin, height: height + 2 * inset)
   }
 }
 
-extension SessionStatusLine {
-  /// A glyph that never suggests progress while the session waits.
-  var systemImage: String {
-    switch kind {
-    case .waiting: "hand.raised.fill"
-    case .failed: "exclamationmark.triangle.fill"
-    case .running: "circle.dotted.circle"
-    case .finished: "checkmark.circle"
-    case .ready: "circle"
-    }
-  }
-
-  /// Pink only for "needs you".
-  var tint: ThemeColor {
-    switch kind {
-    case .waiting: Theme.attention
-    case .failed: Theme.failure
-    case .running: Theme.running
-    case .finished, .ready: Theme.secondary
-    }
-  }
-}
-
 // MARK: - SessionStatusLine
 
-/// The session header's one status line: `Waiting for you · 2 requests`,
-/// `Failed · <reason>`, `Running · <current activity>`, `Finished · 3 files changed` or `Stopped`.
-///
-/// It reads only what the conversation reports: the pending decision cards (the same ones the
-/// decision dock counts), the header's status and failure, the plan's in-progress task or an
-/// in-progress tool row, and the changed-files sections. A session with pending decisions is
-/// never shown as running.
+/// One-line conversation status summary in precedence order.
 nonisolated public struct SessionStatusLine: Hashable, Sendable {
-  /// Which state the line describes, in precedence order.
+  /// Precedence-ordered session status categories.
   public enum Kind: Hashable, Sendable {
-    /// Pending decisions (or a reported pending state whose cards have not loaded).
+    /// Pending decisions or reported needs-response state.
     case waiting
     /// The last turn failed.
     case failed
@@ -568,49 +441,61 @@ nonisolated public struct SessionStatusLine: Hashable, Sendable {
     case ready
   }
 
-  /// The state.
+  /// Current status category.
   public var kind: Kind
-  /// The line, for example `Waiting for you · 7 requests`.
+  /// Formatted one-line status text.
   public var text: String
+
+  var systemImage: String {
+    switch kind {
+    case .waiting: "hand.raised.fill"
+    case .failed: "exclamationmark.triangle.fill"
+    case .running: "circle.dotted.circle"
+    case .finished: "checkmark.circle"
+    case .ready: "circle"
+    }
+  }
+
+  @MainActor var tint: ThemeColor {
+    switch kind {
+    case .waiting: Theme.attention
+    case .failed: Theme.failure
+    case .running: Theme.running
+    case .finished, .ready: Theme.secondary
+    }
+  }
 
   /// Summarizes the current conversation status into one line.
   public init(_ state: ConversationViewState) {
     let header = state.header
     let transcript = state.transcriptStatus ?? TranscriptStatus(rows: state.rows)
-    let pending = state.decisions.count { card in
-      switch state.phase(of: card) {
-      case .pending, .resolving, .failed: true
-      case .answered: false
-      }
+    let pending = state.decisions.count {
+      if case .answered = state.phase(of: $0) { return false }
+      return true
     }
+    let waitingLabel = header.readOnly ? "Waiting for a response" : "Waiting for you"
     if pending > 0 {
-      kind = .waiting
-      let who = header.readOnly ? "Waiting for a response" : "Waiting for you"
-      text = "\(who) \u{00B7} \(Self.count(pending, "request"))"
+      (kind, text) = (.waiting, "\(waitingLabel) \u{00B7} \(Self.count(pending, "request"))")
     } else if header.status == .needsResponse {
-      kind = .waiting
-      text = header.readOnly ? "Waiting for a response" : "Waiting for you"
+      (kind, text) = (.waiting, waitingLabel)
     } else if let failure = header.failureMessage {
-      kind = .failed
-      text = "Failed \u{00B7} \(failure)"
+      (kind, text) = (.failed, "Failed \u{00B7} \(failure)")
     } else if header.status == .running {
-      kind = .running
-      text = Self.activity(state, transcript).map { "Running \u{00B7} \($0)" } ?? "Running"
+      (kind, text) = (
+        .running, Self.activity(state, transcript).map { "Running \u{00B7} \($0)" } ?? "Running"
+      )
     } else if transcript.isEmpty {
-      kind = .ready
-      text = "Ready"
+      (kind, text) = (.ready, "Ready")
     } else if transcript.lastInterrupted {
-      kind = .finished
-      text = "Stopped"
+      (kind, text) = (.finished, "Stopped")
     } else {
-      kind = .finished
-      text =
-        Self.changedFiles(state).map { "Finished \u{00B7} \(Self.count($0, "file")) changed" }
-        ?? "Finished"
+      let changed = Self.changedFiles(state).map {
+        "Finished \u{00B7} \(Self.count($0, "file")) changed"
+      }
+      (kind, text) = (.finished, changed ?? "Finished")
     }
   }
 
-  /// The plan's in-progress task, else the latest in-progress tool's title.
   private static func activity(
     _ state: ConversationViewState, _ transcript: TranscriptStatus
   ) -> String? {
@@ -623,17 +508,13 @@ nonisolated public struct SessionStatusLine: Hashable, Sendable {
     return transcript.activityTitle
   }
 
-  /// Files across the loaded changed-files sections (`<N> file(s) in <environment>`), or `nil`
-  /// when none reported a count.
   private static func changedFiles(_ state: ConversationViewState) -> Int? {
-    let counts = state.sections.filter { $0.id.hasPrefix("files-") }.compactMap { section in
-      section.summary.split(separator: " ", maxSplits: 2).first.flatMap { Int($0) }
-        .flatMap { count in
-          let isCount = ["files in ", "file in "].contains {
-            section.summary.hasPrefix("\(count) \($0)")
-          }
-          return isCount ? count : nil
-        }
+    let counts = state.sections.filter { $0.id.hasPrefix("files-") }.compactMap { section -> Int? in
+      guard
+        let count = section.summary.split(separator: " ", maxSplits: 2).first.flatMap({ Int($0) }),
+        ["files in ", "file in "].contains(where: { section.summary.hasPrefix("\(count) \($0)") })
+      else { return nil }
+      return count
     }
     return counts.isEmpty ? nil : counts.reduce(0, +)
   }
@@ -643,24 +524,7 @@ nonisolated public struct SessionStatusLine: Hashable, Sendable {
   }
 }
 
-// MARK: - SessionChangedFilesList
-
-/// Cross-platform changed-files list backed by ``NativeListView``.
-struct SessionChangedFilesList: NativeControlConfiguration {
-  let files: [SectionReading.ChangedFile]
-  var scrolls = false
-
-  typealias Coordinator = Void
-  typealias Control = SessionChangedFilesView
-
-  func makeControl(context: Context) -> SessionChangedFilesView {
-    SessionChangedFilesView(scrolls: scrolls)
-  }
-
-  func refresh(_ view: SessionChangedFilesView, context: Context) {
-    view.show(files)
-  }
-}
+// MARK: - SessionChangedFilesView
 
 final class SessionChangedFilesView: NativeLayoutView {
   let list: NativeListView<Int, Int>
@@ -671,9 +535,7 @@ final class SessionChangedFilesView: NativeLayoutView {
     list = NativeListView(style: .plain, scrolls: scrolls, rowHeight: .fixed(height))
     super.init(frame: .zero)
     addSubview(list)
-    list.selectionMode = .none
-    list.highlightStyle = .none
-    list.showsSeparators = true
+    list.configureNonSelectable(separators: true)
     list.tableView.configureAccessibility(label: "Changed Files")
     #if os(macOS)
       list.tableView.gridColor = .separatorColor
@@ -687,12 +549,7 @@ final class SessionChangedFilesView: NativeLayoutView {
     }
     list.contextMenu = { [weak self] index in
       guard let self, self.files.indices.contains(index) else { return [] }
-      let path = self.files[index].path
-      return [
-        NativeListAction(title: String(localized: "Copy Path"), symbol: "doc.on.doc") {
-          Pasteboard.copy(path)
-        }
-      ]
+      return copyPathListAction(self.files[index].path)
     }
   }
 

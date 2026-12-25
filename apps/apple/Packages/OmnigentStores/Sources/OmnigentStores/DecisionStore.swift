@@ -2,8 +2,7 @@ public import Observation
 public import OmnigentCoreFFI
 
 /// The decision cards of one conversation. A pending card is never hidden.
-@Observable
-public final class DecisionStore {
+@Observable public final class DecisionStore {
   /// Every card, pending or locally answered.
   public private(set) var cards: [DecisionCard] = []
   /// Answers given here, by card id.
@@ -11,31 +10,21 @@ public final class DecisionStore {
   /// The last failed answer, by card id.
   public private(set) var errors: [String: CoreError] = [:]
   private var answeredAttempts: [String: String] = [:]
-
   private let sessionID: String
   private let core: ClientCore
   private let listStatus: ListStatusExpectation
-
   init(
-    sessionID: String, core: ClientCore,
-    listStatus: ListStatusExpectation = ListStatusExpectation()
-  ) {
-    self.sessionID = sessionID
-    self.core = core
-    self.listStatus = listStatus
-  }
-
+    sessionID: String, core: ClientCore, listStatus: ListStatusExpectation = ListStatusExpectation()
+  ) { (self.sessionID, self.core, self.listStatus) = (sessionID, core, listStatus) }
   /// Cards the user has not answered.
   public var pending: [DecisionCard] { cards.filter { !$0.answered && answers[$0.id] == nil } }
-
   /// The outstanding human task for this page, from its own session.
   public func browserHandoff(remote: Bool, tabID: String) -> DecisionCard? {
-    pending.first { card in
-      card.targetSessionId == sessionID && card.browserHandoff?.remote == remote
-        && card.browserHandoff?.tabId == tabID
+    pending.first {
+      $0.targetSessionId == sessionID && $0.browserHandoff?.remote == remote
+        && $0.browserHandoff?.tabId == tabID
     }
   }
-
   /// Sends `response` for `card`, once.
   public func resolve(_ card: DecisionCard, with response: DecisionResponse) async {
     guard answers[card.id] == nil else { return }
@@ -45,23 +34,19 @@ public final class DecisionStore {
     errors[card.id] = nil
     let expectation = othersPending ? nil : listStatus.expect(.running)
     do {
-      try await core.resolveDecision(
-        sessionId: sessionID, decisionId: card.id, response: response)
+      try await core.resolveDecision(sessionId: sessionID, decisionId: card.id, response: response)
     } catch {
       expectation?.withdraw()
-      // The card may have retired while the answer was out; then there is nothing to take back.
       if answers[card.id] != nil { answers[card.id] = nil }
       errors[card.id] = coreError(error)
     }
   }
-
   func replace(_ cards: [DecisionCard]) {
     self.cards = cards
     let ids = Set(cards.map(\.id))
     errors = errors.filter { ids.contains($0.key) }
     for id in answers.keys where !ids.contains(id) { answers[id] = nil }
-    // A verdict the agent's terminal never confirmed comes back under a new attempt; the card
-    // reopens so it can be sent again.
+    // Reopen a card when an unconfirmed terminal verdict returns under a new attempt.
     for card in cards where answers[card.id] != nil {
       guard let delivery = card.permissions.nativeDelivery, delivery.state == .unconfirmed,
         delivery.attempt != answeredAttempts[card.id]

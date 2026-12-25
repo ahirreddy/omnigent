@@ -1,5 +1,5 @@
-import OmnigentCoreFFI
 import Foundation
+import OmnigentCoreFFI
 public import OmnigentPlatform
 
 #if os(macOS)
@@ -12,15 +12,12 @@ struct TerminalPane {
   let status: TerminalStatus
   var keepsPanes = false
   let resume: (@MainActor () -> Void)?
-
   var showsPanes: Bool { status == .ready || status == .none || keepsPanes }
-
   func stateView(in context: NativeViewContext) -> NativeView? {
     let column = NativeStack(.vertical, spacing: Theme.Spacing.medium, alignment: .center)
     column.appendSpace()
     switch status {
-    case .ready, .none:
-      return nil
+    case .ready, .none: return nil
     case .startingUp(let stage):
       column.append(LoadingCaptionView(title: stage.map { "\($0)…" } ?? "Starting up…"))
       column.append(context.formDetail("The terminal will connect automatically."))
@@ -45,7 +42,6 @@ struct TerminalPane {
     column.appendSpace()
     return column
   }
-
   func band(in context: NativeViewContext) -> NativeView? {
     guard showsPanes, status != .ready, status != .none else { return nil }
     let row = NativeStack(
@@ -61,11 +57,9 @@ struct TerminalPane {
     row.appendSpace()
     return NativeStack(.vertical, views: [row, contentDivider()]).named("terminal-state-band")
   }
-
   private var message: String {
     status == .harnessNotRunning ? "The harness is not running." : "The sandbox is offline."
   }
-
   private var resumeTitle: String {
     status == .sandboxOffline ? "Resume sandbox" : "Resume session"
   }
@@ -73,7 +67,6 @@ struct TerminalPane {
 
 struct AgentInfoPopover {
   let info: AgentInfo
-
   func makeView(in context: NativeViewContext) -> NativeView {
     let column = NativeStack(
       .vertical, spacing: Theme.Spacing.medium, insets: .init(Theme.Spacing.large))
@@ -102,9 +95,7 @@ public struct TerminalPlaceholderView {
   private let harness: String?
 
   /// Creates the placeholder for `harness`.
-  public init(harness: String?) {
-    self.harness = harness
-  }
+  public init(harness: String?) { self.harness = harness }
 
   /// The mock terminal.
   public func makeView(in context: NativeViewContext) -> NativeView {

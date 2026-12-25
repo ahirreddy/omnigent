@@ -1,21 +1,16 @@
 //! Changes to a session's pull requests, which the server forwards to the session's host.
-//!
-//! Link and unlink (`…/resources/github/prs`), labels, reviewers, merge, comments, the title
-//! and description, and description attachments.
-//!
-//! Each write names the PR it changes (`pr_url`); the host refuses one the session does not
-//! link. A refusal is [`SessionError::Rejected`] with the host's reason, for example
-//! "The GitHub account on the host cannot merge this pull request."
 
 use serde_json::{Map, Value, json};
 
 use super::custom_agents::Part;
-use super::json::{as_object, opt_array, opt_bool, opt_object, opt_str, req_str};
+use super::json::{
+    as_object, opt_array, opt_bool_or, opt_object, opt_str, opt_str_trimmed, put_opt, req_str,
+};
 use super::pull_request_detail::{
     PullRequestComment, PullRequestInfo, PullRequestLabel, PullRequestReviewer, ReviewerKind,
     decode_comment, decode_labels, decode_reviewers, github_resource, pr_query,
 };
-use super::requests::acknowledgement;
+use super::requests::{acknowledgement, invalid_input, malformed, uncertain};
 use super::{ClientCore, SessionError, lock};
 use crate::http::HttpTransport;
 use base64::Engine;
@@ -48,8 +43,7 @@ pub struct PullRequestAttachment {
 }
 
 impl PullRequestAttachment {
-    /// The Markdown that embeds it: an image, or a bare video address on its own line, which
-    /// the provider plays (the web's `attachmentMarkdown`).
+    /// The Markdown that embeds it: an image, or a bare video address on its own line, which the provider plays (the web's `attachmentMarkdown`).
     #[must_use]
     pub fn markdown(&self, file_name: &str) -> String {
         if self.content_type.starts_with("video/") {
@@ -130,7 +124,6 @@ impl MergeMethod {
 pub const MERGE_AS_UNSUPPORTED: &str = "This Omnigent server or host can\u{2019}t merge as a chosen \
      account. Update them, or merge on GitHub.";
 
-/// An older server or runner has no `merge-as` route; an older host has no such operation.
 fn merge_as_unsupported(status: u16, message: &str) -> bool {
     (status == 404 && message == "Not Found") || message.starts_with("unknown fs write op")
 }
@@ -193,70 +186,70 @@ fn targets(reviewers: &[ReviewerTarget]) -> Value {
     )
 }
 
-fn malformed(path: &str) -> impl Fn(String) -> SessionError + '_ {
-    move |detail| SessionError::MalformedResponse {
-        detail: format!("{path}: {detail}"),
-    }
-}
-
-fn github_path(session_id: &str, resource: &str) -> Result<String, SessionError> {
-    github_resource(session_id, resource)
-}
-
 impl<T: HttpTransport> ClientCore<T> {
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
+    async fn pr_read<R>(
+        &self,
+        session_id: &str,
+        resource: &str,
+        pr_url: &str,
+        decode: impl FnOnce(&Value) -> Result<R, String>,
+    ) -> Result<R, SessionError> {
+        let path = github_resource(session_id, resource)?;
+        let result = self
+            .host_resource_read(&path, &pr_query(Some(pr_url)))
+            .await
+            .and_then(|value| decode(&value).map_err(malformed(&path)));
+        self.dispatch();
+        result
+    }
+
+    async fn pr_write<R>(
+        &self,
+        session_id: &str,
+        resource: &str,
+        body: &Value,
+        decode: impl FnOnce(&Value) -> Result<R, String>,
+    ) -> Result<R, SessionError> {
+        let path = github_resource(session_id, resource)?;
+        let result = self
+            .write_pull_request_resource(&path, body)
+            .await
+            .and_then(|value| decode(&value).map_err(malformed(&path)));
+        self.dispatch();
+        result
+    }
+
     async fn update_linked(
         &self,
         session_id: &str,
         url: &str,
         action: &str,
     ) -> Result<PullRequestInfo, SessionError> {
-        let path = github_path(session_id, "prs")?;
+        let path = github_resource(session_id, "prs")?;
         let body = json!({ "url": url, "action": action });
-        let result = self
-            .write_json("POST", &path, &body)
+        self.write_decoded("POST", &path, &body, PullRequestInfo::from_value)
             .await
-            .and_then(|value| PullRequestInfo::from_value(&value).map_err(malformed(&path)));
-        self.dispatch();
-        result
     }
 
-    /// Links the PR at `url` to the session; the host checks that its provider account can read
-    /// it. Answers the session's PRs with the linked one selected.
+    /// Links the PR at `url` to the session; the host checks that its provider account can read it.
     ///
     /// # Errors
-    ///
-    /// [`SessionError::InvalidIdentifier`]; the write errors, with the host's reason in
-    /// [`SessionError::Rejected`]; [`SessionError::DeliveryUncertain`] for an unreadable answer.
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
+    /// [`SessionError::InvalidIdentifier`]; the write errors, with the host's reason in [`SessionError::Rejected`]; [`SessionError::DeliveryUncertain`] for an unreadable answer.
     pub async fn link_pull_request(
         &self,
         session_id: &str,
         url: &str,
     ) -> Result<PullRequestInfo, SessionError> {
         if url.trim().is_empty() {
-            return Err(SessionError::InvalidInput {
-                reason: "Paste the pull request's address.".to_owned(),
-            });
+            return Err(invalid_input("Paste the pull request's address."));
         }
         self.update_linked(session_id, url.trim(), "attach").await
     }
 
-    /// Unlinks the PR at `url` from the session. Answers the session's remaining PRs.
+    /// Unlinks the PR at `url` from the session.
     ///
     /// # Errors
-    ///
     /// As [`ClientCore::link_pull_request`].
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     pub async fn unlink_pull_request(
         &self,
         session_id: &str,
@@ -268,43 +261,26 @@ impl<T: HttpTransport> ClientCore<T> {
     /// The labels `pr_url`'s repository offers, sorted by name.
     ///
     /// # Errors
-    ///
     /// The host read errors (see [`ClientCore::pull_request_info`]).
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     pub async fn pull_request_repository_labels(
         &self,
         session_id: &str,
         pr_url: &str,
     ) -> Result<Capped<PullRequestLabel>, SessionError> {
-        let path = github_path(session_id, "labels")?;
-        let result = self
-            .host_resource_read(&path, &pr_query(Some(pr_url)))
-            .await
-            .and_then(|value| {
-                let object = as_object(&value, "list").map_err(malformed(&path))?;
-                Ok(Capped {
-                    items: decode_labels(object, "data").map_err(malformed(&path))?,
-                    has_more: opt_bool(object, "has_more")
-                        .map_err(malformed(&path))?
-                        .unwrap_or(false),
-                })
-            });
-        self.dispatch();
-        result
+        self.pr_read(session_id, "labels", pr_url, |value| {
+            let object = as_object(value, "list")?;
+            Ok(Capped {
+                items: decode_labels(object, "data")?,
+                has_more: opt_bool_or(object, "has_more", false)?,
+            })
+        })
+        .await
     }
 
     /// Adds and removes labels on `pr_url`; answers its labels afterwards.
     ///
     /// # Errors
-    ///
     /// As [`ClientCore::link_pull_request`].
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     pub async fn update_pull_request_labels(
         &self,
         session_id: &str,
@@ -312,52 +288,30 @@ impl<T: HttpTransport> ClientCore<T> {
         add: &[String],
         remove: &[String],
     ) -> Result<Vec<PullRequestLabel>, SessionError> {
-        let path = github_path(session_id, "labels")?;
         let body = json!({ "pr_url": pr_url, "add": add, "remove": remove });
-        let result = self
-            .write_pull_request_resource(&path, &body)
-            .await
-            .and_then(|value| {
-                let object = as_object(&value, "labels").map_err(malformed(&path))?;
-                decode_labels(object, "labels").map_err(malformed(&path))
-            });
-        self.dispatch();
-        result
+        self.pr_write(session_id, "labels", &body, |value| {
+            decode_labels(as_object(value, "labels")?, "labels")
+        })
+        .await
     }
 
     /// The users and teams a review of `pr_url` can be requested from: users, then teams.
     ///
     /// # Errors
-    ///
     /// The host read errors.
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     pub async fn pull_request_review_candidates(
         &self,
         session_id: &str,
         pr_url: &str,
     ) -> Result<Capped<ReviewCandidate>, SessionError> {
-        let path = github_path(session_id, "reviewers")?;
-        let result = self
-            .host_resource_read(&path, &pr_query(Some(pr_url)))
+        self.pr_read(session_id, "reviewers", pr_url, decode_candidates)
             .await
-            .and_then(|value| decode_candidates(&value).map_err(malformed(&path)));
-        self.dispatch();
-        result
     }
 
-    /// Requests reviews from `add` and withdraws pending requests from `remove`; answers the
-    /// PR's reviewers afterwards.
+    /// Requests reviews from `add` and withdraws pending requests from `remove`; answers the PR's reviewers afterwards.
     ///
     /// # Errors
-    ///
     /// As [`ClientCore::link_pull_request`].
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     pub async fn update_pull_request_reviewers(
         &self,
         session_id: &str,
@@ -365,69 +319,45 @@ impl<T: HttpTransport> ClientCore<T> {
         add: &[ReviewerTarget],
         remove: &[ReviewerTarget],
     ) -> Result<Vec<PullRequestReviewer>, SessionError> {
-        let path = github_path(session_id, "reviewers")?;
         let body = json!({ "pr_url": pr_url, "add": targets(add), "remove": targets(remove) });
-        let result = self
-            .write_pull_request_resource(&path, &body)
-            .await
-            .and_then(|value| {
-                let object = as_object(&value, "reviewers").map_err(malformed(&path))?;
-                decode_reviewers(object, "reviewers").map_err(malformed(&path))
-            });
-        self.dispatch();
-        result
+        self.pr_write(session_id, "reviewers", &body, |value| {
+            decode_reviewers(as_object(value, "reviewers")?, "reviewers")
+        })
+        .await
     }
 
     /// The merge methods `pr_url`'s repository allows.
     ///
     /// # Errors
-    ///
     /// The host read errors.
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     pub async fn pull_request_merge_options(
         &self,
         session_id: &str,
         pr_url: &str,
     ) -> Result<MergeOptions, SessionError> {
-        let path = github_path(session_id, "merge-options")?;
-        let result = self
-            .host_resource_read(&path, &pr_query(Some(pr_url)))
-            .await
-            .and_then(|value| {
-                let object = as_object(&value, "merge options").map_err(malformed(&path))?;
-                let methods = opt_array(object, "methods")
-                    .map_err(malformed(&path))?
-                    .into_iter()
-                    .flatten()
-                    .filter_map(Value::as_str)
-                    .filter_map(MergeMethod::parse)
-                    .collect();
-                let default_method = opt_str(object, "default")
-                    .map_err(malformed(&path))?
-                    .as_deref()
-                    .and_then(MergeMethod::parse);
-                Ok(MergeOptions {
-                    methods,
-                    default_method,
-                })
-            });
-        self.dispatch();
-        result
+        self.pr_read(session_id, "merge-options", pr_url, |value| {
+            let object = as_object(value, "merge options")?;
+            let methods = opt_array(object, "methods")?
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .filter_map(MergeMethod::parse)
+                .collect();
+            let default_method = opt_str(object, "default")?
+                .as_deref()
+                .and_then(MergeMethod::parse);
+            Ok(MergeOptions {
+                methods,
+                default_method,
+            })
+        })
+        .await
     }
 
-    /// Merges `pr_url` with `method`, only while its head is still `expected_head` (the commit
-    /// the user saw). The merge cannot be undone.
+    /// Merges `pr_url` with `method`, only while its head is still `expected_head` (the commit the user saw).
     ///
     /// # Errors
-    ///
     /// [`SessionError::InvalidInput`] without a head; as [`ClientCore::link_pull_request`].
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     pub async fn merge_pull_request(
         &self,
         session_id: &str,
@@ -439,18 +369,10 @@ impl<T: HttpTransport> ClientCore<T> {
             .await
     }
 
-    /// Merges `pr_url` as [`ClientCore::merge_pull_request`] does; with `account`, through the
-    /// host's `merge-as` route, which runs the merge as that account. It is never retried as a
-    /// plain merge, which would run as whichever account is saved.
+    /// Merges `pr_url` as [`ClientCore::merge_pull_request`] does; with `account`, through the host's `merge-as` route, which runs the merge as that account.
     ///
     /// # Errors
-    ///
-    /// As [`ClientCore::merge_pull_request`]; a server or host without `merge-as` is
-    /// [`SessionError::Rejected`] with [`MERGE_AS_UNSUPPORTED`].
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
+    /// As [`ClientCore::merge_pull_request`]; a server or host without `merge-as` is [`SessionError::Rejected`] with [`MERGE_AS_UNSUPPORTED`].
     pub async fn merge_pull_request_as(
         &self,
         session_id: &str,
@@ -460,28 +382,20 @@ impl<T: HttpTransport> ClientCore<T> {
         account: Option<&str>,
     ) -> Result<(), SessionError> {
         if expected_head.is_empty() {
-            return Err(SessionError::InvalidInput {
-                reason: "Refresh the pull request before merging it.".to_owned(),
-            });
+            return Err(invalid_input("Refresh the pull request before merging it."));
         }
         let mut body = Map::new();
         body.insert("pr_url".to_owned(), json!(pr_url));
         body.insert("merge_method".to_owned(), json!(method.wire()));
         body.insert("expected_head".to_owned(), json!(expected_head));
-        if let Some(account) = account {
-            body.insert("account".to_owned(), json!(account));
-        }
+        put_opt(&mut body, "account", account.map(|a| json!(a)));
         let route = if account.is_some() {
             "merge-as"
         } else {
             "merge"
         };
-        let body = Value::Object(body);
-        let path = github_path(session_id, route)?;
-        let result = self
-            .write_pull_request_resource(&path, &body)
+        self.pr_write(session_id, route, &Value::Object(body), |_| Ok(()))
             .await
-            .map(|_| ())
             .map_err(|error| match error {
                 SessionError::Rejected { status, message }
                     if account.is_some() && merge_as_unsupported(status, &message) =>
@@ -492,49 +406,35 @@ impl<T: HttpTransport> ClientCore<T> {
                     }
                 }
                 other => other,
-            });
-        self.dispatch();
-        result
+            })
     }
 
-    /// Saves the provider account the host reads and writes the session's PRs as, for the
-    /// repository of `pr_url` (the host's default PR when `None`); answers the info read as
-    /// that account. An empty `account` clears the saved choice.
+    /// Saves the provider account the host reads and writes the session's PRs as, for the repository of `pr_url` (the host's default PR when `None`); answers the info read as that account.
     ///
     /// # Errors
-    ///
     /// As [`ClientCore::link_pull_request`].
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     pub async fn set_pull_request_account(
         &self,
         session_id: &str,
         pr_url: Option<&str>,
         account: &str,
     ) -> Result<PullRequestInfo, SessionError> {
-        let path = github_path(session_id, "preferences")?;
         let mut body = Map::new();
         body.insert("account".to_owned(), json!(account));
-        if let Some(pr_url) = pr_url {
-            body.insert("pr_url".to_owned(), json!(pr_url));
-        }
-        let body = Value::Object(body);
-        let result = self
-            .write_pull_request_resource(&path, &body)
-            .await
-            .and_then(|value| PullRequestInfo::from_value(&value).map_err(malformed(&path)));
-        self.dispatch();
-        result
+        put_opt(&mut body, "pr_url", pr_url.map(|url| json!(url)));
+        self.pr_write(
+            session_id,
+            "preferences",
+            &Value::Object(body),
+            PullRequestInfo::from_value,
+        )
+        .await
     }
 
     /// Changes the workspace's base to a remote the host currently offers to this viewer.
     ///
     /// # Errors
-    ///
-    /// Refuses stale choices before writing. An unconfirmed write may already have applied.
-    #[allow(clippy::future_not_send, reason = "WASM transports are !Send")]
+    /// Refuses stale choices before writing.
     pub async fn set_pull_request_base_remote(
         &self,
         session_id: &str,
@@ -550,16 +450,14 @@ impl<T: HttpTransport> ClientCore<T> {
             choice.name == remote && choice.repository == repository
         };
         let Some(choice) = info.base_remotes.iter().find(|choice| selected(choice)) else {
-            return Err(SessionError::InvalidInput {
-                reason: "This base remote is no longer available. Refresh the pull requests."
-                    .into(),
-            });
+            return Err(invalid_input(
+                "This base remote is no longer available. Refresh the pull requests.",
+            ));
         };
         if choice.selected && info.base_remotes.iter().filter(|row| row.selected).count() == 1 {
             return Ok(info);
         }
-        // The account RPC takes a tracked PR. The checkout preference has its own owner-only route.
-        let path = github_path(session_id, "preferences")?;
+        let path = github_resource(session_id, "preferences")?;
         let request = self.prepare("POST", &path, &[], Some(&json!({"remote": remote})))?;
         if request.epoch != epoch {
             return Err(SessionError::NotConnected);
@@ -567,13 +465,12 @@ impl<T: HttpTransport> ClientCore<T> {
         let result = self.write(request).await;
         self.dispatch();
         let answer = acknowledgement(&path, &result?)?;
-        let info = PullRequestInfo::from_value(&answer)
-            .map_err(|detail| SessionError::DeliveryUncertain { detail })?;
+        let info = PullRequestInfo::from_value(&answer).map_err(uncertain)?;
         let mut confirmed = info.base_remotes.iter().filter(|row| row.selected);
         if !confirmed.next().is_some_and(selected) || confirmed.next().is_some() {
-            return Err(SessionError::DeliveryUncertain {
-                detail: "The host did not confirm the new base remote. Refresh the pull requests to check.".into(),
-            });
+            return Err(uncertain(
+                "The host did not confirm the new base remote. Refresh the pull requests to check.",
+            ));
         }
         Ok(info)
     }
@@ -581,35 +478,25 @@ impl<T: HttpTransport> ClientCore<T> {
     /// Turns off `pr_url`'s auto-merge.
     ///
     /// # Errors
-    ///
     /// As [`ClientCore::link_pull_request`].
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     pub async fn disable_pull_request_auto_merge(
         &self,
         session_id: &str,
         pr_url: &str,
     ) -> Result<(), SessionError> {
-        let path = github_path(session_id, "disable-auto-merge")?;
-        let result = self
-            .write_pull_request_resource(&path, &json!({ "pr_url": pr_url }))
-            .await
-            .map(|_| ());
-        self.dispatch();
-        result
+        self.pr_write(
+            session_id,
+            "disable-auto-merge",
+            &json!({ "pr_url": pr_url }),
+            |_| Ok(()),
+        )
+        .await
     }
 
     /// Posts a conversation comment on `pr_url`; answers the comment as the provider stored it.
     ///
     /// # Errors
-    ///
     /// [`SessionError::InvalidInput`] for a blank comment; as [`ClientCore::link_pull_request`].
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     pub async fn post_pull_request_comment(
         &self,
         session_id: &str,
@@ -617,39 +504,21 @@ impl<T: HttpTransport> ClientCore<T> {
         body: &str,
     ) -> Result<PullRequestComment, SessionError> {
         if body.trim().is_empty() {
-            return Err(SessionError::InvalidInput {
-                reason: "Write a comment before posting it.".to_owned(),
-            });
+            return Err(invalid_input("Write a comment before posting it."));
         }
-        let path = github_path(session_id, "comments")?;
         let request = json!({ "pr_url": pr_url, "body": body });
-        let result = self
-            .write_pull_request_resource(&path, &request)
-            .await
-            .and_then(|value| {
-                let object = as_object(&value, "comment").map_err(malformed(&path))?;
-                let comment = opt_object(object, "comment")
-                    .map_err(malformed(&path))?
-                    .ok_or_else(|| malformed(&path)("`comment` is missing".to_owned()))?;
-                decode_comment(comment).map_err(malformed(&path))
-            });
-        self.dispatch();
-        result
+        self.pr_write(session_id, "comments", &request, |value| {
+            let object = as_object(value, "comment")?;
+            let comment = opt_object(object, "comment")?.ok_or("`comment` is missing")?;
+            decode_comment(comment)
+        })
+        .await
     }
-}
 
-impl<T: HttpTransport> ClientCore<T> {
-    /// Replaces `pr_url`'s title and/or description; `None` keeps one as it is. Answers the
-    /// text the provider stored.
+    /// Replaces `pr_url`'s title and/or description; `None` keeps one as it is.
     ///
     /// # Errors
-    ///
-    /// [`SessionError::InvalidInput`] for a blank title or nothing to change; as
-    /// [`ClientCore::link_pull_request`].
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
+    /// [`SessionError::InvalidInput`] for a blank title or nothing to change; as [`ClientCore::link_pull_request`].
     pub async fn update_pull_request_details(
         &self,
         session_id: &str,
@@ -659,52 +528,37 @@ impl<T: HttpTransport> ClientCore<T> {
     ) -> Result<PullRequestText, SessionError> {
         let title = title.map(str::trim);
         if title.is_some_and(str::is_empty) {
-            return Err(SessionError::InvalidInput {
-                reason: "A pull request needs a title.".to_owned(),
-            });
+            return Err(invalid_input("A pull request needs a title."));
         }
         if title.is_none() && body.is_none() {
-            return Err(SessionError::InvalidInput {
-                reason: "Change the title or the description first.".to_owned(),
-            });
+            return Err(invalid_input("Change the title or the description first."));
         }
-        let path = github_path(session_id, "details")?;
         let mut fields = Map::new();
         fields.insert("pr_url".to_owned(), Value::String(pr_url.to_owned()));
-        if let Some(title) = title {
-            fields.insert("title".to_owned(), Value::String(title.to_owned()));
-        }
-        if let Some(body) = body {
-            fields.insert("body".to_owned(), Value::String(body.to_owned()));
-        }
-        let request = Value::Object(fields);
-        let result = self
-            .write_pull_request_resource(&path, &request)
-            .await
-            .and_then(|value| {
-                let object = as_object(&value, "details").map_err(malformed(&path))?;
-                Ok(PullRequestText {
-                    title: req_str(object, "title").map_err(malformed(&path))?,
-                    body: opt_str(object, "body")
-                        .map_err(malformed(&path))?
-                        .filter(|body| !body.trim().is_empty()),
-                })
-            });
-        self.dispatch();
-        result
+        put_opt(
+            &mut fields,
+            "title",
+            title.map(|t| Value::String(t.to_owned())),
+        );
+        put_opt(
+            &mut fields,
+            "body",
+            body.map(|b| Value::String(b.to_owned())),
+        );
+        self.pr_write(session_id, "details", &Value::Object(fields), |value| {
+            let object = as_object(value, "details")?;
+            Ok(PullRequestText {
+                title: req_str(object, "title")?,
+                body: opt_str_trimmed(object, "body")?,
+            })
+        })
+        .await
     }
 
-    /// Uploads an image or video for `pr_url`'s description; the PR is unchanged until a
-    /// description that embeds it is saved. `boundary` may not occur in the file.
+    /// Uploads an image or video for `pr_url`'s description; the PR is unchanged until a description that embeds it is saved.
     ///
     /// # Errors
-    ///
-    /// [`SessionError::InvalidInput`] for a file of the wrong type or size; as
-    /// [`ClientCore::link_pull_request`].
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
+    /// [`SessionError::InvalidInput`] for a file of the wrong type or size; as [`ClientCore::link_pull_request`].
     pub async fn upload_pull_request_attachment(
         &self,
         session_id: &str,
@@ -714,12 +568,12 @@ impl<T: HttpTransport> ClientCore<T> {
         bytes: &[u8],
         boundary: &str,
     ) -> Result<PullRequestAttachment, SessionError> {
-        let result = async {
+        dispatched!(self, {
             let size = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
             if let Some(reason) = attachment_problem(file_name, content_type, size) {
-                return Err(SessionError::InvalidInput { reason });
+                return Err(invalid_input(reason));
             }
-            let path = github_path(session_id, "attachments")?;
+            let path = github_resource(session_id, "attachments")?;
             let name = if file_name.is_empty() {
                 "attachment"
             } else {
@@ -769,18 +623,14 @@ impl<T: HttpTransport> ClientCore<T> {
                     .map_err(malformed(&path))?
                     .unwrap_or_else(|| content_type.to_owned()),
             })
-        }
-        .await;
-        self.dispatch();
-        result
+        })
     }
 }
 
 pub(super) fn decode_candidates(value: &Value) -> Result<Capped<ReviewCandidate>, String> {
     let object = as_object(value, "list")?;
     let mut items = Vec::new();
-    for candidate in opt_array(object, "data")?.into_iter().flatten() {
-        let candidate = as_object(candidate, "candidate")?;
+    for candidate in super::json::opt_objects(object, "data")? {
         items.push(ReviewCandidate {
             login: req_str(candidate, "login")?,
             kind: if opt_str(candidate, "kind")?.as_deref() == Some("team") {
@@ -793,6 +643,6 @@ pub(super) fn decode_candidates(value: &Value) -> Result<Capped<ReviewCandidate>
     }
     Ok(Capped {
         items,
-        has_more: opt_bool(object, "has_more")?.unwrap_or(false),
+        has_more: opt_bool_or(object, "has_more", false)?,
     })
 }

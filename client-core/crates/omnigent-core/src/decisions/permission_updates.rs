@@ -1,100 +1,66 @@
-//! Permission updates a request offers to apply with an approval: Claude's
-//! `permission_suggestions` (rules, a mode switch, directories), and the modes a plan approval
-//! may switch to (`plan_modes`).
-//!
-//! The card offers the suggestions as one "always allow" choice, as Claude's own prompt does. The
-//! server applies the list it holds, never one the app sends, so the app only needs to describe
-//! it exactly: a list with any entry it cannot describe is not offered at all.
+//! Permission updates a request offers to apply with an approval: Claude's `permission_suggestions` (rules, a mode switch, directories), and the modes a plan approval may switch to (`plan_modes`).
 
+use crate::macros::{enum_table, pub_enums};
 use serde_json::{Map, Value};
 
-/// A permission mode Claude can run in (`PermissionMode` in the Agent SDK).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-pub enum PermissionMode {
-    /// `default`: asks before edits and commands.
-    Default,
-    /// `acceptEdits`: edits run without asking.
-    AcceptEdits,
-    /// `plan`: plans without changing anything.
-    Plan,
-    /// `bypassPermissions`: nothing asks.
-    BypassPermissions,
-    /// `dontAsk`: denies what would ask.
-    DontAsk,
-    /// `auto`: a classifier decides.
-    Auto,
+pub_enums! {
+    /// A permission mode Claude can run in (`PermissionMode` in the Agent SDK).
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+    #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+    pub enum PermissionMode {
+        Default => "`default`: asks before edits and commands.",
+        AcceptEdits => "`acceptEdits`: edits run without asking.",
+        Plan => "`plan`: plans without changing anything.",
+        BypassPermissions => "`bypassPermissions`: nothing asks.",
+        DontAsk => "`dontAsk`: denies what would ask.",
+        Auto => "`auto`: a classifier decides.",
+    }
 }
 
-impl PermissionMode {
+enum_table! {
+    impl PermissionMode;
     /// The wire value.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Default => "default",
-            Self::AcceptEdits => "acceptEdits",
-            Self::Plan => "plan",
-            Self::BypassPermissions => "bypassPermissions",
-            Self::DontAsk => "dontAsk",
-            Self::Auto => "auto",
-        }
-    }
-
-    /// The mode named by `value`, if it is one.
-    #[must_use]
-    pub fn parse(value: &str) -> Option<Self> {
-        Some(match value {
-            "default" => Self::Default,
-            "acceptEdits" => Self::AcceptEdits,
-            "plan" => Self::Plan,
-            "bypassPermissions" => Self::BypassPermissions,
-            "dontAsk" => Self::DontAsk,
-            "auto" => Self::Auto,
-            _ => return None,
-        })
-    }
-
+    #[must_use] pub const fn as_str;
     /// How a label names the mode.
-    #[must_use]
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Default => "default mode",
-            Self::AcceptEdits => "accept-edits mode",
-            Self::Plan => "plan mode",
-            Self::BypassPermissions => "bypass-permissions mode",
-            Self::DontAsk => "don't-ask mode",
-            Self::Auto => "auto mode",
-        }
+    #[must_use] pub const fn label;
+    /// The mode named by `value`, if it is one.
+    #[must_use] pub fn parse;
+    {
+        Default => ("default", "default mode"),
+        AcceptEdits => ("acceptEdits", "accept-edits mode"),
+        Plan => ("plan", "plan mode"),
+        BypassPermissions => ("bypassPermissions", "bypass-permissions mode"),
+        DontAsk => ("dontAsk", "don't-ask mode"),
+        Auto => ("auto", "auto mode"),
     }
 }
 
-/// Where an update applies and is kept.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum UpdateDestination {
-    /// `session`: until the session ends.
-    Session,
-    /// `localSettings`: this project, for this user.
-    LocalSettings,
-    /// `projectSettings`: this project, shared with everyone who uses it.
-    ProjectSettings,
-    /// `userSettings`: every project of this user.
-    UserSettings,
-    /// `cliArg`: this launch of Claude.
-    CliArg,
+pub_enums! {
+    /// Where an update applies and is kept.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+    pub enum UpdateDestination {
+        Session => "`session`: until the session ends.",
+        LocalSettings => "`localSettings`: this project, for this user.",
+        ProjectSettings => "`projectSettings`: this project, shared with everyone who uses it.",
+        UserSettings => "`userSettings`: every project of this user.",
+        CliArg => "`cliArg`: this launch of Claude.",
+    }
+}
+
+enum_table! {
+    impl UpdateDestination;
+    const fn label;
+    fn parse;
+    {
+        Session => ("session", "for this session"),
+        LocalSettings => ("localSettings", "in this project"),
+        ProjectSettings => ("projectSettings", "in this project, for everyone"),
+        UserSettings => ("userSettings", "in all your projects"),
+        CliArg => ("cliArg", "until Claude restarts"),
+    }
 }
 
 impl UpdateDestination {
-    fn parse(value: &str) -> Option<Self> {
-        Some(match value {
-            "session" => Self::Session,
-            "localSettings" => Self::LocalSettings,
-            "projectSettings" => Self::ProjectSettings,
-            "userSettings" => Self::UserSettings,
-            "cliArg" => Self::CliArg,
-            _ => return None,
-        })
-    }
-
     /// Whether the update outlives this session.
     #[must_use]
     pub const fn persists(self) -> bool {
@@ -103,46 +69,23 @@ impl UpdateDestination {
             Self::LocalSettings | Self::ProjectSettings | Self::UserSettings
         )
     }
+}
 
-    const fn label(self) -> &'static str {
-        match self {
-            Self::Session => "for this session",
-            Self::LocalSettings => "in this project",
-            Self::ProjectSettings => "in this project, for everyone",
-            Self::UserSettings => "in all your projects",
-            Self::CliArg => "until Claude restarts",
-        }
+pub_enums! {
+    /// What a rule does to a matching call.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+    pub enum RuleBehavior {
+        Allow => "Runs without asking.",
+        Deny => "Refused.",
+        Ask => "Always asks.",
     }
 }
 
-/// What a rule does to a matching call.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum RuleBehavior {
-    /// Runs without asking.
-    Allow,
-    /// Refused.
-    Deny,
-    /// Always asks.
-    Ask,
-}
-
-impl RuleBehavior {
-    fn parse(value: &str) -> Option<Self> {
-        Some(match value {
-            "allow" => Self::Allow,
-            "deny" => Self::Deny,
-            "ask" => Self::Ask,
-            _ => return None,
-        })
-    }
-
-    const fn noun(self) -> &'static str {
-        match self {
-            Self::Allow => "allow",
-            Self::Deny => "deny",
-            Self::Ask => "ask",
-        }
-    }
+enum_table! {
+    impl RuleBehavior;
+    const fn noun;
+    fn parse;
+    { Allow => "allow", Deny => "deny", Ask => "ask" }
 }
 
 /// One rule: a tool, and what of it the rule covers (`None`: every use).
@@ -165,45 +108,23 @@ impl PermissionRule {
     }
 }
 
-/// What one update changes.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub enum UpdateChange {
-    /// `addRules`.
-    AddRules {
-        /// The rules.
-        rules: Vec<PermissionRule>,
-        /// What they do.
-        behavior: RuleBehavior,
-    },
-    /// `replaceRules`: the destination's rules of this behavior become these.
-    ReplaceRules {
-        /// The rules.
-        rules: Vec<PermissionRule>,
-        /// Which rules are replaced.
-        behavior: RuleBehavior,
-    },
-    /// `removeRules`.
-    RemoveRules {
-        /// The rules.
-        rules: Vec<PermissionRule>,
-        /// Which rules they are.
-        behavior: RuleBehavior,
-    },
-    /// `setMode`.
-    SetMode {
-        /// The new mode.
-        mode: PermissionMode,
-    },
-    /// `addDirectories`: the directories become readable and writable.
-    AddDirectories {
-        /// The directories, as Claude spelled them.
-        directories: Vec<String>,
-    },
-    /// `removeDirectories`.
-    RemoveDirectories {
-        /// The directories.
-        directories: Vec<String>,
-    },
+pub_enums! {
+    /// What one update changes.
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+    pub enum UpdateChange {
+        AddRules { rules: Vec<PermissionRule> => "The rules.", behavior: RuleBehavior => "What they do." } => "`addRules`.",
+        ReplaceRules {
+            rules: Vec<PermissionRule> => "The rules.",
+            behavior: RuleBehavior => "Which rules are replaced.",
+        } => "`replaceRules`: the destination's rules of this behavior become these.",
+        RemoveRules {
+            rules: Vec<PermissionRule> => "The rules.",
+            behavior: RuleBehavior => "Which rules they are.",
+        } => "`removeRules`.",
+        SetMode { mode: PermissionMode => "The new mode." } => "`setMode`.",
+        AddDirectories { directories: Vec<String> => "The directories, as Claude spelled them." } => "`addDirectories`: the directories become readable and writable.",
+        RemoveDirectories { directories: Vec<String> => "The directories." } => "`removeDirectories`.",
+    }
 }
 
 /// One update Claude offers (`PermissionUpdate` in the Agent SDK).
@@ -292,7 +213,6 @@ fn rule_list(rules: &[PermissionRule]) -> String {
         .join(", ")
 }
 
-/// A non-empty list of rules, each with a tool name; `None` for anything else.
 fn rules(update: &Map<String, Value>) -> Option<Vec<PermissionRule>> {
     let rules = update
         .get("rules")?
@@ -320,7 +240,6 @@ fn rules(update: &Map<String, Value>) -> Option<Vec<PermissionRule>> {
         .collect()
 }
 
-/// A non-empty list of non-blank directories; `None` for anything else.
 fn directories(update: &Map<String, Value>) -> Option<Vec<String>> {
     let directories = update
         .get("directories")?
@@ -337,8 +256,6 @@ fn directories(update: &Map<String, Value>) -> Option<Vec<String>> {
         .collect()
 }
 
-/// `permission_suggestions`: every entry, or none when any entry is not one the card can
-/// describe exactly.
 pub(super) fn permission_updates(value: Option<&Value>) -> Vec<PermissionUpdate> {
     value
         .and_then(Value::as_array)
@@ -346,8 +263,6 @@ pub(super) fn permission_updates(value: Option<&Value>) -> Vec<PermissionUpdate>
         .unwrap_or_default()
 }
 
-/// `plan_modes`: the modes a plan approval may switch to, in order, without repeats. Entries that
-/// name no mode are left out; each is a choice of its own.
 pub(super) fn plan_modes(value: Option<&Value>) -> Vec<PermissionMode> {
     let mut modes: Vec<PermissionMode> = Vec::new();
     for mode in value

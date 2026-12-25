@@ -1,14 +1,12 @@
-//! What each agent of a session's tree cost, as the web's `useAgentCosts` reads it
-//! (`GET /v1/sessions/{id}/agent_costs`) and its `AgentCostTag` shows it.
+//! What each agent of a session's tree cost, as the web's `useAgentCosts` reads it (`GET /v1/sessions/{id}/agent_costs`) and its `AgentCostTag` shows it.
 
 use serde_json::Value;
 
-use super::json::{as_object, opt_array, opt_bool, opt_str};
-use super::requests::validate_identifier;
+use super::json::{as_object, opt_bool, opt_str_non_empty, req_array, req_str};
+use super::requests::{malformed, validate_identifier};
 use super::{ClientCore, SessionError};
 use crate::http::HttpTransport;
 
-/// Agents read per page, as the web.
 const PAGE_SIZE: &str = "1000";
 
 /// One agent's cost.
@@ -34,7 +32,6 @@ impl AgentCost {
     }
 }
 
-/// A cost in cents, or `<$0.01` when rounding would read as free.
 fn dollars(cost: f64) -> String {
     if cost > 0.0 && cost < 0.01 {
         "<$0.01".to_owned()
@@ -51,20 +48,19 @@ fn finite(value: Option<&Value>) -> Option<f64> {
 
 fn page_from(value: &Value) -> Result<(Vec<AgentCost>, Option<String>), String> {
     let object = as_object(value, "agent costs")?;
-    let costs = opt_array(object, "data")?
-        .ok_or("`data` is missing")?
+    let costs = req_array(object, "data")?
         .iter()
         .map(|entry| {
             let entry = as_object(entry, "agent cost")?;
             Ok(AgentCost {
-                id: opt_str(entry, "id")?.ok_or("`id` is missing")?,
+                id: req_str(entry, "id")?,
                 cost_usd: finite(entry.get("cost_usd")),
                 estimated_cost_usd: finite(entry.get("estimated_cost_usd")),
             })
         })
         .collect::<Result<Vec<_>, String>>()?;
     let next = if opt_bool(object, "has_more")? == Some(true) {
-        opt_str(object, "last_id")?.filter(|id| !id.is_empty())
+        opt_str_non_empty(object, "last_id")?
     } else {
         None
     };
@@ -73,22 +69,14 @@ fn page_from(value: &Value) -> Result<(Vec<AgentCost>, Option<String>), String> 
 
 impl<T: HttpTransport> ClientCore<T> {
     /// The costs of `session_id` and every agent under it, in tree order, a thousand a page.
-    /// `None` when the server has no such route (its first page is a 404). A page after the
-    /// first that fails (the tree grew past a cursor) starts over once.
     ///
     /// # Errors
-    ///
-    /// [`SessionError::InvalidIdentifier`] before any request; the read errors;
-    /// [`SessionError::MalformedResponse`].
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
+    /// [`SessionError::InvalidIdentifier`] before any request; the read errors; [`SessionError::MalformedResponse`].
     pub async fn agent_costs(
         &self,
         session_id: &str,
     ) -> Result<Option<Vec<AgentCost>>, SessionError> {
-        let result = async {
+        dispatched!(self, {
             validate_identifier(session_id)?;
             let read = match self.agent_cost_pages(session_id).await {
                 Err(AgentCostRead::Failed(_)) => self.agent_cost_pages(session_id).await,
@@ -99,16 +87,9 @@ impl<T: HttpTransport> ClientCore<T> {
                 Err(AgentCostRead::Missing) => Ok(None),
                 Err(AgentCostRead::First(error) | AgentCostRead::Failed(error)) => Err(error),
             }
-        }
-        .await;
-        self.dispatch();
-        result
+        })
     }
 
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     async fn agent_cost_pages(&self, session_id: &str) -> Result<Vec<AgentCost>, AgentCostRead> {
         let path = format!("/v1/sessions/{session_id}/agent_costs");
         let mut costs = Vec::new();
@@ -127,11 +108,8 @@ impl<T: HttpTransport> ClientCore<T> {
                 Err(error) if first => return Err(AgentCostRead::First(error)),
                 Err(error) => return Err(AgentCostRead::Failed(error)),
             };
-            let (page, next) = page_from(&value).map_err(|detail| {
-                AgentCostRead::First(SessionError::MalformedResponse {
-                    detail: format!("{path}: {detail}"),
-                })
-            })?;
+            let (page, next) = page_from(&value)
+                .map_err(|detail| AgentCostRead::First(malformed(&path)(detail)))?;
             costs.extend(page);
             match next {
                 Some(next) if after.as_ref() != Some(&next) => after = Some(next),
@@ -141,13 +119,9 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 }
 
-/// Why reading the pages stopped.
 enum AgentCostRead {
-    /// The first page is a 404: the server predates the route.
     Missing,
-    /// The first page failed otherwise, or a page was malformed.
     First(SessionError),
-    /// A later page failed; reading again from the start may succeed.
     Failed(SessionError),
 }
 

@@ -12,10 +12,7 @@ nonisolated enum Decompression {
     case brotli
 
     fileprivate var algorithm: compression_algorithm {
-      switch self {
-      case .lz4: COMPRESSION_LZ4_RAW
-      case .brotli: COMPRESSION_BROTLI
-      }
+      self == .lz4 ? COMPRESSION_LZ4_RAW : COMPRESSION_BROTLI
     }
   }
 
@@ -23,18 +20,10 @@ nonisolated enum Decompression {
     throws(DecompressionFailure) -> [UInt8]
   {
     guard size > 0 else { return [] }
-    // One spare byte: a block holding more than it declares fills it and fails.
     var output = [UInt8](repeating: 0, count: size + 1)
-    let written = output.withUnsafeMutableBufferPointer { destination in
-      input.withUnsafeBufferPointer { source -> Int in
-        guard let target = destination.baseAddress, let origin = source.baseAddress else {
-          return 0
-        }
-        return unsafe compression_decode_buffer(
-          target, destination.count, origin, source.count, nil, format.algorithm)
-      }
+    guard decodeBuffer(input, into: &output, algorithm: format.algorithm) == size else {
+      throw .malformed
     }
-    guard written == size else { throw .malformed }
     output.removeLast()
     return output
   }
@@ -57,9 +46,7 @@ nonisolated enum Decompression {
   static func hadoopLZ4(_ input: ArraySlice<UInt8>, size: Int) throws(DecompressionFailure)
     -> [UInt8]
   {
-    do {
-      return try hadoopFrames(input, size: size)
-    } catch {
+    do { return try hadoopFrames(input, size: size) } catch {
       return try decode(input, size: size, format: .lz4)
     }
   }
@@ -69,13 +56,10 @@ nonisolated enum Decompression {
   {
     var output: [UInt8] = []
     var position = input.startIndex
-    let bigEndian = { (start: Int) -> Int in
-      input[start..<(start + 4)].reduce(0) { $0 << 8 | Int($1) }
-    }
+    let bigEndian = { (start: Int) in input[start..<(start + 4)].reduce(0) { $0 << 8 | Int($1) } }
     while position < input.endIndex {
       guard input.endIndex - position >= 8 else { throw .malformed }
-      let decoded = bigEndian(position)
-      let encoded = bigEndian(position + 4)
+      let (decoded, encoded) = (bigEndian(position), bigEndian(position + 4))
       position += 8
       guard encoded <= input.endIndex - position, decoded <= size - output.count else {
         throw .malformed
@@ -93,11 +77,10 @@ nonisolated enum Decompression {
   {
     guard limit >= 0 else { throw .tooLarge }
     guard !input.isEmpty else { return [] }
-    // A declared size can understate; the buffer grows until the output fits or passes the limit.
     var capacity = min(max(expected, 64 * 1024), limit) + 1
     while true {
       var output = [UInt8](repeating: 0, count: capacity)
-      let written = decode(input, into: &output)
+      let written = decodeBuffer(input, into: &output, algorithm: COMPRESSION_ZLIB)
       if written < capacity {
         output.removeSubrange(written...)
         return output
@@ -119,7 +102,6 @@ nonisolated enum Decompression {
     let byte = { (offset: Int) -> Int? in
       input.indices.contains(base + offset) ? Int(input[base + offset]) : nil
     }
-    // zlib: a deflate method byte whose header checksums.
     if let first = byte(0), let second = byte(1), first & 0x0F == 8,
       (first << 8 | second).isMultiple(of: 31)
     {
@@ -131,7 +113,6 @@ nonisolated enum Decompression {
       guard let low = byte(offset), let high = byte(offset + 1) else { return nil }
       offset += 2 + (low | high << 8)
     }
-    // The name and the comment end in a zero byte.
     for flag in [0x08, 0x10] where flags & flag != 0 {
       while let value = byte(offset), value != 0 { offset += 1 }
       offset += 1
@@ -140,14 +121,16 @@ nonisolated enum Decompression {
     return base + offset <= input.endIndex ? base + offset : nil
   }
 
-  private static func decode(_ input: ArraySlice<UInt8>, into output: inout [UInt8]) -> Int {
+  private static func decodeBuffer(
+    _ input: ArraySlice<UInt8>, into output: inout [UInt8], algorithm: compression_algorithm
+  ) -> Int {
     output.withUnsafeMutableBufferPointer { destination in
       input.withUnsafeBufferPointer { source in
         guard let target = destination.baseAddress, let origin = source.baseAddress else {
           return 0
         }
         return unsafe compression_decode_buffer(
-          target, destination.count, origin, source.count, nil, COMPRESSION_ZLIB)
+          target, destination.count, origin, source.count, nil, algorithm)
       }
     }
   }
@@ -171,7 +154,6 @@ nonisolated enum Snappy {
         guard offset > 0, offset <= output.count, output.count + count <= length else {
           throw Malformed()
         }
-        // A copy may overlap what it writes, so bytes go one at a time.
         let start = output.count - offset
         for index in 0..<count { output.append(output[start + index]) }
       }
@@ -226,12 +208,9 @@ nonisolated private struct SnappyCursor {
 
   mutating func copy(tag: Int) throws(Snappy.Malformed) -> (Int, Int) {
     switch tag & 3 {
-    case 1:
-      let length = 4 + ((tag >> 2) & 7)
-      return (length, (tag >> 5) << 8 | Int(try byte()))
-    case 2: return ((tag >> 2) + 1, try number(bytes: 2))
-    default:
-      return ((tag >> 2) + 1, try number(bytes: 4))
+    case 1: (4 + ((tag >> 2) & 7), (tag >> 5) << 8 | Int(try byte()))
+    case 2: ((tag >> 2) + 1, try number(bytes: 2))
+    default: ((tag >> 2) + 1, try number(bytes: 4))
     }
   }
 }
@@ -251,30 +230,22 @@ nonisolated enum ThriftValue {
 nonisolated struct ThriftStruct {
   var fields: [Int16: ThriftValue] = [:]
 
-  func int(_ id: Int16) -> Int64? {
-    if case .int(let value) = fields[id] { value } else { nil }
-  }
-
+  func int(_ id: Int16) -> Int64? { if case .int(let value) = fields[id] { value } else { nil } }
   func flag(_ id: Int16, default fallback: Bool) -> Bool {
     if case .bool(let value) = fields[id] { value } else { fallback }
   }
-
   func string(_ id: Int16) -> String? {
     if case .binary(let bytes) = fields[id] { SpreadsheetText.utf8(bytes) } else { nil }
   }
-
   func structure(_ id: Int16) -> Self? {
     if case .structure(let value) = fields[id] { value } else { nil }
   }
-
   func list(_ id: Int16) -> [ThriftValue] {
     if case .list(let values) = fields[id] { values } else { [] }
   }
-
   func structures(_ id: Int16) -> [Self] {
     list(id).compactMap { if case .structure(let value) = $0 { value } else { nil } }
   }
-
   var unionField: Int16? { fields.keys.min() }
 }
 
@@ -309,14 +280,14 @@ nonisolated struct ThriftReader {
 
   private mutating func value(type: UInt8, depth: Int) throws(ThriftMalformed) -> ThriftValue {
     switch type {
-    case 1, 2: return .bool(try byte() == 1)
-    case 3: return .int(Int64(Int8(bitPattern: try byte())))
-    case 4, 5, 6: return .int(zigzag(try varint()))
-    case 7: return .double(Double(bitPattern: try fixed64()))
-    case 8: return .binary(try binary())
-    case 9, 10: return .list(try list(depth: depth))
-    case 11: return .map(try skipMap(depth: depth))
-    case 12: return .structure(try structure(depth: depth + 1))
+    case 1, 2: .bool(try byte() == 1)
+    case 3: .int(Int64(Int8(bitPattern: try byte())))
+    case 4, 5, 6: .int(zigzag(try varint()))
+    case 7: .double(Double(bitPattern: try fixed64()))
+    case 8: .binary(try binary())
+    case 9, 10: .list(try list(depth: depth))
+    case 11: .map(try skipMap(depth: depth))
+    case 12: .structure(try structure(depth: depth + 1))
     default: throw ThriftMalformed()
     }
   }
@@ -325,7 +296,6 @@ nonisolated struct ThriftReader {
     let header = try byte()
     let shortCount = Int(header >> 4)
     let count = shortCount == 15 ? Int(try varint()) : shortCount
-    // Every element takes at least a byte, so a count past the bytes left is malformed.
     guard count >= 0, count <= bytes.count - position else { throw ThriftMalformed() }
     var values: [ThriftValue] = []
     values.reserveCapacity(count)

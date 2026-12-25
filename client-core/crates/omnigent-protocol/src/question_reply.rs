@@ -1,10 +1,4 @@
 //! A reply to a Codex async question, as the web client shows it.
-//!
-//! Ground truth: `web/src/lib/codexAsyncQuestionReply.ts`. Answering a Codex
-//! `request_user_input_async` question sends a user message holding only
-//! `<send_user_message_question_reply>[{"answer":"Blue","question":"Color?","questionItemId":…}]</send_user_message_question_reply>`,
-//! which the server's codex-native forwarder reads back. The web shows each answered question as
-//! the Codex TUI does, `↪ Re: <question>` over the answer; anything malformed stays as written.
 
 use serde_json::{Map, Value};
 
@@ -21,10 +15,8 @@ pub struct QuestionReply {
 const OPEN: &str = "<send_user_message_question_reply>";
 const CLOSE: &str = "</send_user_message_question_reply>";
 const ASYNC_QUESTION_TOOL: &str = "request_user_input_async";
-/// What the web puts before each answered question.
 const QUOTE_PREFIX: &str = "\u{21AA} Re: ";
 
-/// JavaScript's `\s`: its line terminators and white space (`Zs`, tabs and the byte order mark).
 const fn is_js_whitespace(character: char) -> bool {
     let line_terminator = matches!(character, '\n' | '\r' | '\u{2028}' | '\u{2029}');
     let space = matches!(
@@ -38,13 +30,7 @@ const fn is_js_whitespace(character: char) -> bool {
     line_terminator || space || wide || character == '\u{FEFF}'
 }
 
-/// The answered questions of a user message that is only a well-formed reply
-/// (`codexAsyncQuestionReplyText`), in order; `None` for any other text.
-///
-/// Every entry must be an object whose `questionItemId` names an async question
-/// (`'["request_user_input_async","call_abc",0]'`), whose `answer` is text and whose
-/// `question`, when present, is text. Entries with an empty answer are skipped; a reply with no
-/// answer at all is `None`.
+/// The answered questions of a user message that is only a well-formed reply (`codexAsyncQuestionReplyText`), in order; `None` for any other text.
 #[must_use]
 pub fn parse_question_replies(text: &str) -> Option<Vec<QuestionReply>> {
     let inner = text
@@ -69,7 +55,6 @@ pub fn parse_question_replies(text: &str) -> Option<Vec<QuestionReply>> {
     (!replies.is_empty()).then_some(replies)
 }
 
-/// One entry's reply, its answer possibly empty; `None` when the entry is malformed.
 fn entry_reply(entry: &Map<String, Value>) -> Option<QuestionReply> {
     if !entry
         .get("questionItemId")
@@ -91,8 +76,6 @@ fn entry_reply(entry: &Map<String, Value>) -> Option<QuestionReply> {
     })
 }
 
-/// Whether `id` is a JSON string naming an async question, for example
-/// `'["request_user_input_async","call_abc",0]'` (`isAsyncQuestionItemId`).
 fn is_async_question_item_id(id: &Value) -> bool {
     let Value::String(id) = id else {
         return false;
@@ -111,7 +94,6 @@ fn is_async_question_item_id(id: &Value) -> bool {
     }
 }
 
-/// JavaScript's `Number.isInteger`: `2` and `2.0` are, `2.5` is not.
 fn is_integer(number: &serde_json::Number) -> bool {
     number.is_i64()
         || number.is_u64()
@@ -120,8 +102,7 @@ fn is_integer(number: &serde_json::Number) -> bool {
             .is_some_and(|value| value.is_finite() && value.fract() == 0.0)
 }
 
-/// The replies as the web shows them: `↪ Re: <question>` over each answer, or the answer alone
-/// when it names no question, a blank line apart.
+/// The replies as the web shows them: `↪ Re: <question>` over each answer, or the answer alone when it names no question, a blank line apart.
 #[must_use]
 pub fn question_reply_text(replies: &[QuestionReply]) -> String {
     replies

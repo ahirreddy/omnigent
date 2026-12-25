@@ -8,11 +8,8 @@ import OmnigentPlatform
   import UIKit
 #endif
 
-/// What the project name prompt is for.
 enum ProjectPrompt: Identifiable {
-  /// A new project, moving the session into it when one is given.
   case create(moving: SessionSummary?)
-  /// Renaming a project.
   case rename(SessionProject)
 
   var id: String {
@@ -23,34 +20,25 @@ enum ProjectPrompt: Identifiable {
   }
 }
 
-/// The project name and icon sheet (New project, Rename project) and the Delete project
-/// confirmation.
 struct ProjectDialogs {
   @NativeValue var prompt: ProjectPrompt?
   @NativeValue var name: String
   @NativeValue var confirmingDelete: SessionProject?
   let actions: SidebarActions
-  /// Where a new project from a repository can run; empty offers none.
   var runChoices: [ProjectRunChoice] = []
+
   @discardableResult
   func present(in context: NativeViewContext, presenter: ProjectFormPresenter? = nil) -> Bool {
     if let prompt {
       let creation = actions.repositoryProjects
-      let offersRepository: Bool
-      if case .create(nil) = prompt {
-        offersRepository = creation.create != nil
-      } else {
-        offersRepository = false
-      }
+      let offersRepository = if case .create(nil) = prompt { creation.create != nil } else { false }
       let sheet = ProjectNameSheet(
-        prompt, name: $name, actions: actions,
-        choices: offersRepository ? runChoices : [])
+        prompt, name: $name, actions: actions, choices: offersRepository ? runChoices : [])
       let size = CGSize(width: offersRepository ? 510 : 380, height: offersRepository ? 580 : 230)
       let result = context.presentSheet(
         sheet.title, size: size, showsDone: false,
-        onDismiss: {
-          if self.prompt?.id == prompt.id { self.prompt = nil }
-        }, content: { sheet.makeView(in: $0) })
+        onDismiss: { if self.prompt?.id == prompt.id { self.prompt = nil } },
+        content: { sheet.makeView(in: $0) })
       if let result, offersRepository {
         presenter?.form = sheet
         presenter?.presentation = result
@@ -61,8 +49,8 @@ struct ProjectDialogs {
     guard let project = confirmingDelete else { return false }
     return context.confirm(
       "Delete project?",
-      message: "This deletes the project \(project.name) and archives all of its sessions. Their "
-        + "history is kept. You can find and restore them anytime from Settings.",
+      message:
+        "This deletes the project \(project.name) and archives all of its sessions. Their history is kept. You can find and restore them anytime from Settings.",
       accept: "Delete Project", destructive: true, onCancel: { confirmingDelete = nil },
       action: {
         confirmingDelete = nil
@@ -71,7 +59,6 @@ struct ProjectDialogs {
   }
 }
 
-/// The host list can finish loading after the project sheet appears.
 final class ProjectFormPresenter {
   fileprivate weak var form: ProjectNameSheet?
   fileprivate weak var presentation: NativeSheet?
@@ -102,14 +89,10 @@ private final class ProjectNameSheet {
     self.choices = choices
     editedName = name
     self.name = name.value
-    if case .rename(let project) = prompt { icon = project.icon ?? "" } else { icon = "" }
+    icon = if case .rename(let project) = prompt { project.icon ?? "" } else { "" }
   }
 
-  private var isRename: Bool {
-    if case .rename = prompt { return true }
-    return false
-  }
-
+  private var isRename: Bool { if case .rename = prompt { true } else { false } }
   var title: String { isRename ? "Rename Project" : "New Project" }
   private var trimmed: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
   private var valid: Bool { !trimmed.isEmpty && trimmed.count <= 120 && !creating }
@@ -117,15 +100,14 @@ private final class ProjectNameSheet {
 
   func makeView(in context: NativeViewContext) -> NativeView {
     let root = NativeStack(
-      .vertical, spacing: Theme.Spacing.medium,
-      insets: ContentInsets(Theme.Spacing.large))
+      .vertical, spacing: Theme.Spacing.medium, insets: ContentInsets(Theme.Spacing.large))
     root.identify("project-name-sheet")
     let form = NativeStack(.vertical, spacing: Theme.Spacing.medium)
     let value = NativeValue(
       get: { [self] in name },
-      set: { [self] text in
-        name = text
-        editedName.value = text
+      set: { [self] in
+        name = $0
+        editedName.value = $0
       })
     let field = ContentField("Name", text: value, in: context)
     field.field.identify("project-name-field")
@@ -141,55 +123,50 @@ private final class ProjectNameSheet {
         render: { [self] options in
           guard !options.isEmpty else { return nil }
           let draft = NativeValue(get: { [self] in repository }, set: { [self] in repository = $0 })
-          let fields = ProjectRepositoryFields(
-            choices: options, draft: draft,
-            actions: creation, projectName: name)
-          return fields.makeView(name: { [self] in name }, in: context)
+          return ProjectRepositoryFields(
+            choices: options, draft: draft, actions: creation, projectName: name
+          )
+          .makeView(name: { [self] in name }, in: context)
         }))
     form.append(
       ObservedContent(
         reading: { [self] in failure },
         render: { message in
-          guard let message else { return nil }
-          return contentLabel(
-            message, font: context.font(.body), color: Theme.failure.resolve(in: context),
-            selectable: true
-          ).named("project-create-failure")
+          message.map {
+            contentLabel(
+              $0, font: context.font(.body), color: Theme.failure.resolve(in: context),
+              selectable: true
+            )
+            .named("project-create-failure")
+          }
         }))
-    let progress = ObservedContent(
-      reading: { [self] in creating },
-      render: { busy in
-        busy ? LoadingCaptionView(title: "Creating project…") : nil
-      })
     root.append(NativeScrollPane(content: form), share: 1)
-    root.append(progress)
-    root.append(footer(in: context))
+    root.append(
+      ObservedContent(
+        reading: { [self] in creating },
+        render: { $0 ? LoadingCaptionView(title: "Creating project…") : nil }))
+    root.append(
+      ObservedContent(
+        reading: { [self] in valid },
+        render: { [self] valid in
+          let cancel = SidebarDialog.button(
+            "Cancel", role: .cancel, in: context, action: context.dismiss)
+          let confirm = SidebarDialog.button(
+            isRename ? "Rename" : "Create", role: .accept, id: "project-name-confirm", in: context
+          ) {
+            [self] in create(context.dismiss)
+          }
+          confirm.isEnabled = valid && context.isEnabled
+          return SidebarDialog.footer([cancel, confirm])
+        }))
     return root
-  }
-
-  private func footer(in context: NativeViewContext) -> NativeView {
-    ObservedContent(
-      reading: { [self] in valid },
-      render: { [self] valid in
-        let cancel = SidebarDialog.button(
-          "Cancel", role: .cancel, in: context, action: context.dismiss)
-        let confirm = SidebarDialog.button(
-          isRename ? "Rename" : "Create", role: .accept,
-          id: "project-name-confirm", in: context
-        ) { [self] in create(context.dismiss) }
-        confirm.isEnabled = valid && context.isEnabled
-        return SidebarDialog.footer([cancel, confirm])
-      })
   }
 
   private func iconEditor(in context: NativeViewContext) -> NativeView {
     let row = NativeStack(.horizontal, spacing: Theme.Spacing.small)
     row.append(contentLabel("Icon", font: context.font(.body)), share: 1)
     let choice = NativeValue(
-      get: { [self] in icon },
-      set: { [self] in
-        icon = $0.last.map(String.init) ?? ""
-      })
+      get: { [self] in icon }, set: { [self] in icon = $0.last.map(String.init) ?? "" })
     let field = ContentField("None", text: choice, in: context)
     field.field.identify("project-icon-field")
     field.field.describeContent("Icon")
@@ -199,21 +176,18 @@ private final class ProjectNameSheet {
       ObservedContent(
         reading: { [self] in icon.isEmpty },
         render: { empty in
-          guard !empty else { return nil }
-          return ContentAction(
-            "Remove icon", symbol: "xmark.circle.fill", iconOnly: true, in: context
-          ) {
-            choice.value = ""
-          }
+          empty
+            ? nil
+            : ContentAction("Remove icon", symbol: "xmark.circle.fill", iconOnly: true, in: context)
+            { choice.value = "" }
         }))
     return row
   }
 
   private var repositoryProblem: String? {
-    if repository.url.trimmingCharacters(in: .whitespaces).isEmpty {
-      return "Add the repository this project starts from."
-    }
-    return creation.problem?(repository.url, repository.branch)
+    repository.url.trimmingCharacters(in: .whitespaces).isEmpty
+      ? "Add the repository this project starts from."
+      : creation.problem?(repository.url, repository.branch)
   }
 
   private func create(_ dismiss: @escaping @MainActor () -> Void) {
@@ -272,9 +246,6 @@ private final class ProjectNameSheet {
   }
 }
 
-// MARK: - ProjectChoicePicker
-
-/// Single-choice project field; disabled agents remain visible with the reason in their title.
 final class ProjectChoicePicker: NativeSlot {
   private let observation = NativeObservation()
 
@@ -285,8 +256,8 @@ final class ProjectChoicePicker: NativeSlot {
     super.init(frame: .zero)
     var options = choices.map { (id: Optional($0.id), title: $0.title, enabled: !$0.isDisabled) }
     if optional { options.insert((nil, "No default", true), at: 0) }
-    let items = options.enumerated().map { index, option in
-      NativeMenuItem(title: option.title, identifier: String(index), isEnabled: option.enabled)
+    let items = options.enumerated().map {
+      NativeMenuItem(title: $1.title, identifier: String($0), isEnabled: $1.enabled)
     }
     let picker = NativeChoicePicker(items: items, label: title, id: id) { chosen in
       if let index = Int(chosen), options.indices.contains(index), options[index].enabled {
@@ -305,8 +276,7 @@ final class ProjectChoicePicker: NativeSlot {
       contentLabel(title, font: context.font(.body)), picker, minimumLeading: 66)
   }
 
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
+  @available(*, unavailable) required init?(coder: NSCoder) { nil }
 }
 
 extension NativeViewContext {
@@ -327,13 +297,12 @@ extension NativeViewContext {
       @escaping @MainActor (String, String?) async -> Result<FolderListing, FolderBrowseError>,
     choose: @escaping @MainActor (String) -> Void
   ) -> NativeSheet? {
-    presentSheet(
-      "Choose a Folder", size: CGSize(width: 460, height: 520), showsDone: false
-    ) { sheet in
+    presentSheet("Choose a Folder", size: CGSize(width: 460, height: 520), showsDone: false) {
+      sheet in
       FolderBrowserView(
         initialPath: initialPath, load: { await browse(host, $0) },
-        choose: { path in
-          choose(path)
+        choose: {
+          choose($0)
           sheet.dismiss()
         }, cancel: sheet.dismiss
       ).makeView(in: sheet)
@@ -348,11 +317,9 @@ extension NativeViewContext {
           NSApp.orderFrontCharacterPalette(nil)
         })
     }
-
     private func disableAutocorrection(for field: ContentField) {}
   #else
     fileprivate func appendEmojiPicker(for field: ContentField, to row: NativeStack) {}
-
     private func disableAutocorrection(for field: ContentField) {
       field.field.autocorrectionType = .no
       field.field.autocapitalizationType = .none

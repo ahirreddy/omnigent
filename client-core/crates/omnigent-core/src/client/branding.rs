@@ -1,15 +1,10 @@
 //! The server operator's branding (`/v1/info.branding`, `GET /v1/branding/logo/{variant}`).
-//!
-//! As the web's `parseBranding`: the app name, the new-session heading (an explicit empty one
-//! hides it), the logos, and whether "Powered by Omnigent" shows. Wrongly typed fields read as
-//! unset, as on the web, so a server's branding never stops its pages from loading.
 
 use serde_json::Value;
 
 use super::{ClientCore, SessionError};
 use crate::http::HttpTransport;
 
-/// The logo route; the server publishes each variant's path under it.
 const LOGO_PREFIX: &str = "/v1/branding/logo/";
 /// The largest logo the server serves.
 pub const MAX_LOGO_BYTES: usize = 5 * 1024 * 1024;
@@ -77,15 +72,9 @@ impl<T: HttpTransport> ClientCore<T> {
     /// A branding logo's bytes, by the path `/v1/info.branding.logos` gave.
     ///
     /// # Errors
-    ///
-    /// [`SessionError::InvalidIdentifier`] for a path outside the logo route,
-    /// [`SessionError::MalformedResponse`] for an empty or oversized image, and the read errors.
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
+    /// [`SessionError::InvalidIdentifier`] for a path outside the logo route, [`SessionError::MalformedResponse`] for an empty or oversized image, and the read errors.
     pub async fn branding_logo(&self, path: &str) -> Result<Vec<u8>, SessionError> {
-        let result = async {
+        dispatched!(self, {
             let variant = path
                 .strip_prefix(LOGO_PREFIX)
                 .filter(|variant| {
@@ -103,10 +92,7 @@ impl<T: HttpTransport> ClientCore<T> {
                 });
             }
             Ok(response.body)
-        }
-        .await;
-        self.dispatch();
-        result
+        })
     }
 }
 

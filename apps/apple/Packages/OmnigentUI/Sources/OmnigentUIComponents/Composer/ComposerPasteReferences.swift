@@ -11,12 +11,12 @@ import UniformTypeIdentifiers
   import UIKit
 #endif
 
-/// Routes a drop to the composer belonging to this chat or split pane.
 final class ChatDropTarget: NativeSlot {
-  private var add: (@MainActor ([ComposerAttachmentInput]) -> Void)?
-  private var failure: (@MainActor (String) -> Void)?
+  fileprivate var add: (@MainActor ([ComposerAttachmentInput]) -> Void)?
+  fileprivate var failure: (@MainActor (String) -> Void)?
   private var highlight: NativeView?
   private var context = NativeViewContext()
+  private var targeted = false
   var targetChanged: (@MainActor (Bool) -> Void)?
 
   override init(frame: CGRect) {
@@ -42,8 +42,6 @@ final class ChatDropTarget: NativeSlot {
     self.failure = failure
   }
 
-  private var targeted = false
-
   fileprivate func mark(_ value: Bool) {
     guard value != targeted else { return }
     targeted = value
@@ -67,85 +65,7 @@ final class ChatDropTarget: NativeSlot {
     let inset = min(Theme.Spacing.medium, min(rect.width, rect.height) / 2)
     highlight?.place(in: rect.insetBy(dx: inset, dy: inset))
   }
-
-  #if os(macOS)
-    private func installDropInteraction() {}
-
-    private func updateDropRegistration(enabled: Bool) {
-      if enabled { registerForDraggedTypes([.fileURL]) } else { unregisterDraggedTypes() }
-    }
-
-    override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
-      draggingUpdated(sender)
-    }
-
-    override func draggingUpdated(_ sender: any NSDraggingInfo) -> NSDragOperation {
-      let accepts = add != nil && sender.draggingPasteboard.types?.contains(.fileURL) == true
-      mark(accepts)
-      return accepts ? .copy : []
-    }
-
-    override func draggingExited(_ sender: (any NSDraggingInfo)?) { mark(false) }
-
-    override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
-      mark(false)
-      guard let add else { return false }
-      let items = sender.draggingPasteboard.pasteboardItems ?? []
-      let files: [ComposerAttachmentInput] = items.compactMap { item in
-        guard let string = item.string(forType: .fileURL), let url = URL(string: string),
-          url.isFileURL
-        else { return nil }
-        return .file(url: url)
-      }
-      guard !files.isEmpty else { return false }
-      add(files)
-      return true
-    }
-  #else
-    private func installDropInteraction() {
-      addInteraction(UIDropInteraction(delegate: self))
-    }
-
-    private func updateDropRegistration(enabled: Bool) {}
-  #endif
 }
-
-#if os(iOS)
-  extension ChatDropTarget: UIDropInteractionDelegate {
-    func dropInteraction(_ interaction: UIDropInteraction, canHandle session: any UIDropSession)
-      -> Bool
-    {
-      add != nil
-        && session.hasItemsConforming(toTypeIdentifiers: [
-          UTType.fileURL.identifier, UTType.image.identifier,
-        ])
-    }
-
-    func dropInteraction(
-      _ interaction: UIDropInteraction, sessionDidUpdate session: any UIDropSession
-    ) -> UIDropProposal {
-      mark(add != nil)
-      return UIDropProposal(operation: add != nil ? .copy : .cancel)
-    }
-
-    func dropInteraction(
-      _ interaction: UIDropInteraction, sessionDidExit session: any UIDropSession
-    ) { mark(false) }
-    func dropInteraction(_ interaction: UIDropInteraction, sessionDidEnd session: any UIDropSession)
-    { mark(false) }
-
-    func dropInteraction(_ interaction: UIDropInteraction, performDrop session: any UIDropSession) {
-      mark(false)
-      guard let add else { return }
-      let providers = session.items.map(\.itemProvider)
-      Task { [failure] in
-        let result = await AttachmentLoading.providers(providers)
-        if !result.inputs.isEmpty { add(result.inputs) }
-        if !result.failures.isEmpty { failure?(result.failures.joined(separator: "\n")) }
-      }
-    }
-  }
-#endif
 
 struct ChatDropHighlight {
   func makeView(in context: NativeViewContext) -> NativeView {
@@ -157,12 +77,11 @@ struct ChatDropHighlight {
       contentCaption(
         "Drop files here", symbol: "arrow.down.doc", in: context, color: context.controlAccent))
     box.appendSpace()
-    box.disableTouchInteraction()
+    box.setInteractionEnabled(false)
     return box.named("chat-drop-target")
   }
 }
 
-/// Reads pasted or dropped item providers into attachment inputs.
 enum ItemProviderLoader {
   enum LoadError: LocalizedError {
     case unsupported(String)
@@ -191,8 +110,6 @@ enum ItemProviderLoader {
     let types = PastedImage.readingOrder(provider.registeredContentTypes)
     let canLoadImage = provider.canLoadObject(ofClass: PlatformImage.self)
     guard !types.isEmpty || canLoadImage else { throw LoadError.unsupported(name) }
-    // A pasteboard can list a representation its source then fails to give ("Cannot load
-    // representation of type public.png"), so each one is tried before the image object.
     var reasons: [String] = []
     for type in types {
       do {
@@ -233,8 +150,6 @@ enum ItemProviderLoader {
     }
   }
 
-  /// The provider's image object as PNG, encoded inside the callback so the image never
-  /// crosses threads.
   private static func image(from provider: NSItemProvider) async throws -> PastedImage {
     let name = provider.suggestedName ?? "The image"
     return try await withCheckedThrowingContinuation { continuation in
@@ -253,25 +168,17 @@ enum ItemProviderLoader {
 
 typealias PlatformImage = NativeImage
 
-/// Pasted image bytes in a format the server reads as an image (PNG, JPEG, GIF or WebP); other
-/// formats (TIFF, HEIC, BMP...) are re-encoded as PNG.
 nonisolated struct PastedImage: Sendable {
-  /// The formats sent as they are.
   static let sentAsIs: [UTType] = [.png, .jpeg, .gif, .webP]
 
   let data: Data
   let type: UTType
 
-  /// The image representations of `registered` to try, the formats sent as they are first,
-  /// each group in the provider's order.
   static func readingOrder(_ registered: [UTType]) -> [UTType] {
     let images = registered.filter { $0.conforms(to: .image) }
-    let direct = images.filter { isSentAsIs($0) }
-    return direct + images.filter { !isSentAsIs($0) }
+    return images.filter { isSentAsIs($0) } + images.filter { !isSentAsIs($0) }
   }
 
-  /// `data`, said to be `type`, as it is when the server reads that format, else as PNG.
-  /// - Throws: ``ConversionError`` when the bytes are not an image ImageIO can decode.
   static func normalized(_ data: Data, type: UTType) throws -> Self {
     if isSentAsIs(type) { return Self(data: data, type: type) }
     guard let source = CGImageSourceCreateWithData(data as CFData, nil),
@@ -287,19 +194,6 @@ nonisolated struct PastedImage: Sendable {
     return Self(data: output as Data, type: .png)
   }
 
-  /// A platform image as PNG.
-  /// - Throws: ``ConversionError`` when it has no bitmap to encode.
-  static func png(_ image: PlatformImage) throws -> Self {
-    #if canImport(UIKit)
-      guard let data = image.pngData() else { throw ConversionError.unencodable }
-      return Self(data: data, type: .png)
-    #else
-      guard let tiff = image.tiffRepresentation else { throw ConversionError.unencodable }
-      return try normalized(tiff, type: .tiff)
-    #endif
-  }
-
-  /// The attachment's file name: `base` with this format's extension.
   func fileName(_ base: String) -> String {
     "\(base).\(type.preferredFilenameExtension ?? "png")"
   }
@@ -321,7 +215,6 @@ nonisolated struct PastedImage: Sendable {
   }
 }
 
-/// A large plain-text paste offered as an attachment. Unaccepted pastes stay in the editor.
 nonisolated struct PastedTextAttachment: Equatable {
   let filename: String
   let data: Data
@@ -344,28 +237,13 @@ nonisolated struct PastedTextAttachment: Equatable {
   }
 }
 
-/// References belong only to this mounted editor. Its tray owns the files sent to the agent.
 @Observable
 final class ComposerPasteReferences {
-  private var owner: ObjectIdentifier?
-  private var files: [String: String] = [:]
+  fileprivate var owner: ObjectIdentifier?
+  fileprivate var files: [String: String] = [:]
   @ObservationIgnored private var deleted: [String: (name: String, previousText: String)] = [:]
-  @ObservationIgnored private var lastText = ""
-
-  func load(_ providers: [NSItemProvider], target: ComposerPasteTarget?, state: ComposerViewState)
-    async -> AttachmentLoading.Result
-  {
-    #if os(macOS)
-      if let target {
-        let insertion = caret()
-        let result = await AttachmentLoading.providers(providers)
-        return AttachmentLoading.Result(
-          failures: result.failures
-            + stage(result.inputs, at: insertion, target: target, state: state))
-      }
-    #endif
-    return await AttachmentLoading.providers(providers)
-  }
+  @ObservationIgnored fileprivate var lastText = ""
+  @ObservationIgnored fileprivate var platform = PasteReferencesPlatformState()
 
   func names(in tray: [DraftAttachment], target: ComposerPasteTarget?) -> [String] {
     guard owner == target?.owner, !files.isEmpty else { return [] }
@@ -399,11 +277,71 @@ final class ComposerPasteReferences {
     }
     lastText = value
   }
+}
 
-  #if os(macOS)
-    @ObservationIgnored weak var editor: NSTextView?
-    @ObservationIgnored var pasteOwner: ObjectIdentifier? {
-      didSet { if oldValue != pasteOwner { reset() } }
+#if os(macOS)
+  private final class PasteReferencesPlatformState {
+    weak var editor: NSTextView?
+    var pasteOwner: ObjectIdentifier?
+  }
+
+  extension ChatDropTarget {
+    fileprivate func installDropInteraction() {}
+
+    fileprivate func updateDropRegistration(enabled: Bool) {
+      if enabled { registerForDraggedTypes([.fileURL]) } else { unregisterDraggedTypes() }
+    }
+
+    override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
+      draggingUpdated(sender)
+    }
+
+    override func draggingUpdated(_ sender: any NSDraggingInfo) -> NSDragOperation {
+      let accepts = add != nil && sender.draggingPasteboard.types?.contains(.fileURL) == true
+      mark(accepts)
+      return accepts ? .copy : []
+    }
+
+    override func draggingExited(_ sender: (any NSDraggingInfo)?) { mark(false) }
+
+    override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
+      mark(false)
+      guard let add else { return false }
+      let files: [ComposerAttachmentInput] = (sender.draggingPasteboard.pasteboardItems ?? [])
+        .compactMap { item in
+          guard let string = item.string(forType: .fileURL), let url = URL(string: string),
+            url.isFileURL
+          else { return nil }
+          return .file(url: url)
+        }
+      guard !files.isEmpty else { return false }
+      add(files)
+      return true
+    }
+  }
+
+  nonisolated extension PastedImage {
+    static func png(_ image: PlatformImage) throws -> Self {
+      guard let tiff = image.tiffRepresentation else { throw ConversionError.unencodable }
+      return try normalized(tiff, type: .tiff)
+    }
+  }
+
+  extension ComposerPasteReferences {
+    var hasMarkedText: Bool { activeEditor?.hasMarkedText() == true }
+
+    var editor: NSTextView? {
+      get { platform.editor }
+      set { platform.editor = newValue }
+    }
+
+    var pasteOwner: ObjectIdentifier? {
+      get { platform.pasteOwner }
+      set {
+        let oldValue = platform.pasteOwner
+        platform.pasteOwner = newValue
+        if oldValue != newValue { reset() }
+      }
     }
 
     struct Caret {
@@ -413,15 +351,28 @@ final class ComposerPasteReferences {
     }
 
     var activeEditor: NSTextView? {
-      guard let editor, unsafe editor.window?.firstResponder === editor,
-        editor.isEditable
-      else { return nil }
+      guard let editor, unsafe editor.window?.firstResponder === editor, editor.isEditable else {
+        return nil
+      }
       return editor
     }
 
     func caret() -> Caret? {
       guard let editor = activeEditor else { return nil }
       return Caret(editor: editor, range: editor.selectedRange(), value: editor.string)
+    }
+
+    func load(
+      _ providers: [NSItemProvider], target: ComposerPasteTarget?, state: ComposerViewState
+    ) async -> AttachmentLoading.Result {
+      if let target {
+        let insertion = caret()
+        let result = await AttachmentLoading.providers(providers)
+        return AttachmentLoading.Result(
+          failures: result.failures
+            + stage(result.inputs, at: insertion, target: target, state: state))
+      }
+      return await AttachmentLoading.providers(providers)
     }
 
     func stage(
@@ -451,8 +402,8 @@ final class ComposerPasteReferences {
         }
       }
       guard !names.isEmpty, let caret, let editor = caret.editor, activeEditor === editor,
-        pasteOwner == target.owner,
-        editor.string == original, editor.selectedRange() == caret.range,
+        pasteOwner == target.owner, editor.string == original,
+        editor.selectedRange() == caret.range,
         let selected = Range(caret.range, in: original)
       else { return failures }
       if owner != target.owner { files = [:] }
@@ -461,9 +412,8 @@ final class ComposerPasteReferences {
       files.merge(staged) { _, new in new }
       let prefix = original[..<selected.lowerBound].last.map { $0.isWhitespace ? "" : " " } ?? ""
       let suffix = original[selected.upperBound...].first?.isWhitespace == true ? "" : " "
-      let tokens = names.map { "@" + $0 }.joined(separator: " ")
+      let replacement = prefix + names.map { "@" + $0 }.joined(separator: " ") + suffix
       editor.breakUndoCoalescing()
-      let replacement = prefix + tokens + suffix
       editor.insertText(replacement, replacementRange: caret.range)
       lastText = editor.string
       editor.setSelectedRange(
@@ -503,8 +453,8 @@ final class ComposerPasteReferences {
         })
       else { return false }
       let start = characters.index(characters.startIndex, offsetBy: token.lowerBound)
-      editor.breakUndoCoalescing()
       let replacement = NSRange(start..<insertion, in: characters)
+      editor.breakUndoCoalescing()
       lastText = caret.value
       editor.insertText("", replacementRange: replacement)
       edited(editor.string, isUndoOrRedo: false)
@@ -512,26 +462,19 @@ final class ComposerPasteReferences {
       editor.breakUndoCoalescing()
       return true
     }
-  #endif
-}
+  }
 
-#if os(macOS)
-  /// Images on a Mac pasteboard, for ⌘V in the composer: its editor is plain text and cannot
-  /// paste an image, so the composer attaches one instead.
   enum PasteboardImages {
-    /// Whether ⌘V should attach rather than paste text: some item holds an image, and any text
-    /// is no more than a link (Safari copies an image with its address).
     static func shouldAttach(_ pasteboard: NSPasteboard) -> Bool {
       let items = pasteboard.pasteboardItems ?? []
       guard items.contains(where: { !imageTypes($0).isEmpty }) else { return false }
-      let text = pasteboard.string(forType: .string)?.trimmingCharacters(
-        in: .whitespacesAndNewlines)
-      guard let text, !text.isEmpty else { return true }
+      guard
+        let text = pasteboard.string(forType: .string)?.trimmingCharacters(
+          in: .whitespacesAndNewlines), !text.isEmpty
+      else { return true }
       return URL(string: text)?.scheme != nil && !text.contains(where: \.isWhitespace)
     }
 
-    /// One provider per item holding an image, offering its image representations as read now.
-    /// One another app promised but did not give fails to load, naming its format.
     static func providers(_ pasteboard: NSPasteboard) -> [NSItemProvider] {
       (pasteboard.pasteboardItems ?? []).compactMap { item in
         let types = imageTypes(item)
@@ -590,7 +533,6 @@ final class ComposerPasteReferences {
         paste(Self.providers(pasteboard))
         return true
       }
-
       guard let text = pasteboard.string(forType: .string) else { return false }
       return pasteText(text)
     }
@@ -610,8 +552,67 @@ final class ComposerPasteReferences {
           ).isEmpty
         }
         return actions.extras.stagePastedText?(file.filename, file.data) == true
-
       }
+    }
+  }
+#else
+  private struct PasteReferencesPlatformState {}
+
+  extension ChatDropTarget: UIDropInteractionDelegate {
+    fileprivate func installDropInteraction() { addInteraction(UIDropInteraction(delegate: self)) }
+    fileprivate func updateDropRegistration(enabled: Bool) {}
+
+    func dropInteraction(_ interaction: UIDropInteraction, canHandle session: any UIDropSession)
+      -> Bool
+    {
+      add != nil
+        && session.hasItemsConforming(toTypeIdentifiers: [
+          UTType.fileURL.identifier, UTType.image.identifier,
+        ])
+    }
+
+    func dropInteraction(
+      _ interaction: UIDropInteraction, sessionDidUpdate session: any UIDropSession
+    ) -> UIDropProposal {
+      mark(add != nil)
+      return UIDropProposal(operation: add != nil ? .copy : .cancel)
+    }
+
+    func dropInteraction(
+      _ interaction: UIDropInteraction, sessionDidExit session: any UIDropSession
+    ) { mark(false) }
+
+    func dropInteraction(_ interaction: UIDropInteraction, sessionDidEnd session: any UIDropSession)
+    {
+      mark(false)
+    }
+
+    func dropInteraction(_ interaction: UIDropInteraction, performDrop session: any UIDropSession) {
+      mark(false)
+      guard let add else { return }
+      let providers = session.items.map(\.itemProvider)
+      Task { [failure] in
+        let result = await AttachmentLoading.providers(providers)
+        if !result.inputs.isEmpty { add(result.inputs) }
+        if !result.failures.isEmpty { failure?(result.failures.joined(separator: "\n")) }
+      }
+    }
+  }
+
+  nonisolated extension PastedImage {
+    static func png(_ image: PlatformImage) throws -> Self {
+      guard let data = image.pngData() else { throw ConversionError.unencodable }
+      return Self(data: data, type: .png)
+    }
+  }
+
+  extension ComposerPasteReferences {
+    var hasMarkedText: Bool { false }
+
+    func load(
+      _ providers: [NSItemProvider], target: ComposerPasteTarget?, state: ComposerViewState
+    ) async -> AttachmentLoading.Result {
+      await AttachmentLoading.providers(providers)
     }
   }
 #endif

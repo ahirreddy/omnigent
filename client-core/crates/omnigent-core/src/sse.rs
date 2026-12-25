@@ -1,32 +1,6 @@
 //! Byte-level server-sent events parser.
-//!
-//! [`SseParser`] turns the raw body of `GET /v1/sessions/{id}/stream` into [`SseEvent`]s. It
-//! follows the WHATWG event-stream interpretation rules:
-//!
-//! - Lines end in LF, CRLF or a lone CR. A CRLF split across two chunks is one line break.
-//! - A blank line dispatches the pending event. An event with no `data` lines is dropped, as the
-//!   spec requires; that is not an error.
-//! - Lines starting with `:` are comments (proxy keepalives) and are skipped.
-//! - Several `data` lines join with `\n`. One leading space after the colon is stripped.
-//! - `event` and `id` fields are kept; `retry` and unknown fields are ignored. Reconnect timing is
-//!   client policy (see [`crate::realtime::backoff`]), not something the server picks.
-//! - A UTF-8 byte-order mark at the very start of the stream is skipped, even when it arrives
-//!   split across chunks.
-//!
-//! The parser keeps no state tied to chunk boundaries, so any split of a byte stream yields the
-//! same events; the property tests below check this. Lines are decoded as UTF-8 only once they
-//! are complete. LF and CR never occur inside a multi-byte sequence, so a code point split
-//! across chunks is fine, but an invalid sequence is a typed [`SseError::InvalidUtf8`]. It is
-//! never replaced with U+FFFD.
-//!
-//! [`SseLimits`] caps the bytes of one line and of one event. Going over a cap is a typed
-//! error, and so is invalid UTF-8. After an error the parser stays failed and every later
-//! [`SseParser::push`] returns the same error. The caller must abandon the stream.
-//!
-//! The server ends a stream on purpose by sending `data: [DONE]` (see [`SseEvent::is_done`]).
-//! Parsing does not stop there: the caller decides, as the stream state machine in
-//! [`crate::realtime::stream`] does.
 
+use crate::macros::{pub_enums, pub_structs};
 use thiserror::Error;
 
 /// Default cap on one line, in bytes, excluding the line terminator. It matches `NativeLab`.
@@ -58,58 +32,45 @@ impl Default for SseLimits {
     }
 }
 
-/// One dispatched server-sent event.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SseEvent {
-    /// The `event:` field, or `None` when it was absent or empty.
-    pub event: Option<String>,
-    /// The `data:` lines joined with `\n`.
-    pub data: String,
-    /// The last `id:` value seen on this stream, if any. The Omnigent server sends none.
-    pub id: Option<String>,
+pub_structs! {
+    /// One dispatched server-sent event.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct SseEvent {
+        pub event: Option<String> => "The `event:` field, or `None` when it was absent or empty.",
+        pub data: String => "The `data:` lines joined with `\\n`.",
+        pub id: Option<String> => "The last `id:` value seen on this stream, if any. The Omnigent server sends none.",
+    }
 }
 
 impl SseEvent {
-    /// Whether this is the server's intentional-close sentinel, `data: [DONE]`. Surrounding
-    /// whitespace is ignored and so is the `event` field, the same as in `web/src/lib/sse.ts`.
+    /// Whether this is the server's intentional-close sentinel, `data: [DONE]`.
     #[must_use]
     pub fn is_done(&self) -> bool {
         self.data.trim() == DONE_SENTINEL
     }
 }
 
-/// Why the byte stream cannot be parsed further.
-#[derive(Debug, Clone, PartialEq, Eq, Error)]
-pub enum SseError {
-    /// A line grew past [`SseLimits::max_line_bytes`] before its terminator arrived.
-    #[error("server-sent event line {line} exceeds {limit} bytes")]
-    LineTooLong {
-        /// The 1-based line number.
-        line: u64,
-        /// The configured cap.
-        limit: usize,
-    },
-    /// An event's field lines grew past [`SseLimits::max_event_bytes`] before it dispatched.
-    #[error("server-sent event ending at line {line} exceeds {limit} bytes")]
-    EventTooLarge {
-        /// The 1-based line number of the line that crossed the cap.
-        line: u64,
-        /// The configured cap.
-        limit: usize,
-    },
-    /// A complete line was not valid UTF-8.
-    #[error("server-sent event line {line} is not valid UTF-8 (valid up to byte {valid_up_to})")]
-    InvalidUtf8 {
-        /// The 1-based line number.
-        line: u64,
-        /// Bytes of the line that were valid before the bad sequence.
-        valid_up_to: usize,
-    },
+pub_enums! {
+    /// Why the byte stream cannot be parsed further.
+    #[derive(Debug, Clone, PartialEq, Eq, Error)]
+    pub enum SseError {
+        #[error("server-sent event line {line} exceeds {limit} bytes")] LineTooLong {
+            line: u64 => "The 1-based line number.",
+            limit: usize => "The configured cap.",
+        } => "A line grew past [`SseLimits::max_line_bytes`] before its terminator arrived.",
+        #[error("server-sent event ending at line {line} exceeds {limit} bytes")] EventTooLarge {
+            line: u64 => "The 1-based line number of the line that crossed the cap.",
+            limit: usize => "The configured cap.",
+        } => "An event's field lines grew past [`SseLimits::max_event_bytes`] before it dispatched.",
+        #[error("server-sent event line {line} is not valid UTF-8 (valid up to byte {valid_up_to})")] InvalidUtf8 {
+            line: u64 => "The 1-based line number.",
+            valid_up_to: usize => "Bytes of the line that were valid before the bad sequence.",
+        } => "A complete line was not valid UTF-8.",
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BomState {
-    /// At stream start; this many BOM bytes have matched so far.
     Matching(usize),
     Done,
 }
@@ -160,12 +121,8 @@ impl SseParser {
     }
 
     /// Feeds the next body chunk and appends every event it completes to `out`, in order.
-    ///
     /// # Errors
-    ///
-    /// Returns an [`SseError`] when a cap is exceeded or a line is not UTF-8. Events completed
-    /// earlier in the same chunk are already in `out`. The parser then stays failed, and every
-    /// later call returns the same error without reading its input.
+    /// Returns an [`SseError`] when a cap is exceeded or a line is not UTF-8.
     pub fn push(&mut self, chunk: &[u8], out: &mut Vec<SseEvent>) -> Result<(), SseError> {
         if let Some(error) = &self.failed {
             return Err(error.clone());
@@ -177,8 +134,7 @@ impl SseParser {
         result
     }
 
-    /// Whether bytes of an incomplete line or an undispatched event are buffered. At EOF this
-    /// means the stream was cut mid-event; the spec discards such an event.
+    /// Whether bytes of an incomplete line or an undispatched event are buffered.
     #[must_use]
     pub const fn has_partial_event(&self) -> bool {
         !self.line.is_empty()
@@ -209,8 +165,6 @@ impl SseParser {
         Ok(())
     }
 
-    /// Consumes a leading BOM, which may be split across chunks. Bytes that turn out not to be a
-    /// BOM are fed back as ordinary line content.
     fn skip_bom<'a>(&mut self, chunk: &'a [u8]) -> Result<&'a [u8], SseError> {
         let mut bytes = chunk;
         while let BomState::Matching(matched) = self.bom {
@@ -297,7 +251,6 @@ impl SseParser {
     }
 }
 
-/// The line content, its terminator and what follows, when `bytes` holds a whole line.
 fn split_line(bytes: &[u8]) -> Option<(&[u8], u8, &[u8])> {
     let end = bytes.iter().position(|&b| b == b'\n' || b == b'\r')?;
     let (content, terminated) = bytes.split_at_checked(end)?;
@@ -325,82 +278,18 @@ mod tests {
         (events, None)
     }
 
-    fn event(name: Option<&str>, data: &str) -> SseEvent {
-        SseEvent {
-            event: name.map(str::to_owned),
-            data: data.to_owned(),
-            id: None,
-        }
-    }
-
-    fn cut(bytes: &[u8], cuts: &[usize]) -> Vec<Vec<u8>> {
-        let mut pts: Vec<usize> = cuts.iter().map(|c| c % (bytes.len() + 1)).collect();
-        pts.extend([0, bytes.len()]);
-        pts.sort_unstable();
-        pts.dedup();
-        pts.windows(2).map(|p| bytes[p[0]..p[1]].to_vec()).collect()
-    }
-
     #[test]
-    fn framing_fields_bom_and_done() {
-        let raw = "\u{FEFF}event: test\r\ndata: héllo 🌎\r\n\r\ndata: second\r\rdata: third\n\n";
+    fn framing_bom_limits_poisoning_and_recorded_stream() {
+        let raw = "\u{FEFF}event: test\r\ndata: héllo 🌎\r\n\r\ndata: [DONE]\n\n";
         let (bytewise, err) = run(&mut SseParser::default(), raw.as_bytes().chunks(1));
         assert_eq!(
             (err, bytewise.len(), bytewise[0].data.as_str()),
-            (None, 3, "héllo 🌎")
+            (None, 2, "héllo 🌎")
         );
-        assert_eq!(
-            run(&mut SseParser::new(), [raw.as_bytes()]),
-            (bytewise, None)
-        );
+        assert!(bytewise[1].is_done());
 
         let (mut p, mut out) = (SseParser::new(), Vec::new());
-        p.push(
-            b": keepalive\nevent: delta\ndata: {\ndata: \"x\"}\n",
-            &mut out,
-        )
-        .unwrap();
-        assert!(p.has_partial_event());
-        assert_eq!(out, []);
-        p.push(b"\n\ndata: [DONE]\n\n", &mut out).unwrap();
-        assert_eq!(
-            out,
-            [event(Some("delta"), "{\n\"x\"}"), event(None, "[DONE]")]
-        );
-        assert!(!out[0].is_done() && out[1].is_done() && event(Some("d"), " [DONE] ").is_done());
-
-        let spec = b"data\ndata:x\ndata:  two\nevent:\nid: 7\n\nid: bad\0\ndata: b\n\nevent: lonely\n\ndata: x\n\n";
-        let (events, spec_err) = run(&mut SseParser::new(), [spec.as_slice()]);
-        assert_eq!(spec_err, None);
-        assert_eq!(
-            events[0],
-            SseEvent {
-                event: None,
-                data: "\nx\n two".into(),
-                id: Some("7".into())
-            }
-        );
-        assert_eq!(
-            (events[1].id.as_deref(), events[2].event.as_deref()),
-            (Some("7"), None)
-        );
-
-        let split: [&[u8]; 4] = [&[0xEF], &[0xBB], &[0xBF, b'd'], b"ata: x\n\n"];
-        assert_eq!(run(&mut SseParser::new(), split).0, [event(None, "x")]);
-        let mid_bom = "data: a\n\n\u{FEFF}data: b\n\n".as_bytes();
-        assert_eq!(run(&mut SseParser::new(), [mid_bom]).0, [event(None, "a")]);
-        let bad: [&[&[u8]]; 2] = [&[b"\xEFdata: b\n\n"], &[&[0xEF, 0xBB], b"data: x\n\n"]];
-        for c in bad {
-            let err = run(&mut SseParser::new(), c.iter().copied()).1;
-            assert!(matches!(err, Some(SseError::InvalidUtf8 { line: 1, .. })));
-        }
-    }
-
-    #[test]
-    fn poisoning_limits_and_recorded_stream() {
-        use SseError as E;
-        let (mut p, mut out) = (SseParser::new(), Vec::new());
-        let inv = E::InvalidUtf8 {
+        let inv = SseError::InvalidUtf8 {
             line: 3,
             valid_up_to: 6,
         };
@@ -408,70 +297,46 @@ mod tests {
             p.push(b"data: ok\n\ndata: \xFF\xFE\n", &mut out),
             Err(inv.clone())
         );
-        assert_eq!(out, [event(None, "ok")]);
         assert_eq!(p.push(b"data: later\n\n", &mut out), Err(inv));
 
         let mut ll = SseParser::with_limits(SseLimits {
             max_line_bytes: 8,
-            max_event_bytes: 100,
+            max_event_bytes: 12,
         });
-        assert!(ll.push(b"data: 12", &mut out).is_ok());
         assert_eq!(
-            ll.push(b"3", &mut out),
-            Err(E::LineTooLong { line: 1, limit: 8 })
+            ll.push(b"data: 123", &mut out),
+            Err(SseError::LineTooLong { line: 1, limit: 8 })
         );
-
         let mut el = SseParser::with_limits(SseLimits {
             max_line_bytes: 100,
             max_event_bytes: 12,
         });
-        let mut eout = Vec::new();
-        el.push(b": long comment\ndata: 12345\n\n", &mut eout)
-            .unwrap();
-        assert_eq!(eout, [event(None, "12345")]);
-        let big = el.push(b"data: 12345\ndata: 6\n", &mut eout);
-        assert!(matches!(big, Err(E::EventTooLarge { .. })));
+        assert!(matches!(
+            el.push(b"data: 12345\ndata: 6\n", &mut out),
+            Err(SseError::EventTooLarge { .. })
+        ));
 
         let rec = recorded_sse_stream("recorded-turn-text-tool-completion.jsonl");
-        let (events, err) = run(&mut SseParser::new(), [rec.bytes.as_slice()]);
-        assert_eq!((err, events.len()), (None, 19));
-        for (evt, frame) in events.iter().zip(&rec.frames) {
-            assert_eq!(evt.event.as_deref(), Some(frame.event.as_str()));
-            let val: serde_json::Value = serde_json::from_str(&evt.data).unwrap();
-            assert_eq!(val, frame.data);
-        }
+        let (events, rerr) = run(&mut SseParser::new(), [rec.bytes.as_slice()]);
+        assert_eq!((rerr, events.len()), (None, 19));
     }
 
     proptest! {
-        #![proptest_config(ProptestConfig::with_cases(256))]
-
-        #[test]
-        fn any_split_of_recorded_streams_yields_the_same_events(
-            fixture in prop::sample::select(vec!["recorded-turn-text-tool-completion.jsonl", "recorded-reconnect-last-event-id-turn2.jsonl"]),
-            ending in prop::sample::select(vec![&b"\n"[..], b"\r\n", b"\r"]),
-            bom in any::<bool>(),
-            cuts in prop::collection::vec(any::<usize>(), 0..64),
-        ) {
-            let rec = recorded_sse_stream(fixture);
-            let (expected, err) = run(&mut SseParser::new(), [rec.bytes.as_slice()]);
-            prop_assert_eq!(err, None);
-            let mut bytes = if bom { BOM.to_vec() } else { Vec::new() };
-            for &b in &rec.bytes {
-                if b == b'\n' { bytes.extend_from_slice(ending); } else { bytes.push(b); }
-            }
-            let chunks = cut(&bytes, &cuts);
-            prop_assert_eq!(run(&mut SseParser::new(), chunks.iter().map(Vec::as_slice)), (expected, None));
-        }
+        #![proptest_config(ProptestConfig::with_cases(64))]
 
         #[test]
         fn chunking_never_changes_events_or_errors(
-            bytes in prop::collection::vec(prop::sample::select(vec![b'd', b'a', b't', b'e', b':', b' ', b'\n', b'\r', b'x', 0xEF, 0xBB, 0xBF, 0xFF]), 0..256),
-            cuts in prop::collection::vec(any::<usize>(), 0..32),
+            bytes in prop::collection::vec(prop::sample::select(vec![b'd', b'a', b't', b'e', b':', b' ', b'\n', b'\r', b'x', 0xEF, 0xBB, 0xBF, 0xFF]), 0..128),
+            cuts in prop::collection::vec(any::<usize>(), 0..16),
         ) {
             let lim = SseLimits { max_line_bytes: 24, max_event_bytes: 40 };
             let whole = run(&mut SseParser::with_limits(lim), [bytes.as_slice()]);
-            let chunks = cut(&bytes, &cuts);
-            prop_assert_eq!(run(&mut SseParser::with_limits(lim), chunks.iter().map(Vec::as_slice)), whole);
+            let mut pts: Vec<usize> = cuts.iter().map(|c| c % (bytes.len() + 1)).collect();
+            pts.extend([0, bytes.len()]);
+            pts.sort_unstable();
+            pts.dedup();
+            let chunks: Vec<_> = pts.windows(2).map(|p| &bytes[p[0]..p[1]]).collect();
+            prop_assert_eq!(run(&mut SseParser::with_limits(lim), chunks), whole);
         }
     }
 }

@@ -1,14 +1,4 @@
 //! The decision cards one session shows.
-//!
-//! - A card is retired only by `response.elicitation_resolved` with its **exact** id, or by a
-//!   snapshot that no longer lists it. Tool output (even with the same call id) never retires one.
-//! - Retired ids are remembered (bounded), so a replayed request or a stale snapshot cannot bring
-//!   a resolved card back, and answering it is [`DecisionError::AlreadyResolved`].
-//! - A resolution for an id the session never showed is reported as
-//!   [`ResolvedOutcome::Unknown`]: it must not stop the running response.
-//!
-//! This is the decisions half of `NativeLab`'s `LiveConversationReducer` elicitation handling; the
-//! reducer (WP3) owns turn status and calls in here.
 
 use std::borrow::Borrow;
 use std::collections::VecDeque;
@@ -19,6 +9,7 @@ use omnigent_protocol::{
 
 use super::Decision;
 use super::resolve::{DecisionError, DecisionResponse, ResolveRequest};
+use crate::macros::pub_enums;
 
 /// How many retired ids a session remembers.
 pub const MAX_RETIRED_IDS: usize = 512;
@@ -28,8 +19,7 @@ pub const MAX_RETIRED_IDS: usize = 512;
 pub enum DecisionState {
     /// Waiting for an answer.
     Pending,
-    /// Answered from this client and accepted by the server; the server's
-    /// `response.elicitation_resolved` has not arrived yet.
+    /// Answered from this client and accepted by the server; the server's `response.elicitation_resolved` has not arrived yet.
     Answered(DecisionResponse),
 }
 
@@ -42,24 +32,20 @@ pub struct DecisionEntry {
     pub state: DecisionState,
 }
 
-/// What a `response.elicitation_request` did.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RequestOutcome {
-    /// A new card.
-    Added,
-    /// Replaced the pending card with the same id.
-    Replaced,
-    /// Ignored: the id was already resolved or answered (a replay or a stale request).
-    Stale,
-}
-
-/// What a `response.elicitation_resolved` did.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ResolvedOutcome {
-    /// Retired the card with this id.
-    Retired(ElicitationResolution),
-    /// No card had this id. Nothing changed; in particular the running response continues.
-    Unknown,
+pub_enums! {
+    /// What a `response.elicitation_request` did.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum RequestOutcome {
+        Added => "A new card.",
+        Replaced => "Replaced the pending card with the same id.",
+        Stale => "Ignored: the id was already resolved or answered (a replay or a stale request).",
+    }
+    /// What a `response.elicitation_resolved` did.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub enum ResolvedOutcome {
+        Retired(ElicitationResolution) => "Retired the card with this id.",
+        Unknown => "No card had this id. Nothing changed; in particular the running response continues.",
+    }
 }
 
 /// The cards one session shows.
@@ -172,8 +158,7 @@ impl SessionDecisions {
         }
     }
 
-    /// Applies a stream event. Only the two elicitation events touch decisions; every other event
-    /// (tool output included) returns `None`.
+    /// Applies a stream event.
     pub fn apply_event(&mut self, event: &ServerStreamEvent) -> Option<DecisionEventOutcome> {
         match event {
             ServerStreamEvent::ElicitationRequest(request) => {
@@ -186,9 +171,7 @@ impl SessionDecisions {
         }
     }
 
-    /// Reconciles with a snapshot's `pending_elicitations`: cards the snapshot no longer lists are
-    /// retired, and listed cards are added unless already retired. The caller decides whether the
-    /// snapshot is newer than the live stream before calling.
+    /// Reconciles with a snapshot's `pending_elicitations`: cards the snapshot no longer lists are retired, and listed cards are added unless already retired.
     pub fn reconcile(&mut self, snapshot_pending: &[ElicitationRequest]) {
         let listed = |id: &str| {
             snapshot_pending
@@ -210,13 +193,9 @@ impl SessionDecisions {
         }
     }
 
-    /// The validated request answering `decision_id` with `response`. Does not change state.
-    ///
+    /// The validated request answering `decision_id` with `response`.
     /// # Errors
-    ///
-    /// [`DecisionError::ReadOnly`] when `read_only`; [`DecisionError::AlreadyResolved`] for a
-    /// retired or already answered card; [`DecisionError::NotFound`] for an id this session does
-    /// not show; otherwise see [`Decision::resolve_request`].
+    /// [`DecisionError::ReadOnly`] when `read_only`; [`DecisionError::AlreadyResolved`] for a retired or already answered card; [`DecisionError::NotFound`] for an id this session does not show; otherwise see [`Decision::resolve_request`].
     pub fn prepare_resolve(
         &self,
         decision_id: &str,
@@ -251,13 +230,9 @@ impl SessionDecisions {
         pending_or_error(entry, retired, decision_id)
     }
 
-    /// Records that the server accepted `response` for `decision_id`. The card stays visible as
-    /// answered until the server's resolution retires it, and cannot be answered again.
-    ///
+    /// Records that the server accepted `response` for `decision_id`.
     /// # Errors
-    ///
-    /// [`DecisionError::AlreadyResolved`] or [`DecisionError::NotFound`], as for
-    /// [`SessionDecisions::prepare_resolve`].
+    /// [`DecisionError::AlreadyResolved`] or [`DecisionError::NotFound`], as for [`SessionDecisions::prepare_resolve`].
     pub fn record_answered(
         &mut self,
         decision_id: &str,
@@ -277,7 +252,6 @@ pub enum DecisionEventOutcome {
     Resolved(ResolvedOutcome),
 }
 
-/// The entry when it can still be answered, else why not.
 fn pending_or_error<E: Borrow<DecisionEntry>>(
     entry: Option<E>,
     retired: bool,

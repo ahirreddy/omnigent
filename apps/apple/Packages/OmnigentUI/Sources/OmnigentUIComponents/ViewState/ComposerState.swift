@@ -21,10 +21,7 @@ nonisolated public enum ComposerAvailability: Hashable, Sendable {
   case available
   case unavailable(reason: String)
   /// Unavailability reason, if unavailable.
-  public var reason: String? {
-    if case .unavailable(let reason) = self { return reason }
-    return nil
-  }
+  public var reason: String? { if case .unavailable(let reason) = self { reason } else { nil } }
 }
 /// Delivery state of the last send attempt.
 nonisolated public enum DeliveryState: Hashable, Sendable {
@@ -190,17 +187,15 @@ nonisolated public struct ComposerViewState: Hashable, Sendable {
     approvalModes: ApprovalModes? = nil, tray: ComposerTray? = nil,
     slashCommands: [SlashCommand] = [], mentionCandidates: [String] = [],
     queue: [QueuedMessage] = [], purpose: ComposerPurpose = .session,
-    submitWithCommandReturn: Bool = false, context: ExecutionContext? = nil,
-    canSteer: Bool = false
+    submitWithCommandReturn: Bool = false, context: ExecutionContext? = nil, canSteer: Bool = false
   ) {
     (self.availability, self.delivery, self.isRunning) = (availability, delivery, isRunning)
-    (self.isStopping, self.attachments) = (isStopping, attachments)
+    (self.isStopping, self.attachments, self.canSteer) = (isStopping, attachments, canSteer)
     (self.acceptsAttachments, self.configuration) = (acceptsAttachments, configuration)
     (self.placeholder, self.hosts, self.approvalModes) = (placeholder, hosts, approvalModes)
-    (self.tray, self.slashCommands) = (tray, slashCommands)
-    (self.mentionCandidates, self.queue, self.purpose) = (mentionCandidates, queue, purpose)
+    (self.tray, self.slashCommands, self.purpose) = (tray, slashCommands, purpose)
+    (self.mentionCandidates, self.queue) = (mentionCandidates, queue)
     (self.submitWithCommandReturn, self.context) = (submitWithCommandReturn, context)
-    self.canSteer = canSteer
   }
 }
 /// Primary composer actions.
@@ -242,10 +237,9 @@ public struct ComposerActions {
   ) {
     (self.send, self.interrupt, self.addAttachments) = (send, interrupt, addAttachments)
     (self.removeAttachment, self.retryAttachment) = (removeAttachment, retryAttachment)
-    (self.selectModel, self.selectEffort) = (selectModel, selectEffort)
-    self.selectAgent = selectAgent
+    (self.selectModel, self.selectEffort, self.extras) = (selectModel, selectEffort, extras)
+    (self.selectAgent, self.dismissDeliveryError) = (selectAgent, dismissDeliveryError)
     self.acknowledgeUncertainDelivery = acknowledgeUncertainDelivery
-    (self.dismissDeliveryError, self.extras) = (dismissDeliveryError, extras)
   }
 }
 // swiftlint:enable discouraged_optional_boolean
@@ -256,8 +250,6 @@ public enum ComposerPreferences {
   /// Key for "Always steer".
   public static let alwaysSteerKey = "omnigent:always-steer"
 }
-
-// MARK: - ComposerConfiguration
 /// Section grouping for the new-session agent picker.
 nonisolated public enum AgentPickerGroup: Hashable, Sendable {
   case harness
@@ -313,12 +305,10 @@ nonisolated public struct ComposerConfiguration: Hashable, Sendable {
   }
   var pickedEffort: String? { isSmartRoutingOn ? Self.noSelection : observedSelection }
   private var observedSelection: String? {
-    switch reportedEffort {
-    case .value(let effort): effort
-    case .harnessDefault: nil
-    case .notReported: Self.noSelection
-    case nil: selectedEffort
-    }
+    reportedEffort == .harnessDefault
+      ? nil
+      : reportedEffort == .notReported
+        ? Self.noSelection : reportedEffort?.reportedValue ?? selectedEffort
   }
   private static let noSelection = "\u{0}smart-routing"
   /// Creates composer configuration state.
@@ -331,8 +321,9 @@ nonisolated public struct ComposerConfiguration: Hashable, Sendable {
     (self.harness, self.agentName, self.harnessChoices) = (harness, agentName, harnessChoices)
     (self.selectedAgentId, self.modelOptions) = (selectedAgentId, modelOptions)
     (self.selectedModelId, self.baseModel) = (selectedModelId, baseModel)
-    (self.selectedEffort, self.isApplying) = (selectedEffort, isApplying)
-    self.errorMessage = errorMessage
+    (self.selectedEffort, self.isApplying, self.errorMessage) = (
+      selectedEffort, isApplying, errorMessage
+    )
   }
   /// Selected agent row.
   public var selectedAgent: HarnessChoice? {
@@ -366,15 +357,14 @@ nonisolated public struct ComposerConfiguration: Hashable, Sendable {
     return selectedModel?.label ?? selectedModelId ?? resolvedDefaultModelName ?? "Agent default"
   }
   var nextModelID: String? {
-    let models = visibleModels
-    guard models.count > 1 else { return nil }
-    let current = effectiveModel.flatMap { model in models.firstIndex { $0.id == model.id } }
-    return models[current.map { ($0 + 1) % models.count } ?? 0].id
+    Self.nextCyclic(in: visibleModels.map(\.id), after: effectiveModel?.id)
   }
   var nextEffort: String? {
-    guard efforts.count > 1 else { return nil }
-    let current = (observedSelection ?? defaultEffort).flatMap { efforts.firstIndex(of: $0) }
-    return efforts[current.map { ($0 + 1) % efforts.count } ?? 0]
+    Self.nextCyclic(in: efforts, after: observedSelection ?? defaultEffort)
+  }
+  private static func nextCyclic(in items: [String], after current: String?) -> String? {
+    guard items.count > 1 else { return nil }
+    return items[current.flatMap(items.firstIndex(of:)).map { ($0 + 1) % items.count } ?? 0]
   }
   var isModelInherited: Bool { selectedModelId == nil && !isSmartRoutingOn }
   var effectiveModel: ModelOption? {
@@ -388,21 +378,16 @@ nonisolated public struct ComposerConfiguration: Hashable, Sendable {
   }
   /// Chip label for the active effort, or `nil` when none applies.
   public var effortTitle: String? {
-    switch reportedEffort {
-    case .value(let effort): return Self.effortLabel(effort)
-    case .harnessDefault: return defaultEffortTitle
-    case .notReported: return "Effort not reported"
-    case nil: break
-    }
+    if reportedEffort == .harnessDefault { return defaultEffortTitle }
+    if reportedEffort == .notReported { return "Effort not reported" }
+    if let effort = reportedEffort?.reportedValue { return Self.effortLabel(effort) }
     guard !isSmartRoutingOn, let effort = selectedEffort ?? (efforts.isEmpty ? nil : defaultEffort)
     else { return nil }
     let label = Self.effortLabel(effort)
     return usesModelReport ? "\(label) (configured)" : label
   }
   /// Combined `Agent · Model · Effort` tooltip and accessibility title.
-  public var title: String {
-    [agentTitle, modelTitle, effortTitle].compactMap(\.self).joined(separator: " \u{00B7} ")
-  }
+  public var title: String { [agentTitle, modelTitle, effortTitle].joinedNonNil() }
   /// Whether `model` (`nil` for default) is selectable.
   public func canSelect(model: String?) -> Bool {
     model.map { id in visibleModels.contains { $0.id == id } } ?? true
@@ -411,10 +396,8 @@ nonisolated public struct ComposerConfiguration: Hashable, Sendable {
   public func effortKept(selecting model: String?) -> String? {
     guard let selectedEffort else { return nil }
     let row = model.flatMap { id in modelOptions.first { $0.id == id } } ?? defaultModel
-    guard let supported = row?.supportedReasoningEfforts, !supported.isEmpty else {
-      return selectedEffort
-    }
-    return supported.contains(selectedEffort) ? selectedEffort : nil
+    let supported = row?.supportedReasoningEfforts ?? []
+    return supported.isEmpty || supported.contains(selectedEffort) ? selectedEffort : nil
   }
   /// Copy with unsupported model or effort choices reset to defaults.
   public var validated: Self {
@@ -427,10 +410,8 @@ nonisolated public struct ComposerConfiguration: Hashable, Sendable {
   }
   /// Formatted effort label (e.g. `"Low"`, `"xHigh"`).
   public static func effortLabel(_ effort: String) -> String {
-    switch effort.lowercased() {
-    case "xhigh", "x-high", "extra_high": "xHigh"
-    default: effort.prefix(1).uppercased() + effort.dropFirst()
-    }
+    ["xhigh", "x-high", "extra_high"].contains(effort.lowercased())
+      ? "xHigh" : effort.sentenceCased
   }
 }
 /// Immediate action performed when the user submits the composer.
@@ -440,11 +421,8 @@ nonisolated public enum ComposerSendIntent: Hashable, Sendable {
   case queue
   /// Helper label next to Send, or `nil` for a normal send.
   public var label: String? {
-    switch self {
-    case .send: nil
-    case .steer: "Send now \u{00B7} steer"
-    case .queue: "Queued \u{00B7} after this turn"
-    }
+    self == .send
+      ? nil : self == .steer ? "Send now \u{00B7} steer" : "Queued \u{00B7} after this turn"
   }
   /// Resolves the send intent from running, steering, and queue capabilities.
   public static func resolve(
@@ -452,20 +430,13 @@ nonisolated public enum ComposerSendIntent: Hashable, Sendable {
   ) -> Self {
     guard canQueue else { return isRunning && canSteer ? .steer : .send }
     if hasQueue { return .queue }
-    guard isRunning else { return .send }
-    return canSteer && prefersSteer ? .steer : .queue
+    return !isRunning ? .send : canSteer && prefersSteer ? .steer : .queue
   }
   /// Alternate mid-turn intent offered by Option-Return and the Send menu.
   public func alternative(canSteer: Bool, canQueue: Bool) -> Self? {
-    switch self {
-    case .send: nil
-    case .steer: canQueue ? .queue : nil
-    case .queue: canSteer ? .steer : nil
-    }
+    self == .steer ? (canQueue ? .queue : nil) : self == .queue && canSteer ? .steer : nil
   }
 }
-
-// MARK: - ComposerAttachmentInput
 /// User-supplied attachment input staged by the host.
 nonisolated public enum ComposerAttachmentInput: Hashable, Sendable {
   case file(url: URL)
@@ -501,8 +472,6 @@ nonisolated public enum ComposerAttachmentInput: Hashable, Sendable {
     }
   }
 }
-
-// MARK: - ComposerHosts
 /// One host entry in the Host chip menu.
 nonisolated public struct ComposerHost: Hashable, Sendable, Identifiable {
   /// Whether the host is a cloud sandbox or user machine.
@@ -538,8 +507,6 @@ nonisolated public struct ComposerHosts: Hashable, Sendable {
   /// Currently selected host.
   public var selected: ComposerHost? { hosts.first { $0.id == selectedID } }
 }
-
-// MARK: - ComposerHistory
 /// Callbacks for Up/Down prompt recall and queued-message shortcuts.
 public struct ComposerHistoryActions {
   /// Earlier user prompts in this session, oldest first.
@@ -550,8 +517,7 @@ public struct ComposerHistoryActions {
   public var sendAllQueued: (@MainActor () -> Void)?
   /// Creates composer history actions.
   public init(
-    prompts: (@MainActor () -> [String])? = nil,
-    takeLastQueued: (@MainActor () -> String?)? = nil,
+    prompts: (@MainActor () -> [String])? = nil, takeLastQueued: (@MainActor () -> String?)? = nil,
     sendAllQueued: (@MainActor () -> Void)? = nil
   ) {
     (self.prompts, self.takeLastQueued) = (prompts, takeLastQueued)
@@ -565,26 +531,20 @@ struct PromptRecall: Equatable {
   func isBrowsing(_ draft: String) -> Bool { offset != nil && draft == shown }
   mutating func older(draft: String, prompts: [String]) -> String? {
     if !isBrowsing(draft) { self = Self() }
-    guard offset != nil || draft.isEmpty else { return nil }
     let next = offset.map { $0 + 1 } ?? 0
-    guard next < prompts.count else { return nil }
+    guard offset != nil || draft.isEmpty, next < prompts.count else { return nil }
     if offset == nil { stash = draft }
-    offset = next
-    shown = prompts[prompts.count - 1 - next]
+    (offset, shown) = (next, prompts[prompts.count - 1 - next])
     return shown
   }
   mutating func newer(draft: String, prompts: [String]) -> String? {
-    guard isBrowsing(draft), let offset else {
-      self = Self()
-      return nil
-    }
-    guard offset > 0, offset - 1 < prompts.count else {
-      let original = stash
-      self = Self()
-      return original
-    }
-    self.offset = offset - 1
-    shown = prompts[prompts.count - offset]
+    guard isBrowsing(draft), let offset else { return reset(nil) }
+    guard offset > 0, offset - 1 < prompts.count else { return reset(stash) }
+    (self.offset, shown) = (offset - 1, prompts[prompts.count - offset])
     return shown
+  }
+  private mutating func reset(_ result: String?) -> String? {
+    self = Self()
+    return result
   }
 }

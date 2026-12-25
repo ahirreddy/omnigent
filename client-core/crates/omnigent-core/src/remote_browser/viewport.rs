@@ -1,31 +1,24 @@
 //! Viewport and device-pixel-ratio handling.
-//!
-//! Where the remote viewport sits in a local view (aspect-fit letterboxing), mapping local
-//! points to viewport CSS px, and the viewport a "Fit to window" asks for.
 
 use omnigent_protocol::remote_browser::Viewport;
 
 use super::input::{MAX_DPR, MAX_VIEWPORT_EDGE, MIN_DPR, MIN_VIEWPORT_EDGE};
+use crate::macros::pub_structs;
 
-/// Where the video sits inside a local view, in the view's points.
-#[derive(Debug, Clone, Copy, PartialEq)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-#[cfg_attr(feature = "uniffi", uniffi(name = "RemotePlacement"))]
-pub struct Placement {
-    /// Left edge.
-    pub x: f64,
-    /// Top edge.
-    pub y: f64,
-    /// Width.
-    pub width: f64,
-    /// Height.
-    pub height: f64,
-    /// View points per viewport CSS px.
-    pub scale: f64,
+pub_structs! {
+    /// Where the video sits inside a local view, in the view's points.
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    #[cfg_attr(feature = "uniffi", derive(uniffi::Record), uniffi(name = "RemotePlacement"))]
+    pub struct Placement {
+        pub x: f64 => "Left edge.",
+        pub y: f64 => "Top edge.",
+        pub width: f64 => "Width.",
+        pub height: f64 => "Height.",
+        pub scale: f64 => "View points per viewport CSS px.",
+    }
 }
 
-/// Aspect-fits `viewport` into a `view_width` × `view_height` view, centred. `None` for an empty
-/// view or viewport.
+/// Aspect-fits `viewport` into a `view_width` × `view_height` view, centred.
 #[must_use]
 #[cfg_attr(feature = "uniffi", uniffi::export(name = "remote_viewport_placement"))]
 pub fn place(viewport: &Viewport, view_width: f64, view_height: f64) -> Option<Placement> {
@@ -60,8 +53,7 @@ impl Placement {
         Some((local_x / self.scale, local_y / self.scale))
     }
 
-    /// Like [`Self::to_viewport`], but clamps points in the bars to the nearest edge (for drags
-    /// that leave the video).
+    /// Like [`Self::to_viewport`], but clamps points in the bars to the nearest edge (for drags that leave the video).
     #[must_use]
     pub fn to_viewport_clamped(&self, x: f64, y: f64) -> (f64, f64) {
         let local_x = (x - self.x).clamp(0.0, self.width);
@@ -70,8 +62,7 @@ impl Placement {
     }
 }
 
-/// The viewport "Fit to window" requests for a view of `view_width` × `view_height` points: the
-/// view size in CSS px, clamped to the protocol bounds, at DPR 1, or 2 for "sharp text".
+/// The viewport "Fit to window" requests for a view of `view_width` × `view_height` points: the view size in CSS px, clamped to the protocol bounds, at DPR 1, or 2 for "sharp text".
 #[must_use]
 #[cfg_attr(feature = "uniffi", uniffi::export(name = "remote_viewport_fit"))]
 pub fn fit_to_window(view_width: f64, view_height: f64, sharp_text: bool) -> Option<Viewport> {
@@ -94,10 +85,6 @@ pub fn fit_to_window(view_width: f64, view_height: f64, sharp_text: bool) -> Opt
 }
 
 /// The viewport "Mobile size" requests (design doc section 16.1).
-///
-/// The view in points as CSS px at the screen's scale, clamped to the protocol bounds: a view
-/// under 200 points, such as a landscape phone with the keyboard up, gets a slightly larger
-/// page, letterboxed.
 #[must_use]
 #[cfg_attr(feature = "uniffi", uniffi::export(name = "remote_viewport_mobile"))]
 pub fn match_view(view_width: f64, view_height: f64, screen_scale: f64) -> Option<Viewport> {

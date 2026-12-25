@@ -7,12 +7,8 @@ nonisolated public struct BrowserNavigationEntry: Codable, Hashable, Sendable {
   public var url: URL
   /// The entry's title, empty when unknown.
   public var title: String
-
   /// Creates an entry.
-  public init(url: URL, title: String) {
-    self.url = url
-    self.title = title
-  }
+  public init(url: URL, title: String) { (self.url, self.title) = (url, title) }
 }
 
 /// A tab's back/forward list, engine-neutral.
@@ -21,23 +17,19 @@ nonisolated public struct BrowserNavigationHistory: Codable, Hashable, Sendable 
   public var entries: [BrowserNavigationEntry]
   /// The current entry's index.
   public var currentIndex: Int
-
   /// No entries.
   public static let empty = Self(entries: [], currentIndex: 0)
   /// Entries kept per tab when saving, around the current one (Chrome keeps 50).
   public static let maximumSavedEntries = 50
-
   /// Creates a list; `currentIndex` is clamped to the entries.
   public init(entries: [BrowserNavigationEntry], currentIndex: Int) {
     self.entries = entries
     self.currentIndex = entries.isEmpty ? 0 : min(max(0, currentIndex), entries.count - 1)
   }
-
   /// The current entry.
   public var current: BrowserNavigationEntry? {
     entries.indices.contains(currentIndex) ? entries[currentIndex] : nil
   }
-
   /// Normalizes history for saving: unwraps placeholders, drops blanks, and caps length.
   public func normalizedForSaving() -> Self {
     var kept: [BrowserNavigationEntry] = []
@@ -53,57 +45,46 @@ nonisolated public struct BrowserNavigationHistory: Codable, Hashable, Sendable 
     }
     let start = max(
       0, min(current - Self.maximumSavedEntries / 2, kept.count - Self.maximumSavedEntries))
-    let window = Array(kept[start..<(start + Self.maximumSavedEntries)])
-    return Self(entries: window, currentIndex: current - start)
+    return Self(
+      entries: Array(kept[start..<(start + Self.maximumSavedEntries)]),
+      currentIndex: current - start)
   }
 }
 
 /// Rebuilds back/forward history when an engine cannot restore it natively.
 nonisolated public enum BrowserRestorePlaceholder {
   static let marker = "omnigent-restore"
-
   /// The page a rebuild starts from.
-  public static let startURL = makeStartURL()
-
-  private static func makeStartURL() -> URL {
-    URL(string: "about:blank#\(marker)") ?? URL(fileURLWithPath: "/")
-  }
-
+  public static let startURL = URL(string: "about:blank#\(marker)") ?? URL(fileURLWithPath: "/")
+  private static let unreserved = CharacterSet(
+    charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~")
   /// Whether `url` is a placeholder or the start page.
   public static func isPlaceholder(_ url: URL?) -> Bool {
-    guard let url, url.scheme == "about" else { return false }
-    return url.fragment(percentEncoded: true)?.hasPrefix(marker) == true
+    url?.scheme == "about" && url?.fragment(percentEncoded: true)?.hasPrefix(marker) == true
   }
-
   /// The saved entry a placeholder stands for, or nil when `url` is not one.
   public static func entry(from url: URL) -> BrowserNavigationEntry? {
     guard isPlaceholder(url), let fragment = url.fragment(percentEncoded: true) else { return nil }
     var values: [String: String] = [:]
     for pair in fragment.dropFirst(marker.count).split(separator: "&") {
       let parts = pair.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
-      guard parts.count == 2, let value = String(parts[1]).removingPercentEncoding else { continue }
-      values[String(parts[0])] = value
+      if parts.count == 2, let value = String(parts[1]).removingPercentEncoding {
+        values[String(parts[0])] = value
+      }
     }
     guard let raw = values["u"], let target = URL(string: raw) else { return nil }
     return BrowserNavigationEntry(url: target, title: values["t"] ?? "")
   }
-
   /// Whether a saved entry is worth restoring (not blank pages or placeholders).
   public static func isRestorable(_ url: URL) -> Bool {
     !isPlaceholder(url) && url.absoluteString != "about:blank"
   }
-
-  private static let unreserved = CharacterSet(
-    charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~")
-
   static func fragment(for entry: BrowserNavigationEntry) -> String {
-    "#\(marker)&u=\(escape(entry.url.absoluteString))&t=\(escape(entry.title))"
+    let escape: (String) -> String = {
+      $0.addingPercentEncoding(withAllowedCharacters: unreserved) ?? ""
+    }
+    return "#\(marker)&u=\(escape(entry.url.absoluteString))&t=\(escape(entry.title))"
   }
-
-  static func escape(_ value: String) -> String {
-    value.addingPercentEncoding(withAllowedCharacters: unreserved) ?? ""
-  }
-
   /// Script that rebuilds `history` on the start page. Returns true.
   public static func rebuildScript(for history: BrowserNavigationHistory) throws(BrowserError)
     -> String
@@ -130,7 +111,6 @@ nonisolated public enum BrowserRestorePlaceholder {
       })()
       """
   }
-
   /// Script that replaces the placeholder the tab is on with its page. Returns whether it did.
   public static let replaceScript = """
     (() => {
@@ -147,7 +127,6 @@ nonisolated public enum BrowserRestorePlaceholder {
 nonisolated public struct BrowserTabRestoreState: Codable, Hashable, Sendable, Identifiable {
   /// The version this build writes.
   public static let currentVersion = 1
-
   /// Format version.
   public var version: Int
   /// The tab's stable ID.
@@ -170,31 +149,32 @@ nonisolated public struct BrowserTabRestoreState: Codable, Hashable, Sendable, I
   public var isMuted: Bool
   /// Pinned engine for this tab (e.g. Chromium for agent tabs), or `nil` for default.
   public var engine: BrowserEngineKind?
-
   /// Creates a state.
   public init(
     id: UUID = UUID(), profileID: UUID, url: URL?, title: String = "", faviconPNG: Data? = nil,
     history: BrowserNavigationHistory = .empty, webKitInteractionState: Data? = nil,
     isPinned: Bool = false, isMuted: Bool = false, engine: BrowserEngineKind? = nil
   ) {
-    version = Self.currentVersion
-    self.id = id
-    self.profileID = profileID
-    self.url = url
-    self.title = title
-    self.faviconPNG = faviconPNG
-    self.history = history
-    self.webKitInteractionState = webKitInteractionState
-    self.isPinned = isPinned
-    self.isMuted = isMuted
-    self.engine = engine
+    (version, self.id, self.profileID, self.url, self.title, self.faviconPNG) = (
+      Self.currentVersion, id, profileID, url, title, faviconPNG
+    )
+    (self.history, self.webKitInteractionState, self.isPinned, self.isMuted, self.engine) = (
+      history, webKitInteractionState, isPinned, isMuted, engine
+    )
   }
-
   enum CodingKeys: String, CodingKey {
-    case version, id, profileID, url, title, faviconPNG, history, webKitInteractionState,
-      isPinned, isMuted, engine
+    case version
+    case id
+    case profileID
+    case url
+    case title
+    case faviconPNG
+    case history
+    case webKitInteractionState
+    case isPinned
+    case isMuted
+    case engine
   }
-
   /// Decodes a state, rejecting versions newer than this build understands.
   public init(from decoder: any Decoder) throws {
     let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -215,7 +195,6 @@ nonisolated public struct BrowserTabRestoreState: Codable, Hashable, Sendable, I
     isMuted = try container.decodeIfPresent(Bool.self, forKey: .isMuted) ?? false
     engine = try container.decodeIfPresent(BrowserEngineKind.self, forKey: .engine)
   }
-
   var effectiveHistory: BrowserNavigationHistory {
     let saved = history.normalizedForSaving()
     if !saved.entries.isEmpty { return saved }
@@ -231,11 +210,9 @@ nonisolated public struct BrowserSessionSnapshot: Codable, Hashable, Sendable {
   public var tabs: [BrowserTabRestoreState]
   /// The selected tab.
   public var selectedTabID: UUID?
-
   /// Creates a snapshot.
   public init(tabs: [BrowserTabRestoreState], selectedTabID: UUID?) {
-    self.tabs = tabs
-    self.selectedTabID = selectedTabID
+    (self.tabs, self.selectedTabID) = (tabs, selectedTabID)
   }
 }
 
@@ -244,24 +221,18 @@ nonisolated public struct BrowserSessionSnapshot: Codable, Hashable, Sendable {
 public final class BrowserRecentlyClosedStore {
   /// Tabs kept.
   public static let capacity = 25
-
   /// Closed tabs, oldest first.
   public private(set) var states: [BrowserTabRestoreState]
   /// The most recent load or save failure.
   public private(set) var lastError: BrowserError?
   @ObservationIgnored private let file: BrowserPersistentFile<[BrowserTabRestoreState]>?
-
   /// Loads from `fileURL`, or keeps the list in memory when nil.
   public init(fileURL: URL?) {
-    file = fileURL.map {
-      BrowserPersistentFile(url: $0, version: BrowserTabRestoreState.currentVersion)
-    }
-    let (loaded, error) = file?.loadMovingAsideIfDamaged() ?? (nil, nil)
-    states = loaded ?? []
-    lastError = error
-    file?.onError = { [weak self] error in self?.lastError = error }
+    let opened = BrowserPersistentFile<[BrowserTabRestoreState]>.open(
+      url: fileURL, version: BrowserTabRestoreState.currentVersion)
+    (file, states, lastError) = (opened.file, opened.value ?? [], opened.error)
+    file?.onError = { [weak self] in self?.lastError = $0 }
   }
-
   /// Remembers a closed tab.
   public func push(_ state: BrowserTabRestoreState) {
     states.removeAll { $0.id == state.id }
@@ -269,20 +240,17 @@ public final class BrowserRecentlyClosedStore {
     if states.count > Self.capacity { states.removeFirst(states.count - Self.capacity) }
     file?.schedule(states)
   }
-
   /// Takes the most recently closed tab.
   public func popLast() -> BrowserTabRestoreState? {
     guard let state = states.popLast() else { return nil }
     file?.schedule(states)
     return state
   }
-
   /// Drops closed tabs of a profile (when it is deleted).
   public func removeAll(profileID: UUID) {
     states.removeAll { $0.profileID == profileID }
     file?.schedule(states)
   }
-
   /// Writes pending changes.
   public func flush() throws(BrowserError) { try file?.flush() }
 }

@@ -200,7 +200,7 @@ public enum GhosttyConfigText {
         "window-padding-x = 5", "window-padding-y = 7,1", "window-padding-balance = false",
       ]
     } else {
-      lines += ["window-padding-x = 8", "window-padding-y = 6", "window-padding-balance = true"]
+      lines += ["window-padding-x = 4", "window-padding-y = 4", "window-padding-balance = false"]
     }
     lines += [
       "scrollback-limit = \(appearance.scrollback.rawValue)",

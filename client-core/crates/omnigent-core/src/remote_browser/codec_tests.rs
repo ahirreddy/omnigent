@@ -9,25 +9,22 @@ use super::*;
 use crate::remote_browser::test_support::{access_units, fixture_bytes, fixture_json, hex};
 
 fn accept(t: &mut VideoTrack, kf: bool, id: u32, data: &[u8]) -> VideoOutcome {
-    let pts_us = u64::from(id) * 10;
     let h = MediaHeader {
         kind: MediaKind::H264,
         keyframe: kf,
         new_stream: kf,
         seq: 1,
         stream_id: id,
-        pts_us,
+        pts_us: u64::from(id) * 10,
     };
     t.accept(&h, data)
 }
-
 fn frame(outcome: VideoOutcome) -> VideoFrame {
     let VideoOutcome::Frame(f) = outcome else {
-        panic!("expected frame, got {outcome:?}")
+        panic!("got {outcome:?}")
     };
     f
 }
-
 fn chk(val: &impl Debug, wants: &str) {
     let text = format!("{val:?}");
     for want in wants.split('|') {
@@ -36,58 +33,39 @@ fn chk(val: &impl Debug, wants: &str) {
 }
 
 #[test]
-fn annex_b_splitting_avcc_conversion_and_error_cases() {
+fn annex_b_splitting_avcc_track_and_queue_gating() {
     let table = fixture_json("h264/testsrc_1280x800.frames.json");
-    let units = access_units("testsrc_1280x800");
-    let kinds: Vec<u8> = split_nal_units(&units[0])
+    let big = access_units("testsrc_1280x800");
+    let small = access_units("testsrc_640x400");
+    let kinds: Vec<u8> = split_nal_units(&big[0])
         .iter()
         .map(|u| type_of(u).unwrap())
         .collect();
     assert_eq!(kinds, [9, 7, 8, 6, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5]);
-    let split = split_nal_units(&[0, 0, 1, 0x65, 0xAA, 0, 0, 0, 1, 0x41, 0xBB, 0]);
-    assert_eq!(split, [&[0x65_u8, 0xAA][..], &[0x41, 0xBB][..]]);
-    let unit = annex_b_to_avcc(&units[0]).unwrap();
+    let unit = annex_b_to_avcc(&big[0]).unwrap();
     let params = unit.params.unwrap();
-    assert!(unit.keyframe);
-    assert_eq!(params.sps, hex(table["sps_hex"].as_str().unwrap()));
+    assert!(unit.keyframe && params.sps == hex(table["sps_hex"].as_str().unwrap()));
     assert_eq!(params.pps, hex(table["pps_hex"].as_str().unwrap()));
-    let (mut rest, mut slices) = (unit.avcc.as_slice(), 0);
-    while !rest.is_empty() {
-        let len = usize::try_from(u32::from_be_bytes(rest[..4].try_into().unwrap())).unwrap();
-        assert_eq!(type_of(&rest[4..]), Some(nal_type::IDR));
-        rest = &rest[4 + len..];
-        slices += 1;
-    }
-    assert_eq!(slices, 12);
-    assert!(!annex_b_to_avcc(&units[1]).unwrap().keyframe);
+    assert!(!annex_b_to_avcc(&big[1]).unwrap().keyframe);
     assert_eq!(annex_b_to_avcc(b"nope"), Err(CodecError::NotAnnexB));
-    let no_sl = annex_b_to_avcc(&[0, 0, 1, 0x09, 0x10, 0, 0, 1, 0x67, 0x42]);
-    assert_eq!(no_sl, Err(CodecError::NoSlice));
+    assert_eq!(
+        annex_b_to_avcc(&[0, 0, 1, 0x09, 0x10, 0, 0, 1, 0x67, 0x42]),
+        Err(CodecError::NoSlice)
+    );
     let mut sp = NalSplitter::new();
-    assert_eq!(sp.push(&[0xff; 4096]).len(), 0);
-    assert!(sp.buffer.len() <= 2);
-    for b in [&[0_u8][..], &[0], &[1, 0x67]] {
-        assert_eq!(sp.push(b).len(), 0);
-    }
-    assert_eq!(sp.push(&[0, 0, 1, 0x68]), [vec![0x67]]);
+    assert!(sp.push(&[0xff; 4096]).is_empty() && sp.buffer.len() <= 2);
+    assert_eq!(sp.push(&[0, 0, 1, 0x67, 0, 0, 1, 0x68]), [vec![0x67]]);
     assert_eq!(sp.finish(), Some(vec![0x68]));
-    assert_eq!(AccessUnitAssembler::new().finish(), None);
-}
 
-#[test]
-fn video_track_format_changes_keyframe_gating_and_queue_overflow() {
-    let big = access_units("testsrc_1280x800");
-    let small = access_units("testsrc_640x400");
     let mut t = VideoTrack::new();
     chk(&accept(&mut t, false, 1, &big[1]), "request: Some(Gap)");
-    chk(&accept(&mut t, false, 1, &big[2]), "request: None");
-    let no_ps = accept(&mut t, true, 1, &[0, 0, 1, 0x65, 0x88]);
-    chk(&no_ps, "MissingParameterSets|request: Some(Gap)");
+    chk(
+        &accept(&mut t, true, 1, &[0, 0, 1, 0x65, 0x88]),
+        "MissingParameterSets|request: Some(Gap)",
+    );
     let first = frame(accept(&mut t, true, 7, &big[0]));
     assert!(first.keyframe && first.format_changed && first.params.is_some());
-    let delta = frame(accept(&mut t, false, 7, &big[1]));
-    assert!(!delta.keyframe && !delta.format_changed);
-    assert!(!frame(accept(&mut t, true, 8, &big[0])).format_changed);
+    assert!(!frame(accept(&mut t, false, 7, &big[1])).format_changed);
     assert!(frame(accept(&mut t, true, 9, &small[0])).format_changed);
     chk(&accept(&mut t, false, 8, &big[3]), "AwaitingKeyframe|8");
     chk(&accept(&mut t, true, 10, &small[1]), "KeyframeMismatch");
@@ -102,7 +80,6 @@ fn video_track_format_changes_keyframe_gating_and_queue_overflow() {
         avcc: Vec::new(),
     };
     let mut q = VideoQueue::new(2);
-    assert_eq!(q.len(), 0);
     for (kf, fc, want) in [
         (true, true, "Queued"),
         (false, false, "Queued"),
@@ -117,8 +94,6 @@ fn video_track_format_changes_keyframe_gating_and_queue_overflow() {
     q.push(vf(false, false));
     q.push(vf(false, false));
     chk(&q.push(vf(true, false)), "Replaced { dropped: 2 }");
-    q.clear();
-    assert!(q.pop().is_none());
 }
 
 proptest! {

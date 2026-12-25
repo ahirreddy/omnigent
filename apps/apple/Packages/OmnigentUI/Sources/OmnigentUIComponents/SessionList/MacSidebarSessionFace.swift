@@ -3,22 +3,17 @@
   import OmnigentCoreFFI
   import OmnigentPlatform
 
-  /// Reusable AppKit face for a session row in the sidebar table.
   final class MacSidebarSessionFace: NSView {
     var editing = MacSidebarSessionEditing()
     let labels = MacSessionRowTextView(frame: .zero)
     private(set) var family = MacSidebarFamilyGutter()
     var hasNestTarget = false
-    var dropTarget: NSColor? {
-      didSet { if dropTarget != oldValue { needsDisplay = true } }
-    }
+    var dropTarget: NSColor? { didSet { if dropTarget != oldValue { needsDisplay = true } } }
     private let harness = NSImageView()
     private(set) var sharingMark: NativeIcon?
     let activity = SidebarActivityView()
     private var height = Theme.Control.sidebarRow
-    var projectBox: SidebarBoxPart? {
-      didSet { if projectBox != oldValue { needsDisplay = true } }
-    }
+    var projectBox: SidebarBoxPart? { didSet { if projectBox != oldValue { needsDisplay = true } } }
     private var display: Display?
     private var updatedAt: Int64?
     private var referenceDate: Date?
@@ -26,15 +21,17 @@
     private(set) var controls: MacSidebarSessionControls?
     private var highlight: MacSidebarRowHighlight?
     private var markKey: AgentHarnessImageKey?
+    var creatorTitle: String?
+    var willReadActions: (() -> Void)?
+    var selectSession: (() -> Bool)?
 
     override init(frame: NSRect) {
       super.init(frame: frame)
       for child in [harness, labels, activity] as [NSView] {
-        child.setAccessibilityElement(false)
+        child.configureAccessibility(isElement: false)
         addSubview(child)
       }
-      setAccessibilityElement(true)
-      setAccessibilityRole(.group)
+      configureAccessibility(role: .group, isElement: true)
     }
 
     @available(*, unavailable)
@@ -51,8 +48,7 @@
       family.show(row, in: self, environment: environment)
       family.disclosure?.willToggle = willReadActions
       let session = row.session
-      let now = row.now ?? Date()
-      let indicator = SessionActivityContent(row, now: now, in: environment)
+      let indicator = SessionActivityContent(row, now: row.now ?? Date(), in: environment)
       let next = Display(
         sessionID: session.id, title: session.title, attention: session.attention,
         failure: session.failureMessage, archived: session.isArchived, pinned: session.isPinned,
@@ -78,22 +74,17 @@
         invalidateIntrinsicContentSize()
       }
       updateHarness(row, in: environment)
-      let help = row.activityMarker.map { row.help(for: $0) }
-      activity.show(indicator, marker: row.activityMarker, help: help)
+      activity.show(
+        indicator, marker: row.activityMarker, help: row.activityMarker.map { row.help(for: $0) })
       activity.isHidden = indicator.isEmpty
-      setAccessibilityIdentifier("session-row-\(row.session.id)")
+      identify("session-row-\(row.session.id)")
       updateAge(row)
       needsLayout = true
     }
 
-    var creatorTitle: String?
-    var willReadActions: (() -> Void)?
-    var selectSession: (() -> Bool)?
-
     override func accessibilityPerformPress() -> Bool {
       willReadActions?()
-      guard editing.field == nil else { return false }
-      return selectSession?() ?? false
+      return editing.field == nil ? (selectSession?() ?? false) : false
     }
 
     // AppKit declares the collection optional.
@@ -118,19 +109,11 @@
     }
 
     private func updateHarness(_ row: SessionRow, in environment: NativeViewContext) {
-      let style = row.harnessIcon.resolved(
-        isActive: SessionRow.isActive(row.session, info: row.info))
-      harness.isHidden = style == .hidden
-      guard !harness.isHidden else {
-        markKey = nil
-        return
-      }
-      let key = AgentHarnessImageKey(
-        identifier: row.info.harness, style: style, scheme: environment.colorScheme,
-        scale: environment.displayScale)
+      let key = row.harnessImageKey(in: environment)
+      harness.isHidden = key == nil
       guard key != markKey else { return }
       markKey = key
-      harness.image = key.image()
+      if let key { harness.image = key.image() }
     }
 
     override func viewDidChangeEffectiveAppearance() {
@@ -149,8 +132,7 @@
       mirrored?.translateBy(x: bounds.width, y: 0)
       mirrored?.scaleBy(x: -1, y: 1)
       highlight?.draw(in: bounds, box: projectBox, indent: family.indent)
-      let turn =
-        harness.isHidden ? labels.frame.minY + labels.firstLineHeight / 2 : bounds.midY
+      let turn = harness.isHidden ? labels.frame.minY + labels.firstLineHeight / 2 : bounds.midY
       family.draw(in: bounds, inset: SidebarBoxMetrics.contentInset, turn: turn)
       mirrored?.restoreGState()
       if let dropTarget {
@@ -209,7 +191,6 @@
   }
 
   extension MacSidebarSessionFace {
-    /// Only the row's labels, marks and help affect this face. Its timestamp ticks separately.
     private struct Display: Equatable {
       let sessionID: String
       let title: String
@@ -292,9 +273,6 @@
     }
   }
 
-  // MARK: - MacSessionRowText
-
-  /// Draws up to three single-line labels, reusing their measurements while the sidebar resizes.
   final class MacSessionRowTextView: NSView {
     private static let titleFont = NSFont.preferredFont(forTextStyle: .callout)
     private static let unreadFont = NSFont.systemFont(
@@ -302,11 +280,9 @@
     private static let captionFont = NSFont.preferredFont(forTextStyle: .caption1)
     private static let rightAligned = paragraphStyle(.right)
     private static let truncating = paragraphStyle(.natural)
-
     static let titleHeight = titleFont.lineHeight
-    var isEditingTitle = false {
-      didSet { if isEditingTitle != oldValue { needsDisplay = true } }
-    }
+
+    var isEditingTitle = false { didSet { if isEditingTitle != oldValue { needsDisplay = true } } }
     private var content: SessionRowLabels?
     private var style: Style?
     private(set) var currentTitleFont = MacSessionRowTextView.titleFont
@@ -319,8 +295,9 @@
     private var lines: [Line] = []
     private(set) var idealHeight: CGFloat = 0
     var idealSize: CGSize {
-      let width = lines.reduce(CGFloat.zero) { max($0, ceil($1.inset + $1.text.size().width)) }
-      return CGSize(width: width, height: idealHeight)
+      CGSize(
+        width: lines.reduce(0) { max($0, ceil($1.inset + $1.text.size().width)) },
+        height: idealHeight)
     }
     @objc var drawnText: String { lines.map(\.text.string).joined(separator: "\n") }
 
@@ -330,7 +307,6 @@
       var height: CGFloat
       var inset: CGFloat { symbol.map { $0.size.width + Theme.Spacing.tiny } ?? 0 }
     }
-
     private struct Symbol: Hashable {
       let name: String
       let size: CGFloat
@@ -348,9 +324,7 @@
     override var isFlipped: Bool { true }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
-    func show(
-      _ next: SessionRowLabels, environment: NativeViewContext = NativeViewContext()
-    ) {
+    func show(_ next: SessionRowLabels, environment: NativeViewContext = NativeViewContext()) {
       let nextStyle = Style(
         size: environment.dynamicTypeSize, bold: environment.legibilityWeight == .bold,
         rtl: environment.layoutDirection == .rightToLeft)
@@ -365,25 +339,28 @@
       } else {
         currentTitleFont = environment.font(
           .callout, weight: next.unread || nextStyle.bold ? .semibold : .regular)
-        captionFont =
-          environment.font(.caption1, weight: nextStyle.bold ? .semibold : .regular)
+        captionFont = environment.font(.caption1, weight: nextStyle.bold ? .semibold : .regular)
       }
-      let title = line(
-        .init(text: next.title), font: currentTitleFont,
-        color: next.muted ? .secondaryLabelColor : .labelColor)
-      lines = [title]
-      for caption in [next.goal, next.metadata].compactMap({ $0 }) {
-        lines.append(line(caption, font: captionFont, color: .secondaryLabelColor))
-      }
+      lines =
+        [
+          line(
+            .init(text: next.title), font: currentTitleFont,
+            color: next.muted ? .secondaryLabelColor : .labelColor)
+        ]
+        + [next.goal, next.metadata].compactMap { $0 }.map {
+          line($0, font: captionFont, color: .secondaryLabelColor)
+        }
       idealHeight = lines.reduce(CGFloat(lines.count - 1)) { $0 + $1.height }
       needsDisplay = true
     }
 
     private func line(_ caption: SessionRowLabels.Caption, font: NSFont, color: NSColor) -> Line {
-      let paragraph = style?.rtl == true ? Self.rightAligned : Self.truncating
       let text = NSAttributedString(
         string: caption.text,
-        attributes: [.font: font, .foregroundColor: color, .paragraphStyle: paragraph])
+        attributes: [
+          .font: font, .foregroundColor: color,
+          .paragraphStyle: style?.rtl == true ? Self.rightAligned : Self.truncating,
+        ])
       let image = caption.symbol.flatMap { name in
         Self.symbols.value(for: Symbol(name: name, size: font.pointSize, color: color)) {
           NativeImage.symbol(name, pointSize: font.pointSize, tint: color)
@@ -394,27 +371,23 @@
 
     override func draw(_ dirtyRect: NSRect) {
       var top: CGFloat = 0
-      let rightToLeft = userInterfaceLayoutDirection == .rightToLeft
+      let rtl = userInterfaceLayoutDirection == .rightToLeft
       for (index, line) in lines.enumerated() {
-        if index == 0 && isEditingTitle {
-          top += line.height + 1
-          continue
-        }
+        defer { top += line.height + 1 }
+        if index == 0 && isEditingTitle { continue }
         var frame = CGRect(x: 0, y: top, width: bounds.width, height: line.height)
         if let image = line.symbol {
           let size = image.size
-          let leading = rightToLeft ? bounds.maxX - size.width : bounds.minX
           let icon = CGRect(
-            x: leading, y: frame.midY - size.height / 2, width: size.width, height: size.height)
+            x: rtl ? bounds.maxX - size.width : bounds.minX,
+            y: frame.midY - size.height / 2, width: size.width, height: size.height)
           image.draw(
             in: icon, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true,
             hints: nil)
-          let inset = line.inset
-          if !rightToLeft { frame.origin.x += inset }
-          frame.size.width = max(0, frame.width - inset)
+          if !rtl { frame.origin.x += line.inset }
+          frame.size.width = max(0, frame.width - line.inset)
         }
         line.text.draw(with: frame, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
-        top += line.height + 1
       }
     }
 

@@ -1,13 +1,12 @@
 //! The caller's spend (`GET /v1/usage`) and the Usage page's windows and breakdowns.
-//!
-//! They follow the web (`web/src/pages/UsagePage.tsx`, `UsageBreakdownCharts.tsx`). Servers
-//! advertise the page with the `usage_page` feature in `/v1/info`.
 
 use std::collections::BTreeMap;
 
 use serde_json::{Map, Value};
 
-use super::json::{as_object, opt_array, opt_object, opt_str, req_str};
+use super::json::{
+    as_object, opt_array, opt_f64, opt_object, opt_objects, opt_str, opt_str_non_empty, req_str,
+};
 use super::{ClientCore, SessionError};
 use crate::http::HttpTransport;
 use crate::schedule::{MAX_DATE_YEAR, days_from_civil, number as number_in};
@@ -189,15 +188,6 @@ pub fn format_cost_usd(cost_usd: f64) -> String {
     }
 }
 
-fn number(object: &Map<String, Value>, key: &str) -> Result<f64, String> {
-    match object.get(key) {
-        None | Some(Value::Null) => Ok(0.0),
-        Some(value) => value
-            .as_f64()
-            .ok_or_else(|| format!("`{key}` is not a number")),
-    }
-}
-
 fn seconds(object: &Map<String, Value>, key: &str) -> Result<i64, String> {
     match object.get(key) {
         None | Some(Value::Null) => Ok(0),
@@ -224,10 +214,10 @@ fn session_from(value: &Value) -> Result<SessionUsage, String> {
     models.sort_by(|left, right| right.cost_usd.total_cmp(&left.cost_usd));
     Ok(SessionUsage {
         id: req_str(object, "id")?,
-        title: opt_str(object, "title")?.filter(|title| !title.is_empty()),
+        title: opt_str_non_empty(object, "title")?,
         created_at: seconds(object, "created_at")?,
         updated_at: seconds(object, "updated_at")?,
-        cost_usd: number(object, "cost_usd")?,
+        cost_usd: opt_f64(object, "cost_usd")?.unwrap_or(0.0),
         models,
         harness: opt_str(object, "harness")?,
     })
@@ -235,24 +225,20 @@ fn session_from(value: &Value) -> Result<SessionUsage, String> {
 
 fn report_from(value: &Value) -> Result<UsageReport, String> {
     let object = as_object(value, "the usage report")?;
-    let daily_costs = opt_array(object, "daily_costs")?
-        .map(|days| {
-            days.iter()
-                .map(|day| {
-                    let day = as_object(day, "a daily cost")?;
-                    Ok(DailyCost {
-                        day: req_str(day, "day")?,
-                        cost_usd: number(day, "cost_usd")?,
-                    })
-                })
-                .collect::<Result<Vec<_>, String>>()
+    let daily_costs = opt_objects(object, "daily_costs")?
+        .into_iter()
+        .map(|day| {
+            Ok(DailyCost {
+                day: req_str(day, "day")?,
+                cost_usd: opt_f64(day, "cost_usd")?.unwrap_or(0.0),
+            })
         })
-        .transpose()?
-        .unwrap_or_default();
+        .collect::<Result<_, String>>()?;
     let sessions = opt_array(object, "sessions")?
-        .map(|sessions| sessions.iter().map(session_from).collect::<Result<_, _>>())
-        .transpose()?
-        .unwrap_or_default();
+        .into_iter()
+        .flatten()
+        .map(session_from)
+        .collect::<Result<_, _>>()?;
     Ok(UsageReport {
         daily_costs,
         sessions,
@@ -263,19 +249,9 @@ impl<T: HttpTransport> ClientCore<T> {
     /// The caller's spend (`GET /v1/usage`).
     ///
     /// # Errors
-    ///
     /// The read errors; [`SessionError::MalformedResponse`].
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     pub async fn usage_report(&self) -> Result<UsageReport, SessionError> {
-        let path = "/v1/usage";
-        let result = self.get_json(path, &[]).await;
-        self.dispatch();
-        report_from(&result?).map_err(|detail| SessionError::MalformedResponse {
-            detail: format!("{path}: {detail}"),
-        })
+        self.get_decoded("/v1/usage", &[], report_from).await
     }
 }
 

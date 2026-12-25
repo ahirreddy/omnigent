@@ -62,24 +62,40 @@ struct NativeReadOnlyComposer: NativeControlConfiguration {
 
 struct ForkToContinueButton: NativeControlConfiguration {
   let action: @MainActor () -> Void
-  typealias Control = NativeReadOnlyForkButton
+  typealias Control = NativeButton
   typealias Coordinator = Void
 
-  func makeControl(context: Context) -> Control { .init(frame: .zero) }
+  func makeControl(context: Context) -> Control { Self.makeButton() }
 
   func refresh(_ button: Control, context: Context) {
-    button.show(action: action, environment: context.environment)
+    Self.configure(button, action: action, environment: context.environment)
   }
 
   func measure(_ proposal: ControlSizeLimit, control button: Control, context: Context) -> CGSize? {
     button.intrinsicContentSize
+  }
+
+  static func makeButton() -> NativeButton {
+    let button = NativeButton(
+      "", symbol: "arrow.triangle.branch", id: "composer-fork-to-continue")
+    button.applyCompactChrome()
+    return button
+  }
+
+  static func configure(
+    _ button: NativeButton, action: (@MainActor () -> Void)?, environment: NativeViewContext
+  ) {
+    button.onPress = action
+    let enabled = environment.isEnabled && action != nil
+    if button.isEnabled != enabled { button.isEnabled = enabled }
+    button.setTitle(String(localized: "Fork to continue", locale: environment.locale))
   }
 }
 
 final class NativeReadOnlyComposerView: NativeLayoutView {
   private let lock = NativeIcon(symbol: "lock")
   private let message = NativeLabel("", lines: 0)
-  private let button = NativeReadOnlyForkButton(frame: .zero)
+  private let button = ForkToContinueButton.makeButton()
   private var symbolSize: CGFloat { ceil(presentation?.font.pointSize ?? 0) }
   private var presentation: Appearance?
 
@@ -95,17 +111,15 @@ final class NativeReadOnlyComposerView: NativeLayoutView {
 
   override init(frame: CGRect) {
     super.init(frame: frame)
-    addSubview(lock)
-    addSubview(message)
-    addSubview(button)
+    for child in [lock, message, button] as [NativeView] { addSubview(child) }
     configureAccessibility(id: "composer-read-only", isElement: true)
     lock.hideControlCellAccessibility()
   }
 
   func show(_ content: NativeReadOnlyComposer, environment: NativeViewContext) {
-    button.show(action: content.fork, environment: environment)
+    ForkToContinueButton.configure(button, action: content.fork, environment: environment)
     let font =
-      content.cliPoints.map { NativeFont.monospacedSystemFont(ofSize: $0, weight: .regular) }
+      content.cliPoints.map { NativeFont.monospaced(size: $0) }
       ?? environment.font(.footnote)
     let color =
       content.cliPoints == nil
@@ -127,17 +141,16 @@ final class NativeReadOnlyComposerView: NativeLayoutView {
       attributes: [.font: next.font, .foregroundColor: next.color, .paragraphStyle: paragraph])
     lock.show(symbol: "lock", tintColor: next.color)
     button.isHidden = !next.offersFork
-    #if os(macOS)
-      configureAccessibility(
-        label: next.offersFork ? nil : next.text, role: next.offersFork ? .group : .staticText)
-      if next.offersFork { setAccessibilityLabel(nil) }
-      setAccessibilityChildren(next.offersFork ? [message, button] : [])
-    #else
-      isAccessibilityElement = !next.offersFork
-      accessibilityTraits = next.offersFork ? [] : .staticText
-      accessibilityLabel = next.offersFork ? nil : next.text
-      accessibilityElements = next.offersFork ? [message, button] : nil
-    #endif
+    configureAccessibility(
+      label: next.offersFork ? nil : next.text, role: next.offersFork ? .group : .staticText,
+      isElement: !next.offersFork)
+    if next.offersFork {
+      clearAccessibilityLabel()
+      configureSemanticGroup()
+      setAccessibleElements([message, button])
+    } else {
+      setAccessibleElements([])
+    }
     invalidateMeasurement()
   }
 
@@ -155,7 +168,8 @@ final class NativeReadOnlyComposerView: NativeLayoutView {
     let available = max(0, width - symbolSize - gap)
     let textWidth = min(available, max(0, caption.width))
     let text = CGSize(
-      width: textWidth, height: ceil(textWidth > 0 ? message.height(for: textWidth) : caption.height))
+      width: textWidth,
+      height: ceil(textWidth > 0 ? message.height(for: textWidth) : caption.height))
     let size = CGSize(
       width: width,
       height: max(symbolSize, text.height) + (button.isHidden ? 0 : gap + action.height))
@@ -190,54 +204,5 @@ final class NativeReadOnlyComposerView: NativeLayoutView {
     button.place(
       x: (rect.width - action.width) / 2, y: top + rowHeight + gap,
       width: action.width, height: action.height)
-  }
-}
-
-final class NativeReadOnlyForkButton: ContentButton {
-  private var fork: (@MainActor () -> Void)?
-
-  override init(frame: CGRect) {
-    super.init(frame: frame)
-    identify("composer-fork-to-continue")
-    #if os(macOS)
-      cell = AccessibleCell(textCell: "")
-      bezelStyle = .rounded
-      controlSize = .small
-      image = NSImage(systemSymbolName: "arrow.triangle.branch", accessibilityDescription: nil)
-      imagePosition = .imageLeading
-      cell?.setAccessibilityIdentifier("composer-fork-to-continue")
-      target = self
-      action = #selector(press)
-    #else
-      var style = UIButton.Configuration.plain()
-      style.buttonSize = .small
-      style.image = UIImage(systemName: "arrow.triangle.branch")
-      style.imagePadding = Theme.Spacing.extraSmall
-      configuration = style
-      addTarget(self, action: #selector(press), for: .primaryActionTriggered)
-    #endif
-  }
-
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
-
-  func show(action: (@MainActor () -> Void)?, environment: NativeViewContext) {
-    fork = action
-    let enabled = environment.isEnabled && action != nil
-    if isEnabled != enabled { isEnabled = enabled }
-    let label = String(localized: "Fork to continue", locale: environment.locale)
-    #if os(macOS)
-      if title != label {
-        title = label
-        configureAccessibility(label: label)
-      }
-    #else
-      if configuration?.title != label { configuration?.title = label }
-    #endif
-  }
-
-  @objc private func press() {
-    guard isEnabled, !isHidden else { return }
-    fork?()
   }
 }

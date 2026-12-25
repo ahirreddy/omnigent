@@ -35,18 +35,12 @@ nonisolated public struct PagedListViewState<Row: Hashable & Sendable>: Hashable
   /// Creates an empty paginated list.
   public init() {}
 }
-nonisolated extension Int64 {
-  var unixDate: Date { Date(timeIntervalSince1970: TimeInterval(self)) }
-}
-nonisolated extension Date {
-  var unixSeconds: Int64 { Int64(timeIntervalSince1970) }
-}
+nonisolated extension Int64 { var unixDate: Date { Date(timeIntervalSince1970: Double(self)) } }
+nonisolated extension Date { var unixSeconds: Int64 { Int64(timeIntervalSince1970) } }
 nonisolated extension String {
   var nilIfEmpty: String? { isEmpty ? nil : self }
-  var trimmedNonEmpty: String? {
-    let trimmed = trimmingCharacters(in: .whitespacesAndNewlines)
-    return trimmed.isEmpty ? nil : trimmed
-  }
+  var trimmedNonEmpty: String? { trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty }
+  var sentenceCased: String { prefix(1).uppercased() + dropFirst() }
 }
 /// A provider comment or timeline record carrying ISO-8601 `createdAt` and page `url` strings.
 nonisolated public protocol ProviderLinkDated {
@@ -64,6 +58,14 @@ nonisolated extension ProviderLinkDated {
 nonisolated extension Sequence {
   func keyed<Key: Hashable>(by key: (Element) -> Key) -> [Key: Element] {
     Dictionary(map { (key($0), $0) }, uniquingKeysWith: { first, _ in first })
+  }
+  func partitioned(by predicate: (Element) -> Bool) -> [Element] {
+    filter(predicate) + filter { !predicate($0) }
+  }
+}
+nonisolated extension Sequence where Element == String? {
+  func joinedNonNil(_ separator: String = " \u{00B7} ") -> String {
+    compactMap(\.self).joined(separator: separator)
   }
 }
 nonisolated func parseISO8601Date(_ raw: String?) -> Date? {

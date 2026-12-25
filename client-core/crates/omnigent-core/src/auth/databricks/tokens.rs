@@ -1,31 +1,11 @@
-//! The Databricks token bundle, token-endpoint response decoding, and the versioned credential
-//! record the host keeps in its secure store.
-//!
-//! Ports `DatabricksOAuthTokens` and `DatabricksOAuthClient.tokens(from:)` from
-//! `web/ios/Omnigent/DatabricksOAuthClient.swift`, and the Keychain record from
-//! `DatabricksCredentialStore.swift`.
-//!
-//! # Record format
-//!
-//! The record is JSON, byte-compatible with what the Swift app already stored:
-//!
-//! ```json
-//! {"version": 2, "tokens": {"accessToken": "...", "refreshToken": "...",
-//!   "expiresAt": 1000.0, "issuer": "https://accounts.cloud.databricks.com/oidc/accounts/a"}}
-//! ```
-//!
-//! `expiresAt` is Foundation's default `Date` encoding: seconds (a double) since
-//! 2001-01-01T00:00:00Z. Version 1 records have no issuer and keep their legacy
-//! `<workspace>/oidc/v1/token` refresh route. Issuer-aware records are version 2 so builds that
-//! predate issuers reject them instead of silently dropping the routing context. Anything else,
-//! including a version 2 record without an issuer or a version 1 record with one, is invalid and
-//! is reported, never deleted.
+//! The Databricks token bundle, token-endpoint response decoding, and the versioned credential record the host keeps in its secure store.
 
 use serde_json::{Map, Value, json};
 
 use super::error::DatabricksError;
 use super::issuer::OAuthIssuer;
 use crate::auth::{SecretString, TokenSet};
+use crate::macros::pub_structs;
 
 /// Milliseconds from the Unix epoch to Foundation's reference date, 2001-01-01T00:00:00Z.
 pub const APPLE_REFERENCE_DATE_UNIX_MS: u64 = 978_307_200_000;
@@ -35,17 +15,15 @@ pub const RECORD_VERSION_LEGACY: u64 = 1;
 /// The credential record version for issuer-aware bundles.
 pub const RECORD_VERSION_ISSUER: u64 = 2;
 
-/// An opaque Databricks token bundle. `Debug` redacts both tokens.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DatabricksTokens {
-    /// The bearer for `auth/session/create` and API calls.
-    pub access_token: SecretString,
-    /// The rotating refresh grant.
-    pub refresh_token: SecretString,
-    /// When `access_token` expires, in ms since the Unix epoch.
-    pub expires_at_ms: u64,
-    /// The verified issuer, or `None` for legacy bundles that refresh at the workspace.
-    pub issuer: Option<OAuthIssuer>,
+pub_structs! {
+    /// An opaque Databricks token bundle. `Debug` redacts both tokens.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct DatabricksTokens {
+        pub access_token: SecretString => "The bearer for `auth/session/create` and API calls.",
+        pub refresh_token: SecretString => "The rotating refresh grant.",
+        pub expires_at_ms: u64 => "When `access_token` expires, in ms since the Unix epoch.",
+        pub issuer: Option<OAuthIssuer> => "The verified issuer, or `None` for legacy bundles that refresh at the workspace.",
+    }
 }
 
 impl DatabricksTokens {
@@ -82,16 +60,8 @@ fn is_opaque_token(token: &str) -> bool {
 }
 
 /// Decodes a token-endpoint body.
-///
-/// `requested_at_ms` is when the request was sent; the expiry is that plus `expires_in`. On a
-/// refresh, pass the grant that was used as `previous_refresh_token`: a response that omits
-/// `refresh_token` keeps it, but a present `refresh_token` must be a usable string.
-///
 /// # Errors
-///
-/// [`DatabricksError::InvalidTokenResponse`] unless the body is a JSON object with string
-/// `access_token`, `token_type` `Bearer` (any case), a positive finite numeric `expires_in`, and
-/// valid tokens.
+/// [`DatabricksError::InvalidTokenResponse`] unless the body is a JSON object with string `access_token`, `token_type` `Bearer` (any case), a positive finite numeric `expires_in`, and valid tokens.
 pub fn tokens_from_response(
     body: &[u8],
     requested_at_ms: u64,
@@ -129,11 +99,8 @@ pub fn tokens_from_response(
 }
 
 /// Encodes `tokens` as a credential record (version 1 without an issuer, 2 with one).
-///
 /// # Errors
-///
-/// [`DatabricksError::InvalidCredentialData`] when the tokens are not valid; such a bundle is
-/// never persisted.
+/// [`DatabricksError::InvalidCredentialData`] when the tokens are not valid; such a bundle is never persisted.
 pub fn encode_record(tokens: &DatabricksTokens) -> Result<Vec<u8>, DatabricksError> {
     if !tokens.is_valid() {
         return Err(DatabricksError::InvalidCredentialData);
@@ -159,11 +126,8 @@ pub fn encode_record(tokens: &DatabricksTokens) -> Result<Vec<u8>, DatabricksErr
 }
 
 /// Decodes a credential record written by this core or by the Swift app.
-///
 /// # Errors
-///
-/// [`DatabricksError::InvalidCredentialData`] for malformed JSON, an unknown version, a version
-/// that disagrees with the issuer's presence, an unsupported issuer, or invalid tokens.
+/// [`DatabricksError::InvalidCredentialData`] for malformed JSON, an unknown version, a version that disagrees with the issuer's presence, an unsupported issuer, or invalid tokens.
 pub fn decode_record(bytes: &[u8]) -> Result<DatabricksTokens, DatabricksError> {
     let invalid = || DatabricksError::InvalidCredentialData;
     let value: Value = serde_json::from_slice(bytes).map_err(|_| invalid())?;
@@ -203,14 +167,10 @@ fn string_field<'a>(object: &'a Map<String, Value>, key: &str) -> Option<&'a str
     object.get(key).and_then(Value::as_str)
 }
 
-/// Foundation's `Date` encoding of `unix_ms`.
 fn seconds_since_reference_date(unix_ms: u64) -> f64 {
     (f64_from_ms(unix_ms) - f64_from_ms(APPLE_REFERENCE_DATE_UNIX_MS)) / 1000.0
 }
 
-/// The Unix-ms instant for Foundation seconds since the reference date. Instants before the Unix
-/// epoch (Swift's `Date.distantPast`, which debug fault injection stores) clamp to 0: still
-/// expired, which is all the token manager needs to know.
 fn unix_ms_from_reference_seconds(seconds: f64) -> Option<u64> {
     if !seconds.is_finite() {
         return None;

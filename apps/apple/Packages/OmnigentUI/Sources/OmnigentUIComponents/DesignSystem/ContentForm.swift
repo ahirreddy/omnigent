@@ -25,29 +25,8 @@ public final class ContentToggle: NativeSlot {
     super.init(frame: .zero)
     toggle.configureAccessibility(id: identifier, label: title)
     toggle.isEnabled = context.isEnabled
-    #if os(macOS)
-      toggle.setButtonType(.switch)
-      toggle.title = title
-      toggle.font = context.font(.body)
-      toggle.target = self
-      toggle.action = #selector(changed)
-      content = toggle
-    #else
-      toggle.onChange = { selection.value = $0 }
-      let row = NativeStack(.horizontal, spacing: Theme.Spacing.small)
-      row.append(contentLabel(title, font: context.font(.body)), share: 1)
-      row.append(toggle)
-      content = row
-    #endif
-    observer.bind(
-      { selection.value },
-      update: { [weak toggle] value in
-        #if os(macOS)
-          toggle?.state = value ? .on : .off
-        #else
-          toggle?.isOn = value
-        #endif
-      })
+    configurePlatformToggle(title, in: context)
+    observer.bind({ selection.value }, update: { [weak self] value in self?.syncToggle(value) })
   }
 
   /// Unavailable coder initializer.
@@ -56,10 +35,6 @@ public final class ContentToggle: NativeSlot {
 
   /// Controls whether the user can change the selection.
   public func setEnabled(_ enabled: Bool) { toggle.isEnabled = enabled }
-
-  #if os(macOS)
-    @objc private func changed() { selection.value = toggle.state == .on }
-  #endif
 }
 
 extension NativeViewContext {
@@ -78,29 +53,29 @@ extension NativeViewContext {
   /// Groups controls on a card under an optional heading.
   public func formSection(_ title: String? = nil, views: [NativeView] = []) -> NativeStack {
     let section = NativeStack(
-      .vertical, spacing: Theme.Spacing.medium, insets: ContentInsets(Theme.Spacing.large))
+      .vertical, spacing: Theme.Spacing.medium, insets: ContentInsets(Theme.Spacing.large),
+      views: (title.map { [formHeading($0)] } ?? []) + views)
     section.backdrop = ThemeBackdrop(.card(tint: .surface, stroke: .border), in: self, radius: 12)
-    if let title { section.append(formHeading(title)) }
-    for view in views { section.append(view) }
     return section
   }
 
   func stackedField(_ title: String, _ control: NativeView) -> NativeView {
-    let label = contentLabel(title, font: font(.callout), color: .secondaryText)
-    return NativeStack(spacing: Theme.Spacing.small, views: [label, control])
+    NativeStack(
+      spacing: Theme.Spacing.small,
+      views: [contentLabel(title, font: font(.callout), color: .secondaryText), control])
   }
 
   /// Presents a labeled choice menu with each option's current availability.
   public func formChoice<Value: Equatable>(
-    _ title: String, selection: NativeValue<Value>,
-    options: [(Value, String)], identifier: String? = nil, stacked: Bool = false,
+    _ title: String, selection: NativeValue<Value>, options: [(Value, String)],
+    identifier: String? = nil, stacked: Bool = false,
     enabled: @escaping @MainActor (Value) -> Bool = { _ in true }
   ) -> NativeView {
     let control = BoundChoicePicker(
       title, selection: selection, options: options, identifier: identifier, stacked: stacked,
       isEnabled: isEnabled && !options.isEmpty, enabled: enabled)
-    if stacked { return stackedField(title, control) }
-    return ContentPair(contentLabel(title, font: font(.body)), control)
+    return stacked
+      ? stackedField(title, control) : ContentPair(contentLabel(title, font: font(.body)), control)
   }
 }
 
@@ -121,17 +96,7 @@ private final class BoundChoicePicker: NativeSlot {
       }
     }
     picker.isEnabled = isEnabled
-    #if os(macOS)
-      picker.lineBreakMode = .byTruncatingTail
-      if stacked { picker.controlSize = .large }
-    #else
-      if stacked {
-        picker.contentHorizontalAlignment = .leading
-        picker.configuration?.background.backgroundColor = .tertiarySystemFill
-        picker.configuration?.contentInsets = NSDirectionalEdgeInsets(
-          top: 10, leading: 12, bottom: 10, trailing: 12)
-      }
-    #endif
+    picker.configureFormStyle(stacked: stacked)
     super.init(frame: .zero)
     content = picker
     observer.bind(
@@ -140,13 +105,7 @@ private final class BoundChoicePicker: NativeSlot {
         guard let picker else { return }
         let index = options.firstIndex { $0.0 == value }
         picker.selectedID = index.map(String.init)
-        #if os(macOS)
-          if index == nil { picker.selectItem(at: -1) }
-        #else
-          let label = index.map { options[$0].1 } ?? title
-          picker.configuration?.title = label
-          picker.configureAccessibility(label: "\(title), \(label)")
-        #endif
+        picker.syncFormSelection(title: title, selectedLabel: index.map { options[$0].1 })
       })
   }
 
@@ -203,9 +162,8 @@ final class ContentFormHost<Input>: NativeSlot {
 extension ContentField {
   /// Retains edits locally while an owner publishes its next snapshot.
   public convenience init(
-    _ prompt: String, value: String, secure: Bool = false,
-    lines: ClosedRange<Int> = 1...1, in context: NativeViewContext,
-    onEdit: @escaping @MainActor (String) -> Void
+    _ prompt: String, value: String, secure: Bool = false, lines: ClosedRange<Int> = 1...1,
+    in context: NativeViewContext, onEdit: @escaping @MainActor (String) -> Void
   ) {
     self.init(
       prompt, text: Self.buffer(value, onEdit: onEdit), secure: secure, lines: lines, in: context)
@@ -236,18 +194,7 @@ class ContentMenuHost: NativeSlot {
     self.entries = entries
     super.init(frame: .zero)
     content = view
-    #if os(iOS)
-      addInteraction(UIContextMenuInteraction(delegate: self))
-      accessibilityCustomActionsBlock = { [weak self] in
-        guard let self else { return [] }
-        return MobileTabMenu.accessible(self.entries(self)).map { item in
-          UIAccessibilityCustomAction(name: item.title) { _ in
-            item.run()
-            return true
-          }
-        }
-      }
-    #endif
+    configurePlatformContextMenu()
   }
 
   @available(*, unavailable)
@@ -274,30 +221,7 @@ class ContentMenuHost: NativeSlot {
   #endif
 }
 
-#if os(iOS)
-  extension ContentMenuHost: UIContextMenuInteractionDelegate {
-    func contextMenuInteraction(
-      _ interaction: UIContextMenuInteraction, configurationForMenuAtLocation location: CGPoint
-    ) -> UIContextMenuConfiguration? {
-      let items = entries(self)
-      guard !items.isEmpty else { return nil }
-      return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { _ in
-        MobileTabMenu.menu(items)
-      }
-    }
-  }
-#endif
-
 extension NativeView {
-  /// Opens the system share interface for the supplied text.
-  public func shareContent(_ text: String) {
-    #if os(macOS)
-      NSSharingServicePicker(items: [text]).show(relativeTo: bounds, of: self, preferredEdge: .minY)
-    #else
-      presentFromFront(UIActivityViewController(activityItems: [text], applicationActivities: nil))
-    #endif
-  }
-
   /// Provides the view's spoken accessibility label.
   public func describeContent(_ label: String) { configureAccessibility(label: label) }
 
@@ -347,15 +271,13 @@ final class ContentPair: NativeLayoutView {
     if let rect = bounds {
       let rtl = isLayoutRightToLeft
       leading.place(
-        in: CGRect(
-          x: rtl ? rect.maxX - titleWidth : rect.minX,
-          y: wraps ? rect.minY : rect.midY - title.height / 2, width: titleWidth,
-          height: title.height))
+        x: rtl ? rect.maxX - titleWidth : rect.minX,
+        y: wraps ? rect.minY : rect.midY - title.height / 2, width: titleWidth,
+        height: title.height)
       trailing.place(
-        in: CGRect(
-          x: rtl ? rect.minX : rect.maxX - actionWidth,
-          y: wraps ? rect.maxY - actionSize.height : rect.midY - actionSize.height / 2,
-          width: actionWidth, height: actionSize.height))
+        x: rtl ? rect.minX : rect.maxX - actionWidth,
+        y: wraps ? rect.maxY - actionSize.height : rect.midY - actionSize.height / 2,
+        width: actionWidth, height: actionSize.height)
     }
     return CGSize(width: width, height: height)
   }
@@ -385,8 +307,7 @@ final class ContentColumn: NativeSlot {
   override func arrange(in rect: CGRect) {
     let area = insets.inset(rect, rtl: isLayoutRightToLeft)
     let width = min(maximum, area.width)
-    content?.place(
-      in: CGRect(x: area.midX - width / 2, y: area.minY, width: width, height: area.height))
+    content?.place(x: area.midX - width / 2, y: area.minY, width: width, height: area.height)
   }
 }
 
@@ -412,11 +333,7 @@ final class ContentColumn: NativeSlot {
         if labels.indices.contains(index) {
           picker.show(labels, selected: index)
         } else {
-          #if os(macOS)
-            picker.selectedSegment = -1
-          #else
-            picker.selectedSegmentIndex = -1
-          #endif
+          picker.clearSelection()
         }
       })
   }
@@ -424,3 +341,101 @@ final class ContentColumn: NativeSlot {
   @available(*, unavailable)
   required init?(coder: NSCoder) { nil }
 }
+
+#if os(macOS)
+  extension ContentToggle {
+    fileprivate func configurePlatformToggle(_ title: String, in context: NativeViewContext) {
+      toggle.setButtonType(.switch)
+      toggle.title = title
+      toggle.font = context.font(.body)
+      toggle.target = self
+      toggle.action = #selector(changed)
+      content = toggle
+    }
+
+    fileprivate func syncToggle(_ value: Bool) { toggle.state = value ? .on : .off }
+    @objc private func changed() { selection.value = toggle.state == .on }
+  }
+
+  extension NativeChoicePicker {
+    fileprivate func configureFormStyle(stacked: Bool) {
+      lineBreakMode = .byTruncatingTail
+      if stacked { controlSize = .large }
+    }
+
+    fileprivate func syncFormSelection(title: String, selectedLabel: String?) {
+      if selectedLabel == nil { selectItem(at: -1) }
+    }
+  }
+
+  extension ContentMenuHost {
+    fileprivate func configurePlatformContextMenu() {}
+  }
+
+  extension NativeView {
+    /// Opens the system share interface for the supplied text.
+    public func shareContent(_ text: String) {
+      NSSharingServicePicker(items: [text]).show(relativeTo: bounds, of: self, preferredEdge: .minY)
+    }
+  }
+#else
+  extension ContentToggle {
+    fileprivate func configurePlatformToggle(_ title: String, in context: NativeViewContext) {
+      toggle.onChange = { [selection] in selection.value = $0 }
+      let row = NativeStack(.horizontal, spacing: Theme.Spacing.small)
+      row.append(contentLabel(title, font: context.font(.body)), share: 1)
+      row.append(toggle)
+      content = row
+    }
+
+    fileprivate func syncToggle(_ value: Bool) { toggle.isOn = value }
+  }
+
+  extension NativeChoicePicker {
+    fileprivate func configureFormStyle(stacked: Bool) {
+      guard stacked else { return }
+      contentHorizontalAlignment = .leading
+      configuration?.background.backgroundColor = .tertiarySystemFill
+      configuration?.contentInsets = NSDirectionalEdgeInsets(
+        top: 10, leading: 12, bottom: 10, trailing: 12)
+    }
+
+    fileprivate func syncFormSelection(title: String, selectedLabel: String?) {
+      let label = selectedLabel ?? title
+      configuration?.title = label
+      configureAccessibility(label: "\(title), \(label)")
+    }
+  }
+
+  extension ContentMenuHost: UIContextMenuInteractionDelegate {
+    fileprivate func configurePlatformContextMenu() {
+      addInteraction(UIContextMenuInteraction(delegate: self))
+      accessibilityCustomActionsBlock = { [weak self] in
+        guard let self else { return [] }
+        return MobileTabMenu.accessible(self.entries(self)).map { item in
+          UIAccessibilityCustomAction(name: item.title) { _ in
+            item.run()
+            return true
+          }
+        }
+      }
+    }
+
+    func contextMenuInteraction(
+      _ interaction: UIContextMenuInteraction, configurationForMenuAtLocation location: CGPoint
+    ) -> UIContextMenuConfiguration? {
+      let items = entries(self)
+      guard !items.isEmpty else { return nil }
+      return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { _ in
+        MobileTabMenu.menu(items)
+      }
+    }
+  }
+
+  extension NativeView {
+    /// Opens the system share interface for the supplied text.
+    public func shareContent(_ text: String) {
+      presentFromFront(UIActivityViewController(activityItems: [text], applicationActivities: nil))
+    }
+  }
+#endif

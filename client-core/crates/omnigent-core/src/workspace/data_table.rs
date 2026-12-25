@@ -1,15 +1,11 @@
-//! The read-only table preview of data files: delimited text (`.csv`, `.tsv`) parsed here, and
-//! the records the apps read from Excel workbooks and Parquet files.
-//!
-//! Parsed as the web's `web/src/shell/dataTable.ts` does: the delimiter sniffed from the first
-//! records, RFC 4180 quoting, each column's type, and bounds that keep a wide or long file cheap
-//! to show. Sorting and filtering apply only to the rows the table keeps.
+//! The read-only table preview of data files: delimited text (`.csv`, `.tsv`) parsed here, and the records the apps read from Excel workbooks and Parquet files.
 
 use std::cmp::Ordering;
 use std::iter::Peekable;
 use std::str::Chars;
 
 use super::content::{FileBody, FileContent};
+use crate::macros::{pub_enums, pub_structs};
 
 /// Rows the preview keeps; the rest are only counted.
 pub const DATA_TABLE_MAX_ROWS: usize = 1000;
@@ -26,49 +22,36 @@ const CANDIDATE_DELIMITERS: [char; 4] = [',', ';', '\t', '|'];
 const SNIFF_RECORDS: usize = 20;
 const UTF8: &str = "utf-8";
 
-/// What a column holds, inferred from its non-empty cells.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-#[cfg_attr(feature = "uniffi", uniffi(name = "WorkspaceDataColumnType"))]
-pub enum DataColumnType {
-    /// Every cell is a number, `1,234.5` or `25%` included.
-    Number,
-    /// Every cell is an ISO date or date and time.
-    Date,
-    /// Anything else.
-    Text,
+pub_enums! {
+    /// What a column holds, inferred from its non-empty cells.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+    #[cfg_attr(feature = "uniffi", derive(uniffi::Enum), uniffi(name = "WorkspaceDataColumnType"))]
+    pub enum DataColumnType {
+        Number => "Every cell is a number, `1,234.5` or `25%` included.",
+        Date => "Every cell is an ISO date or date and time.",
+        Text => "Anything else.",
+    }
 }
 
-/// A delimited file as the table preview shows it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DataTable {
-    /// Column names: the first record, with `column N` for columns past it.
-    pub header: Vec<String>,
-    /// The kept rows, each padded to the header's width.
-    pub rows: Vec<Vec<String>>,
-    /// Data rows in the content, kept or not.
-    pub total_rows: usize,
-    /// Fields in the content's widest row, kept or not.
-    pub total_columns: usize,
-    /// Each column's type.
-    pub column_types: Vec<DataColumnType>,
-    /// The delimiter, for example `,`.
-    pub delimiter: char,
-    /// How the bytes were decoded, for example `utf-8` or `windows-1252`.
-    pub encoding: String,
-    /// The format or a non-UTF-8 encoding the summary names, for example `windows-1252` or
-    /// `Parquet`; empty for UTF-8 delimited text.
-    pub description: String,
-    /// Text past the budget was cut from a column name or the first row.
-    pub text_cut: bool,
-    /// The server sent only the start of the file, so `total_rows` is a lower bound.
-    pub truncated: bool,
+pub_structs! {
+    /// A delimited file as the table preview shows it.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct DataTable {
+        pub header: Vec<String> => "Column names: the first record, with `column N` for columns past it.",
+        pub rows: Vec<Vec<String>> => "The kept rows, each padded to the header's width.",
+        pub total_rows: usize => "Data rows in the content, kept or not.",
+        pub total_columns: usize => "Fields in the content's widest row, kept or not.",
+        pub column_types: Vec<DataColumnType> => "Each column's type.",
+        pub delimiter: char => "The delimiter, for example `,`.",
+        pub encoding: String => "How the bytes were decoded, for example `utf-8` or `windows-1252`.",
+        pub description: String => "The format or a non-UTF-8 encoding the summary names, for example `windows-1252` or `Parquet`; empty for UTF-8 delimited text.",
+        pub text_cut: bool => "Text past the budget was cut from a column name or the first row.",
+        pub truncated: bool => "The server sent only the start of the file, so `total_rows` is a lower bound.",
+    }
 }
 
 impl DataTable {
-    /// Each kept row's place in `column`'s ascending order: 0 for an empty cell, else from 1,
-    /// equal cells sharing a rank. Sorting rows by rank, then by file order, sorts them as the
-    /// web's table does in either direction, with empty cells last.
+    /// Each kept row's place in `column`'s ascending order: 0 for an empty cell, else from 1, equal cells sharing a rank.
     #[must_use]
     pub fn column_ranks(&self, column: usize) -> Vec<u32> {
         let column_type = self
@@ -113,7 +96,6 @@ pub enum SpreadsheetFormat {
     Parquet,
 }
 
-/// The extension of `path`'s file name, when the name has one after its first character.
 fn extension(path: &str) -> Option<&str> {
     let name = path.rsplit('/').next().unwrap_or_default();
     name.rfind('.')
@@ -143,8 +125,7 @@ pub fn spreadsheet_format(path: &str) -> Option<SpreadsheetFormat> {
     }
 }
 
-/// A data file's bytes as text, and the encoding used: UTF-16 by its byte-order mark, else
-/// strict UTF-8, else Windows-1252. The text has no byte-order mark.
+/// A data file's bytes as text, and the encoding used: UTF-16 by its byte-order mark, else strict UTF-8, else Windows-1252.
 #[must_use]
 pub fn decode_data_file(bytes: &[u8]) -> (String, &'static str) {
     if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
@@ -180,7 +161,6 @@ fn utf16(bytes: &[u8], unit: fn([u8; 2]) -> u16) -> String {
     text
 }
 
-/// A Windows-1252 byte's character, as the WHATWG decoder maps it.
 fn windows_1252(byte: u8) -> char {
     const HIGH: [char; 32] = [
         '\u{20ac}', '\u{81}', '\u{201a}', '\u{192}', '\u{201e}', '\u{2026}', '\u{2020}',
@@ -199,10 +179,6 @@ fn windows_1252(byte: u8) -> char {
 }
 
 /// The delimiter of a delimited file; a `.tsv` file is tab-separated.
-///
-/// Otherwise each candidate splits the first records; one wins when at least half of them share
-/// a field count above one, preferring the most agreement, then the most fields. A single-column
-/// file falls back to a comma.
 #[must_use]
 pub fn detect_delimiter(text: &str, path: &str) -> char {
     if path.to_lowercase().ends_with(".tsv") {
@@ -244,9 +220,7 @@ pub fn detect_delimiter(text: &str, path: &str) -> char {
     best.0
 }
 
-/// A delimited file for the table preview, or `None` when it has no header row. The first
-/// record is the header; short rows are padded and long ones keep their extra cells under
-/// generated column names.
+/// A delimited file for the table preview, or `None` when it has no header row.
 #[must_use]
 pub fn parse_data_table(text: &str, path: &str, encoding: &str) -> Option<DataTable> {
     let delimiter = detect_delimiter(text, path);
@@ -286,14 +260,7 @@ pub fn parse_data_table(text: &str, path: &str, encoding: &str) -> Option<DataTa
                 .unwrap_or_else(|| format!("column {}", index + 1))
         })
         .collect();
-    let column_types = (0..width)
-        .map(|index| {
-            infer_column_type(
-                rows.iter()
-                    .map(|row| row.get(index).map_or("", String::as_str)),
-            )
-        })
-        .collect();
+    let column_types = infer_column_types(&rows, width);
     Some(DataTable {
         header: columns,
         rows,
@@ -313,11 +280,6 @@ pub fn parse_data_table(text: &str, path: &str, encoding: &str) -> Option<DataTa
 }
 
 /// The table of records read from a workbook sheet or a Parquet file (web `tableFromRecords`).
-///
-/// `None` without a header row. The first record is the header: names are cut at
-/// [`DATA_TABLE_MAX_NAME_CHARS`] and blank ones labeled `column N`. One text budget covers the
-/// names and the kept rows, which stay a prefix: the first row is kept with its text cut when
-/// it alone is past the budget.
 #[must_use]
 pub fn table_from_records(
     records: Vec<Vec<String>>,
@@ -371,14 +333,7 @@ pub fn table_from_records(
     for row in &mut rows {
         row.resize(width, String::new());
     }
-    let column_types = (0..width)
-        .map(|index| {
-            infer_column_type(
-                rows.iter()
-                    .map(|row| row.get(index).map_or("", String::as_str)),
-            )
-        })
-        .collect();
+    let column_types = infer_column_types(&rows, width);
     Some(DataTable {
         header: columns,
         rows,
@@ -393,8 +348,17 @@ pub fn table_from_records(
     })
 }
 
-/// `cells` fitted to `budget` characters: whole until one doesn't fit, which is cut and ends in
-/// `…`; the cells after it are left blank.
+fn infer_column_types(rows: &[Vec<String>], width: usize) -> Vec<DataColumnType> {
+    (0..width)
+        .map(|index| {
+            infer_column_type(
+                rows.iter()
+                    .map(|row| row.get(index).map_or("", String::as_str)),
+            )
+        })
+        .collect()
+}
+
 fn cut_to_budget(cells: Vec<String>, budget: usize) -> Vec<String> {
     let mut left = budget;
     cells
@@ -442,11 +406,9 @@ struct Records {
     kept: Vec<Vec<String>>,
     count: usize,
     widest: usize,
-    /// The first records' field counts, for sniffing.
     field_counts: Vec<usize>,
 }
 
-/// The record being read and what has been kept so far.
 #[allow(
     clippy::struct_excessive_bools,
     reason = "the parser's independent flags, as the web's parser keeps them"
@@ -457,11 +419,8 @@ struct RecordReader {
     out: Records,
     field_count: usize,
     kept_chars: usize,
-    /// Characters of the current record's kept fields.
     record_chars: usize,
-    /// Some of the current record's text was left out for the budget.
     record_overflowed: bool,
-    /// Past the kept records, fields are only counted, never built.
     keeping: bool,
     fields: Vec<String>,
     field: String,
@@ -488,12 +447,10 @@ impl RecordReader {
         }
     }
 
-    /// Whether the field being read is kept: past `keep_fields`, it is only counted.
     const fn keeping_field(&self) -> bool {
         self.keeping && self.fields.len() < self.options.keep_fields
     }
 
-    /// Appends to the field while the record's text fits what's left of the budget.
     fn append(&mut self, char: char) {
         self.field_has_chars = true;
         if !self.keeping_field() {
@@ -553,11 +510,6 @@ impl RecordReader {
     }
 }
 
-/// Splits delimited text into records (RFC 4180: quoted fields may hold the delimiter, newlines
-/// and doubled quotes). Records are counted up to `scan_records`; the first `keep_records` are
-/// kept while their text fits in `keep_chars`, so the kept records are always a prefix. The
-/// first record is kept, its text cut at the budget. Each kept record keeps at most
-/// `keep_fields` fields; `widest` counts every record's fields.
 fn parse_records(text: &str, delimiter: char, options: RecordOptions) -> Records {
     let mut reader = RecordReader::new(options);
     let mut chars: Peekable<Chars<'_>> = text.chars().peekable();
@@ -643,8 +595,6 @@ pub fn compare_cells(a: &str, b: &str, column_type: DataColumnType) -> Ordering 
     }
 }
 
-/// A number cell held exactly, so integers past a float's precision still order: the value is
-/// `0.digits × 10^magnitude`, with `digits` free of leading and trailing zeros and empty for zero.
 #[derive(Debug, PartialEq, Eq)]
 struct CellNumber {
     negative: bool,
@@ -652,8 +602,6 @@ struct CellNumber {
     magnitude: i64,
 }
 
-/// The number a cell holds, `25%` as 0.25: an optional sign, digits (grouped by commas in
-/// threes, or not), an optional fraction and exponent, and an optional percent sign.
 fn cell_number(value: &str) -> Option<CellNumber> {
     let mut rest = value.trim();
     let negative = rest.starts_with('-');
@@ -718,7 +666,6 @@ fn cell_number(value: &str) -> Option<CellNumber> {
     })
 }
 
-/// The leading ASCII digits of `text`, and what follows them.
 fn split_digits(text: &str) -> (&str, &str) {
     let end = text
         .find(|char: char| !char.is_ascii_digit())
@@ -747,13 +694,9 @@ fn compare_numbers(a: &CellNumber, b: &CellNumber) -> Ordering {
 }
 
 const PHANTOM_LEAP_DAY: &str = "1900-02-29";
-/// 1900-03-01, in milliseconds since the epoch.
 const MARCH_1_1900: i64 = -2_203_891_200_000;
 const DAY_MILLIS: i64 = 86_400_000;
 
-/// A date cell's sort key: its time in milliseconds, then a tie-breaker. Excel's phantom
-/// 1900-02-29 takes the last millisecond of Feb 28, its time of day breaking the tie, so it sorts
-/// after Feb 28 and before Mar 1.
 fn date_sort_key(value: &str) -> Option<(i64, i64)> {
     let text = value.trim();
     if let Some(rest) = text.strip_prefix(PHANTOM_LEAP_DAY) {
@@ -765,9 +708,6 @@ fn date_sort_key(value: &str) -> Option<(i64, i64)> {
     cell_date(text).map(|millis| (millis, 0))
 }
 
-/// A date cell's time in milliseconds since the epoch: `YYYY-MM-DD`, optionally with a time
-/// (`T` or a space, then `HH:MM`, seconds and a fraction) and an offset. A date or time without
-/// an offset reads as UTC, so a date sorts as the midnight starting it in any time zone.
 fn cell_date(value: &str) -> Option<i64> {
     let text = value.trim();
     let (date, time) = match text.find(['T', ' ']) {
@@ -788,11 +728,10 @@ fn cell_date(value: &str) -> Option<i64> {
         Some(time) => time_of_day(time)?,
         None => (0, 0),
     };
-    let days = days_from_civil(year, month, day);
+    let days = crate::schedule::days_from_civil(year, month, day);
     Some(days * 86_400_000 + millis - offset_minutes * 60_000)
 }
 
-/// Milliseconds into the day and the offset in minutes, from `HH:MM[:SS[.fff]][Z|±HH[:]MM]`.
 fn time_of_day(time: &str) -> Option<(i64, i64)> {
     let (hours, rest) = take_digits(time, 2)?;
     let (minutes, mut rest) = take_digits(rest.strip_prefix(':')?, 2)?;
@@ -834,12 +773,10 @@ fn time_of_day(time: &str) -> Option<(i64, i64)> {
     ))
 }
 
-/// The number in the first `width` characters of `text` when they are ASCII digits, and the rest.
 fn take_digits(text: &str, width: usize) -> Option<(i64, &str)> {
     Some((fixed_number(text.get(..width)?, width)?, text.get(width..)?))
 }
 
-/// `text` as a number when it is exactly `width` ASCII digits.
 fn fixed_number(text: &str, width: usize) -> Option<i64> {
     (text.len() == width && text.bytes().all(|byte| byte.is_ascii_digit()))
         .then(|| text.parse().ok())
@@ -855,20 +792,6 @@ const fn days_in_month(year: i64, month: i64) -> i64 {
     }
 }
 
-/// Days from 1970-01-01 to a proleptic Gregorian date.
-const fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
-    let year = if month <= 2 { year - 1 } else { year };
-    let era = year.div_euclid(400);
-    let year_of_era = year - era * 400;
-    let month_index = (month + 9) % 12;
-    let day_of_year = (153 * month_index + 2) / 5 + day - 1;
-    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
-    era * 146_097 + day_of_era - 719_468
-}
-
-/// Text in natural order, as `localeCompare` with numeric collation and base sensitivity orders
-/// it: digit runs by value, letters without regard to case, spaces before punctuation before
-/// digits before letters.
 fn natural_compare(a: &str, b: &str) -> Ordering {
     let (mut a, mut b) = (a.chars().peekable(), b.chars().peekable());
     loop {

@@ -29,7 +29,7 @@ pub use omnigent_protocol::sessions::StartupDelivery;
 use crate::client::ClientCore;
 use crate::creation::{FirstMessage, SandboxLaunch, SandboxProfileName};
 use crate::errors::{CoreError, core_error};
-use crate::macros::{export_fns, ffi_records, map_struct, session_methods, struct_from};
+use crate::macros::{export_fns, ffi_enums, ffi_records, map_struct, session_methods, struct_from};
 
 ffi_records! {
     /// Typed presentation of a non-text transcript row.
@@ -128,29 +128,14 @@ ffi_records! {
     }
 }
 
-/// One edit to the transcript row list.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
-#[allow(missing_docs, reason = "variants mirror reducer row operations")]
-pub enum RowOp {
-    Insert { index: u32, row: Row },
-    Update { index: u32, row: Row },
-    Remove { id: String },
-}
-
-/// How a side chat's first message reaches an agent.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
-#[allow(missing_docs, reason = "variants mirror side-chat delivery strategies")]
-pub enum SideChatDelivery {
-    ForkThenSend,
-    SendToParent,
-}
-
-/// Outcome of a side chat's first message.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
-#[allow(missing_docs, reason = "variants mirror side-chat startup outcomes")]
-pub enum StartedSideChat {
-    Created { side_chat: CreatedSideChat },
-    AwaitingFork,
+ffi_enums! {
+    /// One edit to the transcript row list.
+    pub enum RowOp { Insert { index: u32, row: Row }, Update { index: u32, row: Row }, Remove { id: String } }
+    /// How a side chat's first message reaches an agent.
+    [Clone, Copy, PartialEq, Eq]
+    pub enum SideChatDelivery { ForkThenSend, SendToParent }
+    /// Outcome of a side chat's first message.
+    pub enum StartedSideChat { Created { side_chat: CreatedSideChat }, AwaitingFork }
 }
 
 struct_from!(core::Activity => Activity {
@@ -345,19 +330,11 @@ export_fns! {
         Ok(rows)
     };
     /// Computes the Tasks tab state from journal entries and native tasks.
-    fn tasks_view(
-        entries: Vec<JournalEntry>,
-        native_tasks: Vec<NativeTask>,
-        native_markers: Vec<String>,
-        context: TasksContext,
-    ) -> TasksView => {
+    fn tasks_view(entries: Vec<JournalEntry>, native_tasks: Vec<NativeTask>, native_markers: Vec<String>, context: TasksContext) -> TasksView => {
         let markers: BTreeSet<String> = native_markers.into_iter().collect();
         let shown = view::tasks_view(&entries, &native_tasks, &markers, context);
         map_struct!(shown => TasksView {
-            same: [
-                plan_name, workflow_id, from_plan, native, updated_at, summary, preview, paused,
-                can_stop, stopping, can_continue,
-            ],
+            same: [plan_name, workflow_id, from_plan, native, updated_at, summary, preview, paused, can_stop, stopping, can_continue],
             set: {
                 finished: u32::try_from(shown.finished).unwrap_or(u32::MAX),
                 counts: shown.counts.into_iter().map(|(state, text)| TaskCount { state, text }).collect(),
@@ -369,38 +346,23 @@ export_fns! {
     fn merge_journal_entries(entries: Vec<JournalEntry>, added: Vec<JournalEntry>) -> Vec<JournalEntry>
         => journal::merge_journal_entries(&[&entries, &added]);
     /// Returns the message sent by the plan play control.
-    fn continue_plan_message(plan_name: Option<String>) -> String
-        => journal_messages::continue_plan_message(plan_name.as_deref());
+    fn continue_plan_message(plan_name: Option<String>) -> String => journal_messages::continue_plan_message(plan_name.as_deref());
     /// Returns the message sent by the plan stop control.
-    fn stop_plan_message(plan_name: Option<String>) -> String
-        => journal_messages::stop_plan_message(plan_name.as_deref());
+    fn stop_plan_message(plan_name: Option<String>) -> String => journal_messages::stop_plan_message(plan_name.as_deref());
     /// Returns the initial draft and delivery mode for a side chat.
     fn side_chat_start(harness: Option<String>, quote: Option<String>) -> SideChatStart
         => tools::side_chat_start(harness.as_deref(), quote.as_deref()).into();
     /// Returns whether `text` asks the agent to fork a side chat.
-    fn message_forks_side_chat(harness: Option<String>, text: String) -> bool
-        => tools::message_forks_side_chat(harness.as_deref(), &text);
+    fn message_forks_side_chat(harness: Option<String>, text: String) -> bool => tools::message_forks_side_chat(harness.as_deref(), &text);
     /// Returns whether a session offers side chats to its viewer.
-    fn offers_side_chat(
-        harness: Option<String>,
-        side_chat_allowed: Option<bool>,
-        permission_level: Option<i64>,
-    ) -> bool => tools::offers_side_chat(harness.as_deref(), side_chat_allowed, permission_level);
+    fn offers_side_chat(harness: Option<String>, side_chat_allowed: Option<bool>, permission_level: Option<i64>) -> bool
+        => tools::offers_side_chat(harness.as_deref(), side_chat_allowed, permission_level);
     /// Returns whether Codex plan mode applies and is active.
     fn codex_plan_mode(wrapper: Option<String>, collaboration_mode: Option<String>) -> Option<bool>
         => tools::codex_plan_mode(wrapper.as_deref(), collaboration_mode.as_deref());
     /// Returns how a session takes a goal, if supported.
-    fn goal_control(
-        wrapper: Option<String>,
-        harness: Option<String>,
-        agent_name: Option<String>,
-        parent_id: Option<String>,
-    ) -> Option<GoalControl> => tools::goal_control(
-        wrapper.as_deref(),
-        harness.as_deref(),
-        agent_name.as_deref(),
-        parent_id.as_deref(),
-    );
+    fn goal_control(wrapper: Option<String>, harness: Option<String>, agent_name: Option<String>, parent_id: Option<String>) -> Option<GoalControl>
+        => tools::goal_control(wrapper.as_deref(), harness.as_deref(), agent_name.as_deref(), parent_id.as_deref());
 }
 
 session_methods! {
@@ -413,8 +375,7 @@ session_methods! {
     /// Reads a page of raw JSON items for `session_id`.
     fwd raw_session_items(session_id: String = r, after: Option<String> = d) -> RawSessionItemsPage;
     /// Returns kept stream log events for `session_id`.
-    fn session_stream_log(session_id: String, after: Option<u64>) -> Vec<StreamLogEvent>
-        => |s| s.stream_log(&session_id, after);
+    fn session_stream_log(session_id: String, after: Option<u64>) -> Vec<StreamLogEvent> => |s| s.stream_log(&session_id, after);
     /// Reads `session_id`'s journal in position order.
     fwd session_journal(session_id: String = r) -> Vec<JournalEntry>;
     /// Reads journal entries after `after_id` for `session_id`.
@@ -422,13 +383,7 @@ session_methods! {
     /// Lists visible side chats for `session_id`.
     fwd list_side_chats(session_id: String = r) -> Vec<String>;
     /// Sends a new side chat's first message.
-    async fn start_side_chat(
-        session_id: String,
-        harness: Option<String>,
-        text: String,
-        model_override: Option<String>,
-        reasoning_effort: Option<String>,
-    ) -> StartedSideChat => into |s| async move {
+    async fn start_side_chat(session_id: String, harness: Option<String>, text: String, model_override: Option<String>, reasoning_effort: Option<String>) -> StartedSideChat => into |s| async move {
         let config = tools::SideChatConfig { model_override, reasoning_effort };
         s.start_side_chat(&session_id, harness.as_deref(), &text, &config).await
     };
@@ -439,28 +394,15 @@ session_methods! {
     /// Refreshes the native goal for `session_id`.
     fwd refresh_session_goal(session_id: String = r, strict: bool) -> Option<SessionGoal> => opt;
     /// Sets the session's goal.
-    fwd set_session_goal(
-        session_id: String = r,
-        objective: String = r,
-        token_budget: Option<u64>,
-        active: Option<bool>,
-    ) -> Option<SessionGoal> => opt;
+    fwd set_session_goal(session_id: String = r, objective: String = r, token_budget: Option<u64>, active: Option<bool>) -> Option<SessionGoal> => opt;
     /// Pauses or resumes the session's goal.
     fwd set_session_goal_active(session_id: String = r, active: bool) -> Option<SessionGoal> => opt;
     /// Clears the session's goal.
     fwd clear_session_goal(session_id: String = r) -> bool;
     /// Reads the `/mcp` panel for `session_id`.
-    async fn session_mcp_panel(
-        session_id: String,
-        agent_id: Option<String>,
-        harness: Option<String>,
-        host_id: Option<String>,
-    ) -> McpPanel => |s| async move {
+    async fn session_mcp_panel(session_id: String, agent_id: Option<String>, harness: Option<String>, host_id: Option<String>) -> McpPanel => |s| async move {
         s.session_mcp_panel(mcp_core::McpPanelSession {
-            session_id: &session_id,
-            agent_id: agent_id.as_deref(),
-            harness: harness.as_deref(),
-            host_id: host_id.as_deref(),
+            session_id: &session_id, agent_id: agent_id.as_deref(), harness: harness.as_deref(), host_id: host_id.as_deref(),
         }).await
     };
     /// Dismisses a quick answer in `session_id`'s terminal.

@@ -1,17 +1,4 @@
 //! Decision (elicitation) cards: elicitation schema to typed form to resolve body.
-//!
-//! - [`Decision::from_request`] turns a wire [`ElicitationRequest`] into a card: a binary
-//!   approval (with any permission options the request advertises), a single-field choice, a
-//!   typed [`DecisionForm`], a page to complete (URL mode), or an [`UnsupportedReason`]. Anything
-//!   it cannot render exactly fails closed; it never becomes a binary approval.
-//! - [`resolve`]: a [`DecisionResponse`] is checked against the card and becomes the MCP
-//!   `ElicitationResult` body, and the request the host sends.
-//! - [`ledger`]: the pending cards one session shows, with exact-id resolution and tombstones so
-//!   a resolved card can never come back from a replay or a stale snapshot.
-//!
-//! Port of `NativeLab`'s `DecisionForm.swift`, `ElicitationWire` (`LocalServerLiveModels.swift`)
-//! and the resolve paths of `LocalServerSessionClient` and `DemoSessionClient`, plus the web
-//! `ApprovalCard` permission variants (Codex persistence, Antigravity, auto mode, directories).
 
 mod changes;
 pub mod form;
@@ -25,6 +12,7 @@ use omnigent_protocol::{ElicitationAction, ElicitationMode, ElicitationRequest};
 use serde_json::{Map, Value, json};
 use url::Url;
 
+use crate::macros::{pub_enums, pub_structs};
 pub use changes::{FileChange, FileChangeKind};
 pub use form::{
     AnswerError, DecisionForm, FieldKind, FormError, FormField, FormOption, FormProblem,
@@ -45,70 +33,34 @@ pub use text_format::TextFormat;
 const AGY_PERMISSION_PHASE: &str = "agy_permission";
 const ASK_USER_QUESTION_CALL: &str = "AskUserQuestion(";
 const PRE_TOOL_USE_PHASE: &str = "pre_tool_use";
-/// Native permission hooks whose bridge hands a decline's `content.feedback` to the agent as the
-/// denial reason (the server's `PermissionRequest` hook route for Claude and Devin). Other
-/// harnesses drop it, so they are not offered feedback.
 const FEEDBACK_POLICIES: [&str; 2] = ["claude_native_permission", "devin_native_permission"];
 
-/// What a card asks for.
-#[derive(Debug, Clone, PartialEq)]
-pub enum DecisionKind {
-    /// Approve or decline, plus whatever [`PermissionOptions`] the request advertises.
-    Approval,
-    /// One answer from `options`, posted under `answer_key` (a single-field enum schema).
-    Choice {
-        /// The `content` key.
-        answer_key: String,
-        /// The offered answers, in schema order.
-        options: Vec<String>,
-    },
-    /// A typed multi-field form or an `AskUserQuestion` form.
-    Form(DecisionForm),
-    /// URL mode: the user completes the request on a page, then answers Done (accept) or
-    /// Decline. The page is a safe `http(s)` URL that is only ever opened explicitly.
-    ExternalPage {
-        /// The page.
-        url: String,
-    },
-    /// Cannot be answered in the native app.
-    Unsupported {
-        /// Why.
-        reason: UnsupportedReason,
-        /// A safe `http(s)` confirmation page the user may open explicitly. Never opened
-        /// automatically.
-        external_url: Option<String>,
-    },
-}
-
-/// Why a card cannot be answered natively. The display text is user-facing and names what the
-/// app cannot do.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum UnsupportedReason {
-    /// `requestedSchema` is not an object.
-    #[error(
-        "This form's schema is not a JSON object, so the app cannot show its fields. Continue in the web app."
-    )]
-    NonObjectSchema,
-    /// The schema cannot become a native form.
-    #[error("The app cannot show this form exactly: {0}. Continue in the web app.")]
-    Schema(FormError),
-    /// The `AskUserQuestion` payload cannot become a native form.
-    #[error("The app cannot show this question exactly: {0}. Continue in the web app.")]
-    Question(FormError),
-    /// A page address that is not a credential-free `http(s)` URL.
-    #[error(
-        "This request's page address is not a plain http or https link, so the app will not open it. Continue in the web app."
-    )]
-    UnsafeConfirmationUrl,
-    /// URL mode without a page address.
-    #[error("This request asks you to open a page but did not say which. Continue in the web app.")]
-    MissingConfirmationUrl,
-    /// A `mode` this client does not know.
-    #[error("This request uses the {mode:?} mode, which the app does not support yet.")]
-    UnknownMode {
-        /// The mode as sent.
-        mode: String,
-    },
+pub_enums! {
+    /// What a card asks for.
+    #[derive(Debug, Clone, PartialEq)]
+    pub enum DecisionKind {
+        Approval => "Approve or decline, plus whatever [`PermissionOptions`] the request advertises.",
+        Choice {
+            answer_key: String => "The `content` key.",
+            options: Vec<String> => "The offered answers, in schema order.",
+        } => "One answer from `options`, posted under `answer_key` (a single-field enum schema).",
+        Form(DecisionForm) => "A typed multi-field form or an `AskUserQuestion` form.",
+        ExternalPage { url: String => "The page." } => "URL mode: the user completes the request on a page, then answers Done (accept) or Decline.",
+        Unsupported {
+            reason: UnsupportedReason => "Why.",
+            external_url: Option<String> => "A safe `http(s)` confirmation page the user may open explicitly.",
+        } => "Cannot be answered in the native app.",
+    }
+    /// Why a card cannot be answered natively.
+    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+    pub enum UnsupportedReason {
+        #[error("This form's schema is not a JSON object, so the app cannot show its fields. Continue in the web app.")] NonObjectSchema => "`requestedSchema` is not an object.",
+        #[error("The app cannot show this form exactly: {0}. Continue in the web app.")] Schema(FormError) => "The schema cannot become a native form.",
+        #[error("The app cannot show this question exactly: {0}. Continue in the web app.")] Question(FormError) => "The `AskUserQuestion` payload cannot become a native form.",
+        #[error("This request's page address is not a plain http or https link, so the app will not open it. Continue in the web app.")] UnsafeConfirmationUrl => "A page address that is not a credential-free `http(s)` URL.",
+        #[error("This request asks you to open a page but did not say which. Continue in the web app.")] MissingConfirmationUrl => "URL mode without a page address.",
+        #[error("This request uses the {mode:?} mode, which the app does not support yet.")] UnknownMode { mode: String => "The mode as sent." } => "A `mode` this client does not know.",
+    }
 }
 
 /// Codex and Antigravity persistence scopes (`_meta.persist` on accept).
@@ -157,56 +109,46 @@ impl RememberScope {
     }
 }
 
-/// A Codex command approval (`params.command` and friends).
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-pub struct CommandApproval {
-    /// The command line.
-    pub command: String,
-    /// Working directory.
-    pub cwd: Option<String>,
-    /// Why the agent wants to run it.
-    pub reason: Option<String>,
+pub_structs! {
+    /// A Codex command approval (`params.command` and friends).
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+    pub struct CommandApproval {
+        pub command: String => "The command line.",
+        pub cwd: Option<String> => "Working directory.",
+        pub reason: Option<String> => "Why the agent wants to run it.",
+    }
+    /// Antigravity permission details (`phase == "agy_permission"`).
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+    pub struct AntigravityPermission {
+        pub action_description: Option<String> => "What Antigravity says it wants to do.",
+        pub always_allow_pattern: Option<String> => "The command prefix Antigravity offers to always allow.",
+    }
 }
 
-/// Antigravity permission details (`phase == "agy_permission"`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-pub struct AntigravityPermission {
-    /// What Antigravity says it wants to do.
-    pub action_description: Option<String>,
-    /// The command prefix Antigravity offers to always allow. Only when present may the card
-    /// offer the session and always persistence choices.
-    pub always_allow_pattern: Option<String>,
+pub_enums! {
+    /// Where a verdict a native terminal must confirm stands (`native_delivery.state`).
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+    #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+    pub enum NativeDeliveryState {
+        Ready => "`ready`: waiting for a verdict.",
+        Sending => "`sending`: a verdict is on its way to the terminal; the card waits for its receipt.",
+        Unconfirmed => "`unconfirmed`: the terminal never confirmed the verdict; only that verdict may be resent.",
+    }
 }
 
-/// Where a verdict a native terminal must confirm stands (`native_delivery.state`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-pub enum NativeDeliveryState {
-    /// `ready`: waiting for a verdict.
-    Ready,
-    /// `sending`: a verdict is on its way to the terminal; the card waits for its receipt.
-    Sending,
-    /// `unconfirmed`: the terminal never confirmed the verdict; only that verdict may be resent.
-    Unconfirmed,
-}
-
-/// `params.native_delivery`: a native terminal (Kiro) applies the verdict and confirms it, so the
-/// card stays pending until it does. Every answer carries `_meta.native_delivery_attempt`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct NativeDelivery {
-    /// Where delivery stands.
-    pub state: NativeDeliveryState,
-    /// The attempt the answer must name.
-    pub attempt: String,
-    /// The verdict being delivered (sending or unconfirmed only).
-    pub action: Option<ElicitationAction>,
+pub_structs! {
+    /// `params.native_delivery`: a native terminal (Kiro) applies the verdict and confirms it, so the card stays pending until it does.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct NativeDelivery {
+        pub state: NativeDeliveryState => "Where delivery stands.",
+        pub attempt: String => "The attempt the answer must name.",
+        pub action: Option<ElicitationAction> => "The verdict being delivered (sending or unconfirmed only).",
+    }
 }
 
 impl NativeDelivery {
-    /// Parses `native_delivery` as the web does: an unknown state, a blank attempt, or a sending
-    /// or unconfirmed state without a known action is not a delivery.
     fn parse(value: Option<&Value>) -> Option<Self> {
         let object = value?.as_object()?;
         let attempt = object
@@ -236,44 +178,25 @@ impl NativeDelivery {
     }
 }
 
-/// Permission choices a request advertises beyond approve and decline. Each response that uses
-/// one is rejected unless the request advertised it.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct PermissionOptions {
-    /// `allow_all_edits` (also offered by plan review): accept and switch the session's mode.
-    pub allow_all_edits: bool,
-    /// `allow_auto_mode`: accept and switch the session to auto mode.
-    pub allow_auto_mode: bool,
-    /// `permission_directories`: the exact directory scope offered for the session.
-    pub permission_directories: Vec<String>,
-    /// `remember_scope`.
-    pub remember: Option<RememberScope>,
-    /// `exit_plan_mode.plan`: the plan under review.
-    pub plan: Option<String>,
-    /// Codex command details.
-    pub command: Option<CommandApproval>,
-    /// `execpolicy_amendment`: the command policy the user may approve, exactly as offered.
-    pub exec_policy_amendment: Option<Vec<String>>,
-    /// `approval_request_fingerprint`: the digest of the displayed command request. A server
-    /// that sends it derives the remembered policy itself and wants the digest echoed back;
-    /// older servers omit it and take the policy in the answer.
-    pub approval_request_fingerprint: Option<String>,
-    /// Codex MCP tool-call persistence modes (`_meta.persist` with
-    /// `_meta.codex_approval_kind == "mcp_tool_call"`).
-    pub persist_modes: Vec<PersistMode>,
-    /// Antigravity details.
-    pub antigravity: Option<AntigravityPermission>,
-    /// The files the gated edit would change (see [`FileChange`]); empty when the request is not
-    /// an edit or does not say.
-    pub file_changes: Vec<FileChange>,
-    /// `permission_suggestions`: the updates Claude offers to apply with an approval, offered as
-    /// one choice. Empty when none were sent, when any cannot be described, or when the choices
-    /// above already cover every one.
-    pub suggestions: Vec<PermissionUpdate>,
-    /// `plan_modes`: the modes approving the plan may switch to (plan reviews only).
-    pub plan_modes: Vec<PermissionMode>,
-    /// A native terminal confirms the verdict (Kiro).
-    pub native_delivery: Option<NativeDelivery>,
+pub_structs! {
+    /// Permission choices a request advertises beyond approve and decline.
+    #[derive(Debug, Clone, Default, PartialEq, Eq)]
+    pub struct PermissionOptions {
+        pub allow_all_edits: bool => "`allow_all_edits` (also offered by plan review): accept and switch the session's mode.",
+        pub allow_auto_mode: bool => "`allow_auto_mode`: accept and switch the session to auto mode.",
+        pub permission_directories: Vec<String> => "`permission_directories`: the exact directory scope offered for the session.",
+        pub remember: Option<RememberScope> => "`remember_scope`.",
+        pub plan: Option<String> => "`exit_plan_mode.plan`: the plan under review.",
+        pub command: Option<CommandApproval> => "Codex command details.",
+        pub exec_policy_amendment: Option<Vec<String>> => "`execpolicy_amendment`: the command policy the user may approve, exactly as offered.",
+        pub approval_request_fingerprint: Option<String> => "`approval_request_fingerprint`: the digest of the displayed command request.",
+        pub persist_modes: Vec<PersistMode> => "Codex MCP tool-call persistence modes (`_meta.persist` with `_meta.codex_approval_kind == \"mcp_tool_call\"`).",
+        pub antigravity: Option<AntigravityPermission> => "Antigravity details.",
+        pub file_changes: Vec<FileChange> => "The files the gated edit would change (see [`FileChange`]); empty when the request is not an edit or does not say.",
+        pub suggestions: Vec<PermissionUpdate> => "`permission_suggestions`: the updates Claude offers to apply with an approval, offered as one choice.",
+        pub plan_modes: Vec<PermissionMode> => "`plan_modes`: the modes approving the plan may switch to (plan reviews only).",
+        pub native_delivery: Option<NativeDelivery> => "A native terminal confirms the verdict (Kiro).",
+    }
 }
 
 impl PermissionOptions {
@@ -340,8 +263,6 @@ impl PermissionOptions {
         options
     }
 
-    /// Whether another choice on the card applies `update` already: "accept all edits" for the
-    /// session, or the offered session directories.
     fn covers(&self, update: &PermissionUpdate) -> bool {
         if update.destination != UpdateDestination::Session {
             return false;
@@ -357,8 +278,7 @@ impl PermissionOptions {
         }
     }
 
-    /// Whether accepting with `_meta.persist = mode` was offered (Codex MCP modes, or
-    /// Antigravity's always-allow pattern).
+    /// Whether accepting with `_meta.persist = mode` was offered (Codex MCP modes, or Antigravity's always-allow pattern).
     #[must_use]
     pub fn offers_persist(&self, mode: PersistMode) -> bool {
         self.persist_modes.contains(&mode)
@@ -369,7 +289,6 @@ impl PermissionOptions {
     }
 }
 
-/// A non-empty array of non-empty strings, else `None`.
 fn nonempty_strings(value: Option<&Value>) -> Option<Vec<String>> {
     let values = value?.as_array().filter(|values| !values.is_empty())?;
     values
@@ -402,8 +321,11 @@ fn codex_persist_modes(meta: Option<&Value>) -> Vec<PersistMode> {
 
 /// The page on which the user completes a browser handoff. It is already open in the session.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-#[cfg_attr(feature = "uniffi", uniffi(name = "BrowserHandoffPage"))]
+#[cfg_attr(
+    feature = "uniffi",
+    derive(uniffi::Record),
+    uniffi(name = "BrowserHandoffPage")
+)]
 pub struct BrowserHandoff {
     /// Whether this page runs on the agent's machine.
     pub remote: bool,
@@ -432,44 +354,29 @@ impl BrowserHandoff {
     }
 }
 
-/// One decision card.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Decision {
-    /// The elicitation id. Resolution requires this exact id.
-    pub id: String,
-    /// The session whose stream or snapshot carried the card.
-    pub carrying_session_id: String,
-    /// The session the answer is posted to: `params.target_session_id` for a card mirrored from
-    /// a child session, else the carrying session.
-    pub target_session_id: String,
-    /// Card title.
-    pub title: String,
-    /// Card body: message, command, preview, plan, policy and command metadata.
-    pub detail: String,
-    /// The agent's or policy's message on its own, when it sent one.
-    pub message: Option<String>,
-    /// The gated tool call's input formatted for display (the web's `formatPreview`), when the
-    /// card shows it: not for forms, plan reviews or Codex commands, which show their own fields.
-    pub tool_input: Option<String>,
-    /// The session browser tab to which this approval applies.
-    pub browser_handoff: Option<BrowserHandoff>,
-    /// What the card asks for.
-    pub kind: DecisionKind,
-    /// Permission choices beyond approve and decline.
-    pub permissions: PermissionOptions,
-    /// Policy phase as sent.
-    pub phase: Option<String>,
-    /// Policy name as sent.
-    pub policy_name: Option<String>,
-    /// The agent keeps working while the card waits (`is_blocking: false`, as Codex's
-    /// non-blocking questions are), so the card does not mean the agent is waiting for you.
-    pub agent_keeps_working: bool,
-    advertised_feedback: Option<bool>,
+pub_structs! {
+    /// One decision card.
+    #[derive(Debug, Clone, PartialEq)]
+    pub struct Decision {
+        pub id: String => "The elicitation id. Resolution requires this exact id.",
+        pub carrying_session_id: String => "The session whose stream or snapshot carried the card.",
+        pub target_session_id: String => "The session the answer is posted to: `params.target_session_id` for a card mirrored from a child session, else the carrying session.",
+        pub title: String => "Card title.",
+        pub detail: String => "Card body: message, command, preview, plan, policy and command metadata.",
+        pub message: Option<String> => "The agent's or policy's message on its own, when it sent one.",
+        pub tool_input: Option<String> => "The gated tool call's input formatted for display (the web's `formatPreview`), when the card shows it: not for forms, plan reviews or Codex commands, which show their own fields.",
+        pub browser_handoff: Option<BrowserHandoff> => "The session browser tab to which this approval applies.",
+        pub kind: DecisionKind => "What the card asks for.",
+        pub permissions: PermissionOptions => "Permission choices beyond approve and decline.",
+        pub phase: Option<String> => "Policy phase as sent.",
+        pub policy_name: Option<String> => "Policy name as sent.",
+        pub agent_keeps_working: bool => "The agent keeps working while the card waits (`is_blocking: false`, as Codex's non-blocking questions are), so the card does not mean the agent is waiting for you.",
+        advertised_feedback: Option<bool>,
+    }
 }
 
 impl Decision {
-    /// Builds the card for `request`, carried by `carrying_session_id`. Never fails: anything
-    /// that cannot be rendered exactly becomes [`DecisionKind::Unsupported`].
+    /// Builds the card for `request`, carried by `carrying_session_id`.
     #[must_use]
     pub fn from_request(request: &ElicitationRequest, carrying_session_id: &str) -> Self {
         let params = &request.params;
@@ -579,9 +486,7 @@ impl Decision {
         self.permissions.plan.is_some()
     }
 
-    /// Whether a decline can carry feedback the agent receives
-    /// ([`DecisionResponse::DeclineWithFeedback`]): plan reviews, and approvals from a native
-    /// permission hook that forwards it.
+    /// Whether a decline can carry feedback the agent receives ([`DecisionResponse::DeclineWithFeedback`]): plan reviews, and approvals from a native permission hook that forwards it.
     #[must_use]
     pub fn accepts_feedback(&self) -> bool {
         if self.kind != DecisionKind::Approval {
@@ -610,8 +515,7 @@ impl Decision {
         self.target_session_id != self.carrying_session_id
     }
 
-    /// Whether the native terminal never confirmed the verdict sent for this card, so it may be
-    /// sent again (see [`NativeDelivery`]).
+    /// Whether the native terminal never confirmed the verdict sent for this card, so it may be sent again (see [`NativeDelivery`]).
     #[must_use]
     pub fn awaits_redelivery(&self) -> bool {
         self.permissions
@@ -649,11 +553,14 @@ fn single_enum_choice(
     })
 }
 
-fn schema_kind(schema: Option<&Value>) -> DecisionKind {
-    let unsupported = |reason| DecisionKind::Unsupported {
+const fn unsupported(reason: UnsupportedReason) -> DecisionKind {
+    DecisionKind::Unsupported {
         reason,
         external_url: None,
-    };
+    }
+}
+
+fn schema_kind(schema: Option<&Value>) -> DecisionKind {
     let schema = match schema {
         None | Some(Value::Null) => return DecisionKind::Approval,
         Some(Value::Object(schema)) => schema,
@@ -694,9 +601,6 @@ fn schema_kind(schema: Option<&Value>) -> DecisionKind {
     DecisionKind::Approval
 }
 
-/// The `AskUserQuestion` payload: the structured extra when it lists questions, else the
-/// questions a `content_preview` call spells out whole. `None` when there are none: the request
-/// is then the tool's approval, as on the web.
 fn question_payload(request: &ElicitationRequest) -> Option<Value> {
     let structured = request.params.extra.get("ask_user_question");
     if let Some(payload) = structured.filter(|payload| {
@@ -710,9 +614,6 @@ fn question_payload(request: &ElicitationRequest) -> Option<Value> {
     preview_questions(request.params.content_preview.as_deref()?)
 }
 
-/// The questions an `AskUserQuestion(...)` preview spells out, read as the web reads them: a
-/// question without text or options, and an option without a label, are left out. `None` for a
-/// cut or malformed preview, or one with no question left.
 fn preview_questions(preview: &str) -> Option<Value> {
     let arguments = preview
         .strip_prefix(ASK_USER_QUESTION_CALL)?
@@ -786,10 +687,7 @@ fn request_kind(request: &ElicitationRequest) -> DecisionKind {
         || schema_kind(params.requested_schema.as_ref()),
         |payload| match DecisionForm::from_questions(&payload) {
             Ok(form) => DecisionKind::Form(form),
-            Err(error) => DecisionKind::Unsupported {
-                reason: UnsupportedReason::Question(error),
-                external_url: None,
-            },
+            Err(error) => unsupported(UnsupportedReason::Question(error)),
         },
     );
     let url = params.url.as_deref().filter(|url| !url.is_empty());
@@ -799,23 +697,16 @@ fn request_kind(request: &ElicitationRequest) -> DecisionKind {
                 url: url.to_owned(),
             }
         } else {
-            DecisionKind::Unsupported {
-                reason: UnsupportedReason::UnsafeConfirmationUrl,
-                external_url: None,
-            }
+            unsupported(UnsupportedReason::UnsafeConfirmationUrl)
         };
     }
     match &params.mode {
-        ElicitationMode::Unknown { value } => DecisionKind::Unsupported {
-            reason: UnsupportedReason::UnknownMode {
-                mode: value.clone(),
-            },
-            external_url: None,
-        },
-        ElicitationMode::Url if url.is_none() => DecisionKind::Unsupported {
-            reason: UnsupportedReason::MissingConfirmationUrl,
-            external_url: None,
-        },
+        ElicitationMode::Unknown { value } => unsupported(UnsupportedReason::UnknownMode {
+            mode: value.clone(),
+        }),
+        ElicitationMode::Url if url.is_none() => {
+            unsupported(UnsupportedReason::MissingConfirmationUrl)
+        }
         ElicitationMode::Form | ElicitationMode::Url => kind,
     }
 }

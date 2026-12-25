@@ -1,26 +1,11 @@
 //! The terminal resource object and its list page.
-//!
-//! Ground truth is `session_resource_view_to_dict` in `omnigent/entities/session_resources.py`
-//! (built from `terminal_resource_view`), served by the runner and proxied unchanged by the
-//! server, which may add `metadata.direct_attach_url` for owners:
-//!
-//! ```json
-//! {"id": "terminal_bash_s1", "object": "session.resource", "type": "terminal",
-//!  "session_id": "conv_1", "name": "bash:s1", "environment": "default",
-//!  "metadata": {"terminal_name": "bash", "session_key": "s1", "running": true,
-//!               "tmux_socket": "/tmp/...", "tmux_target": "..."}}
-//! ```
-//!
-//! Unknown keys are kept in [`TerminalResource::raw`]. Only `id` and `type == "terminal"` are
-//! required: an older runner without `metadata` still yields a usable row whose name falls back
-//! to `name`.
 
 use serde_json::{Map, Value};
 
 use crate::attachments::policy::is_identifier;
+use crate::macros::pub_structs;
 
-/// Resource ids of the agent's own terminal (the harness pane behind Chat/Terminal), as opposed
-/// to user shells. Mirrors `AGENT_TERMINAL_IDS` in `web/src/hooks/useTerminals.ts`.
+/// Resource ids of the agent's own terminal (the harness pane behind Chat/Terminal), as opposed to user shells.
 pub const AGENT_TERMINAL_IDS: [&str; 13] = [
     "terminal_tui_main",
     "terminal_claude_main",
@@ -38,41 +23,27 @@ pub const AGENT_TERMINAL_IDS: [&str; 13] = [
 ];
 
 /// Prefix every server-advertised loopback attach URL must have.
-///
-/// Anything else is ignored so a misbehaving server cannot steer the terminal socket at an arbitrary host (the web client's
-/// `parseDirectAttachUrl` rule).
 pub const DIRECT_ATTACH_PREFIX: &str = "ws://127.0.0.1:";
 
-/// One terminal resource.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TerminalResource {
-    /// Opaque resource id used in every terminal route, for example `terminal_bash_s1`.
-    pub id: String,
-    /// The owning session, when the payload names one.
-    pub session_id: Option<String>,
-    /// The declared terminal name, for example `bash` (`metadata.terminal_name`, else the part
-    /// of `name` before `:`).
-    pub terminal_name: String,
-    /// The session key, for example `s1` or `main` (`metadata.session_key`, else the part of
-    /// `name` after `:`). Empty when neither is present.
-    pub session_key: String,
-    /// Whether the tmux session is running. `None` when the runner did not say.
-    pub running: Option<bool>,
-    /// The environment resource the terminal runs in, if reported.
-    pub environment: Option<String>,
-    /// A validated loopback attach URL, owner-only and only when the runner shares this machine.
-    pub direct_attach_url: Option<String>,
-    /// The object as sent.
-    pub raw: Map<String, Value>,
+pub_structs! {
+    /// One terminal resource.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct TerminalResource {
+        pub id: String => "Opaque resource id used in every terminal route, for example `terminal_bash_s1`.",
+        pub session_id: Option<String> => "The owning session, when the payload names one.",
+        pub terminal_name: String => "The declared terminal name, for example `bash` (`metadata.terminal_name`, else the part of `name` before `:`).",
+        pub session_key: String => "The session key, for example `s1` or `main` (`metadata.session_key`, else the part of `name` after `:`).",
+        pub running: Option<bool> => "Whether the tmux session is running. `None` when the runner did not say.",
+        pub environment: Option<String> => "The environment resource the terminal runs in, if reported.",
+        pub direct_attach_url: Option<String> => "A validated loopback attach URL, owner-only and only when the runner shares this machine.",
+        pub raw: Map<String, Value> => "The object as sent.",
+    }
 }
 
 impl TerminalResource {
     /// Decodes one resource object.
-    ///
     /// # Errors
-    ///
-    /// A description when the value is not an object, has no identifier `id`, or has a `type`
-    /// other than `terminal`.
+    /// A description when the value is not an object, has no identifier `id`, or has a `type` other than `terminal`.
     pub fn decode(value: Value) -> Result<Self, String> {
         let Value::Object(raw) = value else {
             return Err("terminal resource is not a JSON object".to_owned());
@@ -151,24 +122,20 @@ impl TerminalResource {
     }
 }
 
-/// One page of `GET /v1/sessions/{id}/resources/terminals`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TerminalPage {
-    /// The terminals, in the requested order.
-    pub terminals: Vec<TerminalResource>,
-    /// The cursor for the next page, when there is one.
-    pub last_id: Option<String>,
-    /// Whether more rows follow.
-    pub has_more: bool,
+pub_structs! {
+    /// One page of `GET /v1/sessions/{id}/resources/terminals`.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct TerminalPage {
+        pub terminals: Vec<TerminalResource> => "The terminals, in the requested order.",
+        pub last_id: Option<String> => "The cursor for the next page, when there is one.",
+        pub has_more: bool => "Whether more rows follow.",
+    }
 }
 
 impl TerminalPage {
     /// Decodes a `PaginatedList` body.
-    ///
     /// # Errors
-    ///
-    /// A description when the body has no `data` array, or an element is not a terminal
-    /// resource (non-terminal rows are an error here because this route is typed).
+    /// A description when the body has no `data` array, or an element is not a terminal resource (non-terminal rows are an error here because this route is typed).
     pub fn decode(value: Value) -> Result<Self, String> {
         let Value::Object(mut object) = value else {
             return Err("terminal list is not a JSON object".to_owned());

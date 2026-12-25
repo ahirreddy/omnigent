@@ -7,21 +7,16 @@ public import OmnigentPlatform
   public import UIKit
 #endif
 
-/// "Share this session": general access, workspace files, people with Read or Edit, Copy link,
-/// the system share menu, and Done.
+/// Share sheet for general access, workspace files, people grants, link sharing, and mobile QR.
 public struct ShareSheet {
   fileprivate let state: ShareViewState
   fileprivate let actions: ShareActions
   fileprivate let done: @MainActor () -> Void
-
-  /// How long "Copied!" shows.
   var copiedDuration: Duration = .seconds(2)
 
   /// Creates the share sheet.
   public init(state: ShareViewState, actions: ShareActions, done: @escaping @MainActor () -> Void) {
-    self.state = state
-    self.actions = actions
-    self.done = done
+    (self.state, self.actions, self.done) = (state, actions, done)
   }
 
   /// Builds the access controls and sharing actions for a session.
@@ -37,7 +32,6 @@ public struct ShareSheet {
   }
 }
 
-/// The enclosing native sheet supplies its title. Keep one action strip outside the scroller.
 final class InspectorFormSheet: NativeLayoutView {
   let fields = NativeStack(spacing: Theme.Spacing.medium, insets: .init(Theme.Spacing.large))
   let actions = NativeSlot()
@@ -45,8 +39,7 @@ final class InspectorFormSheet: NativeLayoutView {
 
   override init(frame: CGRect) {
     super.init(frame: frame)
-    let body = NativeStack()
-    body.append(heading)
+    let body = NativeStack(views: [heading])
     body.append(NativeScrollPane(content: fields), share: 1)
     body.append(contentDivider())
     body.append(actions)
@@ -54,17 +47,12 @@ final class InspectorFormSheet: NativeLayoutView {
   }
 
   func title(_ name: String, in context: NativeViewContext) {
-    let label = context.formHeading(name)
     heading.content = NativeStack(
       insets: .init(top: Theme.Spacing.large, leading: Theme.Spacing.large),
-      views: [label])
+      views: [context.formHeading(name)])
     attachmentDidChange = { [weak self] _ in
       guard let self else { return }
-      #if os(macOS)
-        heading.isHidden = unsafe window?.title == name
-      #else
-        heading.isHidden = containingController?.title == name
-      #endif
+      heading.isHidden = hostTitle == name
       invalidateMeasurement()
     }
     if contentIsAttached { attachmentDidChange?(true) }
@@ -82,19 +70,47 @@ final class InspectorFormSheet: NativeLayoutView {
     in context: NativeViewContext, perform: @escaping @MainActor () -> Void
   ) -> ContentAction {
     let button = ContentAction(label, in: context, action: perform).named(id)
-    #if os(macOS)
-      button.isBordered = true
-      button.bezelStyle = .push
+    styleAction(button, primary: primary, cancel: cancel, in: context)
+    return button
+  }
+
+  #if os(macOS)
+    private var hostTitle: String? { unsafe window?.title }
+    private static func styleAction(
+      _ button: ContentAction, primary: Bool, cancel: Bool, in context: NativeViewContext
+    ) {
+      (button.isBordered, button.bezelStyle) = (true, .push)
       if primary { button.keyEquivalent = "\r" }
       if cancel { button.keyEquivalent = "\u{1b}" }
-    #else
+    }
+    static func commitBar(primary: ContentAction, cancel: ContentAction, busy: Bool) -> NativeView {
+      let row = strip()
+      row.appendSpace()
+      if busy { row.append(inspectorSpinner(compact: true)) }
+      row.append(cancel)
+      row.append(primary)
+      return row
+    }
+  #else
+    private var hostTitle: String? { containingController?.title }
+    private static func styleAction(
+      _ button: ContentAction, primary: Bool, cancel: Bool, in context: NativeViewContext
+    ) {
       if primary {
         button.configuration?.background.backgroundColor = context.controlAccent
         button.configuration?.baseForegroundColor = .white
       }
-    #endif
-    return button
-  }
+    }
+    static func commitBar(primary: ContentAction, cancel: ContentAction, busy: Bool) -> NativeView {
+      primary.configuration?.showsActivityIndicator = busy
+      let stack = NativeStack(
+        spacing: Theme.Spacing.small,
+        insets: .init(horizontal: Theme.Spacing.large, vertical: Theme.Spacing.medium))
+      stack.append(primary, fixed: 44)
+      stack.append(cancel, fixed: 44)
+      return stack
+    }
+  #endif
 }
 
 private final class ShareSheetContent: NativeLayoutView {
@@ -104,87 +120,93 @@ private final class ShareSheetContent: NativeLayoutView {
   private let mobile = NativeSlot()
   private let people = NativeSlot()
   private let error = NativeSlot()
+  private let grant = NativeSlot()
+  private let add = NativeSlot()
   private let principal = NativeValue<String>.local("")
   private let role = NativeValue<ShareGrant.Role>.local(.read)
   private let copied = NativeValue<Bool>.local(false)
-  private var copyTask: Task<Void, Never>?
   private let field: ContentField
-  private let grant = NativeSlot()
-  private let add = NativeSlot()
+  private var copyTask: Task<Void, Never>?
 
   init(in context: NativeViewContext) {
     field = ContentField("alice@example.com", text: principal, in: context)
     super.init(frame: .zero)
     identify("share-sheet")
     sheet.title("Share this session", in: context)
-    field.field.describeContent("Add people")
-    field.field.identify("share-add-principal")
-    field.field.contentTypeForPrincipal()
+    field.field.configureAccessibility(id: "share-add-principal", label: "Add people")
+    field.setVerbatim()
+    field.setEmailInput()
     let entry = NativeStack(.horizontal, spacing: Theme.Spacing.small, alignment: .center)
     entry.append(field, share: 1)
     entry.append(grant)
     entry.append(add)
-    let list = context.formSection("People", views: [people, entry])
-    for section in [managed, access, mobile, list, error] as [NativeView] {
-      sheet.fields.append(section)
-    }
+    sheet.fields.setViews([
+      managed, access, mobile, context.formSection("People", views: [people, entry]), error,
+    ])
     addSubview(sheet)
   }
-
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
 
   isolated deinit { copyTask?.cancel() }
 
   func show(_ input: ShareSheet, in context: NativeViewContext) {
     let state = input.state
-    managed.isHidden = state.managedBy == nil
-    managed.content = state.managedBy.map {
-      ShareManagedNotice(
-        automation: $0, open: input.actions.openManagingAutomation,
-        close: input.done
-      ).makeView(in: context)
-    }
+    managed.setOptional(state.managedBy.map { managedNotice($0, input: input, in: context) })
     access.content = sharing(input, in: context)
-    mobile.isHidden = state.mobileLink == nil
     if let session = state.mobileLink {
-      let section = ShareMobileSection(session: session, state: state, actions: input.actions)
-      if let content = mobile.content {
-        section.update(content, in: context)
-      } else {
-        mobile.content = section.makeView(in: context)
-      }
+      mobile.reuse(
+        { ShareMobileContent(frame: .zero) },
+        { $0.show(session: session, state: state, actions: input.actions, in: context) })
+      mobile.isHidden = false
     } else {
-      mobile.content = nil
+      mobile.setOptional(nil)
     }
     people.content = grants(input, in: context)
     if !state.roles.contains(role.value) { role.value = state.roles.first ?? .read }
     entry(input, in: context)
-    error.isHidden = state.errorMessage == nil
-    error.content = state.errorMessage.map { text in
-      let row = NativeStack(.horizontal, spacing: Theme.Spacing.small, alignment: .start)
-      let color = Theme.failure.resolve(in: context)
-      row.append(contentIcon("exclamationmark.triangle.fill", color: color))
-      row.append(reviewText(text, font: context.font(.body), color: color), share: 1)
-      return context.formSection(views: [row])
-    }
+    error.setOptional(
+      state.errorMessage.map { text in
+        let color = Theme.failure.resolve(in: context)
+        let row = NativeStack(
+          .horizontal, spacing: Theme.Spacing.small, alignment: .start,
+          views: [contentIcon("exclamationmark.triangle.fill", color: color)])
+        row.append(reviewText(text, font: context.font(.body), color: color), share: 1)
+        return context.formSection(views: [row])
+      })
     sheet.actions.content = footer(input, in: context)
+  }
+
+  private func managedNotice(
+    _ automation: String, input: ShareSheet, in context: NativeViewContext
+  ) -> NativeView {
+    let text =
+      "Shares added or removed here are replaced with the automation’s list on each run of “\(automation)” and whenever its sharing changes. General access isn’t affected."
+    let notice = context.formSection(views: [
+      contentCaption(
+        "Sharing is managed by an automation", symbol: "exclamationmark.triangle.fill", in: context,
+        color: Theme.warning.resolve(in: context)),
+      contentLabel(text, font: context.font(.callout), color: .secondaryText),
+    ])
+    if let open = input.actions.openManagingAutomation {
+      notice.append(
+        ContentAction("Open “\(automation)”", in: context) {
+          input.done()
+          open()
+        }.named("share-managed-open"))
+    }
+    return notice.named("share-managed-by-automation")
   }
 
   private func sharing(_ input: ShareSheet, in context: NativeViewContext) -> NativeView {
     let state = input.state
-    let section = context.formSection()
-    func detail(_ text: String) {
-      section.append(contentLabel(text, font: context.font(.body), color: .secondaryText))
-    }
-    if state.isReadOnlySharing {
-      detail("This server allows read-only sharing — invite others to view this session.")
-      detail(
-        "Please be careful when sharing. Read access will allow for reading of all session outputs."
-      )
-    } else {
-      detail("Invite others to view or collaborate on this session.")
-    }
+    let intro =
+      state.isReadOnlySharing
+      ? [
+        "This server allows read-only sharing — invite others to view this session.",
+        "Please be careful when sharing. Read access will allow for reading of all session outputs.",
+      ]
+      : ["Invite others to view or collaborate on this session."]
+    let section = context.formSection(
+      views: intro.map { contentLabel($0, font: context.font(.body), color: .secondaryText) })
     if let blocked = state.blockedReason {
       section.append(
         contentCaption(
@@ -192,27 +214,25 @@ private final class ShareSheetContent: NativeLayoutView {
           color: Theme.warning.resolve(in: context)
         ).named("share-blocked"))
     }
-    var access = context
-    access.isEnabled =
+    var accessContext = context
+    accessContext.isEnabled =
       context.isEnabled && input.actions.setGeneralAccess != nil
       && state.generalAccessOptions.count > 1
     section.append(
-      access.formChoice(
+      accessContext.formChoice(
         "General access",
         selection: NativeValue(
           get: { state.generalAccess }, set: { input.actions.setGeneralAccess?($0) }),
         options: state.generalAccessOptions.map { ($0, $0) }, identifier: "share-general-access"))
     if let set = input.actions.setWorkspaceFiles {
       let toggle = ContentToggle(
-        "Workspace files",
-        isOn: NativeValue(get: { state.workspaceFiles }, set: set),
+        "Workspace files", isOn: NativeValue(get: { state.workspaceFiles }, set: set),
         identifier: "share-workspace-files", in: context)
       section.append(
         NativeStack(
           spacing: Theme.Spacing.tiny,
           views: [
-            toggle,
-            context.formDetail("Let people with view access browse this session's files"),
+            toggle, context.formDetail("Let people with view access browse this session's files"),
           ]))
     }
     return section
@@ -222,33 +242,33 @@ private final class ShareSheetContent: NativeLayoutView {
     if input.state.grants.isEmpty {
       return contentLabel("No grants yet.", font: context.font(.body), color: .secondaryText)
     }
-    let list = NativeStack(spacing: Theme.Spacing.small)
-    for person in input.state.grants {
-      let row = NativeStack(.horizontal, spacing: Theme.Spacing.small, alignment: .center)
-      row.append(AuthorAvatar(name: person.principal).makeView(in: context))
-      row.append(contentLabel(person.principal, font: context.font(.body)), share: 1)
-      let id = "share-role-\(person.id)"
-      if input.state.roles.count > 1 {
-        let picker = roleMenu(person.role, roles: input.state.roles, in: context) { role in
-          input.actions.setRole?(person, role)
+    return NativeStack(
+      spacing: Theme.Spacing.small,
+      views: input.state.grants.map { person in
+        let row = NativeStack(
+          .horizontal, spacing: Theme.Spacing.small, alignment: .center,
+          views: [AuthorAvatar(name: person.principal).makeView(in: context)])
+        row.append(contentLabel(person.principal, font: context.font(.body)), share: 1)
+        let id = "share-role-\(person.id)"
+        if input.state.roles.count > 1 {
+          let picker = roleMenu(person.role, roles: input.state.roles, in: context) {
+            input.actions.setRole?(person, $0)
+          }
+          picker.isEnabled = context.isEnabled && input.actions.setRole != nil
+          row.append(picker.named(id))
+        } else {
+          row.append(
+            contentLabel(person.role.title, font: context.font(.body), color: .secondaryText)
+              .named(id))
         }
-        picker.isEnabled = context.isEnabled && input.actions.setRole != nil
-        row.append(picker.named(id))
-      } else {
-        row.append(
-          contentLabel(person.role.title, font: context.font(.body), color: .secondaryText).named(
-            id))
-      }
-      if let remove = input.actions.removeGrant {
-        row.append(
-          ContentAction(
-            "Remove access", symbol: "xmark.circle", iconOnly: true,
-            in: context
-          ) { remove(person) }.named("share-remove-\(person.id)"))
-      }
-      list.append(row)
-    }
-    return list
+        if let remove = input.actions.removeGrant {
+          row.append(
+            ContentAction("Remove access", symbol: "xmark.circle", iconOnly: true, in: context) {
+              remove(person)
+            }.named("share-remove-\(person.id)"))
+        }
+        return row
+      })
   }
 
   private func roleMenu(
@@ -256,8 +276,7 @@ private final class ShareSheetContent: NativeLayoutView {
     pick: @escaping @MainActor (ShareGrant.Role) -> Void
   ) -> ContentAction {
     let menu = contentMenu(
-      current.title, symbol: "chevron.up.chevron.down", iconOnly: false,
-      in: context
+      current.title, symbol: "chevron.up.chevron.down", iconOnly: false, in: context
     ) {
       roles.map { value in
         .action(
@@ -282,8 +301,8 @@ private final class ShareSheetContent: NativeLayoutView {
     grant.content = ObservedContent { [weak self] in
       guard let self else { return nil }
       let role = self.role
-      let menu = self.roleMenu(role.value, roles: input.state.roles, in: context) { value in
-        role.value = value
+      let menu = self.roleMenu(role.value, roles: input.state.roles, in: context) {
+        role.value = $0
       }
       menu.isEnabled = enabled
       return menu.named("share-add-role")
@@ -308,16 +327,7 @@ private final class ShareSheetContent: NativeLayoutView {
           }.named("share-copy-link")
         })
       let share = ContentAction("Share…", symbol: "square.and.arrow.up", in: context) {}
-      share.invoke = { [weak share] in
-        guard let share else { return }
-        #if os(macOS)
-          NSSharingServicePicker(items: [link]).show(
-            relativeTo: share.bounds, of: share, preferredEdge: .minY)
-        #else
-          share.presentFromFront(
-            UIActivityViewController(activityItems: [link], applicationActivities: nil))
-        #endif
-      }
+      share.invoke = { [weak share] in share?.shareContent(link.absoluteString) }
       row.append(share.named("share-link"))
     }
     row.appendSpace()
@@ -338,39 +348,7 @@ private final class ShareSheetContent: NativeLayoutView {
   }
 }
 
-#if os(macOS)
-  extension NSTextField {
-    fileprivate func contentTypeForPrincipal() { contentType = .emailAddress }
-  }
-#else
-  extension UITextField {
-    fileprivate func contentTypeForPrincipal() {
-      textContentType = .emailAddress
-      keyboardType = .emailAddress
-      autocapitalizationType = .none
-      autocorrectionType = .no
-    }
-  }
-#endif
-
-// MARK: - ShareMobileSection
-
-/// A file link requires a successful permission check for the currently selected file.
-struct ShareMobileSection {
-  let session: URL
-  let state: ShareViewState
-  let actions: ShareActions
-
-  func makeView(in context: NativeViewContext) -> NativeView {
-    let view = ShareMobileContent(frame: .zero)
-    update(view, in: context)
-    return view
-  }
-
-  func update(_ view: NativeView, in context: NativeViewContext) {
-    (view as? ShareMobileContent)?.show(self, in: context)
-  }
-}
+// MARK: - ShareMobileContent
 
 private final class ShareMobileContent: NativeSlot {
   private struct Code: Equatable {
@@ -380,13 +358,14 @@ private final class ShareMobileContent: NativeSlot {
 
   private let observation = NativeObservation()
   private var session: URL?
+  private var state: ShareViewState?
+  private var actions: ShareActions?
   private var current: Code?
   private var permission = false
   private var shown: Code?
   private var sheet: NativeSheet?
   private var pending: Task<Void, Never>?
   private var failed = false
-  private var input: ShareMobileSection?
   private var context = NativeViewContext()
 
   override init(frame: CGRect) {
@@ -400,57 +379,57 @@ private final class ShareMobileContent: NativeSlot {
   }
 
   private var file: Code? {
-    input?.actions.mobileFile?().map { Code(link: $0.link, path: $0.path) }
+    actions?.mobileFile?().map { Code(link: $0.link, path: $0.path) }
   }
 
-  func show(_ input: ShareMobileSection, in context: NativeViewContext) {
-    self.input = input
-    self.context = context
-    if input.session != session {
+  func show(
+    session nextSession: URL, state: ShareViewState, actions: ShareActions,
+    in context: NativeViewContext
+  ) {
+    (self.state, self.actions, self.context) = (state, actions, context)
+    if nextSession != session {
       stopRequest()
       sheet?.dismiss()
-      session = input.session
-    } else if permission && !input.state.workspaceFiles, shown?.path != nil {
+      session = nextSession
+    } else if permission && !state.workspaceFiles, shown?.path != nil {
       sheet?.dismiss()
     }
-    permission = input.state.workspaceFiles
-    observation.bind { [weak self] in
-      self?.file
-    } update: { [weak self] next in
-      guard let self else { return }
-      if current != next {
-        stopRequest()
-        if shown?.path != nil { sheet?.dismiss() }
-        current = next
-      }
-      refresh()
-    }
+    permission = state.workspaceFiles
+    observation.bind(
+      { [weak self] in self?.file },
+      update: { [weak self] next in
+        guard let self else { return }
+        if current != next {
+          stopRequest()
+          if shown?.path != nil { sheet?.dismiss() }
+          current = next
+        }
+        refresh()
+      })
   }
 
   private func refresh() {
-    guard let input else { return }
-    let section = context.formSection()
-    section.append(
+    guard let session, let state, let actions else { return }
+    let section = context.formSection(views: [
       ContentAction("Open in mobile app", symbol: "qrcode", in: context) { [weak self] in
         self?.stopRequest()
-        self?.present(Code(link: input.session))
-      }.named("share-mobile"))
+        self?.present(Code(link: session))
+      }.named("share-mobile")
+    ])
     if let file = current {
       let button = ContentAction(
-        "Open file in mobile app", symbol: "qrcode.viewfinder",
-        in: context
+        "Open file in mobile app", symbol: "qrcode.viewfinder", in: context
       ) { [weak self] in self?.request(file) }
       button.isEnabled =
-        context.isEnabled && input.actions.prepareMobileFile != nil
-        && pending == nil && !input.state.isSaving
+        context.isEnabled && actions.prepareMobileFile != nil && pending == nil && !state.isSaving
       section.append(button.named("share-mobile-file"))
       section.append(context.formDetail(file.path ?? ""))
-      if !input.state.workspaceFiles, input.actions.prepareMobileFile != nil {
+      if !state.workspaceFiles, actions.prepareMobileFile != nil {
         section.append(
           context.formDetail(
             "Opening this file link turns on workspace browsing for people with session access."))
       }
-      if failed, input.state.errorMessage == nil {
+      if failed, state.errorMessage == nil {
         section.append(
           contentLabel(
             "Workspace file access could not be confirmed. Try opening the file link again.",
@@ -462,20 +441,17 @@ private final class ShareMobileContent: NativeSlot {
 
   private func stopRequest() {
     pending?.cancel()
-    pending = nil
-    failed = false
+    (pending, failed) = (nil, false)
   }
 
   private func request(_ code: Code) {
-    guard pending == nil, let prepare = input?.actions.prepareMobileFile else { return }
+    guard pending == nil, let prepare = actions?.prepareMobileFile else { return }
     failed = false
     pending = Task { [weak self] in
       let confirmed = await prepare()
       guard !Task.isCancelled, let self else { return }
       pending = nil
-      if file == code {
-        if confirmed { present(code) } else { failed = true }
-      }
+      if file == code { if confirmed { present(code) } else { failed = true } }
       refresh()
     }
     refresh()
@@ -485,62 +461,30 @@ private final class ShareMobileContent: NativeSlot {
     var anchor = context
     anchor.presentationAnchor = self
     sheet = anchor.presentSheet(
-      "Open in mobile app", size: CGSize(width: 360, height: 390),
-      showsDone: false,
+      "Open in mobile app", size: CGSize(width: 360, height: 390), showsDone: false,
       onDismiss: { [weak self] in
-        self?.shown = nil
-        self?.sheet = nil
-        self?.refresh()
+        guard let self else { return }
+        (self.shown, self.sheet) = (nil, nil)
+        self.refresh()
       },
       content: { sheet in
-        let body = NativeStack(
-          spacing: Theme.Spacing.medium, insets: .init(Theme.Spacing.large),
-          alignment: .center)
         let type = code.path == nil ? "session" : "file"
-        body.append(
-          contentLabel(
-            "Scan with your phone’s camera to open this \(type) in Omnigent.",
-            font: sheet.font(.body)))
         let tile = QRCodeTile(
           text: code.link.absoluteString,
           label: "QR code to open \(code.path ?? "this session")")
-        body.append(SizedContent(tile.makeView(), width: 224, height: 224))
-        body.append(sheet.formDetail("Existing session permissions apply."))
-        body.append(
-          InspectorFormSheet.action(
-            "Close", id: "share-mobile-close", cancel: true,
-            in: sheet, perform: sheet.dismiss))
+        let body = NativeStack(
+          spacing: Theme.Spacing.medium, insets: .init(Theme.Spacing.large), alignment: .center,
+          views: [
+            contentLabel(
+              "Scan with your phone’s camera to open this \(type) in Omnigent.",
+              font: sheet.font(.body)),
+            SizedContent(tile.makeView(), width: 224, height: 224),
+            sheet.formDetail("Existing session permissions apply."),
+            InspectorFormSheet.action(
+              "Close", id: "share-mobile-close", cancel: true, in: sheet, perform: sheet.dismiss),
+          ])
         return NativeScrollPane(content: body, centersShortContent: true)
       })
     if sheet != nil { shown = code }
-  }
-}
-
-// MARK: - ShareManagedNotice
-
-/// Automation-managed shares can be edited, but the next run will replace them.
-struct ShareManagedNotice {
-  let automation: String
-  let open: (@MainActor () -> Void)?
-  let close: @MainActor () -> Void
-
-  func makeView(in context: NativeViewContext) -> NativeView {
-    let notice = context.formSection()
-    notice.append(
-      contentCaption(
-        "Sharing is managed by an automation",
-        symbol: "exclamationmark.triangle.fill", in: context,
-        color: Theme.warning.resolve(in: context)))
-    let text =
-      "Shares added or removed here are replaced with the automation’s list on each run of “\(automation)” and whenever its sharing changes. General access isn’t affected."
-    notice.append(contentLabel(text, font: context.font(.callout), color: .secondaryText))
-    if let open {
-      notice.append(
-        ContentAction("Open “\(automation)”", in: context) {
-          close()
-          open()
-        }.named("share-managed-open"))
-    }
-    return notice.named("share-managed-by-automation")
   }
 }

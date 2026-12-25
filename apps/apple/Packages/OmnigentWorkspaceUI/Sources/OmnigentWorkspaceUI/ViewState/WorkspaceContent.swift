@@ -2,13 +2,7 @@ public import Foundation
 public import OmnigentCoreFFI
 public import OmnigentPlatform
 
-#if os(macOS)
-  public import AppKit
-#else
-  public import UIKit
-#endif
-
-/// Syntax-highlighting hint (`workspace::SyntaxLanguage`) detected from the filename.
+/// Syntax-highlighting hint detected from the filename.
 public typealias SyntaxLanguage = OmnigentCoreFFI.SyntaxLanguage
 
 nonisolated extension SyntaxLanguage {
@@ -19,105 +13,36 @@ nonisolated extension SyntaxLanguage {
   /// Backward-compatible alias for ``SyntaxLanguage/typeScript``.
   public static var typescript: Self { .typeScript }
 
+  private static let metadata: [(language: Self, raw: String, display: String)] = [
+    (.bash, "bash", "Shell"), (.c, "c", "C"), (.cpp, "cpp", "C++"), (.cSharp, "csharp", "C#"),
+    (.css, "css", "CSS"), (.dockerfile, "dockerfile", "Dockerfile"), (.go, "go", "Go"),
+    (.html, "html", "HTML"), (.java, "java", "Java"), (.javaScript, "javascript", "JavaScript"),
+    (.json, "json", "JSON"), (.kotlin, "kotlin", "Kotlin"), (.makefile, "makefile", "Makefile"),
+    (.markdown, "markdown", "Markdown"), (.objectiveC, "objectiveC", "Objective-C"),
+    (.php, "php", "PHP"), (.python, "python", "Python"), (.ruby, "ruby", "Ruby"),
+    (.rust, "rust", "Rust"), (.scala, "scala", "Scala"), (.sql, "sql", "SQL"),
+    (.swift, "swift", "Swift"), (.toml, "toml", "TOML"), (.typeScript, "typescript", "TypeScript"),
+    (.xml, "xml", "XML"), (.yaml, "yaml", "YAML"),
+  ]
+
   /// Canonical lowercase name used by Markdown fence lookup.
   public var rawValue: String {
-    switch self {
-    case .bash: "bash"
-    case .c: "c"
-    case .cpp: "cpp"
-    case .cSharp: "csharp"
-    case .css: "css"
-    case .dockerfile: "dockerfile"
-    case .go: "go"
-    case .html: "html"
-    case .java: "java"
-    case .javaScript: "javascript"
-    case .json: "json"
-    case .kotlin: "kotlin"
-    case .makefile: "makefile"
-    case .markdown: "markdown"
-    case .objectiveC: "objectiveC"
-    case .php: "php"
-    case .python: "python"
-    case .ruby: "ruby"
-    case .rust: "rust"
-    case .scala: "scala"
-    case .sql: "sql"
-    case .swift: "swift"
-    case .toml: "toml"
-    case .typeScript: "typescript"
-    case .xml: "xml"
-    case .yaml: "yaml"
-    }
+    Self.metadata.first { $0.language == self }?.raw ?? ""
   }
 
   /// Looks up a language from its canonical name.
   public init?(rawValue: String) {
-    switch rawValue {
-    case "bash": self = .bash
-    case "c": self = .c
-    case "cpp": self = .cpp
-    case "csharp": self = .cSharp
-    case "css": self = .css
-    case "dockerfile": self = .dockerfile
-    case "go": self = .go
-    case "html": self = .html
-    case "java": self = .java
-    case "javascript": self = .javaScript
-    case "json": self = .json
-    case "kotlin": self = .kotlin
-    case "makefile": self = .makefile
-    case "markdown": self = .markdown
-    case "objectiveC": self = .objectiveC
-    case "php": self = .php
-    case "python": self = .python
-    case "ruby": self = .ruby
-    case "rust": self = .rust
-    case "scala": self = .scala
-    case "sql": self = .sql
-    case "swift": self = .swift
-    case "toml": self = .toml
-    case "typescript": self = .typeScript
-    case "xml": self = .xml
-    case "yaml": self = .yaml
-    default: return nil
-    }
+    guard let match = Self.metadata.first(where: { $0.raw == rawValue }) else { return nil }
+    self = match.language
   }
 
-  /// The name shown in the viewer's header.
+  /// Display name shown in the viewer header.
   public var displayName: String {
-    switch self {
-    case .bash: "Shell"
-    case .c: "C"
-    case .cpp: "C++"
-    case .cSharp: "C#"
-    case .css: "CSS"
-    case .dockerfile: "Dockerfile"
-    case .go: "Go"
-    case .html: "HTML"
-    case .java: "Java"
-    case .javaScript: "JavaScript"
-    case .json: "JSON"
-    case .kotlin: "Kotlin"
-    case .makefile: "Makefile"
-    case .markdown: "Markdown"
-    case .objectiveC: "Objective-C"
-    case .php: "PHP"
-    case .python: "Python"
-    case .ruby: "Ruby"
-    case .rust: "Rust"
-    case .scala: "Scala"
-    case .sql: "SQL"
-    case .swift: "Swift"
-    case .toml: "TOML"
-    case .typeScript: "TypeScript"
-    case .xml: "XML"
-    case .yaml: "YAML"
-    }
+    Self.metadata.first { $0.language == self }?.display ?? ""
   }
 }
 
-/// Line terminators found in a text file (`workspace::LineEnding`).
+/// Line terminators found in a text file.
 public typealias LineEnding = OmnigentCoreFFI.LineEnding
 
 nonisolated extension LineEnding {
@@ -134,7 +59,7 @@ nonisolated extension LineEnding {
   }
 }
 
-/// Raster image formats the core recognizes by magic number (`workspace::ImageFormat`).
+/// Raster image formats recognized by magic number.
 public typealias ImageFormat = OmnigentCoreFFI.ImageFormat
 
 nonisolated extension ImageFormat {
@@ -153,11 +78,11 @@ nonisolated extension ImageFormat {
   }
 }
 
-/// Why a file is not previewed (`workspace::BinaryReason`).
+/// Why a file is not previewed.
 public typealias BinaryReason = OmnigentCoreFFI.BinaryReason
 
 nonisolated extension BinaryReason {
-  /// What the viewer says.
+  /// User-facing explanation for binary fallback views.
   public var explanation: String {
     switch self {
     case .notText: "This file is not text."
@@ -167,11 +92,11 @@ nonisolated extension BinaryReason {
   }
 }
 
-/// Text ready for the viewer (`workspace::TextPreview`).
+/// Text preview payload for the viewer.
 public typealias TextPreview = OmnigentCoreFFI.TextPreview
 
 nonisolated extension TextPreview {
-  /// A preview without an explicit byte-order-mark flag.
+  /// Creates a preview without an explicit byte-order-mark flag.
   public init(
     text: String, lineCount: UInt64, lineEnding: LineEnding = .lf,
     language: SyntaxLanguage? = nil, skipHighlighting: Bool = false, clipped: Bool = false,
@@ -184,42 +109,42 @@ nonisolated extension TextPreview {
   }
 }
 
-/// A 3D model format the viewer reads (`workspace::ModelFormat`).
+/// Supported 3D model format.
 public typealias ModelFormat = OmnigentCoreFFI.ModelFormat
 
-/// What the viewer shows for a file (`workspace::FilePreview`).
+/// Decoded file preview variant shown by the viewer.
 nonisolated public enum FilePreview: Hashable, Sendable {
-  /// Text.
+  /// Text content.
   case text(TextPreview)
-  /// A complete image.
+  /// Complete raster image.
   case image(format: ImageFormat, data: Data)
-  /// A PDF as the server returned it; `truncated` when it is cut and cannot open.
+  /// PDF payload and truncation flag.
   case pdf(data: Data, truncated: Bool)
-  /// A 3D model as the server returned it; `truncated` when it is cut and cannot open.
+  /// 3D model payload and truncation flag.
   case model(format: ModelFormat, data: Data, truncated: Bool)
-  /// An Excel workbook or Parquet file, read into tables (it has no text to show).
+  /// Excel workbook or Parquet spreadsheet preview.
   case spreadsheet(format: SpreadsheetFormat, preview: SpreadsheetPreview)
-  /// A video, streamed once asked to play.
+  /// Streamed video preview.
   case video
-  /// None of these.
+  /// Non-previewable binary fallback.
   case binary(reason: BinaryReason)
 }
 
-/// A file read for the viewer (`workspace::FileContent` plus its preview).
+/// File metadata and decoded preview read for the viewer.
 nonisolated public struct WorkspaceFile: Hashable, Sendable, Identifiable {
   /// Environment-relative path.
   public var path: String
-  /// Bytes the server returned.
+  /// Bytes returned by the server.
   public var byteCount: UInt64
-  /// What to show.
+  /// Decoded preview payload.
   public var preview: FilePreview
-  /// A `.csv` or `.tsv` file's table, whatever its encoding; `nil` when it has no rows.
+  /// Parsed CSV or TSV table preview, if available.
   public var dataTable: DataTablePreview?
 
-  /// The path.
+  /// Stable identifier matching ``path``.
   public var id: String { path }
 
-  /// A file.
+  /// Creates a workspace file value.
   public init(
     path: String, byteCount: UInt64, preview: FilePreview, dataTable: DataTablePreview? = nil
   ) {
@@ -230,11 +155,11 @@ nonisolated public struct WorkspaceFile: Hashable, Sendable, Identifiable {
   }
 }
 
-/// A half-open offset range (`workspace::TextRange`).
+/// Half-open offset range.
 public typealias TextRange = OmnigentCoreFFI.TextRange
 
 nonisolated extension TextRange {
-  /// A range from `Int` offsets; negative bounds produce an invalid inverted range.
+  /// Creates a range from `Int` offsets; negative bounds produce an invalid inverted range.
   public init(start: Int, end: Int) {
     if start < 0 || end < 0 {
       self.init(start: .max, end: 0)
@@ -243,23 +168,18 @@ nonisolated extension TextRange {
     }
   }
 
-  /// The `String` indices of this range read as UTF-16 offsets into `text`, when it fits.
+  /// Resolves UTF-16 offsets into `String` indices in `text`.
   public func utf16Range(in text: String) -> Range<String.Index>? {
-    let view = text.utf16
-    guard start <= end, end <= UInt64(view.count),
-      let lowerOffset = Int(exactly: start), let upperOffset = Int(exactly: end)
-    else { return nil }
-    let lower = view.index(view.startIndex, offsetBy: lowerOffset)
-    let upper = view.index(view.startIndex, offsetBy: upperOffset)
-    guard let low = lower.samePosition(in: text), let high = upper.samePosition(in: text) else {
-      return nil
-    }
-    return low..<high
+    indexRange(in: text.utf16, of: text)
   }
 
-  /// The `String` indices of this range read as UTF-8 offsets into `text`, when it fits.
+  /// Resolves UTF-8 offsets into `String` indices in `text`.
   public func utf8Range(in text: String) -> Range<String.Index>? {
-    let view = text.utf8
+    indexRange(in: text.utf8, of: text)
+  }
+
+  private func indexRange<View: Collection>(in view: View, of text: String) -> Range<String.Index>?
+  where View.Index == String.Index {
     guard start <= end, end <= UInt64(view.count),
       let lowerOffset = Int(exactly: start), let upperOffset = Int(exactly: end)
     else { return nil }
@@ -272,72 +192,69 @@ nonisolated extension TextRange {
   }
 }
 
-/// One matching line (`workspace::ContentMatch`).
+/// One matching content search line.
 public typealias ContentMatch = OmnigentCoreFFI.ContentMatch
 
 nonisolated extension ContentMatch: @retroactive Identifiable {
-  /// Path, line and column.
+  /// Stable identifier combining path, line, and column.
   public var id: String { "\(path):\(line):\(column)" }
 }
 
 nonisolated extension ContentMatch {
-  /// The match within `text`, in UTF-16 code units.
+  /// Match range within `text` in UTF-16 code units.
   public var match: TextRange {
     get { matchUtf16 }
     set { matchUtf16 = newValue }
   }
 
-  /// A match with a UTF-16 offset range.
+  /// Creates a match with a UTF-16 offset range.
   public init(path: String, line: UInt64, column: UInt64, text: String, match: TextRange) {
     self.init(
       path: path, line: line, column: column, text: text, matchUtf16: match, matchUtf8: match)
   }
 }
 
-/// Matches in one file (`workspace::ContentSearchFile`).
+/// Matches grouped for one file.
 public typealias ContentSearchFile = OmnigentCoreFFI.ContentSearchFile
 
 nonisolated extension ContentSearchFile: @retroactive Identifiable {
-  /// The path.
+  /// Stable identifier matching ``path``.
   public var id: String { path }
 }
 
-/// A finished content search (`workspace::ContentSearchResult`).
+/// Finished content search result.
 public typealias ContentSearchResult = OmnigentCoreFFI.ContentSearchResult
 
 nonisolated extension ContentSearchResult {
-  /// A result with default `warning: nil`.
+  /// Creates a result with `warning: nil`.
   public init(files: [ContentSearchFile], truncated: Bool = false) {
     self.init(files: files, truncated: truncated, warning: nil)
   }
 
-  /// A result with default `truncated: false`.
+  /// Creates a result with `truncated: false`.
   public init(files: [ContentSearchFile], warning: String?) {
     self.init(files: files, truncated: false, warning: warning)
   }
 
-  /// All matches.
+  /// Total match count across all files.
   public var matchCount: Int { files.reduce(into: 0) { $0 += $1.matches.count } }
 }
 
-/// The inputs of a content search (`workspace::ContentSearchQuery`).
+/// Inputs for a workspace content search.
 public typealias ContentSearchQuery = OmnigentCoreFFI.ContentSearchQuery
 
 nonisolated extension ContentSearchQuery {
-  /// An empty query.
+  /// Creates an empty query.
   public init() { self.init(query: "") }
 
-  /// Whether there is something to search for.
+  /// Whether the query contains non-whitespace text.
   public var isSubmittable: Bool { !query.trimmingCharacters(in: .whitespaces).isEmpty }
 
-  /// Whether a file filter is set.
+  /// Whether any include or exclude filter is configured.
   public var hasFilters: Bool { !include.isEmpty || !exclude.isEmpty }
 }
 
-// View-state aliases of `omnigent_core::workspace` records. The Rust core decodes, validates
-// and orders everything; extensions here add UI convenience properties and sample constructors.
-
-/// What a filesystem entry is (`workspace::EntryKind`).
+/// Filesystem entry kind.
 public typealias WorkspaceEntryKind = OmnigentCoreFFI.WorkspaceEntryKind
 
 nonisolated extension WorkspaceEntryKind {
@@ -345,16 +262,16 @@ nonisolated extension WorkspaceEntryKind {
   public var isDirectory: Bool { self == .directory }
 }
 
-/// One file or directory (`workspace::WorkspaceEntry`).
+/// One filesystem entry in a workspace directory listing.
 public typealias WorkspaceEntry = OmnigentCoreFFI.WorkspaceEntry
 
 nonisolated extension WorkspaceEntry: @retroactive Identifiable {
-  /// The path, which is unique within an environment.
+  /// Stable identifier matching ``path``.
   public var id: String { path }
 }
 
 nonisolated extension WorkspaceEntry {
-  /// Creates an entry deriving `name` from `path` when omitted and storing Unix time.
+  /// Creates an entry deriving `name` from `path` when omitted.
   public init(
     path: String, name: String? = nil, kind: WorkspaceEntryKind, size: UInt64? = nil,
     modifiedAt: Date? = nil
@@ -365,35 +282,35 @@ nonisolated extension WorkspaceEntry {
   }
 }
 
-/// One page of a directory listing (`workspace::DirectoryPage`).
+/// One page of a directory listing.
 public typealias DirectoryPage = OmnigentCoreFFI.WorkspaceDirectoryPage
 
 nonisolated extension DirectoryPage {
-  /// A final page with no next cursor.
+  /// Creates a final directory page with no next cursor.
   public init(directory: String, entries: [WorkspaceEntry]) {
     self.init(directory: directory, entries: entries, nextCursor: nil)
   }
 }
 
-/// Matches from a file-name search (`workspace::PathSearchResult`).
+/// Matches from a file-name search.
 nonisolated public struct PathSearchResult: Hashable, Sendable {
-  /// Matches, environment-relative.
+  /// Matching workspace entries.
   public var entries: [WorkspaceEntry]
-  /// The server stopped before covering the tree, so a missing file may exist.
+  /// Whether results were truncated before covering the entire tree.
   public var truncated: Bool
 
-  /// A result.
+  /// Creates a path search result.
   public init(entries: [WorkspaceEntry], truncated: Bool = false) {
     self.entries = entries
     self.truncated = truncated
   }
 }
 
-/// How a file changed this session (`workspace::ChangeStatus`).
+/// Change status of a file in the session.
 public typealias ChangeStatus = OmnigentCoreFFI.WorkspaceChangeStatus
 
 nonisolated extension ChangeStatus {
-  /// The one-letter badge.
+  /// One-letter status badge.
   public var badge: String {
     switch self {
     case .created: "A"
@@ -403,7 +320,7 @@ nonisolated extension ChangeStatus {
     }
   }
 
-  /// The spoken and tooltip name.
+  /// Spoken and tooltip label for the status.
   public var label: String {
     switch self {
     case .created: "Added"
@@ -414,16 +331,16 @@ nonisolated extension ChangeStatus {
   }
 }
 
-/// One changed file (`workspace::ChangedFileEntry`).
+/// One changed file entry.
 public typealias ChangedFile = OmnigentCoreFFI.WorkspaceChangedFile
 
 nonisolated extension ChangedFile: @retroactive Identifiable {
-  /// The path.
+  /// Stable identifier matching ``path``.
   public var id: String { path }
 }
 
 nonisolated extension ChangedFile {
-  /// A changed file with optional counts and `Date` timestamp.
+  /// Creates a changed file with optional counts and timestamp.
   public init(
     path: String, status: ChangeStatus, linesAdded: UInt64? = nil, linesRemoved: UInt64? = nil,
     modifiedAt: Date? = nil
@@ -435,11 +352,11 @@ nonisolated extension ChangedFile {
   }
 }
 
-/// Summary counts for the changed files (`workspace::ChangeTotals`).
+/// Summary counts for changed files.
 public typealias ChangeTotals = OmnigentCoreFFI.WorkspaceChangeTotals
 
 nonisolated extension ChangeTotals {
-  /// Totals with zero defaults for omitted counts.
+  /// Creates totals with zero defaults for omitted counts.
   public init(
     created: UInt64? = nil, modified: UInt64? = nil, deleted: UInt64? = nil,
     linesAdded: UInt64? = nil, linesRemoved: UInt64? = nil
@@ -449,25 +366,24 @@ nonisolated extension ChangeTotals {
       linesAdded: linesAdded ?? 0, linesRemoved: linesRemoved ?? 0)
   }
 
-  /// All files.
+  /// Total number of changed files.
   public var files: UInt64 { created + modified + deleted }
 }
 
-/// The session's changed files (`workspace::ChangesList`).
+/// Changed files listing for a session.
 public typealias ChangesList = OmnigentCoreFFI.WorkspaceChanges
 
 nonisolated extension ChangesList {
-  /// A complete list with `hasMore: false`.
+  /// Creates a complete list with `hasMore: false`.
   public init(files: [ChangedFile], totals: ChangeTotals) {
     self.init(files: files, totals: totals, hasMore: false)
   }
 }
 
-/// Path text helpers for display only. Validation and normalization belong to the core.
+/// Path display helpers.
 nonisolated public enum WorkspacePaths {
-  /// The start of a workspace `@path` being typed at the end of a composer draft.
+  /// Start of a workspace `@path` mention at the end of `draft`.
   public static func mentionStart(in draft: String) -> String.Index? {
-    // A UTF-8 scan skips allocating or walking graphemes in plain text and pasted single words.
     guard draft.utf8.lastIndex(of: UInt8(ascii: "@")) != nil,
       let sign = draft.lastIndex(where: { $0 == "@" || $0.isWhitespace }), draft[sign] == "@",
       sign == draft.startIndex || draft[draft.index(before: sign)].isWhitespace
@@ -475,12 +391,12 @@ nonisolated public enum WorkspacePaths {
     return sign
   }
 
-  /// The last segment of `path`.
+  /// Last path component of `path`.
   public static func name(of path: String) -> String {
     path.split(separator: "/").last.map(String.init) ?? ""
   }
 
-  /// The directory part of `path`.
+  /// Parent directory portion of `path`.
   public static func directory(of path: String) -> String {
     guard let slash = path.lastIndex(of: "/") else { return "" }
     return slash == path.startIndex ? "/" : String(path[..<slash])
@@ -495,8 +411,12 @@ nonisolated struct MarkdownOutline: Equatable {
     let text: String
   }
 
-  let sections: [Section]
+  struct Heading: Equatable {
+    let title: String
+    let level: Int
+  }
 
+  let sections: [Section]
   var headings: [Section] { sections.filter { $0.title != nil } }
 
   init(_ markdown: String) {
@@ -517,7 +437,7 @@ nonisolated struct MarkdownOutline: Equatable {
       guard line.prefix(while: { $0 == " " }).count < 4 else { continue }
       if let heading = Self.heading(trimmed) {
         starts.append((index, heading))
-      } else if Self.isReference(trimmed) {
+      } else if trimmed.range(of: #"^\[[^\]]+\]:\s*\S"#, options: .regularExpression) != nil {
         references.append(line)
       }
     }
@@ -532,18 +452,12 @@ nonisolated struct MarkdownOutline: Equatable {
       sections.append(Section(id: 0, title: nil, level: 0, text: markdown))
     }
     for (offset, start) in starts.enumerated() {
-      let end = bounds[offset + 1]
       sections.append(
         Section(
           id: sections.count, title: start.heading.title, level: start.heading.level,
-          text: lines[start.line..<end].joined(separator: "\n") + suffix))
+          text: lines[start.line..<bounds[offset + 1]].joined(separator: "\n") + suffix))
     }
     self.sections = sections
-  }
-
-  struct Heading: Equatable {
-    let title: String
-    let level: Int
   }
 
   static func heading(_ line: Substring) -> Heading? {
@@ -552,7 +466,6 @@ nonisolated struct MarkdownOutline: Equatable {
     let rest = line.dropFirst(marks)
     guard rest.isEmpty || rest.first == " " || rest.first == "\t" else { return nil }
     var title = rest.trimmingCharacters(in: .whitespaces)
-    // A closing run of `#` after a space is not part of the title.
     if let closing = title.range(of: #"\s#+$"#, options: .regularExpression) {
       title.removeSubrange(closing)
     } else if title.allSatisfy({ $0 == "#" }) {
@@ -572,24 +485,20 @@ nonisolated struct MarkdownOutline: Equatable {
     }
     return plain.trimmingCharacters(in: .whitespaces)
   }
-
-  private static func isReference(_ line: Substring) -> Bool {
-    line.range(of: #"^\[[^\]]+\]:\s*\S"#, options: .regularExpression) != nil
-  }
 }
 
-/// A parsed file preview. Sections start at headings or at a group of offscreen blocks.
+/// Parsed Markdown preview divided into independently rendered groups.
 nonisolated public struct WorkspaceMarkdownPreview: Sendable {
-  /// One independently drawn group. Its identifier is also the heading's scroll target.
+  /// One independently rendered group whose id also serves as its scroll target.
   nonisolated public struct Group: Identifiable, Sendable {
-    /// The group's position.
+    /// Group index.
     public let id: Int
-    /// The group's heading, when it starts one.
+    /// Heading title when this group begins a heading.
     public let title: String?
-    /// Markdown heading level, or zero for a continuation.
+    /// Markdown heading level, or zero for continuations.
     public let level: Int
 
-    /// Creates a group.
+    /// Creates a preview group.
     public init(id: Int, title: String? = nil, level: Int = 0) {
       self.id = id
       self.title = title
@@ -602,7 +511,7 @@ nonisolated public struct WorkspaceMarkdownPreview: Sendable {
   /// Renders one visible group.
   public let render: @MainActor @Sendable (Group, NativeViewContext) -> NativeView
 
-  /// Creates the preview from its groups and their native renderer.
+  /// Creates a preview from its groups and native renderer.
   public init(
     groups: [Group], render: @escaping @MainActor @Sendable (Group, NativeViewContext) -> NativeView
   ) {
@@ -612,16 +521,16 @@ nonisolated public struct WorkspaceMarkdownPreview: Sendable {
   }
 }
 
-/// Renders Markdown for the file viewer's preview with the host's Markdown view.
+/// Renders Markdown for file previews and rich editing using the host's Markdown view.
 public struct WorkspaceMarkdownRenderer: Equatable {
   let id: String
   let preparePreview: (@Sendable (String) async -> WorkspaceMarkdownPreview?)?
-  /// Renders the formatted text with Find matches highlighted.
+  /// Renders formatted Markdown with Find matches highlighted.
   public let renderMatches: (@MainActor (String, String, NativeViewContext) -> NativeView)?
-  /// Renders the Markdown source.
+  /// Renders Markdown source.
   public let render: @MainActor (String, NativeViewContext) -> NativeView
 
-  /// A renderer.
+  /// Creates a Markdown renderer.
   public init(
     id: String, preparePreview: (@Sendable (String) async -> WorkspaceMarkdownPreview?)? = nil,
     renderMatches: (@MainActor (String, String, NativeViewContext) -> NativeView)? = nil,
@@ -633,7 +542,7 @@ public struct WorkspaceMarkdownRenderer: Equatable {
     self.render = render
   }
 
-  /// Renderers with the same id are equal.
+  /// Compares renderers by identity.
   public static func == (lhs: Self, rhs: Self) -> Bool { lhs.id == rhs.id }
 }
 

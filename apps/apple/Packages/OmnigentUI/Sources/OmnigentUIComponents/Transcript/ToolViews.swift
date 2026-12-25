@@ -1,4 +1,5 @@
 import CoreFoundation
+import CoreGraphics
 import Foundation
 import OmnigentCoreFFI
 import OmnigentPlatform
@@ -9,39 +10,29 @@ import OmnigentPlatform
   import UIKit
 #endif
 
-/// A unified diff with tinted added and removed lines, its files named basename first.
 struct DiffView {
   let diff: DiffSummary
   var maxLines = 400
-  /// Shows the folded lines; `nil` only names how many there are.
   var showAll: (() -> Void)?
   var codeFont = Theme.codeFont
-  /// Long lines wrap instead of scrolling sideways (phones).
   var wrapsLines = false
-
   var fileNames: String {
     diff.files.isEmpty
       ? String(localized: "Diff") : diff.files.map { DecisionPath($0).name }.joined(separator: ", ")
   }
-
   var patchText: String { diff.lines.map(\.text).joined(separator: "\n") }
 }
 
 extension DiffView: NativeControlConfiguration {
   typealias Control = NativeToolDiffPanel
   typealias Coordinator = Void
-
-  func makeControl(context: Context) -> NativeToolDiffPanel { NativeToolDiffPanel() }
-
+  func makeControl(context: Context) -> NativeToolDiffPanel { NativeToolDiffPanel(frame: .zero) }
   func refresh(_ panel: NativeToolDiffPanel, context: Context) {
     panel.show(self, in: context.environment)
   }
-
   func measure(_ proposal: ControlSizeLimit, control panel: NativeToolDiffPanel, context: Context)
     -> CGSize?
-  {
-    panel.size(fitting: proposal.width)
-  }
+  { panel.size(fitting: proposal.width) }
 }
 
 struct ToolGroupView: Equatable {
@@ -60,11 +51,9 @@ struct ToolGroupView: Equatable {
       .segment(.init(segment: .item(item), decorations: [:], duration: nil)))
     return TranscriptInlineStep(.summary(row), in: context)
   }
-
   static func disclosureKey(_ entries: [ToolEntry]) -> String {
     "tools-\(entries.first?.id ?? "")"
   }
-
   static func title(_ entries: [ToolEntry], isRunning: Bool) -> String {
     isRunning ? "Working with \(entries.count) tools" : ToolRunSummary.text(for: entries)
   }
@@ -72,7 +61,6 @@ struct ToolGroupView: Equatable {
 
 struct ToolRowView {
   let entry: ToolEntry
-
   func makeView(in context: NativeViewContext) -> NativeView {
     TranscriptInlineStep(.tool(TranscriptToolMember(entry)), in: context)
   }
@@ -87,7 +75,6 @@ extension ToolTitle {
       fileLinks.open(current)
     }
   }
-
 }
 
 extension ToolEntry {
@@ -95,7 +82,6 @@ extension ToolEntry {
     case outbound(OutboundSessionMessage)
     case routing(Activity)
   }
-
   nonisolated var specializedCard: SpecializedCard? {
     if let message = OutboundSessionMessage(entry: self) { return .outbound(message) }
     if let activity = call?.activity, SmartRoutingPlan.toolNames.contains(activity.title) {
@@ -103,18 +89,14 @@ extension ToolEntry {
     }
     return nil
   }
-
   var disclosureKey: String { "tool-\(id)" }
-
   var cardSubtitle: String {
     let text = call?.activity?.summary ?? primary?.activity?.summary ?? ""
     return text.split(separator: "\n", maxSplits: 1).first.map(String.init) ?? ""
   }
-
   var inputFields: [ToolField] {
     call?.activity?.detail("arguments").map(ToolFieldValue.fields(json:)) ?? []
   }
-
   var rawInputSections: [DetailSection] {
     guard let activity = call?.activity else { return [] }
     let sections = activity.details.filter { !OutboundSessionMessage.isMetadata($0.id) }
@@ -123,12 +105,9 @@ extension ToolEntry {
     }
     return sections
   }
-
   var rawResultSections: [DetailSection] {
     result?.activity?.details.filter { !OutboundSessionMessage.isMetadata($0.id) } ?? []
   }
-
-  /// The edit the call's arguments describe, else a diff in its output.
   var cardDiff: (summary: DiffSummary, isInput: Bool)? {
     let output = result?.activity?.detail("output")
     if let call = call?.activity, let arguments = call.detail("arguments"),
@@ -140,72 +119,44 @@ extension ToolEntry {
   }
 }
 
-/// The expanded body is shared by tool cards in both transcript renderers.
 struct ToolRowDetails {
   let entry: ToolEntry
   let found: (summary: DiffSummary, isInput: Bool)?
-
   func makeView(in context: NativeViewContext) -> NativeView {
     NativeToolBody(self, context: context)
   }
 }
 
-/// Uses the same live segmented control, patch, fields and attachment views as the list cells.
 private final class NativeToolBody: NativeLayoutView {
   private let model: ToolRowDetails
-  private let panel: Panel
+  private let panel: TranscriptToolDetails
   private let style: TranscriptNativeTextStyle
-
   init(_ model: ToolRowDetails, context: NativeViewContext) {
     self.model = model
     let disclosures = context.transcriptDisclosures ?? TranscriptDisclosures()
     style = TranscriptTableEnvironment.styled(context, disclosures: disclosures)
-    panel = Panel(style: style, disclosures: disclosures)
+    panel = TranscriptToolDetails(style: style, disclosures: disclosures)
     super.init(frame: .zero)
     addSubview(panel)
     panel.sizeChanged = { [weak self] in self?.invalidateMeasurement() }
   }
-
-  @available(*, unavailable)
   required init?(coder: NSCoder) { nil }
-
   override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
     let width = limit.width ?? Theme.transcriptWidth
-    renderPanel(at: width)
+    panel.show(model.entry, diff: model.found, width: width, styleSerial: style.serial)
     return CGSize(width: width, height: panel.idealHeight)
   }
-
-  #if os(macOS)
-    private typealias Panel = MacToolDetails
-    private func renderPanel(at width: CGFloat) {
-      panel.show(model.entry, diff: model.found, width: width, styleSerial: style.serial)
-    }
-  #else
-    private typealias Panel = MobileToolDetails
-    private func renderPanel(at width: CGFloat) {
-      panel.show(model.entry, diff: model.found, width: width)
-    }
-  #endif
 }
 
-// MARK: - ToolTitle
-
-/// A tool call's title as a person reads it, as the web's `toolTitle` does: "Read notes.md",
-/// "$ ls -la", "Turn diff". The raw name stays on the activity, where layout rules match it.
 nonisolated struct ToolTitle {
   let body: String
   var lineCountLabel: String?
   var file: (verb: String, path: String)?
-
   var label: String { lineCountLabel.map { "\(body) \($0)" } ?? body }
-
   private static let titleCharacters = 200
-
-  /// Formatted title of a call to `tool`, falling back to a sentence-case label.
   static func text(tool: String, arguments: String?) -> String {
     formatted(tool: tool, arguments: arguments).label
   }
-
   static func formatted(tool: String, arguments: String?) -> Self {
     let (server, name) = split(tool)
     var values = object(arguments)
@@ -241,8 +192,6 @@ nonisolated struct ToolTitle {
     let firstLine = title.split(separator: "\n", maxSplits: 1).first.map(String.init) ?? title
     return Self(body: String(firstLine.prefix(titleCharacters)))
   }
-
-  /// A script's first non-comment command and its remaining nonblank line count.
   private static func commandTitle(_ command: String) -> Self {
     let lines = CLIToolCall.script(command).split(separator: "\n")
       .map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
@@ -253,9 +202,6 @@ nonisolated struct ToolTitle {
     let available = titleCharacters - 2 - (lineCountLabel.map { $0.count + 1 } ?? 0)
     return Self(body: "$ " + first.prefix(max(0, available)), lineCountLabel: lineCountLabel)
   }
-
-  /// Splits `mcp__linear__get_issue` and `linear__get_issue` into server and tool. Omnigent's own
-  /// MCP server carries the built-in tools, so its name is dropped.
   static func split(_ name: String) -> (server: String?, tool: String) {
     let bare = name.hasPrefix("mcp__") ? String(name.dropFirst("mcp__".count)) : name
     guard let separator = bare.range(of: "__") else { return (nil, name) }
@@ -268,18 +214,13 @@ nonisolated struct ToolTitle {
     else { return (nil, name) }
     return server == "omnigent" ? split(tool) : (server, tool)
   }
-
-  /// `manage_todo_list` as "Manage todo list": without `sys_`, a repeat of the server's name or a
-  /// trailing verb out of place (`sys_timer_set` reads "Set timer").
   static func humanized(_ tool: String, server: String? = nil) -> String {
     var words = identifierWords(tool)
     if words.count > 1, words.first == "sys" { words.removeFirst() }
     let serverWords = server.map(identifierWords) ?? []
     var shared = 0
     while shared < serverWords.count, shared < words.count - 1, words[shared] == serverWords[shared]
-    {
-      shared += 1
-    }
+    { shared += 1 }
     words.removeFirst(shared)
     if words.count > 1, let last = words.last, trailingVerbs.contains(last),
       !trailingVerbs.contains(words[0]), !leadingVerbs.contains(words[0])
@@ -289,9 +230,6 @@ nonisolated struct ToolTitle {
     let label = sentenceCase(words)
     return label.isEmpty ? tool : label
   }
-
-  /// Peels Codex's login-shell wrapper off a command: `/bin/bash -lc 'ls'` is `ls`. Anything after
-  /// the wrapper that is not exactly one shell word stays as it was.
   static func unwrappedShellCommand(_ command: String) -> String {
     let trimmed = command.trimmingCharacters(in: .whitespacesAndNewlines)
     let wrapper = #/^(?:\S+\/)?(?:bash|zsh|sh|dash|fish)\s+-l?c\s+(?<word>[\s\S]+)$/#
@@ -302,7 +240,6 @@ nonisolated struct ToolTitle {
     else { return trimmed }
     return inner
   }
-
   private static func format(_ name: String, arguments: [String: Any]) -> String? {
     if let label = labels[name] { return label }
     let text = { (key: String) in (arguments[key] as? String).flatMap { $0.isEmpty ? nil : $0 } }
@@ -321,8 +258,6 @@ nonisolated struct ToolTitle {
     default: nil
     }
   }
-
-  /// A tool's explicit file operand. Patterns, commands and multi-file patches have no single target.
   private static func fileArgument(_ name: String, arguments: [String: Any]) -> (
     verb: String, path: String
   )? {
@@ -336,7 +271,6 @@ nonisolated struct ToolTitle {
     else { return nil }
     return (verb, path)
   }
-
   private static let fileArguments: [String: (verb: String, keys: [String])] = [
     "sys_os_read": ("Read", ["path"]), "sys_os_write": ("Write", ["path"]),
     "sys_os_edit": ("Edit", ["path"]), "Read": ("Read", ["file_path"]),
@@ -346,37 +280,26 @@ nonisolated struct ToolTitle {
     "edit": ("Edit", ["filePath", "path"]),
     "view_image": ("View image", ["path"]),
   ]
-
   private static let argumentTitles: [String: (verb: String, keys: [String])] = [
     "Grep": ("Search:", ["pattern"]),
     "Glob": ("Find files:", ["pattern"]), "WebFetch": ("Web fetch:", ["url"]),
     "sys_session_send": ("Send to session:", ["session_id"]),
   ]
-
-  /// The number of changes in a patch without a single named file.
   private static func patchTitle(_ changes: Any?) -> String? {
     guard let changes = changes as? [Any], !changes.isEmpty else { return nil }
     return "Edit \(changes.count) files"
   }
-
   private static let labels = [
     "TodoWrite": "Update todos", "sys_read_inbox": "Read inbox", "list_tasks": "List tasks",
     "sys_session_list": "List child sessions", "sys_agent_list": "List agents",
     "sys_terminal_list": "List terminals",
   ]
-
-  /// A call's arguments as a JSON object; empty for anything else.
   static func object(_ arguments: String?) -> [String: Any] {
     guard let data = arguments?.data(using: .utf8) else { return [:] }
     do {
       return try JSONSerialization.jsonObject(with: data) as? [String: Any] ?? [:]
-    } catch {
-      // A truncated preview or plain text names nothing: the title falls back to the tool's name.
-      return [:]
-    }
+    } catch { return [:] }
   }
-
-  /// One shell word decoded (`'it'\''s'`, `"a \"b\""`, `ls`), or `nil` when it is more than one.
   private static func shellWord(_ text: String) -> String? {
     var decoded = ""
     var rest = Substring(text)
@@ -403,7 +326,6 @@ nonisolated struct ToolTitle {
     }
     return decoded
   }
-
   private static func doubleQuoted(_ text: Substring) -> (String, Substring)? {
     var decoded = ""
     var rest = text
@@ -420,7 +342,6 @@ nonisolated struct ToolTitle {
     }
     return nil
   }
-
   private static func identifierWords(_ identifier: String) -> [String] {
     identifier
       .replacing(#/(?<lower>[a-z0-9])(?<upper>[A-Z])/#) { "\($0.lower) \($0.upper)" }
@@ -428,7 +349,6 @@ nonisolated struct ToolTitle {
       .split { $0.isWhitespace || $0 == "_" || $0 == "." || $0 == "-" }
       .map { $0.lowercased() }
   }
-
   private static func sentenceCase(_ words: [String]) -> String {
     words.enumerated().map { index, word in
       if let acronym = acronyms[word] { return acronym }
@@ -436,19 +356,16 @@ nonisolated struct ToolTitle {
     }
     .joined(separator: " ")
   }
-
   private static let acronyms = [
     "ai": "AI", "api": "API", "cli": "CLI", "csv": "CSV", "db": "DB", "html": "HTML",
     "http": "HTTP", "id": "ID", "ids": "IDs", "json": "JSON", "llm": "LLM", "mcp": "MCP",
     "os": "OS", "pdf": "PDF", "pr": "PR", "prs": "PRs", "sdk": "SDK", "sql": "SQL", "ssh": "SSH",
     "ui": "UI", "uri": "URI", "url": "URL", "urls": "URLs",
   ]
-
   private static let trailingVerbs: Set = [
     "add", "cancel", "close", "create", "delete", "get", "launch", "read", "remove", "rename",
     "send", "set", "start", "stop", "update", "write",
   ]
-
   private static let leadingVerbs: Set = [
     "apply", "check", "edit", "execute", "fetch", "find", "list", "load", "manage", "merge", "open",
     "poll", "post", "query", "reply", "resolve", "run", "search", "submit",
@@ -456,9 +373,7 @@ nonisolated struct ToolTitle {
 }
 
 nonisolated extension Activity {
-  /// The title to show: a tool call's reads as a person would say it, anything else as reported.
   var displayTitle: String { formattedTitle.label }
-
   var formattedTitle: ToolTitle {
     kind == .toolCall
       ? ToolTitle.formatted(tool: title, arguments: detail("arguments") ?? summary)
@@ -466,20 +381,15 @@ nonisolated extension Activity {
   }
 }
 
-// MARK: - ToolRunPresentation
-
-/// One line of a tool run the reader watched. A summary and its first execution have distinct IDs.
 nonisolated enum ToolRunFragment: Hashable, Sendable {
   case summary([ToolEntry])
   case execution(ToolEntry)
-
   var id: String {
     switch self {
     case .summary(let entries): "tool-summary:\(entries.first?.id ?? "")"
     case .execution(let entry): "tool:\(entry.id)"
     }
   }
-
   var entries: [ToolEntry] {
     switch self {
     case .summary(let entries): entries
@@ -488,13 +398,10 @@ nonisolated enum ToolRunFragment: Hashable, Sendable {
   }
 }
 
-/// Remembers the runs this transcript saw live so completing a call or receiving the final
-/// reply updates its status in place. A newly opened transcript can still fold old turns.
 nonisolated struct ToolRunPresentation {
   private var watched: Set<String> = []
   private var starts: [String: Date] = [:]
   private var finishes: [String: Date] = [:]
-
   mutating func segments(
     for rows: [Row], timestamps: [String: Date], isRunning: Bool, closesLastTurn: Bool = false,
     now: Date = Date()
@@ -520,15 +427,10 @@ nonisolated struct ToolRunPresentation {
           && (item.id == latest?.id || sameResponse)
         return entry
       }
-      return Self.fragments(timed, showsTail: tail).map {
-        .toolFragment($0)
-      }
+      return Self.fragments(timed, showsTail: tail).map { .toolFragment($0) }
     }
     return TurnLayout.segments(presented, isRunning: isRunning, closesLastTurn: closesLastTurn)
   }
-
-  /// Prefer a pair of server timestamps. A call observed live also has a local receipt clock,
-  /// used at both ends when the server did not timestamp the pair.
   private mutating func timedEntry(
     _ initial: ToolEntry, timestamps: [String: Date], watching: Bool, now: Date
   ) -> ToolEntry {
@@ -553,9 +455,6 @@ nonisolated struct ToolRunPresentation {
     }
     return entry
   }
-
-  /// The web's three-call live tail. An earlier call still running or routing a session stays
-  /// on its own line. Only contiguous older calls share a summary.
   static func fragments(
     _ entries: [ToolEntry], showsTail: Bool
   ) -> [ToolRunFragment] {
@@ -590,7 +489,6 @@ extension ToolEntry {
 
 struct ToolRunFragmentView {
   let fragment: ToolRunFragment
-
   func makeView(in context: NativeViewContext) -> NativeView {
     switch fragment {
     case .summary(let entries):
@@ -601,7 +499,6 @@ struct ToolRunFragmentView {
 }
 
 extension TranscriptView {
-  /// The transcript after turn folding.
   static func segments(for state: ConversationViewState) -> [TurnSegment] {
     var toolRuns = ToolRunPresentation()
     return toolRuns.segments(
@@ -609,24 +506,12 @@ extension TranscriptView {
   }
 }
 
-// MARK: - ToolFieldsView
-
-/// A tool call's input or result as the web's Fields view shows it: a JSON object's keys
-/// beside their values, short text inline, anything else as code.
 nonisolated enum ToolFieldValue: Hashable, Sendable {
-  /// Text, a number or a flag, as written.
   case scalar(String)
-  /// `null`.
   case empty
-  /// An object's fields, in order.
   case fields([ToolField])
-  /// Anything else (a list, a deep object), as two-space JSON.
   case code(String)
-
-  /// The longest JSON the fields show; longer output stays code, as the web's preview limit.
   static let fieldLimit = 4_000
-
-  /// `text` as fields when it is a JSON object that fits, else none.
   static func fields(json text: String) -> [ToolField] {
     guard text.count <= fieldLimit, let data = text.data(using: .utf8),
       let object = try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed]),
@@ -634,7 +519,6 @@ nonisolated enum ToolFieldValue: Hashable, Sendable {
     else { return [] }
     return fields
   }
-
   static func value(_ object: Any, depth: Int) -> Self {
     switch object {
     case is NSNull: return .empty
@@ -644,7 +528,6 @@ nonisolated enum ToolFieldValue: Hashable, Sendable {
       let isFlag = CFGetTypeID(number) == CFBooleanGetTypeID()
       return .scalar(isFlag ? (number.boolValue ? "true" : "false") : number.stringValue)
     case let dictionary as [String: Any] where depth < 2:
-      // JSONSerialization drops key order; sorted keys read the same every time.
       return .fields(
         dictionary.keys.sorted().map { key in
           ToolField(key: key, value: value(dictionary[key] as Any, depth: depth + 1))
@@ -658,8 +541,6 @@ nonisolated enum ToolFieldValue: Hashable, Sendable {
       return .code(data.flatMap { String(data: $0, encoding: .utf8) } ?? "\(object)")
     }
   }
-
-  /// The value as one line of text.
   var text: String {
     switch self {
     case .scalar(let text), .code(let text): text
@@ -669,20 +550,17 @@ nonisolated enum ToolFieldValue: Hashable, Sendable {
   }
 }
 
-/// One labeled value.
 nonisolated struct ToolField: Hashable, Sendable, Identifiable {
   let key: String
   let value: ToolFieldValue
   var id: String { key }
 }
 
-/// How the Fields tab presents a result, keeping the original bytes for code and copying.
 nonisolated enum ToolFieldOutput: Equatable {
   case grid([ToolField])
   case empty
   case text(String)
   case code(String)
-
   init(_ output: String) {
     let trimmed = output.trimmingCharacters(in: .whitespacesAndNewlines)
     let fields = ToolFieldValue.fields(json: trimmed)
@@ -698,12 +576,8 @@ nonisolated enum ToolFieldOutput: Equatable {
   }
 }
 
-// MARK: - ToolExecutionTime
-
-/// The clock alongside an execution. A completed call keeps the span between its two records.
 struct ToolExecutionTime {
   let entry: ToolEntry
-
   func makeView(in context: NativeViewContext) -> NativeView {
     ElapsedTimeline(
       start: entry.isRunning ? entry.call?.createdAt : nil, font: context.font(.caption1)
@@ -711,14 +585,12 @@ struct ToolExecutionTime {
       Self.duration(of: entry, now: now).map(Self.label) ?? ""
     }
   }
-
   nonisolated static func duration(of entry: ToolEntry, now: Date) -> TimeInterval? {
     guard let start = entry.call?.createdAt, start.timeIntervalSince1970 > 0,
       let end = entry.result?.createdAt ?? (entry.isRunning ? now : nil), end >= start
     else { return nil }
     return end.timeIntervalSince(start)
   }
-
   nonisolated static func label(_ seconds: TimeInterval) -> String {
     guard seconds.isFinite, seconds >= 0 else { return "0ms" }
     if seconds < 1 { return "\(max(1, Int((seconds * 1_000).rounded())))ms" }
@@ -733,12 +605,10 @@ struct ToolExecutionTime {
   }
 }
 
-/// Wall time from the first command's start to the last result, including overlapping calls.
 nonisolated struct ToolGroupTiming {
   let start: Date
   let lastResult: Date?
   let runs: Bool
-
   init?(_ entries: [ToolEntry]) {
     var first: Date?
     var last: Date?
@@ -755,11 +625,8 @@ nonisolated struct ToolGroupTiming {
       }
     }
     guard let first else { return nil }
-    self.start = first
-    lastResult = last
-    runs = running
+    (self.start, lastResult, runs) = (first, last, running)
   }
-
   func label(at now: Date) -> String? {
     let end = runs ? max(now, lastResult ?? now) : lastResult
     guard let end, end >= start else { return nil }
@@ -767,41 +634,27 @@ nonisolated struct ToolGroupTiming {
   }
 }
 
-// MARK: - ToolEditDiff
-
-/// The change a file-edit tool call made, read from its arguments as the web's `toolEditDiff`
-/// does: edit pairs and patches through ``ToolInputPreview``, and a full-file write as its
-/// content, counted as added only when the output says the write created the file.
 nonisolated enum ToolEditDiff {
-  /// Claude `Write`, Omnigent `sys_os_write`, Pi and OpenCode `write`.
   private static let writeTools: Set = ["write", "sys_os_write"]
   private static let createdPrefixes = [
     "File created successfully at", "Created file successfully: ",
   ]
-
-  /// The diff a call's arguments describe, or `nil` when they carry no change.
   static func diff(tool: String, arguments: String, output: String?) -> DiffSummary? {
     if writeTools.contains(baseName(tool)) {
       return writeDiff(arguments: arguments, output: output)
     }
     return ToolInputPreview.diff(in: arguments)
   }
-
-  /// `omnigent__write` and `mcp__server__write` name the same tool as `write`.
   private static func baseName(_ tool: String) -> String {
     let name = tool.lowercased()
     return name.components(separatedBy: "__").last ?? name
   }
-
   private static func writeDiff(arguments: String, output: String?) -> DiffSummary? {
     guard let data = arguments.data(using: .utf8) else { return nil }
     let object: Any
     do {
       object = try JSONSerialization.jsonObject(with: data)
-    } catch {
-      // A truncated argument preview: there is no content to show as a diff.
-      return nil
-    }
+    } catch { return nil }
     guard let dictionary = object as? [String: Any],
       let content = dictionary["content"] as? String
     else { return nil }
@@ -810,9 +663,7 @@ nonisolated enum ToolEditDiff {
     let lines = content.isEmpty ? [] : content.components(separatedBy: "\n")
     let created = output.map(writeCreated) ?? false
     var diffLines: [DiffSummary.Line] = []
-    if let path {
-      diffLines.append(DiffSummary.Line(kind: .header, text: "+++ b/\(path)"))
-    }
+    if let path { diffLines.append(DiffSummary.Line(kind: .header, text: "+++ b/\(path)")) }
     diffLines += lines.map {
       created
         ? DiffSummary.Line(kind: .added, text: "+" + $0)
@@ -823,8 +674,6 @@ nonisolated enum ToolEditDiff {
       files: path.map { [$0] } ?? [], added: created ? lines.count : 0, removed: 0,
       lines: diffLines)
   }
-
-  /// Whether a write's output says the file did not exist before (Claude, OpenCode, Omnigent).
   private static func writeCreated(_ output: String) -> Bool {
     let trimmed = output.trimmingCharacters(in: .whitespacesAndNewlines)
     if createdPrefixes.contains(where: trimmed.hasPrefix) { return true }

@@ -2,11 +2,6 @@ import OmnigentPlatform
 
 #if os(macOS)
   import AppKit
-#else
-  import UIKit
-#endif
-
-#if os(macOS)
 
   final class DataTableGrid: NSScrollView, NSTableViewDataSource, NSTableViewDelegate {
     let table = DataGridTable()
@@ -16,16 +11,11 @@ import OmnigentPlatform
 
     init() {
       super.init(frame: .zero)
-      hasVerticalScroller = true
-      hasHorizontalScroller = true
-      table.usesAlternatingRowBackgroundColors = true
-      table.allowsMultipleSelection = true
-      table.allowsColumnReordering = true
+      (hasVerticalScroller, hasHorizontalScroller) = (true, true)
+      (table.usesAlternatingRowBackgroundColors, table.allowsMultipleSelection) = (true, true)
+      (table.allowsColumnReordering, table.style) = (true, .plain)
       table.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
-      table.style = .plain
-      table.delegate = self
-      table.dataSource = self
-      documentView = table
+      (table.delegate, table.dataSource, documentView) = (self, self, table)
       table.copyText = { [weak self] in
         guard let self, let data else { return nil }
         let selected = selectedIDs(data).sorted()
@@ -33,27 +23,26 @@ import OmnigentPlatform
       }
       table.commands = { [weak self] row, column in
         guard let self, let data, data.shown.indices.contains(row) else { return [] }
-        let field = column.flatMap { Int($0.identifier.rawValue) }
-        return data.copyCommands(row: data.shown[row], column: field)
+        return data.copyCommands(
+          row: data.shown[row], column: column.flatMap { Int($0.identifier.rawValue) })
       }
     }
-
     @available(*, unavailable) required init?(coder: NSCoder) { nil }
+    func focusTable() { unsafe window?.makeFirstResponder(table) }
 
     func show(_ rows: DataTableRows, context: NativeViewContext) {
       let previous = data
       let changed = previous?.table != rows.table || previous?.shown != rows.shown
       let selected = changed ? previous.map(selectedIDs) ?? [] : []
-      self.data = rows
-      self.context = context
-      table.isEnabled = context.isEnabled
+      (data, self.context, table.isEnabled) = (rows, context, context.isEnabled)
       if previous?.table.columns != rows.table.columns { installColumns(rows) }
       updateIndicators(rows.sort)
       if changed {
         table.reloadData()
         if !selected.isEmpty {
-          let positions = rows.shown.indices.filter { selected.contains(rows.shown[$0]) }
-          table.selectRowIndexes(IndexSet(positions), byExtendingSelection: false)
+          table.selectRowIndexes(
+            IndexSet(rows.shown.indices.filter { selected.contains(rows.shown[$0]) }),
+            byExtendingSelection: false)
         }
       } else {
         updateVisibleRows()
@@ -70,78 +59,69 @@ import OmnigentPlatform
         if column >= 0 { table.scrollColumnToVisible(column) }
       }
     }
-
     private func selectedIDs(_ rows: DataTableRows) -> Set<Int> {
       Set(
         table.selectedRowIndexes.compactMap {
           rows.shown.indices.contains($0) ? rows.shown[$0] : nil
         })
     }
-
     private func installColumns(_ rows: DataTableRows) {
       for old in table.tableColumns { table.removeTableColumn(old) }
       for column in rows.table.columns {
         let field = NSTableColumn(identifier: .init(String(column.id)))
-        field.title = rows.header(column)
-        field.minWidth = 92
+        (field.title, field.minWidth, field.headerToolTip) = (
+          rows.header(column), 92, rows.header(column)
+        )
         field.width = max(140, min(320, field.headerCell.cellSize.width + 34))
         field.resizingMask = [.autoresizingMask, .userResizingMask]
-        field.headerToolTip = field.title
         table.addTableColumn(field)
       }
     }
-
     private func updateIndicators(_ order: DataTableQuery.Sort?) {
       for column in table.tableColumns {
         let sorted = order?.column == Int(column.identifier.rawValue)
         let symbol = order?.ascending == true ? "chevron.up" : "chevron.down"
-        let image = sorted ? NSImage(systemSymbolName: symbol, accessibilityDescription: nil) : nil
-        table.setIndicatorImage(image, in: column)
+        table.setIndicatorImage(
+          sorted ? NSImage(systemSymbolName: symbol, accessibilityDescription: nil) : nil,
+          in: column)
         column.headerCell.setAccessibilitySortDirection(
           sorted ? (order?.ascending == true ? .ascending : .descending) : .unknown)
       }
     }
-
     func tableView(_ tableView: NSTableView, didClick tableColumn: NSTableColumn) {
-      guard context.isEnabled, let field = Int(tableColumn.identifier.rawValue) else { return }
-      sort?(field)
+      if context.isEnabled, let field = Int(tableColumn.identifier.rawValue) { sort?(field) }
     }
-
     func numberOfRows(in tableView: NSTableView) -> Int { data?.shown.count ?? 0 }
-
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int)
       -> NSView?
     {
       guard let tableColumn else { return nil }
       let id = NSUserInterfaceItemIdentifier("workspace.table.cell")
       let label =
-        (tableView.makeView(withIdentifier: id, owner: self) as? WorkspaceLabel)
+        tableView.makeView(withIdentifier: id, owner: self) as? WorkspaceLabel
         ?? WorkspaceLabel(lines: 1)
       label.identifier = id
       configure(label, column: tableColumn, row: row)
       return label
     }
-
     private func updateVisibleRows() {
       table.enumerateAvailableRowViews { view, index in
         for column in self.table.tableColumns.indices {
-          guard let label = view.view(atColumn: column) as? WorkspaceLabel else { continue }
-          self.configure(label, column: self.table.tableColumns[column], row: index)
+          if let label = view.view(atColumn: column) as? WorkspaceLabel {
+            self.configure(label, column: self.table.tableColumns[column], row: index)
+          }
         }
       }
     }
-
     private func configure(_ label: WorkspaceLabel, column: NSTableColumn, row: Int) {
       guard let data, data.shown.indices.contains(row), let field = Int(column.identifier.rawValue),
         let metadata = data.table.columns.first(where: { $0.id == field })
       else { return }
       let source = data.shown[row]
       let mark = data.highlight(source, field)
-      let number = metadata.type == .number
       label.font = .monospacedDigit(size: NSFont.systemFontSize)
-      label.alignment = number != context.isRightToLeft ? .right : .left
-      label.lineBreakMode = .byTruncatingTail
-      label.value = data.table.cell(source, field)
+      label.alignment = (metadata.type == .number) != context.isRightToLeft ? .right : .left
+      (label.lineBreakMode, label.value) = (.byTruncatingTail, data.table.cell(source, field))
       label.setToolTip(label.value)
       label.textColor = mark == .current ? .black : .primaryLabel
       label.setSurface(background: mark.fill, cornerRadius: 3)
@@ -152,10 +132,7 @@ import OmnigentPlatform
     var copyText: (() -> String?)?
     var commands: ((Int, NSTableColumn?) -> [WorkspaceCommand])?
 
-    @objc func copy(_ sender: Any?) {
-      if let text = copyText?() { Pasteboard.copy(text) }
-    }
-
+    @objc func copy(_ sender: Any?) { if let text = copyText?() { Pasteboard.copy(text) } }
     override func menu(for event: NSEvent) -> NSMenu? {
       let point = convert(event.locationInWindow, from: nil)
       let index = column(at: point)
@@ -165,6 +142,8 @@ import OmnigentPlatform
     }
   }
 #else
+  import UIKit
+
   final class DataTableGrid: UICollectionView, UICollectionViewDataSource, UICollectionViewDelegate
   {
     private let geometry = MobileDataTableLayout()
@@ -176,14 +155,13 @@ import OmnigentPlatform
 
     init() {
       super.init(frame: .zero, collectionViewLayout: geometry)
-      dataSource = self
-      delegate = self
-      backgroundColor = .systemBackground
+      (dataSource, delegate, backgroundColor) = (self, self, .systemBackground)
       contentInsetAdjustmentBehavior = .never
       register(MobileDataCell.self, forCellWithReuseIdentifier: "field")
       register(DataTableSummary.self, forCellWithReuseIdentifier: "summary")
     }
     required init?(coder: NSCoder) { nil }
+    func focusTable() {}
 
     func show(_ rows: DataTableRows, context: NativeViewContext) {
       let previous = data
@@ -191,12 +169,9 @@ import OmnigentPlatform
         previous?.compact != rows.compact || previous?.table.columns != rows.table.columns
       let changed = changeLayout || previous?.shown != rows.shown || previous?.table != rows.table
       leading = leading || changeLayout || geometry.rightToLeft != context.isRightToLeft
-      data = rows
-      isUserInteractionEnabled = context.isEnabled
-      geometry.rightToLeft = context.isRightToLeft
-      geometry.compact = rows.compact
-      geometry.columnCount = rows.table.columns.count
-      geometry.recordCount = rows.shown.count
+      (data, isUserInteractionEnabled) = (rows, context.isEnabled)
+      (geometry.rightToLeft, geometry.compact) = (context.isRightToLeft, rows.compact)
+      (geometry.columnCount, geometry.recordCount) = (rows.table.columns.count, rows.shown.count)
       let body = UIFont.preferredFont(forTextStyle: .body, compatibleWith: traitCollection)
       geometry.headerHeight = max(44, ceil(body.lineHeight) + 16)
       geometry.recordHeight =
@@ -211,12 +186,10 @@ import OmnigentPlatform
         refreshVisibleRows()
       }
       if let match = rows.find.currentMatch, changed || match != previous?.find.currentMatch {
-        selected = [match.row]
-        pendingMatch = match
+        (selected, pendingMatch) = ([match.row], match)
         setNeedsLayout()
       }
     }
-
     override func layoutSubviews() {
       super.layoutSubviews()
       guard bounds.width > 0, bounds.height > 0, let data else { return }
@@ -230,11 +203,11 @@ import OmnigentPlatform
       guard let row = data.shown.firstIndex(of: match.row),
         let column = data.table.columns.firstIndex(where: { $0.id == match.column })
       else { return }
-      let path = geometry.index(record: row, column: column)
-      scrollToItem(at: path, at: [.centeredHorizontally, .centeredVertically], animated: false)
+      scrollToItem(
+        at: geometry.index(record: row, column: column),
+        at: [.centeredHorizontally, .centeredVertically], animated: false)
       refreshVisibleRows()
     }
-
     func numberOfSections(in collectionView: UICollectionView) -> Int { 2 }
     func collectionView(_ collectionView: UICollectionView, numberOfItemsInSection section: Int)
       -> Int
@@ -243,7 +216,6 @@ import OmnigentPlatform
       if section == 0 { return data.compact ? 0 : data.table.columns.count }
       return data.shown.count * (data.compact ? 1 : data.table.columns.count)
     }
-
     func collectionView(_ collectionView: UICollectionView, cellForItemAt index: IndexPath)
       -> UICollectionViewCell
     {
@@ -252,13 +224,11 @@ import OmnigentPlatform
       configure(cell, index: index)
       return cell
     }
-
     private func refreshVisibleRows() {
       for index in indexPathsForVisibleItems {
         if let cell = cellForItem(at: index) { configure(cell, index: index) }
       }
     }
-
     private func configure(_ cell: UICollectionViewCell, index: IndexPath) {
       guard let data else { return }
       let (record, field) = geometry.address(index)
@@ -276,7 +246,6 @@ import OmnigentPlatform
         }
       }
     }
-
     func collectionView(_ collectionView: UICollectionView, didSelectItemAt index: IndexPath) {
       deselectItem(at: index, animated: false)
       guard let data else { return }
@@ -287,15 +256,14 @@ import OmnigentPlatform
       }
       let row = data.shown[record]
       if data.compact {
-        let details = DataTableRecord(data: data, row: row)
         containingController?.present(
-          UINavigationController(rootViewController: details), animated: true)
+          UINavigationController(rootViewController: DataTableRecord(data: data, row: row)),
+          animated: true)
       } else {
-        if selected.contains(row) { selected.remove(row) } else { selected.insert(row) }
+        if !selected.insert(row).inserted { selected.remove(row) }
         refreshVisibleRows()
       }
     }
-
     func collectionView(
       _ collectionView: UICollectionView,
       contextMenuConfigurationForItemsAt paths: [IndexPath], point: CGPoint
@@ -326,20 +294,17 @@ import OmnigentPlatform
     required init?(coder: NSCoder) { nil }
 
     func showHeader(_ data: DataTableRows, column: DataTableColumn, rtl: Bool) {
-      let sorted = column.id == data.sort?.column
-      let ascending = data.sort?.ascending == true
-      let arrow = sorted ? (ascending ? " ↑" : " ↓") : ""
-      label.value = data.header(column) + arrow
-      label.font = .preferredFont(forTextStyle: .headline)
-      label.textColor = .label
-      label.backgroundColor = .clear
+      let (sorted, ascending) = (column.id == data.sort?.column, data.sort?.ascending == true)
+      label.value = data.header(column) + (sorted ? (ascending ? " ↑" : " ↓") : "")
+      (label.font, label.textColor, label.backgroundColor) = (
+        .preferredFont(forTextStyle: .headline), .label, .clear
+      )
       label.textAlignment = rtl ? .right : .left
       accessibilityLabel = data.header(column)
       accessibilityValue = sorted ? (ascending ? "Ascending" : "Descending") : nil
       accessibilityTraits = [.header, .button]
       contentView.backgroundColor = .secondarySystemBackground
     }
-
     func show(
       _ data: DataTableRows, row: Int, column: DataTableColumn, selected: Bool, rtl: Bool
     ) {
@@ -351,11 +316,9 @@ import OmnigentPlatform
       label.font = .monospacedDigitSystemFont(ofSize: font.pointSize, weight: .regular)
       label.backgroundColor = highlight.fill
       contentView.backgroundColor = selected ? tintColor.withAlphaComponent(0.15) : .clear
-      accessibilityLabel = column.name
-      accessibilityValue = label.value
+      (accessibilityLabel, accessibilityValue) = (column.name, label.value)
       accessibilityTraits = selected ? [.staticText, .selected] : .staticText
     }
-
     override func layoutSubviews() {
       super.layoutSubviews()
       label.frame = contentView.bounds.insetBy(dx: 8, dy: 4)
@@ -368,32 +331,26 @@ import OmnigentPlatform
     var recordHeight: CGFloat = 44
     var headerHeight: CGFloat = 44
     var rightToLeft = false
-
+    var recordCount = 0
     private var columns: Int { compact ? 1 : max(1, columnCount) }
     private var heading: CGFloat { compact ? 0 : headerHeight }
     private var rowHeight: CGFloat { max(1, recordHeight) }
-    var recordCount = 0
     private var rows: Int { recordCount + 1 }
-
-    func address(_ path: IndexPath) -> (record: Int, column: Int) {
-      (path.section == 0 ? -1 : path.item / columns, path.item % columns)
-    }
-
-    func index(record: Int, column: Int) -> IndexPath {
-      IndexPath(item: record * columns + (compact ? 0 : column), section: 1)
-    }
-
     private var fieldWidth: CGFloat {
       let width = collectionView?.bounds.width ?? 0
       return compact ? width : max(160, floor(width / CGFloat(columns)))
     }
-
+    func address(_ path: IndexPath) -> (record: Int, column: Int) {
+      (path.section == 0 ? -1 : path.item / columns, path.item % columns)
+    }
+    func index(record: Int, column: Int) -> IndexPath {
+      IndexPath(item: record * columns + (compact ? 0 : column), section: 1)
+    }
     override var collectionViewContentSize: CGSize {
       CGSize(
         width: max(collectionView?.bounds.width ?? 0, fieldWidth * CGFloat(columns)),
         height: heading + CGFloat(max(0, rows - 1)) * rowHeight)
     }
-
     override func layoutAttributesForElements(in rect: CGRect)
       -> [UICollectionViewLayoutAttributes]
     {
@@ -417,12 +374,10 @@ import OmnigentPlatform
       }
       return items
     }
-
     override func layoutAttributesForItem(at path: IndexPath) -> UICollectionViewLayoutAttributes? {
-      let position = address(path)
-      let index = rightToLeft ? columns - 1 - position.column : position.column
-      let header = path.section == 0
+      let (position, header) = (address(path), path.section == 0)
       if header && compact { return nil }
+      let index = rightToLeft ? columns - 1 - position.column : position.column
       let origin =
         header
         ? max(0, collectionView?.bounds.minY ?? 0)
@@ -434,7 +389,6 @@ import OmnigentPlatform
       attributes.zIndex = header ? 1 : 0
       return attributes
     }
-
     override func shouldInvalidateLayout(forBoundsChange newBounds: CGRect) -> Bool {
       guard let collectionView else { return true }
       return newBounds.size != collectionView.bounds.size
@@ -455,10 +409,8 @@ import OmnigentPlatform
 
     override init(frame: CGRect) {
       super.init(frame: frame)
-      contentView.addSubview(title)
-      contentView.addSubview(more)
-      isAccessibilityElement = true
-      accessibilityTraits = .button
+      contentView.addSubviews([title, more])
+      (isAccessibilityElement, accessibilityTraits) = (true, .button)
     }
     required init?(coder: NSCoder) { nil }
 
@@ -470,20 +422,18 @@ import OmnigentPlatform
       return 20 + ceil(heading.lineHeight) * 2 + CGFloat(count) * (ceil(field.lineHeight) + 3)
         + (columns > count + 1 ? ceil(caption.lineHeight) + 3 : 0)
     }
-
     func show(_ data: DataTableRows, row: Int, rtl: Bool) {
       rightToLeft = rtl
-      title.value = displayText(data.table.cell(row, 0))
-      title.textAlignment = rtl ? .right : .left
+      (title.value, title.textAlignment) = (
+        displayText(data.table.cell(row, 0)), rtl ? .right : .left
+      )
       let columns = data.table.columns.dropFirst().prefix(Self.fieldLimit)
       while labels.count < columns.count {
-        let name = WorkspaceLabel(secondary: true, lines: 1)
-        let value = WorkspaceLabel(lines: 1)
+        let (name, value) = (WorkspaceLabel(secondary: true, lines: 1), WorkspaceLabel(lines: 1))
         name.font = .preferredFont(forTextStyle: .subheadline)
         value.font = name.font
         labels.append((name, value))
-        contentView.addSubview(name)
-        contentView.addSubview(value)
+        contentView.addSubviews([name, value])
       }
       var text = [title.value]
       for (index, pair) in labels.enumerated() {
@@ -492,23 +442,21 @@ import OmnigentPlatform
         guard !pair.name.isHidden else { continue }
         let column = data.table.columns[index + 1]
         let cell = data.table.cell(row, column.id)
-        pair.name.value = column.name
-        pair.value.value = displayText(cell)
+        (pair.name.value, pair.value.value) = (column.name, displayText(cell))
         pair.value.textColor = cell == pair.value.value ? .label : .tertiaryLabel
-        pair.name.textAlignment = rtl ? .right : .left
-        pair.value.textAlignment = rtl ? .left : .right
+        (pair.name.textAlignment, pair.value.textAlignment) = (
+          rtl ? .right : .left, rtl ? .left : .right
+        )
         text.append("\(column.name), \(pair.value.value)")
       }
       let extra = data.table.columns.count - columns.count - 1
       more.value = extra > 0 ? "\(extra.formatted()) more \(extra == 1 ? "field" : "fields")" : ""
       if extra > 0 { text.append(more.value) }
       contentView.backgroundColor =
-        data.find.currentMatch?.row == row
-        ? tintColor.withAlphaComponent(0.15) : .clear
+        data.find.currentMatch?.row == row ? tintColor.withAlphaComponent(0.15) : .clear
       accessibilityLabel = text.joined(separator: ", ")
       setNeedsLayout()
     }
-
     override func layoutSubviews() {
       super.layoutSubviews()
       let width = max(1, contentView.bounds.width - 32)
@@ -516,11 +464,12 @@ import OmnigentPlatform
       title.place(x: 16, y: 10, width: width, height: heading)
       var top = 13 + heading
       for (name, value) in labels where !name.isHidden {
-        let columnWidth = min(width * 0.5, name.intrinsicContentSize.width)
-        let height = ceil(name.font.lineHeight)
+        let (columnWidth, height) = (
+          min(width * 0.5, name.intrinsicContentSize.width), ceil(name.font.lineHeight)
+        )
         name.place(
-          x: rightToLeft ? 16 + width - columnWidth : 16, y: top, width: columnWidth,
-          height: height)
+          x: rightToLeft ? 16 + width - columnWidth : 16, y: top, width: columnWidth, height: height
+        )
         value.place(
           x: rightToLeft ? 16 : 28 + columnWidth, y: top, width: width - columnWidth - 12,
           height: height)
@@ -535,36 +484,27 @@ import OmnigentPlatform
     private let row: Int
 
     init(data: DataTableRows, row: Int) {
-      self.data = data
-      self.row = row
+      (self.data, self.row) = (data, row)
       super.init(style: .insetGrouped)
     }
     required init?(coder: NSCoder) { nil }
-
     override func viewDidLoad() {
       super.viewDidLoad()
-      title = "Row \((row + 1).formatted())"
-      navigationItem.largeTitleDisplayMode = .never
+      (title, navigationItem.largeTitleDisplayMode) = ("Row \((row + 1).formatted())", .never)
       navigationItem.rightBarButtonItem = UIBarButtonItem(
         systemItem: .done,
-        primaryAction: UIAction { [weak self] _ in
-          self?.dismiss(animated: true)
-        })
+        primaryAction: UIAction { [weak self] _ in self?.dismiss(animated: true) }
+      )
       navigationItem.leftBarButtonItem = UIBarButtonItem(
-        primaryAction: UIAction(
-          title: "Copy Row", image: UIImage(systemName: "doc.on.doc")
-        ) { [weak self] _ in
-          guard let self else { return }
-          Pasteboard.copy(data.table.rowText(row))
+        primaryAction: UIAction(title: "Copy Row", image: UIImage(systemName: "doc.on.doc")) {
+          [weak self] _ in if let self { Pasteboard.copy(data.table.rowText(row)) }
         })
       tableView.register(RecordField.self, forCellReuseIdentifier: "field")
       tableView.allowsSelection = false
     }
-
     override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
       data.table.columns.count
     }
-
     override func tableView(_ tableView: UITableView, cellForRowAt path: IndexPath)
       -> UITableViewCell
     {
@@ -573,7 +513,6 @@ import OmnigentPlatform
       (cell as? RecordField)?.show(field, text: data.table.cell(row, field.id))
       return cell
     }
-
     override func tableView(
       _ tableView: UITableView, contextMenuConfigurationForRowAt path: IndexPath, point: CGPoint
     ) -> UIContextMenuConfiguration? {
@@ -588,10 +527,9 @@ import OmnigentPlatform
 
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
       super.init(style: style, reuseIdentifier: reuseIdentifier)
-      for child in [icon, name, value] as [NativeView] {
-        contentView.addSubview(child)
-        child.translatesAutoresizingMaskIntoConstraints = false
-      }
+      let children: [NativeView] = [icon, name, value]
+      contentView.addSubviews(children)
+      for child in children { child.translatesAutoresizingMaskIntoConstraints = false }
       let guide = contentView.layoutMarginsGuide
       NSLayoutConstraint.activate([
         icon.leadingAnchor.constraint(equalTo: guide.leadingAnchor),
@@ -608,7 +546,6 @@ import OmnigentPlatform
       ])
     }
     required init?(coder: NSCoder) { nil }
-
     func show(_ field: DataTableColumn, text: String) {
       name.value = field.name
       icon.show(symbol: field.type.symbol)

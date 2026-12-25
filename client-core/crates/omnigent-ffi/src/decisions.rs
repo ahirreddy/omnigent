@@ -11,7 +11,9 @@ pub use omnigent_core::decisions::{
 use omnigent_protocol::ElicitationAction;
 pub use omnigent_protocol::ElicitationValue;
 
-use crate::macros::{bidi_struct_from, export_fns, ffi_records, map_struct, map_vec, struct_from};
+use crate::macros::{
+    bidi_struct_from, export_fns, ffi_enums, ffi_records, map_struct, map_vec, struct_from,
+};
 
 fn count(value: usize) -> u64 {
     u64::try_from(value).unwrap_or(u64::MAX)
@@ -70,70 +72,33 @@ ffi_records! {
     pub struct FormProblem { field_key: Option<String>, message: String }
 }
 
-/// What a decision card asks for.
-#[derive(Debug, Clone, PartialEq, uniffi::Enum)]
-#[allow(missing_docs, reason = "variants mirror core decision kinds")]
-pub enum DecisionKind {
-    Approval,
-    Choice {
-        answer_key: String,
-        options: Vec<String>,
-    },
-    Form {
-        fields: Vec<FormField>,
-    },
-    ExternalPage {
-        url: String,
-    },
-    Unsupported {
-        reason: String,
-        external_url: Option<String>,
-    },
-}
-
-/// The verdict a native terminal is still delivering.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
-#[allow(missing_docs, reason = "variants mirror elicitation actions")]
-pub enum DeliveredVerdict {
-    Accept,
-    Decline,
-    Cancel,
-}
-
-/// What the user chose for a decision card.
-#[derive(Debug, Clone, PartialEq, uniffi::Enum)]
-#[allow(missing_docs, reason = "variants mirror core decision responses")]
-pub enum DecisionResponse {
-    Approve,
-    Decline,
-    Cancel,
-    Answer {
-        value: String,
-    },
-    Form {
-        values: HashMap<String, ElicitationValue>,
-    },
-    FormWithNotes {
-        values: HashMap<String, ElicitationValue>,
-        notes: HashMap<String, String>,
-    },
-    ApproveAllEdits,
-    ApproveAutoMode,
-    ApproveDirectories,
-    ApproveRemembering,
-    ApproveCommandPolicy {
-        policy: Vec<String>,
-    },
-    ApprovePersist {
-        mode: PersistMode,
-    },
-    ApproveSuggestions,
-    ApprovePlanMode {
-        mode: PermissionMode,
-    },
-    DeclineWithFeedback {
-        feedback: String,
-    },
+ffi_enums! {
+    /// What a decision card asks for.
+    [Clone, PartialEq]
+    pub enum DecisionKind {
+        Approval,
+        Choice { answer_key: String, options: Vec<String> },
+        Form { fields: Vec<FormField> },
+        ExternalPage { url: String },
+        Unsupported { reason: String, external_url: Option<String> },
+    }
+    /// The verdict a native terminal is still delivering.
+    [Clone, Copy, PartialEq, Eq]
+    pub enum DeliveredVerdict { Accept, Decline, Cancel }
+    /// What the user chose for a decision card.
+    [Clone, PartialEq]
+    pub enum DecisionResponse {
+        Approve, Decline, Cancel,
+        Answer { value: String },
+        Form { values: HashMap<String, ElicitationValue> },
+        FormWithNotes { values: HashMap<String, ElicitationValue>, notes: HashMap<String, String> },
+        ApproveAllEdits, ApproveAutoMode, ApproveDirectories, ApproveRemembering,
+        ApproveCommandPolicy { policy: Vec<String> },
+        ApprovePersist { mode: PersistMode },
+        ApproveSuggestions,
+        ApprovePlanMode { mode: PermissionMode },
+        DeclineWithFeedback { feedback: String },
+    }
 }
 
 export_fns! {

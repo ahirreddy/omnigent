@@ -1,39 +1,25 @@
 //! A session's terminal list, kept current from REST snapshots and stream events.
-//!
-//! Two sources feed it, as in `web/src/hooks/useTerminals.ts`:
-//!
-//! - the authoritative list (`GET …/resources/terminals?order=asc`), applied with
-//!   [`TerminalInventory::apply_snapshot`] on open and after a stream reconnect;
-//! - live `session.resource.created` / `session.resource.deleted` events for terminal resources
-//!   and `session.terminal.activity` pulses, applied with [`TerminalInventory::apply_event`].
-//!
-//! Activity is a transient pulse (not persisted, not replayed on connect). A terminal counts as
-//! active for [`ACTIVITY_WINDOW_MS`] after its last pulse; the caller re-reads
-//! [`TerminalInventory::rows`] when that window lapses (see
-//! [`TerminalInventory::next_activity_expiry`]).
 
 use std::collections::BTreeMap;
 
 use omnigent_protocol::ServerStreamEvent;
 
 use super::resource::TerminalResource;
+use crate::macros::pub_enums;
 
-/// How long a terminal reads as active after an activity pulse, in ms. The web client's idle
-/// inference uses the same 1.5 s.
+/// How long a terminal reads as active after an activity pulse, in ms.
 pub const ACTIVITY_WINDOW_MS: u64 = 1_500;
 
-/// The badge a terminal row shows.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-pub enum TerminalStatus {
-    /// Running, with output in the last [`ACTIVITY_WINDOW_MS`].
-    Active,
-    /// Running and quiet.
-    Idle,
-    /// The runner reports the tmux session is not running.
-    Exited,
-    /// The runner did not say whether it is running.
-    Unknown,
+pub_enums! {
+    /// The badge a terminal row shows.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+    #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+    pub enum TerminalStatus {
+        Active => "Running, with output in the last [`ACTIVITY_WINDOW_MS`].",
+        Idle => "Running and quiet.",
+        Exited => "The runner reports the tmux session is not running.",
+        Unknown => "The runner did not say whether it is running.",
+    }
 }
 
 /// One row of the list.
@@ -45,15 +31,12 @@ pub struct TerminalRow {
     pub status: TerminalStatus,
 }
 
-/// Why a stream event could not be applied.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum InventoryError {
-    /// A `session.resource.created` event for a terminal whose resource is malformed.
-    #[error("terminal resource in session.resource.created is malformed: {message}")]
-    MalformedResource {
-        /// The decoder's message.
-        message: String,
-    },
+pub_enums! {
+    /// Why a stream event could not be applied.
+    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+    pub enum InventoryError {
+        #[error("terminal resource in session.resource.created is malformed: {message}")] MalformedResource { message: String => "The decoder's message." } => "A `session.resource.created` event for a terminal whose resource is malformed.",
+    }
 }
 
 /// The terminals of one session. See the [module docs](self).
@@ -92,8 +75,7 @@ impl TerminalInventory {
         self.terminals.iter().find(|terminal| terminal.id == id)
     }
 
-    /// Replaces the list with an authoritative snapshot, keeping activity pulses for terminals
-    /// that are still present.
+    /// Replaces the list with an authoritative snapshot, keeping activity pulses for terminals that are still present.
     pub fn apply_snapshot(&mut self, terminals: Vec<TerminalResource>) {
         self.terminals = Vec::with_capacity(terminals.len());
         for terminal in terminals {
@@ -120,13 +102,9 @@ impl TerminalInventory {
         before != self.terminals.len()
     }
 
-    /// Applies one stream event at `now_ms`. Returns whether the list or a badge may have
-    /// changed. Events for other resource types or other sessions return `Ok(false)`.
-    ///
+    /// Applies one stream event at `now_ms`.
     /// # Errors
-    ///
-    /// [`InventoryError::MalformedResource`] for a terminal creation whose resource cannot be
-    /// decoded. The inventory is unchanged; refetch the list.
+    /// [`InventoryError::MalformedResource`] for a terminal creation whose resource cannot be decoded.
     pub fn apply_event(
         &mut self,
         event: &ServerStreamEvent,

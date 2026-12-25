@@ -4,23 +4,17 @@ import OmnigentCoreFFI
 import OmnigentPlatform
 import os
 
-/// One folded segment with what its row needs: message decorations and the turn's duration.
 nonisolated struct SegmentEntry: Hashable, Sendable, Identifiable {
-  /// The segment's id, kept: the lazy stack reads every row's on each measuring pass.
   let id: String
   let segment: TurnSegment
   let decorations: [String: MessageDecoration]
   let duration: TimeInterval?
-
   init(segment: TurnSegment, decorations: [String: MessageDecoration], duration: TimeInterval?) {
     id = segment.id
-    self.segment = segment
-    self.decorations = decorations
-    self.duration = duration
+    (self.segment, self.decorations, self.duration) = (segment, decorations, duration)
   }
 }
 
-/// Reuse the folded layout and its row arrays until the contents or decorations change.
 @MainActor
 final class TranscriptLayoutMemo {
   private struct Inputs: Equatable {
@@ -33,7 +27,6 @@ final class TranscriptLayoutMemo {
     var isShared: Bool
     var viewerName: String?
     var pullRequests: ChatPullRequestReferences
-
     init(_ state: ConversationViewState) {
       revision = state.revision
       sessionID = state.header.id
@@ -47,7 +40,6 @@ final class TranscriptLayoutMemo {
     }
   }
 
-  /// What message decorations read besides the rows.
   struct DecorationInputs: Equatable {
     var lastAnswerID: String?
     var timestamps: [String: Date]
@@ -57,9 +49,6 @@ final class TranscriptLayoutMemo {
     var pullRequests: ChatPullRequestReferences
   }
 
-  /// The rows before the last user message, folded and decorated. While they and their
-  /// decorations are unchanged, a streamed delta folds only the open turn instead of the whole
-  /// transcript.
   struct Prefix {
     var rows: ArraySlice<Row>
     var decorations: DecorationInputs
@@ -67,34 +56,23 @@ final class TranscriptLayoutMemo {
     var callIDs: Set<String>
     var entries: [SegmentEntry]
     var turns: [TranscriptTurn]
-    /// The CLI blocks of ``entries``, made the first time the CLI style asks (never empty
-    /// once made: the prefix holds at least one turn).
     var blocks: [CLIBlockEntry] = []
     var footerFormat: CLIFooterFormat?
     var tableHistory: (isCLI: Bool, history: TranscriptTableHistory)?
   }
-
   var toolRuns = ToolRunPresentation()
   private var inputs: Inputs?
   var prefix: Prefix?
-  /// The table reads the prefix and open turn separately. The fallback stack asks for a flat list.
   var tailEntries: [SegmentEntry] = []
   private var tailBlocks: [CLIBlockEntry] = []
   private var cachedEntries: [SegmentEntry] = []
   private var cachedBlocks: [CLIBlockEntry] = []
-  /// The user turns; kept (the same array) while a delta changes only the open answer.
   private var cachedTurns: [TranscriptTurn] = []
-  /// The turns after the prefix's, and whether ``cachedTurns`` start with the prefix's.
   private var tailTurns: [TranscriptTurn] = []
   private var turnsUsePrefix = false
-  /// The ids ``rowIDs(for:isCLI:)`` returns, and the style they are for.
   private var cachedIDs: (isCLI: Bool, ids: [String])?
-  /// How many times the layout was computed, for tests.
   private(set) var computations = 0
-  /// How many of those reused the folded prefix, for tests.
   private(set) var prefixReuses = 0
-
-  /// The chat transcript's segments for `state`, cached while inputs are unchanged.
   func entries(for state: ConversationViewState) -> [SegmentEntry] {
     refresh(state)
     if !cachedEntries.isEmpty { return cachedEntries }
@@ -102,8 +80,6 @@ final class TranscriptLayoutMemo {
     cachedEntries = entries
     return entries
   }
-
-  /// The CLI transcript's blocks for `state`, cached while inputs are unchanged.
   func blocks(for state: ConversationViewState) -> [CLIBlockEntry] {
     refresh(state)
     if !cachedBlocks.isEmpty { return cachedBlocks }
@@ -112,7 +88,6 @@ final class TranscriptLayoutMemo {
     cachedBlocks = blocks
     return blocks
   }
-
   func openBlocks(for state: ConversationViewState) -> [CLIBlockEntry] {
     if !tailBlocks.isEmpty { return tailBlocks }
     let lastAnswerID =
@@ -127,9 +102,6 @@ final class TranscriptLayoutMemo {
     tailBlocks = tail
     return tail
   }
-
-  /// The rows' ids, top to bottom (the CLI blocks' in the CLI style): the same array while the
-  /// inputs and the style are unchanged.
   func rowIDs(for state: ConversationViewState, isCLI: Bool) -> [String] {
     refresh(state)
     if let cachedIDs, cachedIDs.isCLI == isCLI { return cachedIDs.ids }
@@ -137,7 +109,6 @@ final class TranscriptLayoutMemo {
     cachedIDs = (isCLI, ids)
     return ids
   }
-
   static func cliBlocks(
     _ entries: ArraySlice<SegmentEntry>, state: ConversationViewState, lastAnswerID: String?,
     closesLastTurn: Bool = false, now: Date = Date()
@@ -152,7 +123,6 @@ final class TranscriptLayoutMemo {
         decorations: Self.cliDecorations(for: block, state: state, lastAnswerID: lastAnswerID))
     }
   }
-
   func refresh(_ state: ConversationViewState) {
     let current = Inputs(state)
     guard current != inputs else { return }
@@ -164,15 +134,10 @@ final class TranscriptLayoutMemo {
     }
     inputs = current
     computations += 1
-    cachedEntries = []
-    cachedBlocks = []
-    tailBlocks = []
-    cachedIDs = nil
+    (cachedEntries, cachedBlocks, tailBlocks, cachedIDs) = ([], [], [], nil)
     let reusedPrefix = layOut(state, isRunning: current.isRunning)
     updateTurns(reusedPrefix: reusedPrefix)
   }
-
-  /// Folds and decorates settled and open turns, returning whether the folded prefix was reused.
   private func layOut(_ state: ConversationViewState, isRunning: Bool) -> Bool {
     let decorations = DecorationInputs(
       lastAnswerID: isRunning ? nil : TranscriptView.lastAnswerID(state.rows),
@@ -209,8 +174,6 @@ final class TranscriptLayoutMemo {
       for: prefixRows, timestamps: state.timestamps, isRunning: isRunning, closesLastTurn: true)
     let responses = Set(prefixRows.compactMap(\.responseId))
     guard responses.isDisjoint(with: tailResponses) else {
-      // A response continues past the user's message (a steer): its "Worked for" belongs to the
-      // answer after it, so the turns are decorated together and nothing is kept.
       self.prefix = nil
       let all = toolRuns.segments(
         for: state.rows, timestamps: state.timestamps, isRunning: isRunning)
@@ -225,15 +188,10 @@ final class TranscriptLayoutMemo {
     tailEntries = Self.entries(tail, state, decorations)
     return false
   }
-
-  /// The turn rail's user turns for `state`, cached while only the open answer changes.
   func turns(for state: ConversationViewState) -> [TranscriptTurn] {
     refresh(state)
     return cachedTurns
   }
-
-  /// Keeps ``cachedTurns`` when the reused prefix is the one they were built from and the tail's
-  /// turns are unchanged, so a streamed delta allocates nothing.
   private func updateTurns(reusedPrefix: Bool) {
     guard let prefix else {
       cachedTurns = Self.turns(tailEntries[...])
@@ -243,19 +201,14 @@ final class TranscriptLayoutMemo {
     let tail = Self.turns(tailEntries[...])
     if reusedPrefix, turnsUsePrefix, tail == tailTurns { return }
     cachedTurns = prefix.turns + tail
-    tailTurns = tail
-    turnsUsePrefix = true
+    (tailTurns, turnsUsePrefix) = (tail, true)
   }
-
-  /// The user messages among `entries`, in order.
   static func turns(_ entries: ArraySlice<SegmentEntry>) -> [TranscriptTurn] {
     entries.compactMap { entry in
       guard case .item(.message(let row)) = entry.segment, row.role == .user else { return nil }
       return TranscriptTurn(id: entry.id, text: row.text)
     }
   }
-
-  /// `segments` with their message decorations and turn durations.
   static func entries(
     _ segments: [TurnSegment], _ state: ConversationViewState, _ inputs: DecorationInputs
   ) -> [SegmentEntry] {
@@ -267,7 +220,6 @@ final class TranscriptLayoutMemo {
       if case .worked(let id, _, _, _) = segment { duration = workDurations[id] }
       var decorations = Self.decorations(
         for: segment.items, state: state, lastAnswerID: inputs.lastAnswerID)
-      // A turn's last settled answer carries its "Worked for".
       if case .item(.message(let row)) = segment, row.role == .assistant, !row.isStreaming,
         let responseID = row.responseId, turnAnswers[responseID] == row.id
       {
@@ -276,8 +228,6 @@ final class TranscriptLayoutMemo {
       return SegmentEntry(segment: segment, decorations: decorations, duration: duration)
     }
   }
-
-  /// The last visible assistant message of each response.
   static func lastAnswerIDs(_ segments: [TurnSegment]) -> [String: String] {
     var result: [String: String] = [:]
     for segment in segments {
@@ -289,7 +239,6 @@ final class TranscriptLayoutMemo {
     }
     return result
   }
-
   private static func decorations(
     for items: [TranscriptItem], state: ConversationViewState, lastAnswerID: String?
   ) -> [String: MessageDecoration] {
@@ -302,21 +251,16 @@ final class TranscriptLayoutMemo {
         linkedText: row.role == .assistant
           ? state.chatPullRequestReferences.resolve(row.text) : nil,
         promptReferences: row.role == .user && row.text.contains("#")
-          ? state.chatPullRequestReferences : nil
-      )
+          ? state.chatPullRequestReferences : nil)
     }
     return result
   }
-
-  /// Timestamps for the hover action row, the shared-session author, and the latest answer
-  /// whose actions stay shown on touch, as in chat.
   static func cliDecorations(
     for block: CLIBlock, state: ConversationViewState, lastAnswerID: String?
   ) -> [String: MessageDecoration] {
     guard case .segment(let segment) = block else { return [:] }
     return decorations(for: segment.items, state: state, lastAnswerID: lastAnswerID)
   }
-
   private static func isOtherAuthor(_ row: Row, state: ConversationViewState) -> Bool {
     state.isShared && row.role == .user && row.author != nil && row.author != state.viewerName
   }
@@ -359,8 +303,6 @@ extension ConversationActions: FocusedActions {
     forwardRecovery(into: &copy, to: latest)
     return copy
   }
-
-  /// The error card's recovery fork and sign-in link.
   private func forwardRecovery(
     into copy: inout Self, to latest: @escaping @MainActor () -> Self?
   ) {
@@ -370,8 +312,6 @@ extension ConversationActions: FocusedActions {
     }
     if sessionTitle != nil { copy.sessionTitle = { latest()?.sessionTitle?($0) } }
   }
-
-  /// Composer and queue actions available from a message.
   private func forwardPrompts(into copy: inout Self, to latest: @escaping @MainActor () -> Self?) {
     if replyWithSelection != nil {
       copy.replyWithSelection = { latest()?.replyWithSelection?($0) }
@@ -387,36 +327,24 @@ extension ConversationActions: FocusedActions {
 }
 
 extension TranscriptView {
-  /// The last settled assistant answer, whose actions stay visible while idle.
   static func lastAnswerID(_ rows: [Row]) -> String? {
     rows.last { $0.role == .assistant && !$0.isStreaming && !$0.text.isEmpty }?.id
   }
 }
 
-// MARK: - TableRows
-
-/// One CLI block with its message decorations.
 nonisolated struct CLIBlockEntry: Hashable, Sendable, Identifiable {
   let block: CLIBlock
   let decorations: [String: MessageDecoration]
-
   var id: String { block.id }
 }
 
 extension TranscriptLayoutMemo {
-  /// Settled CLI timestamp labels use the reader's local day and date formatting.
   struct CLIFooterFormat: Equatable {
     let calendar = Calendar.current
     let locale = Locale.current
     let day: Date
-
-    init(at date: Date) {
-      day = calendar.startOfDay(for: date)
-    }
+    init(at date: Date) { day = calendar.startOfDay(for: date) }
   }
-
-  /// The native list's rows. A token arriving in the open turn can reuse the exact settled
-  /// rows the list last displayed, including their decorations and content versions.
   func tableRows(for state: ConversationViewState, isCLI: Bool, offersOlder: Bool)
     -> TranscriptTableRows
   {
@@ -440,7 +368,6 @@ extension TranscriptLayoutMemo {
       return TranscriptTableRows(
         header: TranscriptTableRow(.header(header)), history: history, tail: tail)
     }
-
     refresh(state)
     if isCLI {
       let open = openBlocks(for: state).map { TranscriptTableRow(.block($0)) }
@@ -449,8 +376,6 @@ extension TranscriptLayoutMemo {
     return build(
       .segments(prefix?.entries ?? []), tailEntries.map { TranscriptTableRow(.segment($0)) })
   }
-
-  /// Compare the retained messages in place. Iterating array slices copies each complete row.
   nonisolated static func sameRows(_ currentRows: ArraySlice<Row>, _ previousRows: ArraySlice<Row>)
     -> Bool
   {
@@ -461,9 +386,6 @@ extension TranscriptLayoutMemo {
     for index in current.indices where current[index] != previous[index] { return false }
     return true
   }
-
-  /// An older page can complete the previously partial first turn. Fold through its boundary,
-  /// retaining only whole turns whose rows, decorations and cross-turn tool pairings are unchanged.
   func prependHistory(
     _ state: ConversationViewState, split: Int, decorations: DecorationInputs,
     tailResponses: Set<String>
@@ -487,7 +409,6 @@ extension TranscriptLayoutMemo {
       retainedResponses.isDisjoint(with: earlierResponses),
       retainedCalls.isDisjoint(with: earlierCalls)
     else { return false }
-
     let segments = toolRuns.segments(
       for: Array(earlier), timestamps: state.timestamps,
       isRunning: state.header.status == .running, closesLastTurn: true)
@@ -518,8 +439,6 @@ extension TranscriptLayoutMemo {
     prefix = extended
     return true
   }
-
-  /// Join CLI blocks at a user turn so the preceding turn keeps its own elapsed-time footer.
   private static func prependCLIBlocks(
     _ leading: [SegmentEntry], before firstUserID: String, in previous: Prefix,
     state: ConversationViewState, extended: inout Prefix
@@ -545,22 +464,13 @@ extension TranscriptLayoutMemo {
   }
 }
 
-// MARK: - TranscriptRowsPacer
-
-/// Coalesces streamed changes, pauses hidden lists, and warms the first history page.
 @MainActor
 @Observable
 final class TranscriptRowsPacer {
   typealias Rows = (rows: [Row], revision: UInt64)
-
-  /// The shortest time between two updates: 20 a second.
   static let defaultInterval: Duration = .milliseconds(50)
-
-  /// Counts published updates; the transcript reads it to be told about the next one.
   private(set) var published = 0
-  /// A first page of rows waits for its markdown; the transcript still says it is loading.
   private(set) var isPreparing = false
-  /// Parses the rows' markdown in the background, ahead of their first render.
   @ObservationIgnored private(set) var warmup = MarkdownWarmup()
   @ObservationIgnored weak var nativeList: (any TranscriptRowsSubscriber)?
   @ObservationIgnored private var hasPrepared = false
@@ -576,13 +486,10 @@ final class TranscriptRowsPacer {
   @ObservationIgnored private let interval: Duration
   @ObservationIgnored private let preparingLimit: Duration
   @ObservationIgnored private let clock = ContinuousClock()
-
   init(interval: Duration = defaultInterval, preparingLimit: Duration = .milliseconds(400)) {
     self.interval = interval
     self.preparingLimit = preparingLimit
   }
-
-  /// Returns the latest paced rows and optionally subscribes to future publications.
   func rows(from reader: LiveTranscriptRows, trackingPublications: Bool = true) -> Rows {
     self.reader = reader
     if lastPublished == nil {
@@ -592,14 +499,10 @@ final class TranscriptRowsPacer {
     if trackingPublications { _ = published }
     return latest
   }
-
-  /// The state with the live rows, when the transcript reads them itself.
   func state(
     _ state: ConversationViewState, reading liveRows: LiveTranscriptRows?,
     trackingPublications: Bool = true
-  )
-    -> ConversationViewState
-  {
+  ) -> ConversationViewState {
     if sessionID != state.header.id {
       if sessionID != nil { resetRows() }
       sessionID = state.header.id
@@ -615,8 +518,6 @@ final class TranscriptRowsPacer {
     if isPreparing { state.isHydrating = true }
     return state
   }
-
-  /// A reused list may switch sessions while an older observation or warmup is still pending.
   private func resetRows() {
     pending?.cancel()
     pending = nil
@@ -630,29 +531,18 @@ final class TranscriptRowsPacer {
     isHeld = false
     isStale = false
   }
-
-  /// Pauses updates while off screen and catches up when shown again.
   func setShown(_ isShown: Bool) {
     self.isShown = isShown
     guard isShown, isStale || hasUnreadRevision else { return }
     isStale = false
-    // A first page waits for its markdown wherever it starts from.
     guard !latest.rows.isEmpty else {
       schedule(after: .zero)
       return
     }
-    // In the pass that shows it: a later turn would draw the rows it hid with for a frame.
     pending?.cancel()
     publish()
   }
-
-  /// Keeps the rows as they are until ``release()``: Jump to top reads the rest of the history
-  /// page by page, and the list lays it out once, not once per page above the reader.
-  func hold() {
-    isHeld = true
-  }
-
-  /// Ends ``hold()`` and shows what changed meanwhile, in this pass.
+  func hold() { isHeld = true }
   func release() {
     guard isHeld else { return }
     isHeld = false
@@ -661,8 +551,6 @@ final class TranscriptRowsPacer {
     pending?.cancel()
     publish()
   }
-
-  /// A completed older page can appear immediately while new output is still being paced.
   func showCompletedPage(from reader: LiveTranscriptRows) {
     guard isShown, !isHeld, let first = latest.rows.first?.id, let lastPublished,
       clock.now - lastPublished < interval
@@ -675,14 +563,10 @@ final class TranscriptRowsPacer {
     self.reader = reader
     schedule(after: .zero)
   }
-
-  /// The rows changed since the last update, whether or not the change's notice has run yet.
   private var hasUnreadRevision: Bool {
     guard let reader else { return false }
     return reader.read().revision != latest.revision
   }
-
-  /// Reads the rows and asks to hear about their next change.
   private func track(_ reader: LiveTranscriptRows) -> Rows {
     observation &+= 1
     let current = observation
@@ -695,7 +579,6 @@ final class TranscriptRowsPacer {
       }
     }
   }
-
   private func rowsChanged() {
     guard isShown, !isHeld else {
       isStale = true
@@ -705,23 +588,17 @@ final class TranscriptRowsPacer {
     let elapsed = lastPublished.map { clock.now - $0 } ?? interval
     schedule(after: max(.zero, interval - elapsed))
   }
-
-  /// Publishes after `delay`, in place of any update already waiting.
   func schedule(after delay: Duration) {
     pending?.cancel()
     pending = Task { [weak self] in
       if delay > .zero {
         do {
           try await Task.sleep(for: Theme.Timing.pause(delay))
-        } catch {
-          // Cancelled by a newer schedule, which publishes instead.
-          return
-        }
+        } catch { return }
       }
       if !Task.isCancelled { self?.publish() }
     }
   }
-
   private func publish() {
     pending = nil
     guard let reader else { return }
@@ -749,8 +626,6 @@ final class TranscriptRowsPacer {
     nativeList?.rowsDidChange()
     PerformanceSignposts.transcript.emitEvent("rows published")
   }
-
-  /// Returns when `task` ends or `limit` passes, whichever comes first.
   private static func wait(for task: Task<Void, Never>, atMost limit: Duration) async {
     await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
       let once = ResumeOnce(continuation)
@@ -772,35 +647,22 @@ protocol TranscriptRowsSubscriber: AnyObject {
   func rowsDidChange()
 }
 
-/// Resumes a continuation the first time it is asked to.
 @MainActor
 private final class ResumeOnce {
   private var continuation: CheckedContinuation<Void, Never>?
-
-  init(_ continuation: CheckedContinuation<Void, Never>) {
-    self.continuation = continuation
-  }
-
+  init(_ continuation: CheckedContinuation<Void, Never>) { self.continuation = continuation }
   func resume() {
     continuation?.resume()
     continuation = nil
   }
 }
 
-// MARK: - TranscriptDisclosures
-
-/// The reader's open and closed choices for the transcript's folds, by the id of what each
-/// fold opens. The table transcript keeps them here: its cells are reused for other rows, and a
-/// row shown again in another cell starts its views afresh. Each choice is observed on its own,
-/// so a fold the reader opens renders that fold alone.
 @MainActor
 @Observable
 final class TranscriptDisclosures {
-  /// One fold's choice.
   @MainActor
   @Observable
   final class Choice {
-    // `nil` until the reader chooses: the fold follows its row (open while live, say).
     // swiftlint:disable:next discouraged_optional_boolean
     var isExpanded: Bool?
   }
@@ -809,28 +671,18 @@ final class TranscriptDisclosures {
     case started(Date)
     case finished(TimeInterval)
   }
-
   @ObservationIgnored private var reasoning: [String: ReasoningTime] = [:]
   @ObservationIgnored private var choices: [String: Choice] = [:]
-  /// Told after the reader opens or closes a fold, which changes its row's height.
   @ObservationIgnored var changed: () -> Void = {}
-
-  /// The choice for `key`, made the first time it is asked for.
   func choice(_ key: String) -> Choice {
     if let choice = choices[key] { return choice }
     let choice = Choice()
     choices[key] = choice
     return choice
   }
-
-  /// The reader's choice for `key`, `nil` before they made one, without making a ``Choice``
-  /// to observe: for the table's AppKit cells, which read it for every row they show.
   func madeChoice(_ key: String) -> Bool? {  // swiftlint:disable:this discouraged_optional_boolean
     choices[key]?.isExpanded
   }
-
-  /// A thought can start inside a Worked fold and finish in a different cell.
-  /// Only rows observed while streaming acquire a duration.
   func reasoningDuration(_ row: Row) -> TimeInterval? {
     switch (row.isStreaming, reasoning[row.id]) {
     case (true, .started): return nil
@@ -846,8 +698,6 @@ final class TranscriptDisclosures {
     case (false, nil): return nil
     }
   }
-
-  /// Forgets every choice and timer when another session opens.
   func reset() {
     choices = [:]
     reasoning = [:]
@@ -855,7 +705,6 @@ final class TranscriptDisclosures {
 }
 
 extension NativeViewContext {
-  /// Where the transcript keeps its folds' choices; `nil` keeps each in its view's state.
   var transcriptDisclosures: TranscriptDisclosures? {
     get { self[TranscriptDisclosuresOption.self] }
     set { self[TranscriptDisclosuresOption.self] = newValue }
@@ -866,28 +715,22 @@ extension NativeViewContext {
   }
 }
 
-/// Shares the transcript’s disclosure store, or owns one for a standalone detail.
 @MainActor struct RowDisclosure {
   let store: TranscriptDisclosures
   init(_ context: NativeViewContext = .init()) {
     store = context.transcriptDisclosures ?? TranscriptDisclosures()
   }
-
   func isExpanded(_ key: String, default fallback: Bool = false) -> Bool {
     store.choice(key).isExpanded ?? fallback
   }
-
   func choose(_ expanded: Bool, for key: String) {
     store.choice(key).isExpanded = expanded
     store.changed()
   }
-
   func forget(_ key: String) {
     store.choice(key).isExpanded = nil
     store.changed()
   }
-
-  /// A binding to the fold `key`'s open state, closed until the reader opens it.
   func binding(_ key: String) -> NativeValue<Bool> {
     NativeValue(get: { isExpanded(key) }, set: { choose($0, for: key) })
   }

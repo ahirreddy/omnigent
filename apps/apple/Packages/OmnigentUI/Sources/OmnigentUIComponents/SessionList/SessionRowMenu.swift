@@ -8,7 +8,6 @@ import OmnigentPlatform
   import UIKit
 #endif
 
-/// The row menu in the web's order, shared by the context menu and the hover menu.
 struct SessionRowMenu {
   let session: SessionSummary
   let isUnread: Bool
@@ -26,24 +25,32 @@ struct SessionRowMenu {
   var move: @MainActor () -> SessionRowMove? = { nil }
   var nests: @MainActor () -> [SessionSummary] = { [] }
 
-  var mutedByProject: Bool {
-    session.isMutedByProject || (!isShared && project?.isMuted == true)
-  }
+  var mutedByProject: Bool { session.isMutedByProject || (!isShared && project?.isMuted == true) }
   var isMuted: Bool { session.isMuted || mutedByProject }
   var muteTitle: String {
     mutedByProject ? "Muted with project" : (session.isMuted ? "Unmute" : "Mute")
   }
-
-  /// Pin or Unpin is offered; archived rows omit it, since archive outranks pin (as the web).
   var offersPin: Bool { actions.setPinned != nil && session.canPin && !session.isArchived }
+  var showsUnread: Bool {
+    isUnread || (isMuted && actions.hasUnseenWhileMuted?(session.id) == true)
+  }
+  var offersNestedAgent: Bool { actions.addNestedAgent != nil && !isShared && !session.isArchived }
+  var offersProjects: Bool {
+    actions.moveToProject != nil && !isShared && !session.isNestedMember
+      && (!projects.isEmpty || newProject != nil)
+  }
+  var offersNests: Bool {
+    actions.moveToNest != nil && !isShared && !session.isArchived
+      && (actions.canJoinNests || session.family != nil)
+  }
 
   func togglePin() {
-    guard let setPinned = actions.setPinned, offersPin else { return }
-    if !session.isPinned, pinLimitReached { return }
+    guard let setPinned = actions.setPinned, offersPin, session.isPinned || !pinLimitReached else {
+      return
+    }
     setPinned(session, !session.isPinned)
   }
 
-  /// Actions shared by the drawn AppKit rows and the interactive session controls.
   struct AccessibleAction {
     let title: String
     var enabled = true
@@ -77,33 +84,10 @@ struct SessionRowMenu {
     return items
   }
 
-  var showsUnread: Bool {
-    isUnread || (isMuted && actions.hasUnseenWhileMuted?(session.id) == true)
-  }
-
-  var offersNestedAgent: Bool {
-    actions.addNestedAgent != nil && !isShared && !session.isArchived
-  }
-
-  var offersProjects: Bool {
-    actions.moveToProject != nil && !isShared && !session.isNestedMember
-      && (!projects.isEmpty || newProject != nil)
-  }
-
-  var offersNests: Bool {
-    actions.moveToNest != nil && !isShared && !session.isArchived
-      && (actions.canJoinNests || session.family != nil)
-  }
-}
-
-// MARK: - SessionRowMenuEntries
-
-extension SessionRowMenu {
   enum Entry {
     case action(
-      _ title: String, _ symbol: String? = nil, enabled: Bool = true,
-      reason: String? = nil, help: String? = nil, destructive: Bool = false,
-      perform: @MainActor () -> Void)
+      _ title: String, _ symbol: String? = nil, enabled: Bool = true, reason: String? = nil,
+      help: String? = nil, destructive: Bool = false, perform: @MainActor () -> Void)
     case submenu(_ title: String, _ symbol: String? = nil, children: @MainActor () -> [Self])
     case label(String)
     case divider
@@ -285,9 +269,7 @@ extension SessionRowMenu {
         .action(
           session.isArchived ? "Unarchive" : "Archive",
           session.isArchived ? "tray.and.arrow.up" : "archivebox"
-        ) {
-          archive(session, !session.isArchived)
-        })
+        ) { archive(session, !session.isArchived) })
     }
     if actions.delete != nil, !isShared {
       items.append(
@@ -351,35 +333,30 @@ extension SessionRowMenu {
     }
     return items
   }
-}
 
-// MARK: - SessionRowMenuItems
-
-extension SessionRowMenu {
   #if os(macOS)
-    /// Hover buttons are Mac-only; touch uses the context menu and swipe actions.
     var showsHoverActions: Bool { offersPin || (actions.setArchived != nil && session.canArchive) }
 
     func nativeMenu(in environment: NativeViewContext, includesGadgets: Bool = true) -> NSMenu {
       let menu = NSMenu.sidebarMenu()
-      let items = entries(
-        locale: environment.locale, copy: environment.copyWithConfirmation,
-        gadgets: includesGadgets ? environment.openGadgets : nil)
-      Self.append(items, to: menu, enabled: environment.isEnabled)
+      Self.append(
+        entries(
+          locale: environment.locale, copy: environment.copyWithConfirmation,
+          gadgets: includesGadgets ? environment.openGadgets : nil),
+        to: menu, enabled: environment.isEnabled)
       return menu
     }
 
     private static func append(_ entries: [Entry], to menu: NSMenu, enabled: Bool) {
       for entry in entries {
         switch entry {
-        case .divider:
-          menu.addItem(.separator())
+        case .divider: menu.addItem(.separator())
         case .label(let title):
-          let item = menu.addItem(withTitle: title, action: nil, keyEquivalent: "")
-          item.isEnabled = false
+          menu.addItem(withTitle: title, action: nil, keyEquivalent: "").isEnabled = false
         case .submenu(let title, let symbol, let children):
-          let submenu = menu.sidebarSubmenu(title, symbol: symbol, enabled: enabled)
-          append(children(), to: submenu, enabled: enabled)
+          append(
+            children(), to: menu.sidebarSubmenu(title, symbol: symbol, enabled: enabled),
+            enabled: enabled)
         case .action(
           let title, let symbol, let available, let reason, let help, let destructive, let perform):
           let item = menu.sidebarAction(
@@ -391,18 +368,18 @@ extension SessionRowMenu {
       }
     }
   #else
-    /// Hover buttons are Mac-only; touch uses the context menu and swipe actions.
     var showsHoverActions: Bool { false }
 
     func nativeMenu(
       in environment: NativeViewContext, includesGadgets: Bool = true,
       isCurrent: @escaping @MainActor () -> Bool
     ) -> UIMenu {
-      let items = entries(
-        locale: environment.locale, copy: environment.copyWithConfirmation,
-        gadgets: includesGadgets ? environment.openGadgets : nil)
-      return UIMenu(
-        children: Self.groups(items, enabled: environment.isEnabled, isCurrent: isCurrent))
+      UIMenu(
+        children: Self.groups(
+          entries(
+            locale: environment.locale, copy: environment.copyWithConfirmation,
+            gadgets: includesGadgets ? environment.openGadgets : nil),
+          enabled: environment.isEnabled, isCurrent: isCurrent))
     }
 
     private static func groups(
@@ -431,7 +408,9 @@ extension SessionRowMenu {
           if !enabled || !available { attributes.insert(.disabled) }
           let action = UIAction(
             title: title, image: symbol.flatMap { UIImage(systemName: $0) }, attributes: attributes
-          ) { _ in if isCurrent() { perform() } }
+          ) { _ in
+            if isCurrent() { perform() }
+          }
           action.subtitle = reason ?? help
           section.append(action)
         }
@@ -440,23 +419,13 @@ extension SessionRowMenu {
       return groups
     }
   #endif
-}
 
-// MARK: - SessionRowPaletteActions
-
-extension SessionRowMenu {
-  /// QuickPick uses the row's handlers and leaves owner-only actions visible with their reason.
   func paletteActions(ownerIsUnknown: Bool) -> [PagePaletteAction] {
     guard actions.deleteNestedDraft == nil else { return [] }
     let ownerReason =
       ownerIsUnknown
       ? "Waiting for the session’s owner."
       : (isShared ? "Only the session’s owner can do this." : nil)
-    return openingActions(ownerReason: ownerReason) + managementActions(ownerReason: ownerReason)
-      + closingActions(ownerReason: ownerReason, ownerIsUnknown: ownerIsUnknown)
-  }
-
-  private func openingActions(ownerReason: String?) -> [PagePaletteAction] {
     var rows: [PagePaletteAction] = []
     if offersNestedAgent, ownerReason == nil, let addNested = actions.addNestedAgent {
       rows.offer("add-sibling", "Add nested agent", "plus.square.on.square") { addNested(session) }
@@ -487,18 +456,11 @@ extension SessionRowMenu {
         ownerReason ?? (session.canRename ? nil : "Renaming is unavailable.")
       ) { rename() }
     }
-    return rows
-  }
-
-  private func managementActions(ownerReason: String?) -> [PagePaletteAction] {
-    var rows: [PagePaletteAction] = []
     if let mute = actions.setMuted {
       rows.offer(
         isMuted ? "unmute" : "mute", muteTitle, isMuted ? "bell" : "bell.slash",
         mutedByProject ? "Unmute the project to hear from this session again." : nil
-      ) {
-        mute(session, !session.isMuted)
-      }
+      ) { mute(session, !session.isMuted) }
     }
     if let unread = actions.setUnread, showsUnread || !isMuted {
       rows.offer(
@@ -514,11 +476,6 @@ extension SessionRowMenu {
       }
     }
     if ownerReason == nil { rows += filingActions }
-    return rows
-  }
-
-  private func closingActions(ownerReason: String?, ownerIsUnknown: Bool) -> [PagePaletteAction] {
-    var rows: [PagePaletteAction] = []
     if actions.stop != nil, session.canStop {
       rows.offer("stop", "Stop session", "stop.circle", ownerReason) { confirmStop() }
     }
@@ -527,9 +484,7 @@ extension SessionRowMenu {
         session.isArchived ? "unarchive" : "archive", session.isArchived ? "Unarchive" : "Archive",
         session.isArchived ? "tray.and.arrow.up" : "archivebox",
         ownerReason ?? (session.canArchive ? nil : "Archiving is unavailable.")
-      ) {
-        archive(session, !session.isArchived)
-      }
+      ) { archive(session, !session.isArchived) }
     }
     if actions.delete != nil, !isShared || ownerIsUnknown {
       rows.offer("delete", "Delete", "trash", ownerReason) { confirmDelete() }
@@ -538,7 +493,9 @@ extension SessionRowMenu {
       rows.offer(
         "leave", "Leave session", "rectangle.portrait.and.arrow.right",
         ownerIsUnknown ? ownerReason : nil
-      ) { confirmLeave() }
+      ) {
+        confirmLeave()
+      }
     }
     return rows
   }
@@ -546,38 +503,33 @@ extension SessionRowMenu {
   private var filingActions: [PagePaletteAction] {
     var rows: [PagePaletteAction] = []
     if offersProjects, let move = actions.moveToProject {
-      for target in projects {
-        rows.append(
-          PagePaletteAction(
-            "move-to-project:existing:\(target.id)", "Move to project: \(target.name)",
-            symbol: "folder", keywords: ["add to project"], enabled: target.id != project?.id
-          ) { move(session, target) })
+      rows += projects.map { target in
+        PagePaletteAction(
+          "move-to-project:existing:\(target.id)", "Move to project: \(target.name)",
+          symbol: "folder", keywords: ["add to project"], enabled: target.id != project?.id
+        ) { move(session, target) }
       }
       if let newProject {
         rows.append(
-          PagePaletteAction(
-            "move-to-project:new", "Add to a new project…",
-            symbol: "folder.badge.plus"
-          ) { newProject() })
+          .init("move-to-project:new", "Add to a new project…", symbol: "folder.badge.plus") {
+            newProject()
+          })
       }
       if project != nil {
         rows.append(
-          PagePaletteAction(
-            "move-to-project:remove", "Remove from project",
-            symbol: "folder.badge.minus"
-          ) { move(session, nil) })
+          .init("move-to-project:remove", "Remove from project", symbol: "folder.badge.minus") {
+            move(session, nil)
+          })
       }
     }
     if offersNests, let move = actions.moveToNest {
       if actions.canJoinNests, let search = actions.searchNests {
         rows.append(
-          PagePaletteAction("move-to-nest", "Move to nest…", symbol: "square.on.square") {
-            search(session)
-          })
+          .init("move-to-nest", "Move to nest…", symbol: "square.on.square") { search(session) })
       }
       if session.family != nil {
         rows.append(
-          PagePaletteAction("remove-from-nest", "Remove from nest", symbol: "square.on.square") {
+          .init("remove-from-nest", "Remove from nest", symbol: "square.on.square") {
             move(session, nil)
           })
       }
@@ -593,7 +545,6 @@ extension Array where Element == PagePaletteAction {
   ) {
     append(
       PagePaletteAction(
-        id, title, symbol: symbol, detail: reason ?? "",
-        enabled: reason == nil, run: run))
+        id, title, symbol: symbol, detail: reason ?? "", enabled: reason == nil, run: run))
   }
 }

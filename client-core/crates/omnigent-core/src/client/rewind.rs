@@ -1,15 +1,16 @@
-//! `/rewind` for Claude sessions: the prompts the picker lists (`GET .../items?type=message`) and
-//! the rewind itself (`POST /v1/sessions/{id}/rewind`), as the web's `fetchRewindPrompts` and
-//! `rewindSession` do.
+//! `/rewind` for Claude sessions: the prompts the picker lists (`GET .../items?type=message`) and the rewind itself (`POST /v1/sessions/{id}/rewind`), as the web's `fetchRewindPrompts` and `rewindSession` do.
 
 use std::collections::BTreeSet;
 
 use base64::Engine as _;
 use serde_json::{Value, json};
 
-use super::json::{as_object, opt_array, opt_bool, opt_str, req_str};
+use super::json::{
+    as_object, opt_array, opt_bool, opt_bool_or, opt_str, opt_str_non_empty, req_array, req_str,
+};
 use super::requests::{
-    acknowledgement, missing_session, page_query, refused_write, validate_identifier,
+    acknowledgement, malformed, missing_session, page_query, refused_write, session_path,
+    uncertain, validate_identifier,
 };
 use super::{ClientCore, SessionError, State, lock};
 use crate::attachments::preview::{check_content_status, declared_size_exceeds};
@@ -80,11 +81,9 @@ pub struct Rewound {
 }
 
 impl Rewound {
-    /// Decodes a `POST .../rewind` answer. Servers that return no attachments leave the list
-    /// empty.
+    /// Decodes a `POST .../rewind` answer.
     ///
     /// # Errors
-    ///
     /// A description of the first field with the wrong shape.
     pub fn from_value(value: &Value) -> Result<Self, String> {
         let object = as_object(value, "rewind")?;
@@ -96,7 +95,7 @@ impl Rewound {
             session_id: req_str(object, "session_id")?,
             prompt: opt_str(object, "prompt")?.unwrap_or_default(),
             attachments,
-            attachments_incomplete: opt_bool(object, "attachments_incomplete")?.unwrap_or(false),
+            attachments_incomplete: opt_bool_or(object, "attachments_incomplete", false)?,
             connection_scope: String::new(),
         })
     }
@@ -104,24 +103,19 @@ impl Rewound {
 
 fn attachment_from(value: &Value) -> Result<RewindAttachment, String> {
     let object = as_object(value, "attachment")?;
-    let non_empty = |key: &str| -> Result<Option<String>, String> {
-        Ok(opt_str(object, key)?.filter(|text| !text.is_empty()))
-    };
     let kind = req_str(object, "type")?;
     if kind != "input_file" && kind != "input_image" {
         return Err(format!("attachment `type` {kind:?} is not a file or image"));
     }
     Ok(RewindAttachment {
         is_image: kind == "input_image",
-        file_id: non_empty("file_id")?,
-        image_url: non_empty("image_url")?,
-        file_data: non_empty("file_data")?,
+        file_id: opt_str_non_empty(object, "file_id")?,
+        image_url: opt_str_non_empty(object, "image_url")?,
+        file_data: opt_str_non_empty(object, "file_data")?,
         filename: req_str(object, "filename")?,
     })
 }
 
-/// The prompt one listed item is, or `None` for an assistant message, hidden context
-/// (`is_meta`) or another kind of item.
 fn prompt_from(item: &Value) -> Result<Option<RewindPrompt>, String> {
     let object = as_object(item, "item")?;
     if opt_str(object, "type")?.as_deref() != Some("message")
@@ -145,217 +139,144 @@ fn prompt_from(item: &Value) -> Result<Option<RewindPrompt>, String> {
 }
 
 impl<T: HttpTransport> ClientCore<T> {
-    /// The session's prompts for the `/rewind` picker, newest first: up to
-    /// [`REWIND_PROMPT_PAGES`] pages of its messages, from `after` (an earlier batch's
-    /// `older_cursor`) or the newest.
+    /// The session's prompts for the `/rewind` picker, newest first: up to [`REWIND_PROMPT_PAGES`] pages of its messages, from `after` (an earlier batch's `older_cursor`) or the newest.
     ///
     /// # Errors
-    ///
-    /// [`SessionError::InvalidIdentifier`] and [`SessionError::InvalidPagination`] before any
-    /// request; [`SessionError::SessionNotFound`] for a `404`; the read errors;
-    /// [`SessionError::MalformedResponse`]; [`SessionError::InvalidPagination`] for a cursor that
-    /// repeats.
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
+    /// [`SessionError::InvalidIdentifier`] and [`SessionError::InvalidPagination`] before any request; [`SessionError::SessionNotFound`] for a `404`; the read errors; [`SessionError::MalformedResponse`]; [`SessionError::InvalidPagination`] for a cursor that repeats.
     pub async fn rewind_prompts(
         &self,
         session_id: &str,
         after: Option<&str>,
     ) -> Result<RewindPrompts, SessionError> {
-        let result = self.read_rewind_prompts(session_id, after).await;
-        self.dispatch();
-        result
-    }
-
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
-    async fn read_rewind_prompts(
-        &self,
-        session_id: &str,
-        after: Option<&str>,
-    ) -> Result<RewindPrompts, SessionError> {
-        validate_identifier(session_id)?;
-        let path = format!("/v1/sessions/{session_id}/items");
-        let malformed = |detail: String| SessionError::MalformedResponse {
-            detail: format!("{path}: {detail}"),
-        };
-        let mut prompts = Vec::new();
-        let mut cursor = after.map(str::to_owned);
-        let mut seen = BTreeSet::new();
-        for _ in 0..REWIND_PROMPT_PAGES {
-            let mut query = page_query(cursor.as_deref(), REWIND_PROMPT_PAGE_SIZE)?;
-            query.push(("type", "message".to_owned()));
-            let page = self
-                .get_json(&path, &query)
-                .await
-                .map_err(missing_session(session_id))?;
-            let object = as_object(&page, "items page").map_err(malformed)?;
-            let items = opt_array(object, "data")
-                .map_err(malformed)?
-                .ok_or_else(|| malformed("`data` is missing".to_owned()))?;
-            for item in items {
-                if let Some(prompt) = prompt_from(item).map_err(malformed)? {
-                    prompts.push(prompt);
+        dispatched!(self, {
+            let path = session_path(session_id, "/items")?;
+            let bad = malformed(&path);
+            let mut prompts = Vec::new();
+            let mut cursor = after.map(str::to_owned);
+            let mut seen = BTreeSet::new();
+            for _ in 0..REWIND_PROMPT_PAGES {
+                let mut query = page_query(cursor.as_deref(), REWIND_PROMPT_PAGE_SIZE)?;
+                query.push(("type", "message".to_owned()));
+                let page = self
+                    .get_json(&path, &query)
+                    .await
+                    .map_err(missing_session(session_id))?;
+                let object = as_object(&page, "items page").map_err(&bad)?;
+                for item in req_array(object, "data").map_err(&bad)? {
+                    if let Some(prompt) = prompt_from(item).map_err(&bad)? {
+                        prompts.push(prompt);
+                    }
                 }
+                let has_more = opt_bool(object, "has_more").map_err(&bad)? == Some(true);
+                let last_id = opt_str_non_empty(object, "last_id").map_err(&bad)?;
+                let Some(next) = last_id.filter(|_| has_more) else {
+                    return Ok(RewindPrompts {
+                        prompts,
+                        older_cursor: None,
+                    });
+                };
+                if !seen.insert(next.clone()) || cursor.as_deref() == Some(next.as_str()) {
+                    return Err(SessionError::InvalidPagination);
+                }
+                cursor = Some(next);
             }
-            let has_more = opt_bool(object, "has_more").map_err(malformed)? == Some(true);
-            let last_id = opt_str(object, "last_id")
-                .map_err(malformed)?
-                .filter(|id| !id.is_empty());
-            let Some(next) = last_id.filter(|_| has_more) else {
-                return Ok(RewindPrompts {
-                    prompts,
-                    older_cursor: None,
-                });
-            };
-            if !seen.insert(next.clone()) || cursor.as_deref() == Some(next.as_str()) {
-                return Err(SessionError::InvalidPagination);
-            }
-            cursor = Some(next);
-        }
-        Ok(RewindPrompts {
-            prompts,
-            older_cursor: cursor,
+            Ok(RewindPrompts {
+                prompts,
+                older_cursor: cursor,
+            })
         })
     }
 
-    /// Continues a Claude session from just before its prompt `item_id`: the server forks the
-    /// earlier history onto the same host and runner and links the source to the fork. The
-    /// caller opens the fork with the prompt in its composer.
+    /// Continues a Claude session from just before its prompt `item_id`: the server forks the earlier history onto the same host and runner and links the source to the fork.
     ///
     /// # Errors
-    ///
-    /// [`SessionError::InvalidIdentifier`] before any request; [`SessionError::ReadOnly`] when
-    /// the cached row is read-only or the server answers `403` (rewinding needs the owner);
-    /// [`SessionError::SessionNotFound`] for its `404`; the write errors (a `400` for a running
-    /// turn or another harness, a `409` while the session is already moving);
-    /// [`SessionError::DeliveryUncertain`] when the answer is unreadable, since the fork may
-    /// exist.
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
+    /// [`SessionError::InvalidIdentifier`] before any request; [`SessionError::ReadOnly`] when the cached row is read-only or the server answers `403` (rewinding needs the owner); [`SessionError::SessionNotFound`] for its `404`; the write errors (a `400` for a running turn or another harness, a `409` while the session is already moving); [`SessionError::DeliveryUncertain`] when the answer is unreadable, since the fork may exist.
     pub async fn rewind_session(
         &self,
         session_id: &str,
         item_id: &str,
     ) -> Result<Rewound, SessionError> {
-        let result = self.post_rewind(session_id, item_id).await;
-        self.dispatch();
-        result
+        dispatched!(self, {
+            self.cached_editable(session_id)?;
+            validate_identifier(item_id)?;
+            let path = format!("/v1/sessions/{session_id}/rewind");
+            let prepared = self.prepare("POST", &path, &[], Some(&json!({"item_id": item_id})))?;
+            let epoch = prepared.epoch;
+            let response = self
+                .write(prepared)
+                .await
+                .map_err(refused_write(session_id))?;
+            let answer = acknowledgement(&path, &response)?;
+            let mut state = lock(&self.state);
+            if epoch != state.epoch {
+                return Err(SessionError::NotConnected);
+            }
+            // The source gains a notice that links to the fork.
+            state.request_rehydration(session_id);
+            let mut rewound = Rewound::from_value(&answer)
+                .map_err(|detail| uncertain(format!("{path}: {detail}")))?;
+            rewound.connection_scope = rewind_scope(&state, &rewound.session_id)?;
+            Ok(rewound)
+        })
     }
 
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
-    async fn post_rewind(&self, session_id: &str, item_id: &str) -> Result<Rewound, SessionError> {
-        self.cached_editable(session_id)?;
-        validate_identifier(item_id)?;
-        let path = format!("/v1/sessions/{session_id}/rewind");
-        let prepared = self.prepare("POST", &path, &[], Some(&json!({"item_id": item_id})))?;
-        let epoch = prepared.epoch;
-        let response = self
-            .write(prepared)
-            .await
-            .map_err(refused_write(session_id))?;
-        let answer = acknowledgement(&path, &response)?;
-        let mut state = lock(&self.state);
-        if epoch != state.epoch {
-            return Err(SessionError::NotConnected);
-        }
-        // The source gains a notice that links to the fork.
-        state.request_rehydration(session_id);
-        let mut rewound =
-            Rewound::from_value(&answer).map_err(|detail| SessionError::DeliveryUncertain {
-                detail: format!("{path}: {detail}"),
-            })?;
-        rewound.connection_scope = rewind_scope(&state, &rewound.session_id)?;
-        Ok(rewound)
-    }
-
-    /// Puts a rewound prompt back in its new session's composer: the text, then each attachment
-    /// it can read from the session or its inline `data:` URI. Session copies keep their file ID.
-    /// A composer that already holds a draft keeps it.
+    /// Puts a rewound prompt back in its new session's composer: the text, then each attachment it can read from the session or its inline `data:` URI.
     ///
     /// # Errors
-    ///
-    /// [`SessionError::NotConnected`]. A file that cannot be restored is named in
-    /// [`RestoredPrompt::unrestored`] instead.
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
+    /// [`SessionError::NotConnected`].
     pub async fn restore_rewound_prompt(
         &self,
         rewound: &Rewound,
     ) -> Result<RestoredPrompt, SessionError> {
-        let result = self.restore_rewound(rewound).await;
-        self.dispatch();
-        result
-    }
-
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
-    async fn restore_rewound(&self, rewound: &Rewound) -> Result<RestoredPrompt, SessionError> {
-        let session_id = rewound.session_id.as_str();
-        validate_identifier(session_id)?;
-        let (key, target, policy, epoch) = {
-            let mut state = lock(&self.state);
-            if rewind_scope(&state, session_id)? != rewound.connection_scope {
-                return Err(SessionError::NotConnected);
-            }
-            let key = DraftKey::new(state.scope()?, session_id);
-            let composer_key = (key.scope.clone(), key.session_id.clone());
-            if state
-                .composer
-                .get(&composer_key)
-                .is_some_and(|text| !text.trim().is_empty())
-                || state.drafts.draft(&key).has_attachments()
-            {
-                return Ok(RestoredPrompt::default());
-            }
-            let (target, _) = Self::upload_target(&state, session_id)?;
-            state.composer.insert(composer_key, rewound.prompt.clone());
-            (key, target, state.attachment_policy.clone(), state.epoch)
-        };
-        let mut unrestored = Vec::new();
-        for attachment in &rewound.attachments {
-            let file = self.rewound_file(&target, attachment, &policy, epoch).await;
-            let mut state = lock(&self.state);
-            if state.epoch != epoch || !state.is_connected() {
-                return Err(SessionError::NotConnected);
-            }
-            let staged = file.and_then(|(file, reference)| {
-                state
-                    .drafts
-                    .add_with_reference(file, &key, reference)
-                    .map_err(|error| error.to_string())
-            });
-            if let Err(reason) = staged {
-                unrestored.push(UnrestoredAttachment {
-                    filename: attachment.filename.clone(),
-                    reason,
+        dispatched!(self, {
+            let session_id = rewound.session_id.as_str();
+            validate_identifier(session_id)?;
+            let (key, target, policy, epoch) = {
+                let mut state = lock(&self.state);
+                if rewind_scope(&state, session_id)? != rewound.connection_scope {
+                    return Err(SessionError::NotConnected);
+                }
+                let key = DraftKey::new(state.scope()?, session_id);
+                let composer_key = (key.scope.clone(), key.session_id.clone());
+                if state
+                    .composer
+                    .get(&composer_key)
+                    .is_some_and(|text| !text.trim().is_empty())
+                    || state.drafts.draft(&key).has_attachments()
+                {
+                    return Ok(RestoredPrompt::default());
+                }
+                let (target, _) = Self::upload_target(&state, session_id)?;
+                state.composer.insert(composer_key, rewound.prompt.clone());
+                (key, target, state.attachment_policy.clone(), state.epoch)
+            };
+            let mut unrestored = Vec::new();
+            for attachment in &rewound.attachments {
+                let file = self.rewound_file(&target, attachment, &policy, epoch).await;
+                let mut state = lock(&self.state);
+                if state.epoch != epoch || !state.is_connected() {
+                    return Err(SessionError::NotConnected);
+                }
+                let staged = file.and_then(|(file, reference)| {
+                    state
+                        .drafts
+                        .add_with_reference(file, &key, reference)
+                        .map_err(|error| error.to_string())
                 });
+                if let Err(reason) = staged {
+                    unrestored.push(UnrestoredAttachment {
+                        filename: attachment.filename.clone(),
+                        reason,
+                    });
+                }
             }
-        }
-        Ok(RestoredPrompt {
-            text_restored: true,
-            unrestored,
+            Ok(RestoredPrompt {
+                text_restored: true,
+                unrestored,
+            })
         })
     }
 
-    /// One rewound attachment as a file to stage, or why it cannot be.
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     async fn rewound_file(
         &self,
         target: &UploadTarget,

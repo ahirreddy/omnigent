@@ -26,7 +26,6 @@ impl<T: HttpTransport> ClientCore<T> {
     ///
     /// # Errors
     /// Returns the same identity and transport failures as a direct connection.
-    #[allow(clippy::future_not_send, reason = "WASM transports are not Send")]
     pub async fn connect_paired_workspace(
         &self,
         endpoint: ServerEndpoint,
@@ -39,7 +38,7 @@ impl<T: HttpTransport> ClientCore<T> {
         result
     }
 
-    /// Pins an invitation to this live connection. Reconnecting the same account retires it.
+    /// Pins an invitation to this live connection.
     ///
     /// # Errors
     /// Returns an error if this direct connection no longer belongs to the selected account.
@@ -90,7 +89,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 }
 
-/// Source replica keys only from the sharing Mac's authenticated session inventory.
 fn paired_slice_key(state: &State, endpoint: &ServerEndpoint, target: &Url) -> Option<String> {
     if !endpoint.routes_by_host() {
         return None;
@@ -125,7 +123,6 @@ fn sharing_connection<'a>(
         .ok_or(SessionError::NotConnected)
 }
 
-/// Compare the wire spelling before URL parsing can normalize a slash or traversal segment.
 fn workspace_target(
     endpoint: &ServerEndpoint,
     kind: PairedRequestKind,

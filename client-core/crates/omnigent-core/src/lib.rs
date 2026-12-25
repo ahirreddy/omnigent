@@ -1,8 +1,4 @@
 //! Sans-IO Omnigent client core.
-//!
-//! The core never performs I/O, spawns threads, reads clocks, or depends on an async runtime: every
-//! side effect goes through a host trait (see [`http::HttpTransport`]), so the same code runs under
-//! Swift (`UniFFI`), the web (WASM), and plain `block_on` in tests.
 
 #![cfg_attr(not(feature = "uniffi"), forbid(unsafe_code))]
 #![cfg_attr(
@@ -33,6 +29,7 @@ pub mod harness_setup;
 pub mod http;
 pub mod intents;
 pub mod ledger;
+mod macros;
 pub mod markdown_preview;
 pub mod mentions;
 pub mod message_cache;

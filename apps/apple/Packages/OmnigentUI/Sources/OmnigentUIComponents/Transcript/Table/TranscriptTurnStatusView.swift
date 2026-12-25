@@ -10,14 +10,12 @@ import OmnigentPlatform
   import UIKit
 #endif
 
-/// The glyph leads a fixed column while the caption takes the remaining proposed width.
 struct TranscriptTurnStatusColumn {
   static let columnWidth: CGFloat = 26
   let glyphX: CGFloat
   let glyphWidth: CGFloat
   let captionX: CGFloat
   let captionWidth: CGFloat
-
   init(originX: CGFloat, width: CGFloat, glyphWidth: CGFloat, rightToLeft: Bool) {
     let width = max(0, width)
     let column = min(width, Self.columnWidth)
@@ -29,19 +27,16 @@ struct TranscriptTurnStatusColumn {
   }
 }
 
-/// The native callout and animated glyph shared by the working footer and a streaming reply.
 class TranscriptTurnStatusView: TranscriptNativeCellView {
   enum Content: Equatable {
     case working(String)
     case preparing
     case responding
-
     var showsElapsedTime: Bool {
       if case .working = self { return true }
       return false
     }
   }
-
   let style: TranscriptNativeTextStyle
   private(set) var lineHeight: CGFloat = 0
   private let indicator = LoopingLayerHost()
@@ -51,7 +46,6 @@ class TranscriptTurnStatusView: TranscriptNativeCellView {
   private var width: CGFloat = 0
   private var serial = -1
   private var observing = false
-
   init(style: TranscriptNativeTextStyle) {
     self.style = style
     super.init(frame: .zero)
@@ -59,10 +53,7 @@ class TranscriptTurnStatusView: TranscriptNativeCellView {
     caption.configureAccessibility(isElement: false)
     indicator.configureAccessibility(isElement: false)
   }
-
-  @available(*, unavailable)
   required init?(coder: NSCoder) { nil }
-
   func showLine(_ next: Content?, originX: CGFloat, width: CGFloat) {
     guard
       next != content || self.originX != originX || self.width != width || serial != style.serial
@@ -85,7 +76,6 @@ class TranscriptTurnStatusView: TranscriptNativeCellView {
     }
     refreshAppearance()
   }
-
   private func refreshAppearance() {
     guard let content else { return }
     let values: NativeViewContext?
@@ -106,7 +96,6 @@ class TranscriptTurnStatusView: TranscriptNativeCellView {
     guard let values else { return }
     configure(content, in: values)
   }
-
   private func configure(_ content: Content, in values: NativeViewContext) {
     let title: String
     let glyph: CGSize
@@ -133,17 +122,16 @@ class TranscriptTurnStatusView: TranscriptNativeCellView {
       shape = preparing ? TypingIndicator.shape : LiveIndicator.shape
       motion = preparing ? TypingIndicator.motion : LiveIndicator.motion
       color = preparing ? .secondary : Theme.running
-      minimumHeight = glyph.height
-      identifier = nil
+      (minimumHeight, identifier) = (glyph.height, nil)
     }
     indicator.configure(
       shape: shape, motion: motion, colors: LoopingColors(color, for: shape, in: values),
       isAnimating: !values.accessibilityReduceMotion && values.appearsActive
         && values.windowIsActive)
     setAccessibleTitle(title, identifier: identifier)
-    layoutLine(title: title, glyph: glyph, minimumHeight: minimumHeight, content: content, in: values)
+    layoutLine(
+      title: title, glyph: glyph, minimumHeight: minimumHeight, content: content, in: values)
   }
-
   private func layoutLine(
     title: String, glyph: CGSize, minimumHeight: CGFloat, content: Content,
     in values: NativeViewContext
@@ -174,23 +162,18 @@ class TranscriptTurnStatusView: TranscriptNativeCellView {
       x: column.captionX - inset, y: floor((lineHeight - captionHeight) / 2),
       width: available + 2 * inset, height: captionHeight)
   }
-
   private func setAccessibleTitle(_ title: String?, identifier: String?) {
     configureAccessibility(isElement: title != nil)
     setAccessibilityLabelOptional(title)
     identify(identifier)
   }
-
   var isAttached: Bool { isAttachedToWindow }
-
   private func refreshLineHeight() {
     let previous = lineHeight
     refreshAppearance()
     if lineHeight != previous { lineHeightChanged() }
   }
-
   func lineHeightChanged() {}
-
   override func attachmentChanged() {
     if isAttachedToWindow { refreshLineHeight() }
   }
@@ -201,29 +184,23 @@ final class TranscriptRespondingView: TranscriptTurnStatusView {
   var onToggle: (@MainActor () -> Void)?
   private(set) var offeredWidth: CGFloat = 0
   private(set) var accessory: TranscriptTableAccessory?
-
   func show(width: CGFloat, preparing: Bool) {
     offeredWidth = width
     accessory = preparing ? .preparing : .responding
     showLine(preparing ? .preparing : .responding, originX: 0, width: width)
   }
-
   override func lineHeightChanged() { sizeChanged?() }
 }
 
 #if os(macOS)
   extension TranscriptRespondingView: TranscriptTableAccessorySurface {
     var idealSize: CGSize { CGSize(width: offeredWidth, height: lineHeight) }
-
     func show(_ accessory: TranscriptTableAccessory, rowID: String, width: CGFloat) {
       show(width: width, preparing: accessory == .preparing)
     }
   }
 #endif
 
-// MARK: - TranscriptWorkedContent
-
-/// An expanded mixed Worked fold shares the same tool members and disclosures as the chat.
 final class TranscriptWorkedContent: TranscriptFlippedView {
   enum Step {
     case thought(Row)
@@ -265,7 +242,6 @@ final class TranscriptWorkedContent: TranscriptFlippedView {
       }
     }
   }
-
   private let style: TranscriptNativeTextStyle
   private let disclosures: TranscriptDisclosures
   private let rule = NativeRule(.vertical)
@@ -276,27 +252,19 @@ final class TranscriptWorkedContent: TranscriptFlippedView {
   private var updating = false
   private(set) var height: CGFloat = 0
   var changed: (() -> Void)?
-
   init(style: TranscriptNativeTextStyle, disclosures: TranscriptDisclosures) {
-    self.style = style
-    self.disclosures = disclosures
+    (self.style, self.disclosures) = (style, disclosures)
     super.init(frame: .zero)
     addSubview(rule)
   }
-
-  @available(*, unavailable)
   required init?(coder: NSCoder) { nil }
-
-  /// An unfamiliar item keeps the complete WorkedFoldItems renderer, with all its actions.
   func show(
     _ items: [TranscriptItem], id: String, version: Int, width: CGFloat, rightToLeft: Bool = false
   ) -> Bool {
     if self.id != id || self.version != version {
       let next = items.compactMap { item in Step(item).map { (item.id, $0) } }
       guard next.count == items.count else { return false }
-      steps = next
-      self.id = id
-      self.version = version
+      (steps, self.id, self.version) = (next, id, version)
     }
     updating = true
     defer { updating = false }
@@ -329,14 +297,15 @@ final class TranscriptWorkedContent: TranscriptFlippedView {
     setTranscriptAccessibilityOrder(ordered)
     return true
   }
-
   fileprivate func render(
     _ step: Step, keeping prior: NativeView?, version: Int, width: CGFloat, rightToLeft: Bool
   ) -> (NativeView, CGFloat) {
     switch step {
     #if os(macOS)
       case .disclosure(let kind, let row):
-        let view = disclosure(kind, row: row, keeping: prior, width: width)
+        let view = kind.make(keeping: prior, style: style, disclosures: disclosures)
+        view.changed = { [weak self] in self?.childResized() }
+        view.show(row, width: width)
         return (view, view.height)
       case .marker(let row):
         let view =
@@ -371,18 +340,6 @@ final class TranscriptWorkedContent: TranscriptFlippedView {
       return (card, card.memberHeight)
     }
   }
-
-  #if os(macOS)
-    private func disclosure(
-      _ kind: MacActivityDisclosureKind, row: Row, keeping prior: NSView?, width: CGFloat
-    ) -> any MacActivityDisclosure {
-      let view = kind.make(keeping: prior, style: style, disclosures: disclosures)
-      view.changed = { [weak self] in self?.childResized() }
-      view.show(row, width: width)
-      return view
-    }
-  #endif
-
   private func childResized() {
     if !updating { changed?() }
   }
@@ -400,13 +357,11 @@ extension TranscriptTableEnvironment {
   }
 }
 
-/// Standalone and mixed groups use the same step controls as a fully native worked fold.
 final class TranscriptInlineStep: NativeSlot {
   private let renderer: TranscriptWorkedContent
   private let step: TranscriptWorkedContent.Step
   private let rtl: Bool
   private var renderedWidth: CGFloat?
-
   init(_ step: TranscriptWorkedContent.Step, in context: NativeViewContext) {
     self.step = step
     let disclosures = context.transcriptDisclosures ?? TranscriptDisclosures()
@@ -417,10 +372,7 @@ final class TranscriptInlineStep: NativeSlot {
     super.init(frame: .zero)
     renderer.changed = { [weak self] in self?.invalidateMeasurement() }
   }
-
-  @available(*, unavailable)
   required init?(coder: NSCoder) { nil }
-
   override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
     let width = limit.width ?? Theme.transcriptWidth
     let (view, height) = renderer.render(
@@ -429,31 +381,22 @@ final class TranscriptInlineStep: NativeSlot {
     renderedWidth = width
     return CGSize(width: width, height: height)
   }
-
   override func arrange(in rect: CGRect) {
-    // Fixed-size containers can place a step without asking for its preferred size.
     if renderedWidth != rect.width { _ = preferredSize(in: .init(width: rect.width)) }
     super.arrange(in: rect)
   }
 }
 
-// MARK: - TranscriptWorkingFooterView
-
-/// The bottom spacer and the live working line share a cell as the answer starts and stops.
 final class TranscriptWorkingFooterView: TranscriptTurnStatusView, TranscriptNativeRowProtocol {
   private(set) var shown: TranscriptTableShown?
   var kind: TranscriptTableCellKind? { .native(.footer) }
   private var working: TranscriptTableFooter.Working?
-  private var clock: Timer?
-
+  private let clock = TranscriptSecondClock()
   override init(style: TranscriptNativeTextStyle) {
     super.init(style: style)
     idealHeight = 1
   }
-
-  @available(*, unavailable)
   required init?(coder: NSCoder) { nil }
-
   func show(_ row: TranscriptTableRow, version: Int, width: CGFloat) {
     guard case .footer(let footer) = row.content, footer.usesNativeWorkingLine else { return }
     shown = .init(id: row.id, version: version, width: width)
@@ -466,7 +409,6 @@ final class TranscriptWorkingFooterView: TranscriptTurnStatusView, TranscriptNat
     }
     updateClock()
   }
-
   private func layoutWorkingLine() {
     guard let working, let shown else { return }
     let column = style.metrics(width: shown.width)
@@ -477,28 +419,16 @@ final class TranscriptWorkingFooterView: TranscriptTurnStatusView, TranscriptNat
       isCLI: false, hasContent: true, hasHinge: style.environment.values?.hasDeviceHinge ?? false)
     idealHeight = lineHeight + padding
   }
-
   override func lineHeightChanged() {
     let previous = idealHeight
     layoutWorkingLine()
     if idealHeight != previous { notifyRowSizeChanged() }
   }
-
   private func updateClock() {
-    guard isAttachedToWindow, working?.startedAt != nil else {
-      clock?.invalidate()
-      clock = nil
-      return
+    clock.update(running: isAttachedToWindow && working?.startedAt != nil) { [weak self] in
+      self?.lineHeightChanged()
     }
-    guard clock == nil else { return }
-    let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
-      MainActor.assumeIsolated { self?.lineHeightChanged() }
-    }
-    timer.tolerance = 0.1
-    RunLoop.main.add(timer, forMode: .common)
-    clock = timer
   }
-
   override func attachmentChanged() {
     super.attachmentChanged()
     if isAttachedToWindow { lineHeightChanged() }

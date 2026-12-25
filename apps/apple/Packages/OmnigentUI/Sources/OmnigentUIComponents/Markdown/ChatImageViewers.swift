@@ -23,9 +23,9 @@ import OmnigentPlatform
       let size = owner.contentLayoutRect.size
       super.init(
         contentRect: CGRect(
-          x: 0, y: 0, width: min(960, max(340, size.width)),
-          height: min(720, max(240, size.height))), styleMask: [.titled, .resizable],
-        backing: .buffered, defer: false)
+          x: 0, y: 0, width: min(960, max(340, size.width)), height: min(720, max(240, size.height))
+        ),
+        styleMask: [.titled, .resizable], backing: .buffered, defer: false)
       self.title = title.isEmpty ? "Image" : title
       isReleasedWhenClosed = false
       isRestorable = false
@@ -114,7 +114,6 @@ import OmnigentPlatform
 
     private final class ImageScrollView: NSScrollView {
       var natural = CGSize.zero
-
       override func tile() {
         super.tile()
         guard let documentView, natural != .zero else { return }
@@ -135,7 +134,6 @@ import OmnigentPlatform
     }
   }
 
-  /// The row displays a thumbnail and keeps the original bytes for zoom and export.
   struct MacChatPhoto {
     let original: Data
     let image: NSImage
@@ -157,7 +155,6 @@ import OmnigentPlatform
     }
   }
 
-  /// The inline preview and its full-size sheet, shared by Markdown images and attachments.
   class MacChatImageView: NSView {
     struct Geometry {
       let natural: CGSize
@@ -172,9 +169,7 @@ import OmnigentPlatform
     private weak var sheet: NSWindow?
     let preview = MacPressButton()
     let save = MacPressButton()
-    var rightToLeft = false {
-      didSet { if rightToLeft != oldValue { needsLayout = true } }
-    }
+    var rightToLeft = false { didSet { if rightToLeft != oldValue { needsLayout = true } } }
     override var isFlipped: Bool { true }
 
     override init(frame: CGRect) {
@@ -264,7 +259,6 @@ import OmnigentPlatform
         document.data, name: document.filename, type: document.type, from: self,
         allowsWrite: allowsPhotoAction)
     }
-
   }
 
   struct MacMarkdownImagePreview: NativeControlConfiguration {
@@ -293,7 +287,6 @@ import OmnigentPlatform
     }
   }
 #else
-  /// UIKit owns the pinch, pan, and zoomed content offset of the full-resolution image.
   final class MobileChatImageViewer: UIViewController, UIScrollViewDelegate {
     private let natural: CGSize
     private let document: ChatImageExport?
@@ -350,9 +343,9 @@ import OmnigentPlatform
       navigationController?.setToolbarHidden(false, animated: false)
     }
 
-    private func item(
-      _ title: String, _ symbol: String, _ id: String, _ action: Selector
-    ) -> UIBarButtonItem {
+    private func item(_ title: String, _ symbol: String, _ id: String, _ action: Selector)
+      -> UIBarButtonItem
+    {
       let item = UIBarButtonItem(
         image: UIImage(systemName: symbol), style: .plain, target: self, action: action)
       item.accessibilityLabel = title
@@ -400,7 +393,6 @@ import OmnigentPlatform
     }
 
     func viewForZooming(in scrollView: UIScrollView) -> UIView? { imageView }
-
     func scrollViewDidZoom(_ scrollView: UIScrollView) {
       if !establishingViewport { centerImage() }
     }
@@ -424,7 +416,6 @@ import OmnigentPlatform
     }
 
     @objc private func save() { if let document { view.presentImageExport(document) } }
-
     @objc private func zoomIn() {
       scroll.setZoomScale(ChatImageZoom.clamped(scroll.zoomScale * 1.5), animated: false)
     }
@@ -440,7 +431,6 @@ import OmnigentPlatform
     let natural: CGSize
     let original: Data
     let document: ChatImageExport?
-
     private var source: Thumbnail?
     private let displayScale: CGFloat
 
@@ -505,8 +495,7 @@ import OmnigentPlatform
       view.semanticContentAttribute =
         environment.layoutDirection == .rightToLeft ? .forceRightToLeft : .forceLeftToRight
       view.overrideUserInterfaceStyle = environment.colorScheme == .dark ? .dark : .light
-      view.backgroundColor =
-        photo == nil ? ThemeColor.hover.resolve(in: environment) : .clear
+      view.backgroundColor = photo == nil ? ThemeColor.hover.resolve(in: environment) : .clear
       view.show(photo, image: image, title: title, enabled: environment.isEnabled)
     }
 
@@ -579,11 +568,7 @@ import OmnigentPlatform
         preview.isHidden = next == nil
         isAccessibilityElement = next == nil
         accessibilityLabel = next == nil ? "Loading image \(title)" : nil
-        if image == nil {
-          loading.startAnimating()
-        } else {
-          loading.stopAnimating()
-        }
+        if image == nil { loading.startAnimating() } else { loading.stopAnimating() }
         viewer?.overrideUserInterfaceStyle = overrideUserInterfaceStyle
         preview.accessibilityLabel = title.isEmpty ? "Image" : title
         preview.isEnabled = enabled && next != nil
@@ -596,15 +581,12 @@ import OmnigentPlatform
       private var saveSize: CGSize {
         save.isHidden ? .zero : save.sizeThatFits(UIView.layoutFittingCompressedSize)
       }
-
       private func reservation(_ width: CGFloat) -> CGFloat {
         save.isHidden ? 0 : min(width, saveSize.width + Theme.Spacing.extraSmall)
       }
-
       var geometry: Geometry? {
         photo.map { Geometry(natural: $0.natural, save: save.isHidden ? nil : saveSize) }
       }
-
       func size(in proposal: ControlSizeLimit) -> CGSize { Geometry.size(geometry, in: proposal) }
 
       override func layoutSubviews() {
@@ -612,11 +594,10 @@ import OmnigentPlatform
         let reserved = reservation(bounds.width)
         let available = bounds.width - reserved
         let rtl = effectiveUserInterfaceLayoutDirection == .rightToLeft
-        let natural = photo?.natural ?? .zero
         let fitted = ChatImageZoom.fitted(
-          natural, in: CGSize(width: min(available, 560), height: min(bounds.height, 256)))
-        let height = bounds.height
-        preview.frame = CGRect(x: rtl ? reserved : 0, y: 0, width: available, height: height)
+          photo?.natural ?? .zero,
+          in: CGSize(width: min(available, 560), height: min(bounds.height, 256)))
+        preview.frame = CGRect(x: rtl ? reserved : 0, y: 0, width: available, height: bounds.height)
         loading.center = CGPoint(x: preview.frame.midX, y: preview.frame.midY)
         thumbnail.bounds = CGRect(origin: .zero, size: fitted)
         thumbnail.center = CGPoint(

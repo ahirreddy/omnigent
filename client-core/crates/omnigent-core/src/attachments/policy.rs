@@ -1,13 +1,10 @@
 //! What may be attached: filename and media-type validation, size caps, and bounded file reads.
-//!
-//! Archives, Office documents, databases and supported videos go to the agent as files under the server's
-//! `filesystem_attachments` policy (the web's `classifyAttachment`).
 
 use serde_json::Value;
 
 use super::AttachmentError;
+use crate::macros::pub_structs;
 
-/// One MiB.
 const MIB: usize = 1024 * 1024;
 
 /// Most files one draft may hold.
@@ -24,13 +21,11 @@ pub const MAX_UNCOMPRESSED_IMAGE_BYTES: usize = 5 * MIB;
 pub const MAX_PDF_BYTES: usize = 20 * MIB;
 /// Cap for text and code files.
 pub const MAX_TEXT_BYTES: usize = 10 * MIB;
-/// Cap for a file the agent opens with its filesystem tools (the server's
-/// `MAX_FILESYSTEM_ATTACHMENT_UPLOAD_BYTES`).
+/// Cap for a file the agent opens with its filesystem tools (the server's `MAX_FILESYSTEM_ATTACHMENT_UPLOAD_BYTES`).
 pub const MAX_FILESYSTEM_BYTES: usize = 50 * MIB;
 /// The media type a file delivered as a file uploads with; the server types it by extension.
 pub const FILESYSTEM_MEDIA_TYPE: &str = "application/octet-stream";
-/// Extensions delivered as files when the server reports no policy (the server's
-/// `DEFAULT_FILESYSTEM_ATTACHMENT_EXTENSIONS`).
+/// Extensions delivered as files when the server reports no policy (the server's `DEFAULT_FILESYSTEM_ATTACHMENT_EXTENSIONS`).
 pub const DEFAULT_FILESYSTEM_EXTENSIONS: &[&str] = &[
     ".zip", ".docx", ".xlsx", ".pptx", ".db", ".sqlite", ".sqlite3", ".mp4", ".mov", ".webm",
 ];
@@ -57,8 +52,7 @@ impl Default for FilesystemAttachments {
 }
 
 impl FilesystemAttachments {
-    /// The policy a `/v1/info` body reports; older servers, which send none (or an unreadable
-    /// one), get the default extensions, as on the web.
+    /// The policy a `/v1/info` body reports; older servers, which send none (or an unreadable one), get the default extensions, as on the web.
     #[must_use]
     pub fn from_info(info: &Value) -> Self {
         let Some(policy) = info
@@ -84,8 +78,7 @@ impl FilesystemAttachments {
         self.extensions.iter().any(|listed| listed == extension)
     }
 
-    /// The file types this policy accepts, for the refusal message (the web's
-    /// `supportedAttachmentTypes`).
+    /// The file types this policy accepts, for the refusal message (the web's `supportedAttachmentTypes`).
     #[must_use]
     pub fn supported_types(&self) -> String {
         let mut extensions = self.extensions.clone();
@@ -201,9 +194,6 @@ const TEXT_APPLICATION_TYPES: &[&str] = &[
     "application/x-ipynb+json",
 ];
 
-/// Unicode format characters (category Cf). Swift's `CharacterSet.controlCharacters` covers Cc and
-/// Cf; Rust's `char::is_control` covers only Cc. Cf includes bidi overrides that can disguise an
-/// extension, so filenames reject both.
 const FORMAT_RANGES: &[(char, char)] = &[
     ('\u{00AD}', '\u{00AD}'),
     ('\u{0600}', '\u{0605}'),
@@ -255,9 +245,7 @@ fn is_safe_media_type_byte(byte: u8) -> bool {
 }
 
 /// [`resolve_media_type_under`] the default filesystem policy, as for a server that reports none.
-///
 /// # Errors
-///
 /// As [`resolve_media_type_under`].
 pub fn resolve_media_type(
     filename: &str,
@@ -266,20 +254,9 @@ pub fn resolve_media_type(
     resolve_media_type_under(filename, declared, &FilesystemAttachments::default())
 }
 
-/// The media type an upload of `filename` is sent with, from its declared type (any parameters
-/// such as `charset` are dropped), its extension and the server's filesystem `policy`.
-///
-/// An extension the policy lists is delivered as a file ([`FILESYSTEM_MEDIA_TYPE`]), whatever
-/// type was declared; a default one it leaves out needs `all_types` to be delivered. Images keep
-/// their declared `image/*` type; a known image extension with no declared type (or
-/// `application/octet-stream`) gets its standard type. PDFs, `text/*` and the JSON/JavaScript/
-/// notebook application types are kept. Anything else with a known text or code extension is sent
-/// as `text/plain`. Any other file is delivered as a file when the policy takes all types.
-///
+/// The media type an upload of `filename` is sent with, from its declared type (any parameters such as `charset` are dropped), its extension and the server's filesystem `policy`.
 /// # Errors
-///
-/// [`AttachmentError::InvalidFilename`] for an empty, over-long, path-like or control-character
-/// name; [`AttachmentError::UnsupportedType`] for an unsafe declared type or an unsupported file.
+/// [`AttachmentError::InvalidFilename`] for an empty, over-long, path-like or control-character name; [`AttachmentError::UnsupportedType`] for an unsafe declared type or an unsupported file.
 pub fn resolve_media_type_under(
     filename: &str,
     declared: Option<&str>,
@@ -345,8 +322,7 @@ pub fn resolve_media_type_under(
     Err(unsupported())
 }
 
-/// Largest upload accepted for the resolved media type, matching the server's image compression
-/// and filesystem delivery limits.
+/// Largest upload accepted for the resolved media type, matching the server's image compression and filesystem delivery limits.
 #[must_use]
 pub fn byte_limit(media_type: &str) -> usize {
     match media_type {
@@ -368,9 +344,7 @@ pub struct UploadFile {
 
 impl UploadFile {
     /// [`Self::under`] the default filesystem policy.
-    ///
     /// # Errors
-    ///
     /// As [`Self::under`].
     pub fn new(
         filename: &str,
@@ -385,13 +359,9 @@ impl UploadFile {
         )
     }
 
-    /// Validates `filename`, resolves its media type under the server's filesystem `policy`
-    /// and enforces the type's size cap.
-    ///
+    /// Validates `filename`, resolves its media type under the server's filesystem `policy` and enforces the type's size cap.
     /// # Errors
-    ///
-    /// See [`resolve_media_type_under`]; [`AttachmentError::TooLarge`] when `data` exceeds the
-    /// cap.
+    /// See [`resolve_media_type_under`]; [`AttachmentError::TooLarge`] when `data` exceeds the cap.
     pub fn under(
         filename: &str,
         declared_media_type: Option<&str>,
@@ -435,39 +405,28 @@ impl UploadFile {
     }
 }
 
-/// What the host learned from `stat`-ing a file before reading it. Use `lstat` semantics: a
-/// symlink reports `is_symlink`, not its target.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct FileProbe {
-    /// The path is a regular file.
-    pub is_regular_file: bool,
-    /// The path is a symbolic link.
-    pub is_symlink: bool,
-    /// Reported size, if the file provider knows one. It may be stale, so reads are bounded too.
-    pub size: Option<u64>,
-}
-
-/// Reads a local file into an [`UploadFile`] without buffering more than its cap plus one byte.
-///
-/// The host stats the file, calls [`Self::begin`], then reads chunks of at most
-/// [`Self::next_read_len`] bytes, passing each to [`Self::push`], until end of file or an error,
-/// and finally calls [`Self::finish`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct UploadFileReader {
-    filename: String,
-    media_type: String,
-    limit: usize,
-    data: Vec<u8>,
+pub_structs! {
+    /// What the host learned from `stat`-ing a file before reading it.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct FileProbe {
+        pub is_regular_file: bool => "The path is a regular file.",
+        pub is_symlink: bool => "The path is a symbolic link.",
+        pub size: Option<u64> => "Reported size, if the file provider knows one. It may be stale, so reads are bounded too.",
+    }
+    /// Reads a local file into an [`UploadFile`] without buffering more than its cap plus one byte.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct UploadFileReader {
+        filename: String,
+        media_type: String,
+        limit: usize,
+        data: Vec<u8>,
+    }
 }
 
 impl UploadFileReader {
     /// Validates the name, media type and probe before any bytes are read.
-    ///
     /// # Errors
-    ///
-    /// See [`resolve_media_type`]; [`AttachmentError::NotRegularFile`] for folders, links and
-    /// other non-regular files; [`AttachmentError::TooLarge`] when the reported size exceeds the
-    /// cap.
+    /// See [`resolve_media_type`]; [`AttachmentError::NotRegularFile`] for folders, links and other non-regular files; [`AttachmentError::TooLarge`] when the reported size exceeds the cap.
     pub fn begin(
         filename: &str,
         declared_media_type: Option<&str>,
@@ -490,8 +449,7 @@ impl UploadFileReader {
         })
     }
 
-    /// Most bytes the host should read next. Reading one byte past the cap is how an oversize
-    /// file with a stale reported size is detected.
+    /// Most bytes the host should read next.
     #[must_use]
     pub fn next_read_len(&self) -> usize {
         self.limit
@@ -501,9 +459,7 @@ impl UploadFileReader {
     }
 
     /// Appends one chunk read from the file.
-    ///
     /// # Errors
-    ///
     /// [`AttachmentError::TooLarge`] once the bytes read exceed the cap; stop reading then.
     pub fn push(&mut self, chunk: &[u8]) -> Result<(), AttachmentError> {
         if self.data.len().saturating_add(chunk.len()) > self.limit {
@@ -514,9 +470,7 @@ impl UploadFileReader {
     }
 
     /// The file read so far, after end of file.
-    ///
     /// # Errors
-    ///
     /// Whatever [`UploadFile::new`] reports.
     pub fn finish(self) -> Result<UploadFile, AttachmentError> {
         UploadFile::new(&self.filename, Some(&self.media_type), self.data)

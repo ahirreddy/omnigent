@@ -8,11 +8,11 @@ import OmnigentPlatform
   import UIKit
 #endif
 
-/// One existing git worktree offered on a new session (the core's `HostWorktree`).
+/// Existing git worktree option offered on a new session.
 public typealias NewSessionWorktreeOption = OmnigentCoreFFI.HostWorktree
 
 nonisolated extension HostWorktree: @retroactive Identifiable {
-  /// The path.
+  /// Worktree filesystem path.
   public var id: String { path }
 
   /// Creates an existing linked worktree option.
@@ -21,59 +21,57 @@ nonisolated extension HostWorktree: @retroactive Identifiable {
   }
 }
 
-/// Where a new session works in its folder's repository.
+/// Worktree mode for a new session inside a repository folder.
 nonisolated public enum NewSessionWorktreeChoice: Hashable, Sendable {
-  /// In the folder itself.
+  /// Work directly in the chosen folder.
   case none
-  /// A new worktree on a new branch, from `base` (empty for the repository default).
+  /// Create a new worktree on `branch`, optionally branching from `base`.
   case new(branch: String, base: String)
-  /// An existing worktree.
+  /// Reuse an existing linked worktree.
   case existing(NewSessionWorktreeOption)
 }
 
-/// The new-session page's start options under the composer, as on the web: the folder (with
-/// recents, a host folder browser and a typed path), the worktree, and a sandbox's repositories.
+/// Start options shown with the new-session composer.
 nonisolated public struct NewSessionOptions: Hashable, Sendable {
-  /// The chosen folder; `nil` shows "Choose folder".
+  /// Chosen workspace folder, or `nil` for none.
   public var folder: String?
-  /// Folders offered as recents.
+  /// Recent folders offered in the folder picker.
   public var recentFolders: [String]
-  /// The recents the menu lists: dot folders only once the session's folder is inside one.
+  /// Whether the session targets a sandbox instead of a local folder.
+  public var isSandbox: Bool
+  /// Repositories to clone into the sandbox.
+  public var repositories: SandboxRepositoriesState
+  /// Optional sandbox profile picker state.
+  public var profiles: SandboxProfilesState?
+  /// Whether the chosen folder is a git repository supporting worktrees.
+  public var offersWorktrees: Bool
+  /// Existing linked worktrees excluding main.
+  public var worktrees: [NewSessionWorktreeOption]
+  /// Selected worktree mode.
+  public var worktree: NewSessionWorktreeChoice
+  /// Optional notice when the chosen agent is not ready on the host.
+  public var harnessNotice: String?
+  /// Agent name displayed on the Set Up action.
+  public var setUpName: String?
+  /// Whether no host is currently online.
+  public var needsHost = false
+  /// Whether plan mode is armed for launch.
+  public var isPlanMode: Bool
+  /// Default base branch pre-filled for new worktrees.
+  public var defaultBaseBranch: String
+  /// Selected project name, or `nil` for none.
+  public var project: String?
+  /// Available project names.
+  public var projects: [String] = []
+  /// Optional initial session title.
+  public var name = ""
+  /// Optional server-managed MCP launch services.
+  public var mcpServices: McpLaunchServices?
+
   var offeredFolders: [String] {
     if let folder, FolderListing.isInDotFolder(folder) { return recentFolders }
     return recentFolders.filter { !FolderListing.isInDotFolder($0) }
   }
-  /// The session starts on a new sandbox: repositories replace the folder.
-  public var isSandbox: Bool
-  /// Repositories to clone into the sandbox.
-  public var repositories: SandboxRepositoriesState
-  /// The sandbox's profile, when its provider launches with one.
-  public var profiles: SandboxProfilesState?
-  /// The folder is a git repository, so worktrees are offered.
-  public var offersWorktrees: Bool
-  /// Existing worktrees, main excluded.
-  public var worktrees: [NewSessionWorktreeOption]
-  /// The worktree choice.
-  public var worktree: NewSessionWorktreeChoice
-  /// The selected agent is not ready on the host (`"<agent> isn't ready on <host>."`), or may
-  /// need a sign-in there before it starts.
-  public var harnessNotice: String?
-  /// The Set Up button's agent name.
-  public var setUpName: String?
-  /// No host is online, so offer to connect one.
-  public var needsHost = false
-  /// Plan mode is armed for the launch.
-  public var isPlanMode: Bool
-  /// Settings › Git's default base branch, pre-filled when naming a new worktree branch.
-  public var defaultBaseBranch: String
-  /// The project the session is filed in; `nil` for none.
-  public var project: String?
-  /// The caller's projects, by name.
-  public var projects: [String] = []
-  /// The name the session starts with; empty leaves it to its first message.
-  public var name = ""
-  /// The server-configured MCP services it can start with; `nil` where the server has none.
-  public var mcpServices: McpLaunchServices?
 
   /// Creates the start options displayed alongside the new-session composer.
   public init(
@@ -98,7 +96,7 @@ nonisolated public struct NewSessionOptions: Hashable, Sendable {
     self.defaultBaseBranch = defaultBaseBranch
   }
 
-  /// The worktree chip's title.
+  /// Display title for the worktree chip.
   public var worktreeTitle: String {
     switch worktree {
     case .none: "No worktree"
@@ -120,7 +118,6 @@ struct NewSessionOptionsBar {
   }
 }
 
-/// Retains the name field and any open picker while catalog changes arrive.
 private final class LaunchOptions: NativeSlot {
   private var options: NewSessionOptions
   private var actions: NewSessionOptionActions
@@ -135,9 +132,6 @@ private final class LaunchOptions: NativeSlot {
   private weak var repositories: NativeView?
   private weak var profiles: NativeView?
   private var pickerContext: NativeViewContext?
-  #if os(macOS)
-    private weak var traySurface: NewSessionSurface?
-  #endif
 
   init(_ value: NewSessionOptionsBar, in context: NativeViewContext) {
     self.context = context
@@ -156,19 +150,14 @@ private final class LaunchOptions: NativeSlot {
 
   private func layoutChoices() {
     name.removeFromSuperview()
+    stylePlatformNameField()
     let choices: NativeView
-    #if os(macOS)
-      name.field.isBordered = !integrated
-      name.field.isBezeled = !integrated
-      name.field.drawsBackground = !integrated
-      name.field.font = context.font(integrated ? .callout : .body)
-    #endif
     if integrated {
       let row: NativeView
       if showsName {
-        let label = NativeStack(.horizontal, spacing: Theme.Spacing.extraSmall, alignment: .center)
-        label.append(contentIcon("pencil", size: 13))
-        label.append(SizedContent(name, width: 120, height: 18))
+        let label = NativeStack(
+          .horizontal, spacing: Theme.Spacing.extraSmall, alignment: .center,
+          views: [contentIcon("pencil", size: 13), SizedContent(name, width: 120, height: 18)])
         row = ContentPair(chips, label, minimumLeading: 240, spacing: Theme.Spacing.small)
       } else {
         row = chips
@@ -177,11 +166,7 @@ private final class LaunchOptions: NativeSlot {
         insets: .init(
           top: 8, leading: Theme.Spacing.medium, bottom: 7, trailing: Theme.Spacing.medium),
         views: [row])
-      #if os(macOS)
-        let surface = NewSessionSurface(.workspace, in: context)
-        tray.backdrop = surface
-        traySurface = surface
-      #endif
+      installPlatformTray(on: tray)
       choices = tray
     } else {
       let flow = FlowLayout(spacing: Theme.Spacing.small, views: [chips])
@@ -204,9 +189,7 @@ private final class LaunchOptions: NativeSlot {
     }
     name.update(value: options.name) { [weak self] value in self?.actions.setName?(value) }
     name.setEditable(context.isEnabled)
-    #if os(macOS)
-      traySurface?.configure(in: context)
-    #endif
+    refreshPlatformTray()
     if let pickerContext {
       if let repositories, let changes = actions.repositories {
         SandboxRepositoriesEditor(state: options.repositories, actions: changes).update(
@@ -235,12 +218,11 @@ private final class LaunchOptions: NativeSlot {
       if options.offersWorktrees, actions.selectWorktree != nil { chips.addSubview(worktreeMenu()) }
     }
     if actions.selectProject != nil, !options.projects.isEmpty || options.project != nil {
-      let menu = NewSessionProjectMenu(
-        project: options.project, projects: options.projects,
-        select: { [weak self] in
-          self?.actions.selectProject?($0)
-        })
-      chips.addSubview(menu.makeView(in: context))
+      chips.addSubview(
+        NewSessionProjectMenu(
+          project: options.project, projects: options.projects,
+          select: { [weak self] in self?.actions.selectProject?($0) }
+        ).makeView(in: context))
     }
     if options.mcpServices != nil, actions.mcpServices != nil {
       chips.addSubview(
@@ -251,47 +233,63 @@ private final class LaunchOptions: NativeSlot {
       chips.addSubview(
         contentCaption("Plan mode", symbol: "doc.text", in: context).named("new-session-plan-mode"))
     }
-    #if os(macOS)
-      if integrated {
-        for case let button as NSButton in chips.subviews {
-          button.font = context.font(.callout)
-          if let icon = button.image?.withSymbolConfiguration(
-            .init(pointSize: 13, weight: .regular))
-          {
-            button.image = icon
-          }
-          if button.accessibilityIdentifier() != "new-session-repositories"
-            || options.repositories.problem == nil
-          {
-            button.contentTintColor = .secondaryText
-          }
-          button.cell?.lineBreakMode = .byTruncatingTail
-        }
-      }
-    #endif
+    stylePlatformChips()
   }
+
+  #if os(macOS)
+    private weak var traySurface: NewSessionSurface?
+    private func stylePlatformNameField() {
+      name.field.isBordered = !integrated
+      name.field.isBezeled = !integrated
+      name.field.drawsBackground = !integrated
+      name.field.font = context.font(integrated ? .callout : .body)
+    }
+    private func installPlatformTray(on tray: NativeStack) {
+      let surface = NewSessionSurface(.workspace, in: context)
+      tray.backdrop = surface
+      traySurface = surface
+    }
+    private func refreshPlatformTray() { traySurface?.configure(in: context) }
+    private func stylePlatformChips() {
+      guard integrated else { return }
+      for case let button as NSButton in chips.subviews {
+        button.font = context.font(.callout)
+        if let icon = button.image?.withSymbolConfiguration(.init(pointSize: 13, weight: .regular))
+        {
+          button.image = icon
+        }
+        if button.accessibilityIdentifier() != "new-session-repositories"
+          || options.repositories.problem == nil
+        {
+          button.contentTintColor = .secondaryText
+        }
+        button.cell?.lineBreakMode = .byTruncatingTail
+      }
+    }
+  #else
+    private func stylePlatformNameField() {}
+    private func installPlatformTray(on tray: NativeStack) {}
+    private func refreshPlatformTray() {}
+    private func stylePlatformChips() {}
+  #endif
 
   private func addSandboxChoices() {
     if let repositories = actions.repositories {
       let label = options.repositories.label(name: repositories.repoName)
-      let button = ContentAction(
-        label, symbol: "arrow.triangle.branch", in: context,
-        action: { [weak self] in self?.openRepositories() })
+      let button = ContentAction(label, symbol: "arrow.triangle.branch", in: context) {
+        [weak self] in self?.openRepositories()
+      }
       button.explain(options.repositories.problem ?? "Repositories cloned into the sandbox")
       button.describeContent("Sandbox repositories, \(label)")
       if options.repositories.problem != nil {
-        #if os(macOS)
-          button.contentTintColor = Theme.warning.resolve(in: context)
-        #else
-          button.tintColor = Theme.warning.resolve(in: context)
-        #endif
+        button.setTintColor(Theme.warning.resolve(in: context))
       }
       chips.addSubview(button.named("new-session-repositories"))
     }
     if let profiles = options.profiles, let changes = actions.profiles {
-      let picker = SandboxProfilePicker(state: profiles, actions: changes)
       chips.addSubview(
-        picker.button(in: context) { [weak self] view, sheet in
+        SandboxProfilePicker(state: profiles, actions: changes).button(in: context) {
+          [weak self] view, sheet in
           self?.profiles = view
           self?.pickerContext = sheet
         })
@@ -311,8 +309,7 @@ private final class LaunchOptions: NativeSlot {
       messages.append(
         notice(
           text, title: "Set Up \(options.setUpName ?? "Agent")…",
-          identifier: "new-session-harness-setup",
-          action: actions.setUpHarness
+          identifier: "new-session-harness-setup", action: actions.setUpHarness
         ).named("new-session-harness-notice"))
     }
     notices.isHidden = messages.subviews.isEmpty
@@ -325,15 +322,11 @@ private final class LaunchOptions: NativeSlot {
     let label = contentCaption(
       text, symbol: "exclamationmark.triangle.fill", in: context,
       color: Theme.warning.resolve(in: context))
-    if let action {
-      return ContentPair(label, ContentAction(title, in: context, action: action).named(identifier))
-    }
-    return label
+    return action.map {
+      ContentPair(label, ContentAction(title, in: context, action: $0).named(identifier))
+    } ?? label
   }
 
-}
-
-extension LaunchOptions {
   private func folderMenu() -> NativeView {
     let title = options.folder.map { URL(filePath: $0).lastPathComponent } ?? "Choose folder"
     let menu = contentMenu(
@@ -361,9 +354,8 @@ extension LaunchOptions {
             }))
       }
       if !items.isEmpty && !options.offeredFolders.isEmpty { items.append(.divider) }
-      for folder in options.offeredFolders {
-        items.append(
-          .action(.init(title: folder) { [weak self] in self?.actions.selectFolder?(folder) }))
+      items += options.offeredFolders.map { folder in
+        .action(.init(title: folder) { [weak self] in self?.actions.selectFolder?(folder) })
       }
       return items
     }
@@ -385,11 +377,10 @@ extension LaunchOptions {
           .init(title: "New Worktree…", symbol: "plus") { [weak self] in self?.openBranch() }),
       ]
       if !options.worktrees.isEmpty { items.append(.divider) }
-      for tree in options.worktrees {
+      items += options.worktrees.map { tree in
         let label = tree.branch ?? URL(filePath: tree.path).lastPathComponent
-        items.append(
-          .action(
-            .init(title: label) { [weak self] in self?.actions.selectWorktree?(.existing(tree)) }))
+        return .action(
+          .init(title: label) { [weak self] in self?.actions.selectWorktree?(.existing(tree)) })
       }
       return items
     }
@@ -404,36 +395,32 @@ extension LaunchOptions {
     } else if base.value.isEmpty {
       base.value = options.defaultBaseBranch.trimmingCharacters(in: .whitespaces)
     }
-    context.presentSheet(
-      "New Worktree", size: CGSize(width: 380, height: 320), showsDone: false,
-      content: { sheet in
-        NewWorktreeBranchForm(
-          branch: branch, base: base, isValidBranch: actions.isValidBranch,
-          use: { [weak self] choice in
-            self?.actions.selectWorktree?(choice)
-            sheet.dismiss()
-          }, cancel: sheet.dismiss
-        )
-        .makeView(in: sheet)
-      })
+    context.presentSheet("New Worktree", size: CGSize(width: 380, height: 320), showsDone: false) {
+      sheet in
+      NewWorktreeBranchForm(
+        branch: branch, base: base, isValidBranch: actions.isValidBranch,
+        use: { [weak self] choice in
+          self?.actions.selectWorktree?(choice)
+          sheet.dismiss()
+        }, cancel: sheet.dismiss
+      ).makeView(in: sheet)
+    }
   }
 
   private func openRepositories() {
     guard let changes = actions.repositories else { return }
-    context.presentSheet(
-      "Repositories (optional)", size: CGSize(width: 460, height: 420),
-      content: { sheet in
-        pickerContext = sheet
-        let editor = SandboxRepositoriesEditor(state: options.repositories, actions: changes)
-          .makeView(in: sheet)
-        repositories = editor
-        return NativeScrollPane(
-          content: NativeStack(.vertical, insets: .init(Theme.Spacing.large), views: [editor]))
-      })
+    context.presentSheet("Repositories (optional)", size: CGSize(width: 460, height: 420)) {
+      sheet in
+      pickerContext = sheet
+      let editor = SandboxRepositoriesEditor(state: options.repositories, actions: changes)
+        .makeView(in: sheet)
+      repositories = editor
+      return NativeScrollPane(
+        content: NativeStack(.vertical, insets: .init(Theme.Spacing.large), views: [editor]))
+    }
   }
 }
 
-/// Names a new worktree's branch and what it starts from.
 struct NewWorktreeBranchForm {
   @NativeValue var branch: String
   @NativeValue var base: String
@@ -448,8 +435,8 @@ struct NewWorktreeBranchForm {
 
   func makeView(in context: NativeViewContext) -> NativeView {
     let page = PageSheet(
-      "New Branch", action: "Use Branch", identifier: "new-session-use-branch",
-      in: context, cancel: cancel
+      "New Branch", action: "Use Branch", identifier: "new-session-use-branch", in: context,
+      cancel: cancel
     ) {
       guard isBranchValid else { return }
       use(
@@ -462,33 +449,29 @@ struct NewWorktreeBranchForm {
     name.field.identify("new-session-branch")
     parent.field.identify("new-session-base-branch")
     name.focusWhenShown()
-    page.fields.append(context.formHeading("Branch"))
-    page.fields.append(name)
-    page.fields.append(context.formHeading("From"))
-    page.fields.append(parent)
+    page.fields.setViews([context.formHeading("Branch"), name, context.formHeading("From"), parent])
     page.validate { .init(enabled: isBranchValid) }
     return page
   }
 }
 
-/// Whether the viewer can use an MCP service.
+/// Account connection state for an MCP launch service.
 nonisolated public enum McpServiceConnection: Hashable, Sendable {
-  /// The viewer's account is connected (or the service needs none).
+  /// Account is connected or the service requires no account.
   case connected
-  /// A personal token connects it, in Settings.
+  /// Requires configuring a personal token in Settings.
   case needsToken
-  /// The viewer signs in to it through the browser.
+  /// Requires signing in via the browser.
   case needsSignIn
 }
 
-/// The MCPs menu's actions.
+/// Callbacks for toggling, reloading, and signing in to MCP launch services.
 public struct McpLaunchActions {
-  /// Turns a service on or off for the launch.
+  /// Toggles a service on or off for launch.
   public var toggle: @MainActor (String, Bool) -> Void
-  /// Reads the services again after a failure.
+  /// Reloads the MCP service list after a failure.
   public var reload: @MainActor () -> Void
-  /// Opens the server's MCP settings on the web, where OAuth and provider sign-ins finish with
-  /// the browser's own session; `nil` offers none.
+  /// Optional callback opening the server's web MCP settings.
   public var signIn: (@MainActor () -> Void)?
 
   /// Creates the MCP launch toggle and reload callbacks.
@@ -500,20 +483,19 @@ public struct McpLaunchActions {
   }
 }
 
-/// The server-configured MCP services a new session can start with (the web's
-/// `McpRegistryLaunchPicker`). Credentials stay on the server.
+/// Server-configured MCP services available when launching a new session.
 nonisolated public struct McpLaunchServices: Hashable, Sendable {
-  /// One service.
+  /// Single MCP launch service entry.
   public struct Service: Hashable, Sendable, Identifiable {
-    /// The service id sent at launch.
+    /// Service identifier sent at launch.
     public var id: String
-    /// Its name.
+    /// Display title.
     public var title: String
-    /// One line about it.
+    /// Optional short description.
     public var description: String?
-    /// Whether the viewer can use it.
+    /// Viewer's connection state for this service.
     public var connection: McpServiceConnection
-    /// It goes with the session.
+    /// Whether the service is selected for launch.
     public var isSelected: Bool
 
     /// Creates an MCP launch service entry.
@@ -528,7 +510,7 @@ nonisolated public struct McpLaunchServices: Hashable, Sendable {
       self.isSelected = isSelected
     }
 
-    /// The line under its name, in the web's words.
+    /// Status caption matching the web client.
     public var status: String {
       switch connection {
       case .connected: "Connected"
@@ -537,28 +519,27 @@ nonisolated public struct McpLaunchServices: Hashable, Sendable {
       }
     }
 
-    /// Turning it on is allowed: only a connected service; one already on can always go off.
+    /// Whether the service can be toggled in the launch menu.
     public var canToggle: Bool { isSelected || connection == .connected }
-
-    /// The viewer still has to connect an account before it can be turned on.
+    /// Whether the viewer must connect an account before enabling this service.
     public var needsAccount: Bool { connection != .connected }
   }
 
-  /// Reading the registry.
+  /// Registry load phase.
   public enum Phase: Hashable, Sendable {
-    /// Being read.
+    /// Currently loading.
     case loading
-    /// Listed.
+    /// Loaded successfully.
     case loaded
-    /// It could not be read.
+    /// Failed with an error message.
     case failed(String)
   }
 
-  /// The registry read.
+  /// Current registry load phase.
   public var phase: Phase
-  /// The services, in the server's order.
+  /// Services in server order.
   public var services: [Service]
-  /// How many are selected: the remembered count while the list is unknown.
+  /// Count of selected services.
   public var selectedCount: Int
 
   /// Creates the launch services registry snapshot.
@@ -568,19 +549,17 @@ nonisolated public struct McpLaunchServices: Hashable, Sendable {
     self.selectedCount = selectedCount
   }
 
-  /// Selected services the viewer still has to connect.
+  /// Count of selected services still requiring account sign-in.
   public var needsSignInCount: Int {
-    services.filter { $0.isSelected && $0.connection != .connected }.count
+    services.count { $0.isSelected && $0.connection != .connected }
   }
 
-  /// The chip's text: `MCPs`, or `MCPs · 2`.
+  /// Chip title summarizing selected count.
   public var chipTitle: String {
     selectedCount > 0 ? "MCPs \u{00B7} \(selectedCount)" : "MCPs"
   }
 }
 
-/// The MCPs chip and its menu of services under the new-session composer; nothing where the
-/// server has no registry or the page offers no toggles.
 struct McpLaunchMenu {
   let state: McpLaunchServices?
   let actions: McpLaunchActions?
@@ -592,9 +571,7 @@ struct McpLaunchMenu {
     let menu = contentMenu(
       title, symbol: needs > 0 ? "exclamationmark.triangle.fill" : "powerplug", iconOnly: false,
       in: context
-    ) {
-      Self.entries(state, actions: actions)
-    }
+    ) { Self.entries(state, actions: actions) }
     menu.explain(needs > 0 ? "\(needs) MCP services need sign-in" : "MCP services")
     menu.describeContent(Self.accessibilityLabel(state))
     return menu.named("new-session-mcp-services")
@@ -621,9 +598,7 @@ struct McpLaunchMenu {
               symbol: service.isSelected ? "checkmark" : nil,
               identifier: "new-session-mcp-\(service.id)",
               help: service.description ?? service.title, enabled: service.canToggle
-            ) {
-              actions.toggle(service.id, !service.isSelected)
-            }))
+            ) { actions.toggle(service.id, !service.isSelected) }))
       }
       if let signIn = actions.signIn, state.services.contains(where: \.needsAccount) {
         items.append(.divider)

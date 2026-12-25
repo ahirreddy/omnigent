@@ -9,6 +9,10 @@ public import OmnigentPlatform
 
 /// Workspace video player card with streaming playback, download actions, and chapters.
 public struct WorkspaceVideoView: WorkspaceScreen {
+  static let failureMessage =
+    "This video couldn't be played. Download the file to open it in another app."
+  static let wideWidth: CGFloat = 640
+  static let compactStageHeight: CGFloat = 200
   let path: String
   let name: String?
   let source: any WorkspaceDataSource
@@ -16,30 +20,26 @@ public struct WorkspaceVideoView: WorkspaceScreen {
   let compact: Bool
   let openFile: (() -> Void)?
 
-  static let failureMessage =
-    "This video couldn't be played. Download the file to open it in another app."
-  static let wideWidth: CGFloat = 640
-  static let compactStageHeight: CGFloat = 200
-
   /// Creates a workspace video player card.
   public init(
     path: String, source: any WorkspaceDataSource, download: ((String) -> Void)?,
     compact: Bool = false, title: String? = nil, openFile: (() -> Void)? = nil
   ) {
-    self.path = path
+    (self.path, self.source, self.download, self.compact, self.openFile) = (
+      path, source, download, compact, openFile
+    )
     name = title.flatMap { $0.isEmpty ? nil : $0 }
-    self.source = source
-    self.download = download
-    self.compact = compact
-    self.openFile = openFile
   }
-
   /// Creates the native workspace video player.
   public func makeView() -> NativeView { makeBoundView(VideoCard(frame: .zero)) }
-
   /// Updates an existing workspace video player in place.
   public func update(_ view: NativeView, context: NativeViewContext?) {
     updateBoundView(view, as: VideoCard.self, context: context) { $0.show(.workspace(self)) }
+  }
+  var reader: WorkspaceVideoLoader.Read {
+    { [source, path] offset, length throws(WorkspaceFailure) in
+      try await source.readVideo(path, offset: offset, length: length)
+    }
   }
 }
 
@@ -53,20 +53,14 @@ nonisolated enum WorkspaceVideoTime {
 
 /// Compact remote video player card that streams on demand or opens in the browser.
 public struct RemoteVideoView: WorkspaceScreen {
+  static let failureMessage = "This video couldn't be played here."
   let url: URL
   let title: String
 
-  static let failureMessage = "This video couldn't be played here."
-
   /// Creates a remote video player card.
-  public init(url: URL, title: String) {
-    self.url = url
-    self.title = title
-  }
-
+  public init(url: URL, title: String) { (self.url, self.title) = (url, title) }
   /// Creates the native remote video player.
   public func makeView() -> NativeView { makeBoundView(VideoCard(frame: .zero)) }
-
   /// Updates an existing remote video player in place.
   public func update(_ view: NativeView, context: NativeViewContext?) {
     updateBoundView(view, as: VideoCard.self, context: context) { $0.show(.remote(self)) }
@@ -76,38 +70,22 @@ public struct RemoteVideoView: WorkspaceScreen {
 enum VideoRecording {
   case workspace(WorkspaceVideoView)
   case remote(RemoteVideoView)
-
   var title: String {
     switch self {
     case .workspace(let video): video.name ?? WorkspacePaths.name(of: video.path)
     case .remote(let video): video.title
     }
   }
-
   var identifier: String {
-    if case .workspace = self { return "workspace.video" }
-    return "remote.video"
+    if case .workspace = self { "workspace.video" } else { "remote.video" }
   }
-
-  var compact: Bool {
-    if case .workspace(let video) = self { return video.compact }
-    return true
-  }
-
+  var compact: Bool { if case .workspace(let video) = self { video.compact } else { true } }
   func matches(_ previous: Self?) -> Bool {
     switch (self, previous) {
     case (.workspace(let video), .workspace(let other)):
       video.source === other.source && video.path == other.path
     case (.remote(let video), .remote(let other)): video.url == other.url
     default: false
-    }
-  }
-}
-
-extension WorkspaceVideoView {
-  var reader: WorkspaceVideoLoader.Read {
-    { [source, path] offset, length throws(WorkspaceFailure) in
-      try await source.readVideo(path, offset: offset, length: length)
     }
   }
 }
@@ -123,23 +101,25 @@ final class VideoCard: WorkspaceSurface {
   private let stage = VideoStage(frame: .zero)
   private let list = VideoChapterList(frame: .zero)
   private let phase = NativeObservation()
+  private var showsChapters: Bool {
+    recording?.compact == false && !chapters.chapters.isEmpty && showsActions
+  }
 
   override init(frame: CGRect) {
     super.init(frame: frame)
     setSurface(background: .surfaceFill, border: .separator, borderWidth: 1, cornerRadius: 12)
     enableClipping()
-    addSubview(header)
-    addSubview(stage)
+    addSubviews([header, stage])
     header.toggle = { [weak self] in
-      guard let self else { return }
-      showsActions.toggle()
-      updateCard()
+      self?.showsActions.toggle()
+      self?.updateCard()
     }
     stage.play = { [weak self] in self?.play() }
     stage.retry = { [weak self] in self?.playback.stop() }
     list.seek = { [weak self] time in
-      guard let self, case .workspace(let video) = recording else { return }
-      playback.seek(to: time, read: video.reader)
+      if let self, case .workspace(let video) = recording {
+        playback.seek(to: time, read: video.reader)
+      }
     }
     phase.bind { [playback] in
       playback.phase
@@ -147,14 +127,12 @@ final class VideoCard: WorkspaceSurface {
       self?.updateStage()
     }
   }
-
   isolated deinit { loading?.cancel() }
 
   func show(_ next: VideoRecording) {
     if !next.matches(recording) {
       stop()
-      chapters = .none
-      showsActions = true
+      (chapters, showsActions) = (.none, true)
     }
     recording = next
     identify(next.identifier)
@@ -162,23 +140,16 @@ final class VideoCard: WorkspaceSurface {
     loadChapters()
     updateCard()
   }
-
   override func attached(_ visible: Bool) {
     self.visible = visible
-    if visible {
-      loadChapters()
-    } else {
-      stop()
-    }
+    if visible { loadChapters() } else { stop() }
   }
-
   private func stop() {
     loading?.cancel()
     loading = nil
     playback.stop()
     stage.clear()
   }
-
   private func loadChapters() {
     guard visible, loading == nil, case .workspace(let video) = recording else { return }
     loading = Task { [weak self] in
@@ -188,7 +159,6 @@ final class VideoCard: WorkspaceSurface {
       updateCard()
     }
   }
-
   private func play() {
     switch recording {
     case .workspace(let video): playback.play(video.reader)
@@ -196,12 +166,9 @@ final class VideoCard: WorkspaceSurface {
     case nil: break
     }
   }
-
   private func updateStage() {
-    guard let recording else { return }
-    stage.show(recording, playback: playback, context: context)
+    if let recording { stage.show(recording, playback: playback, context: context) }
   }
-
   private func updateCard() {
     guard let recording else { return }
     header.show(recording, chapters: chapters, expanded: showsActions, context: context)
@@ -210,17 +177,10 @@ final class VideoCard: WorkspaceSurface {
     list.show(showsChapters ? chapters.chapters : [], playback: playback, context: context)
     invalidateMeasurement()
   }
-
-  private var showsChapters: Bool {
-    recording?.compact == false && !chapters.chapters.isEmpty && showsActions
-  }
-
   override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
     measure(width: limit.width, place: false)
   }
-
   override func placeContents() { _ = measure(width: bounds.width, place: true) }
-
   private func measure(width proposed: CGFloat?, place: Bool) -> CGSize {
     let compact = recording?.compact == true
     let maximum: CGFloat = compact ? 320 : 1024
@@ -232,17 +192,15 @@ final class VideoCard: WorkspaceSurface {
     let stageHeight = compact ? WorkspaceVideoView.compactStageHeight : ceil(stageWidth * 9 / 16)
     let below = headerHeight + stageHeight
     let listHeight =
-      showsChapters && !wide
-      ? min(288, list.preferredSize(in: .init(width: width)).height) : 0
+      showsChapters && !wide ? min(288, list.preferredSize(in: .init(width: width)).height) : 0
     if place {
       let offset = floor((bounds.width - width) / 2)
       position(header, leading: offset, top: 0, width: width, height: headerHeight)
       position(stage, leading: offset, top: headerHeight, width: stageWidth, height: stageHeight)
       if showsChapters {
         position(
-          list, leading: offset + (beside ? stageWidth : 0),
-          top: beside ? headerHeight : below, width: beside ? 288 : width,
-          height: beside ? stageHeight : listHeight)
+          list, leading: offset + (beside ? stageWidth : 0), top: beside ? headerHeight : below,
+          width: beside ? 288 : width, height: beside ? stageHeight : listHeight)
       }
     }
     return CGSize(width: width, height: below + listHeight)
@@ -256,8 +214,7 @@ private final class VideoHeader: WorkspaceSurface {
   private let open = WorkspaceButton(
     "Open in Browser", symbol: "safari", id: "remote.video.open", iconOnly: true)
   private let download = WorkspaceButton(
-    "Download video", symbol: "arrow.down.to.line",
-    id: "workspace.video.download", iconOnly: true)
+    "Download video", symbol: "arrow.down.to.line", id: "workspace.video.download", iconOnly: true)
   private let recordingMenu = WorkspaceMenuButton()
   private let actions = WorkspaceButton("", id: "workspace.video.actions-toggle", iconOnly: true)
   private let controls = WorkspaceControlRow(frame: .zero)
@@ -273,8 +230,7 @@ private final class VideoHeader: WorkspaceSurface {
     actions.invoke = { [weak self] in self?.toggle?() }
     link.buttonRole = .link
     link.styleLeadingText(truncateMiddle: true)
-    addSubview(icon)
-    addSubview(controls)
+    addSubviews([icon, controls])
   }
 
   func show(
@@ -286,9 +242,7 @@ private final class VideoHeader: WorkspaceSurface {
     label.value = recording.title
     label.setToolTip(recording.title)
     var items: [NativeView] = []
-    openFile = nil
-    saveFile = nil
-    link.invoke = nil
+    (openFile, saveFile, link.invoke) = (nil, nil, nil)
     switch recording {
     case .workspace(let video):
       if let opener = video.openFile {
@@ -317,12 +271,9 @@ private final class VideoHeader: WorkspaceSurface {
     display(link, when: link.invoke != nil)
     controls.show(items)
   }
-
   private func saveControl(
     _ path: String, title: String, file: String?, save: @escaping (String) -> Void
-  )
-    -> NativeView
-  {
+  ) -> NativeView {
     saveFile = save
     if let file {
       recordingMenu.show(
@@ -342,15 +293,13 @@ private final class VideoHeader: WorkspaceSurface {
     download.invoke = { [weak self] in self?.saveFile?(path) }
     return download
   }
-
   override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
     let width = limit.width ?? bounds.width
-    let controlsWidth = max(1, width - 54)
     return CGSize(
       width: width,
-      height: max(44, label.intrinsicContentSize.height + 8, controls.height(for: controlsWidth)))
+      height: max(
+        44, label.intrinsicContentSize.height + 8, controls.height(for: max(1, width - 54))))
   }
-
   override func placeContents() {
     let width = min(max(0, bounds.width - 54), controls.preferredWidth)
     position(icon, leading: 12, top: floor((bounds.height - 18) / 2), width: 18, height: 18)
@@ -362,8 +311,7 @@ private final class VideoHeader: WorkspaceSurface {
     let controlsHeight = controls.height(for: width)
     position(
       controls, leading: bounds.width - width - 12,
-      top: floor((bounds.height - controlsHeight) / 2),
-      width: width, height: controlsHeight)
+      top: floor((bounds.height - controlsHeight) / 2), width: width, height: controlsHeight)
   }
 }
 
@@ -417,17 +365,20 @@ private final class VideoStage: WorkspaceSurface {
     for child in [message, icon, options] as [NativeView] { display(child, when: phase == .failed) }
     if phase == .failed { failure(recording) }
   }
-
   private func failure(_ recording: VideoRecording) {
     message.identify("\(recording.identifier).failure")
     options.use(context)
-    alternative.isEnabled = context.isEnabled
-    retryButton.isEnabled = context.isEnabled
+    (alternative.isEnabled, retryButton.isEnabled) = (context.isEnabled, context.isEnabled)
     switch recording {
     case .workspace(let video):
       message.value = WorkspaceVideoView.failureMessage
       alternative.rename("Download")
-      downloadAction = video.download.map { save in { save(video.path) } }
+      if let save = video.download {
+        let path = video.path
+        downloadAction = { save(path) }
+      } else {
+        downloadAction = nil
+      }
       alternative.invoke = { [weak self] in self?.downloadAction?() }
       options.show(video.download == nil ? [retryButton] : [alternative, retryButton])
     case .remote(let video):
@@ -441,41 +392,33 @@ private final class VideoStage: WorkspaceSurface {
   #if os(macOS)
     private var playerView: AVPlayerView?
     private func configureStartButton() { start.controlSize = .large }
-
     private func install(_ player: AVPlayer) {
       let view = playerView ?? AVPlayerView(frame: .zero)
       if playerView == nil {
-        view.controlsStyle = .inline
-        view.showsFullScreenToggleButton = true
-        addSubview(view)
-        playerView = view
+        (view.controlsStyle, view.showsFullScreenToggleButton) = (.inline, true)
+        installChild(&playerView, view)
       }
       if view.player !== player { view.player = player }
     }
-
     func clear() {
       playerView?.player = nil
-      playerView?.removeFromSuperview()
-      playerView = nil
+      installChild(&playerView, nil)
     }
   #else
     private var controller: AVPlayerViewController?
     private var playerView: UIView? { controller?.view }
     private func configureStartButton() {}
-
     private func install(_ player: AVPlayer) {
       let owner = controller ?? AVPlayerViewController()
       controller = owner
       if owner.player !== player { owner.player = player }
-      attach(owner)
+      attachChildController(owner)
     }
-
     func clear() {
-      if let controller {
-        controller.player = nil
-        detach(controller)
-        self.controller = nil
-      }
+      guard let controller else { return }
+      controller.player = nil
+      detachChildController(controller)
+      self.controller = nil
     }
   #endif
 
@@ -496,11 +439,10 @@ private final class VideoStage: WorkspaceSurface {
       icon.place(x: bounds.midX - 12, y: offset, width: 24, height: 24)
       message.place(x: 12, y: offset + 36, width: width, height: height)
       options.place(
-        x: (bounds.width - actionsWidth) / 2, y: offset + 48 + height,
-        width: actionsWidth, height: actionsHeight)
+        x: (bounds.width - actionsWidth) / 2, y: offset + 48 + height, width: actionsWidth,
+        height: actionsHeight)
     }
   }
-
   private func center(_ view: NativeView, width: CGFloat, height: CGFloat) {
     let size = min(width, bounds.width)
     view.place(
@@ -509,6 +451,11 @@ private final class VideoStage: WorkspaceSurface {
 }
 
 private final class VideoChapterList: WorkspaceSurface {
+  private struct ChapterStatus: Equatable {
+    let selected: Int?
+    let duration: Double?
+    let failed: Bool
+  }
   private let stack = NativeStack(.vertical, spacing: 2, insets: ContentInsets(8))
   private lazy var pane = NativeScrollPane(content: stack)
   private var chapters: [VideoChapter] = []
@@ -521,7 +468,6 @@ private final class VideoChapterList: WorkspaceSurface {
     addSubview(pane)
     identify(nil, label: "Recording actions")
   }
-
   func show(
     _ chapters: [VideoChapter], playback: WorkspaceVideoPlayback, context: NativeViewContext
   ) {
@@ -554,16 +500,8 @@ private final class VideoChapterList: WorkspaceSurface {
       }
     }
   }
-
   override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
     pane.preferredSize(in: limit)
-  }
-  override func placeContents() { pane.place(in: bounds) }
-
-  private struct ChapterStatus: Equatable {
-    let selected: Int?
-    let duration: Double?
-    let failed: Bool
   }
 }
 
@@ -576,19 +514,16 @@ private final class VideoChapterButton: WorkspaceSurface {
   init(_ chapter: VideoChapter, seek: @escaping @MainActor () -> Void) {
     super.init(frame: .zero)
     icon.show(symbol: "play")
-    title.value = chapter.title
-    time.value = WorkspaceVideoTime.clock(chapter.time)
+    (title.value, time.value) = (chapter.title, WorkspaceVideoTime.clock(chapter.time))
     button.rename("\(chapter.title), \(time.value)")
     button.invoke = seek
     setSurface(cornerRadius: 6)
     title.configureAccessibility(isElement: false)
     time.configureAccessibility(isElement: false)
     button.makeTransparent()
-    for child in [icon, title, time, button] as [NativeView] { addSubview(child) }
+    addSubviews([icon, title, time, button])
   }
-
   @available(*, unavailable) required init?(coder: NSCoder) { nil }
-
   func show(current: Bool, enabled: Bool) {
     button.isEnabled = enabled
     setSurface(
@@ -597,13 +532,11 @@ private final class VideoChapterButton: WorkspaceSurface {
     button.configureAccessibility(value: current ? "Current" : "")
     setOpacity(enabled ? 1 : 0.5)
   }
-
   override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
     let width = limit.width ?? bounds.width
     let height = title.height(for: max(1, width - 48 - time.intrinsicContentSize.width))
     return CGSize(width: width, height: max(40, height + 16))
   }
-
   override func placeContents() {
     let clock = time.intrinsicContentSize
     position(icon, leading: 8, top: 8, width: 16, height: 16)

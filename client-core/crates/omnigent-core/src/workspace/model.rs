@@ -1,17 +1,4 @@
-//! Decoded workspace listings: directory pages, path search, changed files, environments and
-//! session files.
-//!
-//! Shapes, as recorded in `client-core/fixtures/workspace/recorded-*.json`:
-//!
-//! - entry: `{id, object: "session.environment.filesystem.entry", name, path, type, bytes,
-//!   modified_at}`, `type` one of `file`, `directory`, `symlink`, `other`;
-//! - directory page: `{object: "list", base, data, first_id, last_id, has_more}`. Entry paths are
-//!   environment-root-relative (`src/lib.rs` when listing `src`);
-//! - path search: `{object: "list", base, data, has_more, truncated}`. Entry paths are relative
-//!   to the directory searched (`lib.rs` when searching under `src`);
-//! - changes: `{object: "list", data: [{path, name, status, bytes, modified_at, lines_added,
-//!   lines_removed}], has_more}`. `NativeLab` also accepted `{entries: [...]}` and a bare array;
-//!   both still decode.
+//! Decoded workspace listings: directory pages, path search, changed files, environments and session files.
 
 use std::cmp::Ordering;
 
@@ -20,25 +7,19 @@ use serde_json::{Map, Value};
 use super::error::WorkspaceError;
 use super::path::WorkspacePath;
 use crate::client::json::{as_object, opt_array, opt_bool, opt_object, opt_str, opt_u64, req_str};
+use crate::macros::{pub_enums, pub_structs};
 
-/// What a filesystem entry is.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-#[cfg_attr(feature = "uniffi", uniffi(name = "WorkspaceEntryKind"))]
-pub enum EntryKind {
-    /// A regular file.
-    File,
-    /// A directory.
-    Directory,
-    /// A symbolic link the server did not resolve.
-    Symlink,
-    /// A socket, device or other special file.
-    Other,
-    /// A type newer than this client.
-    Unknown {
-        /// The type as sent.
-        value: String,
-    },
+pub_enums! {
+    /// What a filesystem entry is.
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+    #[cfg_attr(feature = "uniffi", derive(uniffi::Enum), uniffi(name = "WorkspaceEntryKind"))]
+    pub enum EntryKind {
+        File => "A regular file.",
+        Directory => "A directory.",
+        Symlink => "A symbolic link the server did not resolve.",
+        Other => "A socket, device or other special file.",
+        Unknown { value: String => "The type as sent." } => "A type newer than this client.",
+    }
 }
 
 impl EntryKind {
@@ -61,33 +42,26 @@ impl EntryKind {
     }
 }
 
-/// One file or directory.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-pub struct WorkspaceEntry {
-    /// Environment-root-relative path.
-    pub path: WorkspacePath,
-    /// The base name.
-    pub name: String,
-    /// What it is.
-    pub kind: EntryKind,
-    /// Size in bytes, for files.
-    pub size: Option<u64>,
-    /// Last modification, Unix seconds.
-    pub modified_at: Option<i64>,
+pub_structs! {
+    /// One file or directory.
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+    pub struct WorkspaceEntry {
+        pub path: WorkspacePath => "Environment-root-relative path.",
+        pub name: String => "The base name.",
+        pub kind: EntryKind => "What it is.",
+        pub size: Option<u64> => "Size in bytes, for files.",
+        pub modified_at: Option<i64> => "Last modification, Unix seconds.",
+    }
 }
 
-/// How entry paths in a payload are rooted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Rooting {
-    /// Root-relative; a path that is not inside the listed directory is resolved under it.
     Listing,
-    /// Relative to the searched directory.
     Search,
 }
 
-/// Directories first, then names compared case-insensitively, then exactly: the order a file
-/// tree shows.
+/// Directories first, then names compared case-insensitively, then exactly: the order a file tree shows.
 pub fn sort_for_tree(entries: &mut [WorkspaceEntry]) {
     entries.sort_by(compare_for_tree);
 }
@@ -101,17 +75,15 @@ fn compare_for_tree(left: &WorkspaceEntry, right: &WorkspaceEntry) -> Ordering {
         .then_with(|| left.name.cmp(&right.name))
 }
 
-/// One page of a directory listing.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-#[cfg_attr(feature = "uniffi", uniffi(name = "WorkspaceDirectoryPage"))]
-pub struct DirectoryPage {
-    /// The directory listed.
-    pub directory: WorkspacePath,
-    /// Entries in server order (ascending by id).
-    pub entries: Vec<WorkspaceEntry>,
-    /// Pass as `after` to read the next page; set exactly when there are more entries.
-    pub next_cursor: Option<String>,
+pub_structs! {
+    /// One page of a directory listing.
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+    #[cfg_attr(feature = "uniffi", derive(uniffi::Record), uniffi(name = "WorkspaceDirectoryPage"))]
+    pub struct DirectoryPage {
+        pub directory: WorkspacePath => "The directory listed.",
+        pub entries: Vec<WorkspaceEntry> => "Entries in server order (ascending by id).",
+        pub next_cursor: Option<String> => "Pass as `after` to read the next page; set exactly when there are more entries.",
+    }
 }
 
 impl DirectoryPage {
@@ -122,37 +94,28 @@ impl DirectoryPage {
     }
 }
 
-/// Matching entries from a path search.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-#[cfg_attr(feature = "uniffi", uniffi(name = "WorkspacePathSearchResult"))]
-pub struct PathSearchResult {
-    /// The directory searched.
-    pub directory: WorkspacePath,
-    /// Matches, environment-root-relative.
-    pub entries: Vec<WorkspaceEntry>,
-    /// The result limit was reached; there may be more matches.
-    pub has_more: bool,
-    /// The server stopped scanning before it covered the tree, so a missing file may exist.
-    pub truncated: bool,
+pub_structs! {
+    /// Matching entries from a path search.
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+    #[cfg_attr(feature = "uniffi", derive(uniffi::Record), uniffi(name = "WorkspacePathSearchResult"))]
+    pub struct PathSearchResult {
+        pub directory: WorkspacePath => "The directory searched.",
+        pub entries: Vec<WorkspaceEntry> => "Matches, environment-root-relative.",
+        pub has_more: bool => "The result limit was reached; there may be more matches.",
+        pub truncated: bool => "The server stopped scanning before it covered the tree, so a missing file may exist.",
+    }
 }
 
-/// How a file changed this session.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-#[cfg_attr(feature = "uniffi", uniffi(name = "WorkspaceChangeStatus"))]
-pub enum ChangeStatus {
-    /// New this session.
-    Created,
-    /// Changed (git reports renames and copies as a change to the new path).
-    Modified,
-    /// Removed.
-    Deleted,
-    /// A status newer than this client.
-    Unknown {
-        /// The status as sent.
-        value: String,
-    },
+pub_enums! {
+    /// How a file changed this session.
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+    #[cfg_attr(feature = "uniffi", derive(uniffi::Enum), uniffi(name = "WorkspaceChangeStatus"))]
+    pub enum ChangeStatus {
+        Created => "New this session.",
+        Modified => "Changed (git reports renames and copies as a change to the new path).",
+        Deleted => "Removed.",
+        Unknown { value: String => "The status as sent." } => "A status newer than this client.",
+    }
 }
 
 impl ChangeStatus {
@@ -168,32 +131,24 @@ impl ChangeStatus {
     }
 }
 
-/// One changed file.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-#[cfg_attr(feature = "uniffi", uniffi(name = "WorkspaceChangedFile"))]
-pub struct ChangedFileEntry {
-    /// Environment-root-relative path.
-    pub path: WorkspacePath,
-    /// The status.
-    pub status: ChangeStatus,
-    /// Current size in bytes; `None` for a deleted file.
-    pub size: Option<u64>,
-    /// Last modification, Unix seconds.
-    pub modified_at: Option<i64>,
-    /// Lines added, when the server could count them (not for binary or untracked files).
-    pub lines_added: Option<u64>,
-    /// Lines removed, when known.
-    pub lines_removed: Option<u64>,
-}
-
-/// The session's changed files.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ChangesList {
-    /// Entries in server order (newest first).
-    pub entries: Vec<ChangedFileEntry>,
-    /// The server capped the list.
-    pub has_more: bool,
+pub_structs! {
+    /// One changed file.
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+    #[cfg_attr(feature = "uniffi", derive(uniffi::Record), uniffi(name = "WorkspaceChangedFile"))]
+    pub struct ChangedFileEntry {
+        pub path: WorkspacePath => "Environment-root-relative path.",
+        pub status: ChangeStatus => "The status.",
+        pub size: Option<u64> => "Current size in bytes; `None` for a deleted file.",
+        pub modified_at: Option<i64> => "Last modification, Unix seconds.",
+        pub lines_added: Option<u64> => "Lines added, when the server could count them (not for binary or untracked files).",
+        pub lines_removed: Option<u64> => "Lines removed, when known.",
+    }
+    /// The session's changed files.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct ChangesList {
+        pub entries: Vec<ChangedFileEntry> => "Entries in server order (newest first).",
+        pub has_more: bool => "The server capped the list.",
+    }
 }
 
 impl ChangesList {
@@ -226,51 +181,35 @@ impl ChangesList {
     }
 }
 
-/// Summary counts for a [`ChangesList`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-#[cfg_attr(feature = "uniffi", uniffi(name = "WorkspaceChangeTotals"))]
-pub struct ChangeTotals {
-    /// Created files.
-    pub created: u64,
-    /// Modified files (including unknown statuses).
-    pub modified: u64,
-    /// Deleted files.
-    pub deleted: u64,
-    /// Known added lines.
-    pub lines_added: u64,
-    /// Known removed lines.
-    pub lines_removed: u64,
-}
-
-/// The before and after text the server keeps for a changed file.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FileDiffContent {
-    /// Environment-root-relative path.
-    pub path: WorkspacePath,
-    /// Content before the session's first change; `None` for a new (or renamed-to) file.
-    pub before: Option<String>,
-    /// Current content; `None` for a deleted file.
-    pub after: Option<String>,
-}
-
-/// One environment of a session.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WorkspaceEnvironment {
-    /// The id to address it by, for example `default`.
-    pub id: String,
-    /// Display name.
-    pub name: Option<String>,
-    /// `primary`, `terminal`, ...
-    pub role: Option<String>,
-    /// For example `caller_process`.
-    pub environment_type: Option<String>,
-    /// The absolute root on the machine that runs it, when reported.
-    pub root: Option<String>,
-    /// The home directory on that machine, to expand `~` in cited paths, when reported.
-    pub home: Option<String>,
-    /// Whether the environment is unconfined (`sandbox.type: none`), when reported.
-    pub unconfined: Option<bool>,
+pub_structs! {
+    /// Summary counts for a [`ChangesList`].
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+    #[cfg_attr(feature = "uniffi", derive(uniffi::Record), uniffi(name = "WorkspaceChangeTotals"))]
+    pub struct ChangeTotals {
+        pub created: u64 => "Created files.",
+        pub modified: u64 => "Modified files (including unknown statuses).",
+        pub deleted: u64 => "Deleted files.",
+        pub lines_added: u64 => "Known added lines.",
+        pub lines_removed: u64 => "Known removed lines.",
+    }
+    /// The before and after text the server keeps for a changed file.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct FileDiffContent {
+        pub path: WorkspacePath => "Environment-root-relative path.",
+        pub before: Option<String> => "Content before the session's first change; `None` for a new (or renamed-to) file.",
+        pub after: Option<String> => "Current content; `None` for a deleted file.",
+    }
+    /// One environment of a session.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct WorkspaceEnvironment {
+        pub id: String => "The id to address it by, for example `default`.",
+        pub name: Option<String> => "Display name.",
+        pub role: Option<String> => "`primary`, `terminal`, ...",
+        pub environment_type: Option<String> => "For example `caller_process`.",
+        pub root: Option<String> => "The absolute root on the machine that runs it, when reported.",
+        pub home: Option<String> => "The home directory on that machine, to expand `~` in cited paths, when reported.",
+        pub unconfined: Option<bool> => "Whether the environment is unconfined (`sandbox.type: none`), when reported.",
+    }
 }
 
 impl WorkspaceEnvironment {
@@ -281,26 +220,21 @@ impl WorkspaceEnvironment {
     }
 }
 
-/// A file uploaded to the session (`/resources/files`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SessionFile {
-    /// The file id.
-    pub id: String,
-    /// The original file name.
-    pub filename: String,
-    /// Size in bytes, when reported.
-    pub size: Option<u64>,
-    /// Upload time, Unix seconds.
-    pub created_at: Option<i64>,
-}
-
-/// One page of session files.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SessionFilesPage {
-    /// Files in server order.
-    pub files: Vec<SessionFile>,
-    /// Pass as `after` to read the next page; set exactly when there are more.
-    pub next_cursor: Option<String>,
+pub_structs! {
+    /// A file uploaded to the session (`/resources/files`).
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct SessionFile {
+        pub id: String => "The file id.",
+        pub filename: String => "The original file name.",
+        pub size: Option<u64> => "Size in bytes, when reported.",
+        pub created_at: Option<i64> => "Upload time, Unix seconds.",
+    }
+    /// One page of session files.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct SessionFilesPage {
+        pub files: Vec<SessionFile> => "Files in server order.",
+        pub next_cursor: Option<String> => "Pass as `after` to read the next page; set exactly when there are more.",
+    }
 }
 
 // Decoding.
@@ -354,7 +288,6 @@ fn list_data(object: &Map<String, Value>) -> Result<&Vec<Value>, String> {
     opt_array(object, "data")?.ok_or_else(|| "`data` is missing".to_owned())
 }
 
-/// Rejects a file payload where a listing was expected.
 fn require_list(object: &Map<String, Value>, path: &WorkspacePath) -> Result<(), WorkspaceError> {
     match opt_str(object, "object").map_err(|error| WorkspaceError::malformed("listing", error))? {
         Some(kind) if kind.ends_with("file_content") => Err(WorkspaceError::UnexpectedKind {
@@ -366,7 +299,6 @@ fn require_list(object: &Map<String, Value>, path: &WorkspacePath) -> Result<(),
     }
 }
 
-/// The next cursor of a `has_more` page: `last_id`, which must be new.
 fn next_cursor(
     object: &Map<String, Value>,
     after: Option<&str>,
@@ -495,27 +427,23 @@ pub(super) fn file_diff(
     decode().map_err(|error| WorkspaceError::malformed(context, error))
 }
 
-/// A file the server wrote.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FileWritten {
-    /// The file.
-    pub path: WorkspacePath,
-    /// The write created the file.
-    pub created: bool,
-    /// Bytes written, when the server says.
-    pub bytes_written: Option<u64>,
+pub_structs! {
+    /// A file the server wrote.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct FileWritten {
+        pub path: WorkspacePath => "The file.",
+        pub created: bool => "The write created the file.",
+        pub bytes_written: Option<u64> => "Bytes written, when the server says.",
+    }
 }
 
-/// What saving an edited file did.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum FileSave {
-    /// The new content was written.
-    Saved(FileWritten),
-    /// The file changed since it was read, so nothing was written.
-    Conflict {
-        /// Its text now; `None` when it was deleted or is no longer readable text.
-        latest: Option<String>,
-    },
+pub_enums! {
+    /// What saving an edited file did.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub enum FileSave {
+        Saved(FileWritten) => "The new content was written.",
+        Conflict { latest: Option<String> => "Its text now; `None` when it was deleted or is no longer readable text." } => "The file changed since it was read, so nothing was written.",
+    }
 }
 
 pub(super) fn file_written(

@@ -3,24 +3,16 @@
   import OmnigentCoreFFI
   import OmnigentPlatform
 
-  /// An AppKit message cell with TextKit runs, a prompt bubble and hover actions.
-  /// The row height comes from the measured runs, blocks and accessories.
-  final class TranscriptTableTextCell: NSView, TranscriptTableCell {
+  final class TranscriptTableTextCell: TranscriptNativeCellView, TranscriptTableCell {
     private(set) var shown: TranscriptTableShown?
     private(set) var kind: TranscriptTableCellKind?
-    var idealSizeChanged: ((any TranscriptTableCell) -> Void)?
-
     let style: TranscriptTableTextStyle
-    /// Which long prompts the reader showed whole.
     let folds: TranscriptTableFolds
     private var styleSerial = -1
     private(set) var message: TranscriptTableTextMessage?
-    /// One view per run of text blocks, top to bottom.
     var runs: [TranscriptTableTextRun] = []
     var nextResizeWidth: ResizeWidth?
-    /// Accessory views in display order.
     private(set) var accessoryViews: [any TranscriptTableAccessorySurface] = []
-    /// The runs shown as live text views.
     var texts: [MessageTextContentView] {
       runs.compactMap {
         if case .live(let view) = $0 { return view }
@@ -28,66 +20,41 @@
       }
     }
     let bubbleView = TranscriptTableBubbleView()
-    var workedLabel: NSTextField?
+    var workedLabel: NativeLabel?
     var actionsView: TranscriptMessageActionsView?
     var awaitingPrompt: TranscriptAwaitingPrompt?
     var submissionChanges: NativeObservation?
-    /// Where the actions' row starts (under the text, or on the "Worked for" line) and ends.
     var actionsTop: CGFloat = 0
     var actionsLineHeight: CGFloat = 0
     var actionsTrailing: CGFloat = 0
-    /// The message rectangle inside the cell.
     var contentFrame: CGRect = .zero
-    /// A shared session author's initials beside their prompt, made once one shows.
     var avatarView: TranscriptTableAvatarView?
-    /// A linked message's tint, the row it tints for, and the wait before it fades.
     var flashView: NSView?
     var flashingRowID: String?
     var flashFading: Task<Void, Never>?
-    private var height: CGFloat = 0
-    /// The column and text width the cell last laid out at.
     private var laidOut: (metrics: TranscriptTableTextMetrics, textWidth: CGFloat)?
     var isHovered = false
     var hoverArea: NSTrackingArea?
-    /// The row shown, to show again once its inline math is typeset.
     private var shownRow: TranscriptTableRow?
-    /// Showing or laying out now, or waiting to lay out again on the next pass.
     private var isLayingOut = false
     private var awaitsLayout = false
-    /// Typesets the inline math the shown message doesn't have yet.
     private var typesetting: Task<Void, Never>?
-    /// Lists the folders of the workspace paths the shown message cites, while in a window.
     var linkCheck: Task<Void, Never>?
-    /// Counts reads of the links' state; only the latest read's change shows the row again.
     var linkWatch = 0
-
     init(style: TranscriptTableTextStyle, folds: TranscriptTableFolds = TranscriptTableFolds()) {
-      self.style = style
-      self.folds = folds
+      (self.style, self.folds) = (style, folds)
       super.init(frame: .zero)
       bubbleView.isHidden = true
       addSubview(bubbleView)
-      setAccessibilityElement(true)
-      setAccessibilityRole(.group)
+      configureAccessibility(role: .group, isElement: true)
     }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) {
-      fatalError("init(coder:) is not supported")
-    }
-
-    override var isFlipped: Bool { true }
-
-    // MARK: Showing
-
+    required init?(coder: NSCoder) { nil }
     func show(_ row: TranscriptTableRow, version: Int, width: CGFloat) {
       isLayingOut = true
       defer { isLayingOut = false }
       let next = TranscriptTableShown(id: row.id, version: version, width: width)
       guard next != shown || styleSerial != style.serial || awaitsRasters else { return }
-      // Shown again as it was: its drawings come back from the cache, if all are there.
       if next == shown, styleSerial == style.serial, takeBitmapsBack() { return }
-      // The same content in a new style may take another height, which the table then asks.
       let isRestyle = next == shown
       guard
         let message = style.streaming.message(for: row, style: style)
@@ -105,11 +72,9 @@
       if isNewRow { nextResizeWidth = nil } else { prepareResize(to: width) }
       let previousMessage = self.message
       let sameStyle = styleSerial == style.serial
-      shown = next
-      shownRow = row
+      (shown, shownRow) = (next, row)
       kind = .text(row.kind)
-      styleSerial = style.serial
-      self.message = message
+      (styleSerial, self.message) = (style.serial, message)
       if isNewRow { restartLinkCheck() }
       let metrics = style.metrics(width: width)
       let textWidth = message.textWidth(metrics, layoutWidth: style.layoutWidth)
@@ -119,20 +84,14 @@
         width: textWidth)
       adoptAccessories(message.accessories, rowID: message.row.id, width: textWidth)
       configureTextLinks()
-      setAccessibilityIdentifier("message-\(message.row.id)")
-      setAccessibilityLabel(message.speaker)
-      if message.role == .answer {
-        runs.first?.view.setAccessibilityIdentifier("message-text-\(message.row.id)")
-      }
-      let previous = height
-      height = layOutContent(metrics: metrics, textWidth: textWidth, message: message)
+      configureAccessibility(id: "message-\(message.row.id)", label: message.speaker)
+      if message.role == .answer { runs.first?.view.identify("message-text-\(message.row.id)") }
+      let previous = idealHeight
+      idealHeight = layOutContent(metrics: metrics, textWidth: textWidth, message: message)
       configureActions(for: message.row)
       showFlash(style.environment.values?.transcriptFocus?.flashedRowID)
-      if isRestyle, abs(previous - height) >= 0.5 { idealSizeChanged?(self) }
+      if isRestyle, abs(previous - idealHeight) >= 0.5 { notifyRowSizeChanged() }
     }
-
-    /// Each text run's document, with its cited paths linked as far as they are known and the
-    /// inline math typeset so far; the rest of the math typesets for `shown` now.
     func documents(
       for message: TranscriptTableTextMessage, in textStyle: MessageTextStyle,
       shown: TranscriptTableShown
@@ -151,9 +110,6 @@
       typeset(untypeset, ramp: textStyle.ramp, for: shown)
       return documents
     }
-
-    /// Retains matching runs and blocks across updates. For new text, use a cached raster
-    /// when available or borrow a live view from ``MessageTextViews``.
     func adopt(
       _ pieces: [MessageTextPiece], documents: [Int: MessageTextDocument], width: CGFloat
     ) {
@@ -173,7 +129,6 @@
           adopted.append(.block(view))
           continue
         }
-        // A run whose long lines the reader set scrolling sideways shows live.
         let raster =
           style.liveDocuments.contains(document.serial)
           ? nil : style.raster(for: document, width: width)
@@ -190,9 +145,6 @@
       for view in keptBlocks.values { TranscriptTableTextRun.block(view).release() }
       runs = adopted
     }
-
-    /// Shows message `rowID`'s parts beside its text, each offered `width`, in the views that
-    /// show parts already, in order; views left over go.
     private func adoptAccessories(
       _ accessories: [TranscriptTableAccessory], rowID: String, width: CGFloat
     ) {
@@ -213,26 +165,20 @@
       for view in accessoryViews.dropFirst(accessories.count) { release(view) }
       accessoryViews = adopted
     }
-
     private func release(_ view: any TranscriptTableAccessorySurface) {
       view.sizeChanged = nil
       view.removeFromSuperview()
     }
-
-    /// Relays a block’s height change to the table after laying the message out again.
     func blockSizeChanged() {
       guard let message, let laidOut, !isLayingOut else { return }
       isLayingOut = true
       defer { isLayingOut = false }
-      let previous = height
-      height = layOutContent(
+      let previous = idealHeight
+      idealHeight = layOutContent(
         metrics: laidOut.metrics, textWidth: laidOut.textWidth, message: message)
       refreshActions()
-      if abs(previous - height) >= 0.5 { idealSizeChanged?(self) }
+      if abs(previous - idealHeight) >= 0.5 { notifyRowSizeChanged() }
     }
-
-    /// Coalesce wrap and disclosure changes into the next layout pass. Invalidations during
-    /// layout already contribute to the current measurement.
     override func invalidateIntrinsicContentSize() {
       guard !isLayingOut, !awaitsLayout, message != nil else { return }
       awaitsLayout = true
@@ -243,9 +189,6 @@
         }
       }
     }
-
-    /// The reader showed a long prompt whole, or collapsed it again: the choice outlasts the
-    /// cell, and the prompt shows again once the button's press is over.
     func togglePrompt() {
       guard let message, let fold = message.promptFold else { return }
       folds.setExpanded(fold == .collapsed, for: message.row.id)
@@ -253,8 +196,6 @@
         MainActor.assumeIsolated { self?.showAgain() }
       }
     }
-
-    /// Save the disclosure choice by message ID so it survives cell reuse.
     func toggleOrigin() {
       guard let message, let fold = message.originFold else { return }
       folds.setExpanded(fold == .collapsed, for: SessionOrigin.disclosureKey(message.row.id))
@@ -262,17 +203,13 @@
         MainActor.assumeIsolated { self?.showAgain() }
       }
     }
-
-    /// Shows the row again as if it were new: its math typeset or its links found since.
     func showAgain() {
       guard let shown, let row = shownRow else { return }
-      let previous = height
+      let previous = idealHeight
       self.shown = nil
       show(row, version: shown.version, width: shown.width)
-      if abs(previous - height) >= 0.5 { idealSizeChanged?(self) }
+      if abs(previous - idealHeight) >= 0.5 { notifyRowSizeChanged() }
     }
-
-    /// Hands the text views back for the next cell that shows their documents.
     func releaseContent() {
       nextResizeWidth = nil
       typesetting?.cancel()
@@ -283,15 +220,8 @@
       for run in runs { run.release() }
       runs = []
       for view in accessoryViews { release(view) }
-      accessoryViews = []
-      shown = nil
-      message = nil
+      (accessoryViews, shown, message) = ([], nil, nil)
     }
-
-    var idealHeight: CGFloat { height }
-
-    /// Whether a run shows live while runs draw ahead: its drawing may have arrived since.
-    /// A drawn run that let its bitmap go off screen takes it back too.
     private var awaitsRasters: Bool {
       message?.row.isStreaming != true && style.drawsAhead
         && runs.contains {
@@ -313,15 +243,9 @@
         run.setCopyFileCitation(copy)
       }
     }
-
-    /// Lets the drawn runs' bitmaps go once the cell leaves the table: the rasters' cache keeps
-    /// them under its memory budget, and showing the cell again takes them back from it.
     func releaseBitmaps() {
       for case .raster(let view) in runs { view.releaseBitmap() }
     }
-
-    /// Takes the drawn runs' bitmaps back from the rasters' cache.
-    /// - Returns: Whether every run shows its drawing again, with none left live.
     fileprivate func takeBitmapsBack() -> Bool {
       var shown = true
       for run in runs {
@@ -332,17 +256,12 @@
           } else {
             shown = false
           }
-        case .live:
-          shown = false
-        case .raster, .block:
-          break
+        case .live: shown = false
+        case .raster, .block: break
         }
       }
       return shown
     }
-
-    /// Typesets `math` the shown message doesn't have yet, then shows it again with it; math
-    /// KaTeX rejects keeps its Unicode form, as in ``MarkdownParagraphText``.
     fileprivate func typeset(_ math: [String], ramp: TypeRamp, for shown: TranscriptTableShown) {
       typesetting?.cancel()
       typesetting = nil
@@ -357,17 +276,12 @@
             typeset = true
           } catch is CancellationError {
             return
-          } catch {
-            continue
-          }
+          } catch { continue }
         }
         guard typeset, !Task.isCancelled, let self, self.shown == shown else { return }
         self.showAgain()
       }
     }
-
-    /// The reader turned a drawn run's code block Wrap: long lines that scroll sideways need
-    /// the live text, which shows instead of the drawing from now on.
     func showLive(_ document: MessageTextDocument, block: Int, wraps: Bool) {
       style.liveDocuments.insert(document.serial)
       guard let index = runs.firstIndex(where: { $0.document === document }),
@@ -382,19 +296,15 @@
       addSubview(view)
       runs[index] = .live(view)
       if index == 0, message?.role == .answer, let id = message?.row.id {
-        view.setAccessibilityIdentifier("message-text-\(id)")
+        view.identify("message-text-\(id)")
       }
       view.setWraps(wraps, block: block)
-      // The header pressed was the drawing's; the live text's own shows the same state.
       _ = view.measurement(for: laidOut.textWidth)
       (view.chromeViews[block] as? MessageCodeHeaderView)?.wrapsLines = wraps
       blockSizeChanged()
     }
   }
 
-  // MARK: - TranscriptTableTextCellLayout
-
-  /// Where a text cell puts what it shows, as ``TranscriptTableTextFrames`` says.
   extension TranscriptTableTextCell {
     func configureActions(for row: Row) {
       refreshActions()
@@ -411,9 +321,6 @@
         blockSizeChanged()
       }
     }
-
-    /// Places the text, the parts beside it, the bubble and the footer; returns the row's
-    /// height.
     func layOutContent(
       metrics: TranscriptTableTextMetrics, textWidth: CGFloat, message: TranscriptTableTextMessage
     ) -> CGFloat {
@@ -423,8 +330,6 @@
       case .user: layOutPrompt(metrics: metrics, textWidth: textWidth, message: message)
       }
     }
-
-    /// An answer: its runs down the column, then its footer.
     private func layOutAnswer(
       metrics: TranscriptTableTextMetrics, textWidth: CGFloat, message: TranscriptTableTextMessage
     ) -> CGFloat {
@@ -433,7 +338,6 @@
       if !message.row.isStreaming, let palette = style.palette,
         textWidth >= MessageTextContentView.minimumWidth
       {
-        // The answers after this one lay out (and draw) ahead at this width.
         MessageTextPrewarm.shared.note(
           palette: palette, width: textWidth, scale: style.drawsAhead ? style.scale : 0,
           raster: style.drawsAhead ? style.rasterStyle : nil)
@@ -447,10 +351,12 @@
       place(frames, message: message)
       if let workedFor = message.decoration.workedFor, let frame = frames.worked {
         let label = workedLabel ?? makeWorkedLabel()
-        label.stringValue = TurnElapsed.worked(workedFor)
-        label.toolTip = message.decoration.timestamp.map {
-          "Finished \(MessageTimestamp.format($0, now: Date()))"
-        }
+        label.value = TurnElapsed.worked(workedFor)
+        label.setToolTip(
+          message.decoration.timestamp.map {
+            "Finished \(MessageTimestamp.format($0, now: Date()))"
+          }
+        )
         label.frame = frame
         label.isHidden = false
       } else {
@@ -458,14 +364,10 @@
       }
       return frames.height
     }
-
-    /// A user's prompt: its runs in a bubble that hugs them, at the column's trailing edge.
     private func layOutPrompt(
       metrics: TranscriptTableTextMetrics, textWidth: CGFloat, message: TranscriptTableTextMessage
     ) -> CGFloat {
       workedLabel?.isHidden = true
-      // The prompts after this one draw ahead at this width; one beside an avatar, narrower,
-      // leaves the width to the reader's own.
       if let palette = style.palette, textWidth >= MessageTextContentView.minimumWidth,
         message.avatar == nil
       {
@@ -473,7 +375,6 @@
           palette: palette, width: textWidth, scale: style.drawsAhead ? style.scale : 0,
           raster: style.drawsAhead ? style.rasterStyle : nil)
       }
-      // The accessory below the prompt bubble comes last in display order.
       let below = message.belowBubble == nil ? nil : accessoryViews.last
       let frames = TranscriptTableTextFrames(
         role: .user, gaps: message.gaps,
@@ -490,8 +391,6 @@
       }
       return frames.height
     }
-
-    /// Shows `author`'s avatar at `frame`, or none.
     private func placeAvatar(_ author: String?, at frame: CGRect?) {
       guard let author, let frame else {
         avatarView?.isHidden = true
@@ -506,9 +405,6 @@
       view.frame = frame
       view.isHidden = false
     }
-
-    /// Each of `message`'s entries' sizes at `textWidth`: as wide as that when they fill it, else
-    /// as their own.
     private func entrySizes(
       of message: TranscriptTableTextMessage, textWidth: CGFloat, fillsWidth: Bool
     ) -> [CGSize] {
@@ -516,23 +412,19 @@
       var accessories = accessoryViews.makeIterator()
       return message.entries.map { entry in
         switch entry {
-        case .piece:
-          return runs.next()?.size(for: textWidth, fillsWidth: fillsWidth) ?? .zero
+        case .piece: return runs.next()?.size(for: textWidth, fillsWidth: fillsWidth) ?? .zero
         case .accessory:
           guard let size = accessories.next()?.idealSize else { return .zero }
           return CGSize(
             width: fillsWidth ? textWidth : min(textWidth, size.width), height: size.height)
-        case .empty:
-          return .zero
+        case .empty: return .zero
         }
       }
     }
-
-    /// Puts the runs and the parts beside them where `frames` says, and the actions' row.
     private func place(_ frames: TranscriptTableTextFrames, message: TranscriptTableTextMessage) {
       var runs = runs.makeIterator()
       var accessories = accessoryViews.makeIterator()
-      if message.role == .user { bubbleView.alphaValue = awaitingPrompt == nil ? 1 : 0.7 }
+      if message.role == .user { bubbleView.setOpacity(awaitingPrompt == nil ? 1 : 0.7) }
       for (entry, frame) in zip(message.entries, frames.entries) {
         let view: NSView?
         switch entry {
@@ -541,7 +433,7 @@
         case .empty: continue
         }
         view?.frame = frame
-        if message.role == .user { view?.alphaValue = bubbleView.alphaValue }
+        if message.role == .user { view?.setOpacity(bubbleView.alphaValue) }
       }
       actionsTop = frames.actionsTop
       actionsLineHeight = frames.actionsLineHeight
@@ -552,55 +444,37 @@
         if flashingRowID != nil { flashView?.frame = flashFrame }
       }
     }
-
-    /// The "Worked for" line's height: its caption's.
     static let workedLabelHeight: CGFloat = {
-      let label = NSTextField(labelWithString: "Worked for 1s")
-      label.font = .preferredFont(forTextStyle: .caption1)
+      let label = NativeLabel(
+        "Worked for 1s", font: .preferredFont(forTextStyle: .caption1), lines: 1)
       return label.intrinsicContentSize.height.rounded(.up)
     }()
-
-    private func makeWorkedLabel() -> NSTextField {
-      let label = NSTextField(labelWithString: "")
-      label.font = .preferredFont(forTextStyle: .caption1)
-      label.textColor = .secondaryLabelColor
-      label.setAccessibilityIdentifier("worked-for")
+    private func makeWorkedLabel() -> NativeLabel {
+      let label = NativeLabel(
+        "", font: .preferredFont(forTextStyle: .caption1), secondary: true, lines: 1)
+      label.identify("worked-for")
       addSubview(label)
       workedLabel = label
       return label
     }
   }
 
-  // MARK: - TranscriptTableTextRuns
-
   extension TranscriptTableTextCell {
-    /// Measurements and scrolling use drawn cells until the row is visible at rest.
-    func settle() {
+    override func settle() {
       guard !style.defersTableFields else { return }
-      for run in runs {
-        if case .block(let block) = run {
-          (block as? TranscriptTableGridView)?.settle()
-        }
-      }
+      for case .block(let block) in runs { (block as? TranscriptTableGridView)?.settle() }
     }
-
-    /// Runs this short draw now when none was drawn ahead: a prompt or a short answer costs
-    /// less drawn once than as a live view.
     static let drawsNowBelow = 1_200
 
-    /// One pending width per visible cell. Reversing a drag invalidates queued work.
     nonisolated final class ResizeWidth: Sendable {
       let width: CGFloat
       init(_ width: CGFloat) { self.width = width }
     }
-
-    /// A drag crosses the same narrow band for several frames. Draw the next band off-thread
-    /// while the current one is still on screen.
     func prepareResize(to width: CGFloat) {
       guard style.isLiveResizing, MessageTextPrewarm.isEnabled, style.drawsAhead,
         let rasterStyle = style.rasterStyle,
         let old = shown?.width, message?.role == .answer, message?.row.isStreaming == false,
-        unsafe window != nil
+        isAttachedToWindow
       else {
         nextResizeWidth = nil
         return
@@ -622,9 +496,6 @@
           ifNeeded: { [weak target] in target != nil })
       }
     }
-
-    /// A new run for `document`: its raster (drawn now when the run is short), else a live view,
-    /// drawn ahead for next time.
     func makeRun(
       _ document: MessageTextDocument, raster: MessageTextRaster?, width: CGFloat
     ) -> TranscriptTableTextRun {
@@ -657,8 +528,6 @@
       addSubview(view)
       return .live(view)
     }
-
-    // Reuse a matching block view and report later size changes to the cell.
     func blockView(
       showing block: MarkdownBlock, piece: Int, width: CGFloat,
       reusing kept: (any TranscriptTableBlockSurface)?
@@ -693,7 +562,7 @@
         MacMarkdownTable.supports(table)
       {
         let grid = kept as? TranscriptTableGridView ?? TranscriptTableGridView.take(style: style)
-        let deferFields = unsafe window == nil || style.defersTableFields
+        let deferFields = !isAttachedToWindow || style.defersTableFields
         grid.show(block, rowID: shown?.id, piece: piece, width: width, deferFields: deferFields)
         view = grid
       } else {
@@ -710,7 +579,6 @@
       }
       return view
     }
-
     private func diagramView(
       _ block: MarkdownBlock, piece: Int, shown: TranscriptTableShown,
       width: CGFloat, kept: (any TranscriptTableBlockSurface)?
@@ -755,7 +623,6 @@
         mermaid: MermaidBlockView(source: request.source, presentation: state))
       return host
     }
-
     func makeAccessoryView(_ renderer: TranscriptTableAccessoryRenderer)
       -> any TranscriptTableAccessorySurface
     {
@@ -772,8 +639,6 @@
       return view
     }
   }
-
-  // MARK: - TranscriptTableStreamingText
 
   extension TranscriptTableStreamingText {
     func message(for row: TranscriptTableRow, style: TranscriptTableTextStyle)
@@ -806,7 +671,6 @@
         adopt(message.split.pieces, documents: documents, width: textWidth)
       }
     }
-
     private func showStreaming(
       _ message: TranscriptTableTextMessage, previous: TranscriptTableTextMessage?,
       sameStyle: Bool, palette: MessageTextPalette, width: CGFloat
@@ -852,8 +716,6 @@
   }
 
   extension MessageTextContentView {
-    /// TextKit moves a selection intersecting an edited range. Keep the reader's selection
-    /// when the streaming paragraph or its settled attributes replace that range.
     func updateTranscript(_ next: MessageTextDocument, streaming: Bool, appends: Bool) {
       guard next !== document else { return }
       let ranges = textView.selectedRanges

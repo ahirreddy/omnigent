@@ -6,28 +6,24 @@ use url::Url;
 
 use crate::error::CoreError;
 use crate::http::{HttpHeader, HttpRequest, HttpResponse};
+use crate::macros::pub_structs;
 use crate::server_url;
 
-/// What the client learned about a server before signing in.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-pub struct ServerDiscovery {
-    /// The normalized server URL, mount path included.
-    pub base_url: String,
-    /// Operator display name; display only.
-    pub server_name: Option<String>,
-    /// Server package version; informational.
-    pub server_version: Option<String>,
-    /// The manifest's `min_desktop_version`.
-    pub min_client_version: Option<String>,
-    /// `None` when the server predates the manifest or its `auth` block.
-    pub auth_mode: Option<AuthMode>,
-    /// Private-use-scheme redirects the server accepts for native sign-in.
-    pub native_redirect_uris: Vec<String>,
+pub_structs! {
+    /// What the client learned about a server before signing in.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+    pub struct ServerDiscovery {
+        pub base_url: String => "The normalized server URL, mount path included.",
+        pub server_name: Option<String> => "Operator display name; display only.",
+        pub server_version: Option<String> => "Server package version; informational.",
+        pub min_client_version: Option<String> => "The manifest's `min_desktop_version`.",
+        pub auth_mode: Option<AuthMode> => "`None` when the server predates the manifest or its `auth` block.",
+        pub native_redirect_uris: Vec<String> => "Private-use-scheme redirects the server accepts for native sign-in.",
+    }
 }
 
 impl ServerDiscovery {
-    /// What a server older than the manifest route implies: sign in as before.
     fn baseline(base_url: &Url) -> Self {
         Self {
             base_url: server_url::display(base_url),
@@ -67,14 +63,8 @@ pub fn manifest_request(server: &Url) -> HttpRequest {
 }
 
 /// Maps the response to [`manifest_request`].
-///
-/// Per the server contract a 404 (and an older server's SPA catch-all answering with HTML) is the
-/// pre-manifest baseline, not an error; every other non-2xx status and undecodable body is.
-///
 /// # Errors
-///
-/// [`CoreError::HttpStatus`] for an unexpected status, [`CoreError::Decode`] for a body that is not
-/// a manifest.
+/// [`CoreError::HttpStatus`] for an unexpected status, [`CoreError::Decode`] for a body that is not a manifest.
 pub fn discovery_from_response(
     server: &Url,
     response: &HttpResponse,

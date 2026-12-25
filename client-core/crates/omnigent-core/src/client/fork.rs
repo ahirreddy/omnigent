@@ -1,22 +1,9 @@
 //! Forking a session ("Fork from here", "Clone & start").
-//!
-//! `POST /v1/sessions/{id}/fork`, optionally truncated after one response, then optionally
-//! `POST /v1/hosts/{host_id}/runners` to start the copy in a directory on a host.
-//!
-//! The fork `POST` is not idempotent: a 4xx is a definite rejection, while a lost connection, a
-//! 5xx or an acknowledgement without a usable id is [`SessionError::DeliveryUncertain`] (the
-//! fork may exist) and is never retried. Once the fork exists the result is `Ok`; a failed
-//! runner launch is reported in [`ForkedSession::launch`], so the caller opens the fork and
-//! shows the launch error instead of forking again.
-//!
-//! [`fork_plan`] derives the fork sheet's choices from the source session and the creation
-//! catalog, mirroring the web's `ForkSessionDialog`: the source's own agent first, then the
-//! catalog agents whose harness keeps the copied history (`forkTargetCarriesHistory`).
 
 use serde_json::{Map, Value};
 
-use super::json::{as_object, opt_str};
-use super::requests::{acknowledgement, validate_identifier};
+use super::json::{as_object, opt_str, put_opt};
+use super::requests::{acknowledgement, uncertain, validate_identifier};
 use super::sessions::{SessionSummary, decode_snapshot_value};
 use super::{ClientCore, ClientEvent, SessionError, lock};
 use crate::attachments::policy::is_identifier;
@@ -30,8 +17,6 @@ use crate::creation::{
 use crate::http::HttpTransport;
 use crate::sandbox::SandboxModelStatus;
 
-/// Native harnesses whose runner rebuilds a resumable transcript from the copied items. Mirrors
-/// the server's `_FORK_HISTORY_NATIVE_HARNESSES`.
 const NATIVE_REBUILD_HARNESSES: [&str; 5] = [
     "claude-native",
     "codex-native",
@@ -40,10 +25,8 @@ const NATIVE_REBUILD_HARNESSES: [&str; 5] = [
     "qwen-native",
 ];
 
-/// Native harnesses that replay the copied history as a preamble on the first message.
 const PREAMBLE_HARNESSES: [&str; 3] = ["cursor-native", "devin-native", "opencode-native"];
 
-/// Harnesses with a known provider family, which replay the transcript as model context.
 const FAMILY_HARNESSES: [&str; 6] = [
     "claude-sdk",
     "codex",
@@ -98,8 +81,7 @@ pub struct ForkRequest {
     pub model: Option<String>,
     /// The fork's reasoning effort; `None` keeps the source's.
     pub reasoning_effort: Option<String>,
-    /// The launch flags for an approval mode (from `launch_approval_args`); `None` keeps the
-    /// harness default.
+    /// The launch flags for an approval mode (from `launch_approval_args`); `None` keeps the harness default.
     pub terminal_launch_args: Option<Vec<String>>,
     /// Launch Codex with approvals and its sandbox bypassed (`codex_bypass_sandbox`).
     pub codex_bypass: bool,
@@ -115,7 +97,7 @@ pub enum RunnerLaunch {
         /// The runner the host is starting.
         runner_id: String,
     },
-    /// The launch failed or its outcome is unknown. The fork exists: open it, never fork again.
+    /// The launch failed or its outcome is unknown.
     Failed(SessionError),
 }
 
@@ -163,7 +145,7 @@ pub struct ForkPlan {
     pub source_sandbox_provider: Option<String>,
 }
 
-/// Whether forking into `harness` keeps the source's history. Unknown harnesses do not.
+/// Whether forking into `harness` keeps the source's history.
 #[must_use]
 pub fn fork_target_carries_history(harness: Option<&str>) -> bool {
     if harness.is_none_or(str::is_empty) {
@@ -336,7 +318,7 @@ fn host_unavailable_reason(host: Option<&CreationHost>, source_sandbox: bool) ->
 pub struct ForkModelCatalog {
     /// Visible model rows for this agent and destination.
     pub models: Vec<ModelChoice>,
-    /// Displayed selection only. Untouched values stay out of the fork request.
+    /// Displayed selection only.
     pub selected_model: Option<String>,
     /// Supported original effort for the initially displayed model.
     pub selected_effort: Option<String>,
@@ -402,12 +384,9 @@ impl ForkModelCatalog {
 
 impl<T: HttpTransport> ClientCore<T> {
     /// A fork may keep a private or cloned agent absent from the new-session catalog.
-    /// Read the chosen host's harness directly, or the new sandbox's advertised defaults.
     ///
     /// # Errors
-    ///
-    /// Invalid identifiers and model listing errors. A failed read is advisory.
-    #[allow(clippy::future_not_send, reason = "WASM transports are !Send")]
+    /// Invalid identifiers and model listing errors.
     pub async fn fork_models(
         &self,
         agent: &CreationAgent,
@@ -469,46 +448,47 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 }
 
-/// The `POST /v1/sessions/{id}/fork` body.
 fn fork_body(request: &ForkRequest) -> Value {
     let mut body = Map::new();
-    if let Some(title) = request
-        .title
-        .as_deref()
-        .map(str::trim)
-        .filter(|t| !t.is_empty())
-    {
-        body.insert("title".into(), Value::String(title.to_owned()));
-    }
-    if let Some(agent_id) = &request.agent_id {
-        body.insert("agent_id".into(), Value::String(agent_id.clone()));
-    }
-    if let Some(response_id) = &request.up_to_response_id {
-        body.insert(
-            "up_to_response_id".into(),
-            Value::String(response_id.clone()),
-        );
-    }
-    if let Some(model) = &request.model {
-        body.insert("model_override".into(), Value::String(model.clone()));
-    }
-    if let Some(effort) = &request.reasoning_effort {
-        body.insert("reasoning_effort".into(), Value::String(effort.clone()));
-    }
-    if let Some(args) = &request.terminal_launch_args {
-        body.insert(
-            "terminal_launch_args".into(),
-            Value::Array(args.iter().cloned().map(Value::String).collect()),
-        );
-    }
+    let str_val = |value: &Option<String>| value.clone().map(Value::String);
+    let arr_val = |values: &Option<Vec<String>>| {
+        values
+            .as_ref()
+            .map(|items| Value::Array(items.iter().cloned().map(Value::String).collect()))
+    };
+    put_opt(
+        &mut body,
+        "title",
+        request
+            .title
+            .as_deref()
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .map(|t| Value::String(t.to_owned())),
+    );
+    put_opt(&mut body, "agent_id", str_val(&request.agent_id));
+    put_opt(
+        &mut body,
+        "up_to_response_id",
+        str_val(&request.up_to_response_id),
+    );
+    put_opt(&mut body, "model_override", str_val(&request.model));
+    put_opt(
+        &mut body,
+        "reasoning_effort",
+        str_val(&request.reasoning_effort),
+    );
+    put_opt(
+        &mut body,
+        "terminal_launch_args",
+        arr_val(&request.terminal_launch_args),
+    );
     if request.codex_bypass {
         body.insert("codex_bypass_sandbox".into(), Value::Bool(true));
     }
     if let Some(sandbox) = &request.sandbox {
         body.insert("host_type".into(), Value::String("managed".into()));
-        if let Some(provider) = &sandbox.provider {
-            body.insert("sandbox_provider".into(), Value::String(provider.clone()));
-        }
+        put_opt(&mut body, "sandbox_provider", str_val(&sandbox.provider));
         if let Some((id, revision)) = &sandbox.profile {
             body.insert("sandbox_profile_id".into(), Value::String(id.clone()));
             body.insert(
@@ -516,15 +496,8 @@ fn fork_body(request: &ForkRequest) -> Value {
                 Value::String(revision.clone()),
             );
         }
-        if let Some(host_id) = &sandbox.host_id {
-            body.insert("host_id".into(), Value::String(host_id.clone()));
-        }
-        if let Some(workspaces) = &sandbox.workspaces {
-            body.insert(
-                "workspaces".into(),
-                Value::Array(workspaces.iter().cloned().map(Value::String).collect()),
-            );
-        }
+        put_opt(&mut body, "host_id", str_val(&sandbox.host_id));
+        put_opt(&mut body, "workspaces", arr_val(&sandbox.workspaces));
     }
     Value::Object(body)
 }
@@ -574,22 +547,10 @@ fn validate_request(request: &ForkRequest) -> Result<(), SessionError> {
 }
 
 impl<T: HttpTransport> ClientCore<T> {
-    /// Forks `request.source_id`, then starts the fork when `request.start` is set. A start is
-    /// checked against a fresh host list first, so an offline host forks nothing.
+    /// Forks `request.source_id`, then starts the fork when `request.start` is set.
     ///
     /// # Errors
-    ///
-    /// Before any write: [`SessionError::InvalidIdentifier`], [`SessionError::InvalidTitle`],
-    /// and [`CreationError::Unavailable`] for a start path that is not absolute or a host that
-    /// is unknown, offline or another session's sandbox (with the source and host read errors). The fork `POST`:
-    /// [`SessionError::Rejected`] (nothing was created), [`SessionError::Forbidden`],
-    /// [`SessionError::Unauthorized`] (the connection ends), and
-    /// [`SessionError::DeliveryUncertain`] when the fork may exist. A failed launch is
-    /// [`RunnerLaunch::Failed`], not an error.
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
+    /// Before any write: [`SessionError::InvalidIdentifier`], [`SessionError::InvalidTitle`], and [`CreationError::Unavailable`] for a start path that is not absolute or a host that is unknown, offline or another session's sandbox (with the source and host read errors).
     pub async fn fork_session(&self, request: &ForkRequest) -> Result<ForkedSession, SessionError> {
         self.fork_session_reporting(request, |_| async {}).await
     }
@@ -597,78 +558,56 @@ impl<T: HttpTransport> ClientCore<T> {
     /// Publishes the copy before the host starts its runner, which may take minutes.
     ///
     /// # Errors
-    ///
-    /// As for [`Self::fork_session`]. An uncertain or rejected copy never calls `created`.
-    #[allow(clippy::future_not_send, reason = "WASM transports are !Send")]
+    /// As for [`Self::fork_session`].
     pub async fn fork_session_reporting<F: Future<Output = ()>>(
         &self,
         request: &ForkRequest,
         created: impl FnOnce(String) -> F,
     ) -> Result<ForkedSession, SessionError> {
-        let result = self.fork(request, created).await;
-        self.dispatch();
-        result
-    }
-
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
-    async fn fork<F: Future<Output = ()>>(
-        &self,
-        request: &ForkRequest,
-        created: impl FnOnce(String) -> F,
-    ) -> Result<ForkedSession, SessionError> {
-        validate_request(request)?;
-        let epoch = lock(&self.state).epoch;
-        if let Some(start) = &request.start {
-            let hosts = self
-                .host_rows()
-                .await?
-                .iter()
-                .map(CreationHost::from_value)
-                .collect::<Result<Vec<_>, String>>()
-                .map_err(|detail| SessionError::MalformedResponse { detail })?;
-            let host = hosts.iter().find(|host| host.host_id == start.host_id);
-            // Re-read the source binding before reusing its sandbox; another session's is never a target.
-            let source_sandbox = if host
-                .is_some_and(|row| row.sandbox_provider.is_some() && row.status == "online")
-                && self.creation_capabilities().await?.sibling_sessions
-            {
-                let (source, _) = self.fetch_snapshot(&request.source_id).await?;
-                source.snapshot.host_id.value() == Some(&start.host_id)
-            } else {
-                false
-            };
-            if let Some(reason) = host_unavailable_reason(host, source_sandbox) {
-                return Err(CreationError::Unavailable(reason).into());
+        dispatched!(self, {
+            validate_request(request)?;
+            let epoch = lock(&self.state).epoch;
+            if let Some(start) = &request.start {
+                let hosts = self.decoded_hosts(CreationHost::from_value).await?;
+                let host = hosts.iter().find(|host| host.host_id == start.host_id);
+                // Re-read the source binding before reusing its sandbox; another session's is never a target.
+                let source_sandbox = if host
+                    .is_some_and(|row| row.sandbox_provider.is_some() && row.status == "online")
+                    && self.creation_capabilities().await?.sibling_sessions
+                {
+                    let (source, _) = self.fetch_snapshot(&request.source_id).await?;
+                    source.snapshot.host_id.value() == Some(&start.host_id)
+                } else {
+                    false
+                };
+                if let Some(reason) = host_unavailable_reason(host, source_sandbox) {
+                    return Err(CreationError::Unavailable(reason).into());
+                }
             }
-        }
-        let mut request = request.clone();
-        if let Some(sandbox) = request.sandbox.as_mut()
-            && sandbox.host_id.is_some()
-            && !self.creation_capabilities().await?.mints_sandbox_host_id
-        {
-            sandbox.host_id = None;
-        }
-        let request = &request;
-        let path = format!("/v1/sessions/{}/fork", request.source_id);
-        let acknowledgement = self.fork_post(epoch, &path, &fork_body(request)).await?;
-        let receipt = self.accept_fork(acknowledgement)?;
-        self.dispatch();
-        created(receipt.session_id.clone()).await;
-        let launch = match &request.start {
-            None => RunnerLaunch::NotRequested,
-            Some(start) => match self.launch_runner(start, &receipt.session_id, epoch).await {
-                Ok(runner_id) => RunnerLaunch::Launched { runner_id },
-                Err(error) => RunnerLaunch::Failed(error),
-            },
-        };
-        Ok(ForkedSession { receipt, launch })
+            let mut request = request.clone();
+            if let Some(sandbox) = request.sandbox.as_mut()
+                && sandbox.host_id.is_some()
+                && !self.creation_capabilities().await?.mints_sandbox_host_id
+            {
+                sandbox.host_id = None;
+            }
+            let request = &request;
+            let path = format!("/v1/sessions/{}/fork", request.source_id);
+            let acknowledgement = self.fork_post(epoch, &path, &fork_body(request)).await?;
+            let receipt = self.accept_fork(acknowledgement)?;
+            self.dispatch();
+            created(receipt.session_id.clone()).await;
+            let launch = match &request.start {
+                None => RunnerLaunch::NotRequested,
+                Some(start) => match self.launch_runner(start, &receipt.session_id, epoch).await {
+                    Ok(runner_id) => RunnerLaunch::Launched { runner_id },
+                    Err(error) => RunnerLaunch::Failed(error),
+                },
+            };
+            Ok(ForkedSession { receipt, launch })
+        })
     }
 
-    /// Keep the clone and its runner on the connection that authorized the destination.
-    #[allow(clippy::future_not_send, reason = "WASM transports are !Send")]
     async fn fork_post(&self, epoch: u64, path: &str, body: &Value) -> Result<Value, SessionError> {
         let prepared = self.prepare("POST", path, &[], Some(body))?;
         if prepared.epoch != epoch {
@@ -677,7 +616,6 @@ impl<T: HttpTransport> ClientCore<T> {
         acknowledgement(path, &self.write(prepared).await?)
     }
 
-    /// Records the fork's snapshot. An acknowledgement without a usable id is uncertain.
     pub(super) fn accept_fork(
         &self,
         acknowledgement: Value,
@@ -687,9 +625,7 @@ impl<T: HttpTransport> ClientCore<T> {
             .and_then(Value::as_str)
             .filter(|id| is_identifier(id))
             .map(str::to_owned)
-            .ok_or_else(|| SessionError::DeliveryUncertain {
-                detail: "the fork acknowledgement has no usable session id".into(),
-            })?;
+            .ok_or_else(|| uncertain("the fork acknowledgement has no usable session id"))?;
         let mut state = lock(&self.state);
         // The id is the acknowledgement; a snapshot this client cannot read only leaves the
         // summary to the next list refresh, as for a created session.
@@ -713,11 +649,6 @@ impl<T: HttpTransport> ClientCore<T> {
         })
     }
 
-    /// `POST /v1/hosts/{host_id}/runners` for `session_id`; returns the runner id.
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     async fn launch_runner(
         &self,
         start: &ForkStart,
@@ -742,12 +673,6 @@ impl<T: HttpTransport> ClientCore<T> {
         .await
     }
 
-    /// `POST /v1/hosts/{host_id}/runners` for `session_id` in `workspace`, with a worktree's
-    /// `git` block; returns the runner id. An unclear acknowledgement is `DeliveryUncertain`.
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     pub(super) async fn launch_session_runner(
         &self,
         host_id: &str,
@@ -760,7 +685,6 @@ impl<T: HttpTransport> ClientCore<T> {
             .await
     }
 
-    #[allow(clippy::future_not_send, reason = "WASM transports are !Send")]
     async fn launch_session_runner_at_epoch(
         &self,
         host_id: &str,
@@ -799,13 +723,10 @@ impl<T: HttpTransport> ClientCore<T> {
             }
         }
         let acknowledgement = acknowledgement?;
-        let object = as_object(&acknowledgement, "runner launch")
-            .map_err(|detail| SessionError::DeliveryUncertain { detail })?;
+        let object = as_object(&acknowledgement, "runner launch").map_err(uncertain)?;
         opt_str(object, "runner_id")
-            .map_err(|detail| SessionError::DeliveryUncertain { detail })?
+            .map_err(uncertain)?
             .filter(|id| !id.is_empty())
-            .ok_or_else(|| SessionError::DeliveryUncertain {
-                detail: "the runner launch acknowledgement has no runner id".into(),
-            })
+            .ok_or_else(|| uncertain("the runner launch acknowledgement has no runner id"))
     }
 }

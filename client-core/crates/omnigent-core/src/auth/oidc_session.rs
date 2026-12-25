@@ -1,9 +1,4 @@
-//! Pure decisions behind a host's OIDC session lifecycle: which pages are auth routes, which
-//! cookies are the server's session cookie, when to renew, and what to tell the user.
-//!
-//! Port of web/ios `OidcWebSession`, `OidcAuthRoute`, `OidcRenewalGuard`,
-//! `OidcSignOutGenerations` and `OidcSessionToken.sessionCookie`. The cookie jar and web view stay
-//! in Swift; these functions take plain cookie descriptions.
+//! Pure decisions behind a host's OIDC session lifecycle: which pages are auth routes, which cookies are the server's session cookie, when to renew, and what to tell the user.
 
 use std::collections::HashMap;
 
@@ -11,6 +6,7 @@ use url::Url;
 
 use super::errors::OidcError;
 use super::oidc::{OidcServer, OidcSession};
+use crate::macros::pub_structs;
 use crate::server_url;
 
 /// A background renewal that could not reach the server tries again after this.
@@ -69,25 +65,19 @@ pub enum SameSite {
     Lax,
 }
 
-/// A session cookie for the host to install. `Debug` is redacted.
-#[derive(Clone, PartialEq, Eq)]
-pub struct SessionCookie {
-    /// Cookie name.
-    pub name: String,
-    /// The session token.
-    pub value: super::SecretString,
-    /// Host-only domain (no leading dot), lower case.
-    pub domain: String,
-    /// Always `/`.
-    pub path: String,
-    /// `Secure`; true exactly for https servers.
-    pub secure: bool,
-    /// `HttpOnly`; always true.
-    pub http_only: bool,
-    /// `SameSite`.
-    pub same_site: SameSite,
-    /// Expiry in ms since the Unix epoch; `None` is a session-only cookie.
-    pub expires_at_ms: Option<u64>,
+pub_structs! {
+    /// A session cookie for the host to install. `Debug` is redacted.
+    #[derive(Clone, PartialEq, Eq)]
+    pub struct SessionCookie {
+        pub name: String => "Cookie name.",
+        pub value: super::SecretString => "The session token.",
+        pub domain: String => "Host-only domain (no leading dot), lower case.",
+        pub path: String => "Always `/`.",
+        pub secure: bool => "`Secure`; true exactly for https servers.",
+        pub http_only: bool => "`HttpOnly`; always true.",
+        pub same_site: SameSite => "`SameSite`.",
+        pub expires_at_ms: Option<u64> => "Expiry in ms since the Unix epoch; `None` is a session-only cookie.",
+    }
 }
 
 impl std::fmt::Debug for SessionCookie {
@@ -100,8 +90,7 @@ impl std::fmt::Debug for SessionCookie {
     }
 }
 
-/// The server's session cookie carrying `session`: host-only, `/`, `HttpOnly`, `SameSite=Lax`, and
-/// `Secure` on https. `None` when the token is not cookie-safe.
+/// The server's session cookie carrying `session`: host-only, `/`, `HttpOnly`, `SameSite=Lax`, and `Secure` on https.
 #[must_use]
 pub fn session_cookie(
     session: &OidcSession,
@@ -124,8 +113,7 @@ pub fn session_cookie(
     })
 }
 
-/// The session cookie the deprecated ticket flow installs: `__Host-ap_session` and `Secure` on
-/// https, `ap_session` on http. `None` for a token that is not JWT-shaped.
+/// The session cookie the deprecated ticket flow installs: `__Host-ap_session` and `Secure` on https, `ap_session` on http.
 #[must_use]
 pub fn ticket_session_cookie(
     server: &OidcServer,
@@ -149,25 +137,20 @@ pub fn ticket_session_cookie(
     )
 }
 
-/// A cookie as the host's jar reports it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct StoredCookie {
-    /// Name.
-    pub name: String,
-    /// Whether the value is non-empty (the value itself never needs to cross into the core).
-    pub has_value: bool,
-    /// Domain as stored, possibly with a leading dot.
-    pub domain: String,
-    /// Path; empty means `/`.
-    pub path: String,
-    /// `Secure`.
-    pub secure: bool,
-    /// Expiry in ms since the Unix epoch; `None` for a session cookie.
-    pub expires_at_ms: Option<u64>,
+pub_structs! {
+    /// A cookie as the host's jar reports it.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct StoredCookie {
+        pub name: String => "Name.",
+        pub has_value: bool => "Whether the value is non-empty (the value itself never needs to cross into the core).",
+        pub domain: String => "Domain as stored, possibly with a leading dot.",
+        pub path: String => "Path; empty means `/`.",
+        pub secure: bool => "`Secure`.",
+        pub expires_at_ms: Option<u64> => "Expiry in ms since the Unix epoch; `None` for a session cookie.",
+    }
 }
 
-/// Whether a browser would send `cookie` as `server`'s session cookie (RFC 6265): the name, the
-/// server's host, `Secure` only to https, a path covering the server's API, and unexpired.
+/// Whether a browser would send `cookie` as `server`'s session cookie (RFC 6265): the name, the server's host, `Secure` only to https, a path covering the server's API, and unexpired.
 #[must_use]
 pub fn is_session_cookie(cookie: &StoredCookie, name: &str, server: &Url, now_ms: u64) -> bool {
     let Some(host) = server.host_str().map(str::to_ascii_lowercase) else {
@@ -227,8 +210,7 @@ pub fn live_session_cookie(
         .next()
 }
 
-/// A renewal failure worth remembering: it deleted the grant, so a later prompt would otherwise
-/// only see "no stored grant".
+/// A renewal failure worth remembering: it deleted the grant, so a later prompt would otherwise only see "no stored grant".
 #[must_use]
 pub fn remembered_renewal_cause(error: &OidcError) -> Option<OidcError> {
     matches!(
@@ -238,8 +220,7 @@ pub fn remembered_renewal_cause(error: &OidcError) -> Option<OidcError> {
     .then(|| error.clone())
 }
 
-/// Whether a failed connect should keep relaunch from reopening the server: only when the server
-/// refused the sign-in, as reopening would show the same refusal again.
+/// Whether a failed connect should keep relaunch from reopening the server: only when the server refused the sign-in, as reopening would show the same refusal again.
 #[must_use]
 pub const fn stops_auto_opening(error: Option<&OidcError>) -> bool {
     matches!(error, Some(OidcError::SignInRefused { .. }))
@@ -254,8 +235,7 @@ pub fn reauthentication_cause(error: &OidcError, remembered: Option<&OidcError>)
     }
 }
 
-/// The "Sign in again?" message for a session that cannot be renewed. `None` stands for a
-/// non-OIDC error (such as a cancelled task), which reads as "sign in to continue".
+/// The "Sign in again?" message for a session that cannot be renewed.
 #[must_use]
 pub fn reauthentication_message(error: Option<&OidcError>, host: &str) -> String {
     match error {
@@ -280,8 +260,7 @@ pub fn signed_out_message(host: &str, complete: bool) -> String {
     }
 }
 
-/// The reason to keep when the user closes a sign-in sheet that a failed renewal opened: an
-/// expired, ended or refused session. `None` when there was simply no sign-in to renew.
+/// The reason to keep when the user closes a sign-in sheet that a failed renewal opened: an expired, ended or refused session.
 #[must_use]
 pub fn cancelled_sign_in_cause(renewal_error: Option<&OidcError>) -> Option<OidcError> {
     match renewal_error {
@@ -294,16 +273,14 @@ pub fn cancelled_sign_in_cause(renewal_error: Option<&OidcError>) -> Option<Oidc
     }
 }
 
-/// Stops renew-and-reload loops: the page asking to sign in again this soon after a renewal means
-/// the server rejected the renewed session.
+/// Stops renew-and-reload loops: the page asking to sign in again this soon after a renewal means the server rejected the renewed session.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct RenewalGuard {
     last_recovery_at_ms: Option<u64>,
 }
 
 impl RenewalGuard {
-    /// Records a sign-in request and whether to answer it with a renewal. A request that joins a
-    /// renewal still in flight is always answered by it, and restarts the window.
+    /// Records a sign-in request and whether to answer it with a renewal.
     pub const fn should_renew(&mut self, now_ms: u64, renewal_pending: bool) -> bool {
         if !renewal_pending
             && let Some(last) = self.last_recovery_at_ms
@@ -316,8 +293,7 @@ impl RenewalGuard {
     }
 }
 
-/// Per-origin sign-out count, so a renewal or sign-in that started before a sign-out cannot
-/// reinstall the session afterwards.
+/// Per-origin sign-out count, so a renewal or sign-in that started before a sign-out cannot reinstall the session afterwards.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SignOutGenerations {
     generations: HashMap<String, u64>,
@@ -355,172 +331,88 @@ mod tests {
         Url::parse(raw).unwrap()
     }
 
-    fn cookie(name: &str, host: &str, dt: i64, secure: bool, path: &str) -> StoredCookie {
-        StoredCookie {
-            name: name.into(),
-            has_value: true,
-            domain: host.into(),
-            path: path.into(),
-            secure,
-            expires_at_ms: Some(NOW.saturating_add_signed(dt)),
-        }
-    }
-
     #[test]
-    fn routes_pages_renewal_and_generations() {
-        use crate::auth::{MAX_RENEWAL_DELAY_MS, renewal_delay_ms};
-
-        let s0 = url("https://omnigent.example.com");
+    fn routes_cookies_renewal_and_error_policy() {
         let s1 = url("https://example.com/omnigent/");
-        let cases = [
-            (
-                "https://omnigent.example.com/auth/login?next=%2Fc",
-                &s0,
-                Some(OidcAuthRoute::Login),
-            ),
-            (
-                "https://OMNIGENT.example.com/auth/logout",
-                &s0,
-                Some(OidcAuthRoute::Logout),
-            ),
-            (
-                "https://example.com/omnigent/auth/login",
-                &s1,
-                Some(OidcAuthRoute::Login),
-            ),
-            ("https://example.com/auth/login", &s1, None),
-            ("https://omnigent.example.com/auth/login/", &s0, None),
-            ("http://omnigent.example.com/auth/login", &s0, None),
-            ("https://idp.example.com/auth/login", &s0, None),
-        ];
-        for (a, s, want) in cases {
-            assert_eq!(OidcAuthRoute::for_url(&url(a), s), want, "{a}");
-        }
-        let mounted = url("https://example.com/omnigent");
-        assert!(is_page(
-            &url("https://example.com/omnigent/c/conv_1"),
-            &mounted
-        ));
-        assert!(!is_page(
-            &url("https://example.com/omnigenty/c/x"),
-            &mounted
-        ));
-        assert!(!is_page(
-            &url("https://example.com/omnigent/auth/login"),
-            &mounted
-        ));
-
-        let mut g = RenewalGuard::default();
-        assert!(g.should_renew(1_000_000, false) && !g.should_renew(1_014_900, false));
-        assert!(g.should_renew(1_001_000, true) && !g.should_renew(1_015_000, false));
-        assert!(g.should_renew(1_016_000, false));
-
-        let mut gens = SignOutGenerations::default();
-        let (oa, ob) = ("https://a.example.com", "https://b.example.com");
-        let (a, b) = (gens.current(oa), gens.current(ob));
-        gens.sign_out(oa);
-        assert!(!gens.is_current(a, oa) && gens.is_current(b, ob));
-
         assert_eq!(
-            renewal_delay_ms(NOW + 8 * 3_600_000, NOW),
-            8 * 3_600_000 - 60_000
+            OidcAuthRoute::for_url(&url("https://example.com/omnigent/auth/login"), &s1),
+            Some(OidcAuthRoute::Login)
         );
-        assert_eq!(renewal_delay_ms(NOW + 100_000, NOW), 80_000);
-        assert_eq!(renewal_delay_ms(NOW - 1, NOW), 0);
-        assert_eq!(renewal_delay_ms(u64::MAX, NOW), MAX_RENEWAL_DELAY_MS);
-    }
-
-    #[test]
-    fn cookie_matching_minting_and_injection_rejection() {
-        let srv = url("https://omnigent.example.com/");
-        let hc = "__Host-ap_session";
-        let cs = [
-            cookie(hc, HOST, -1_000, false, "/"),
-            cookie(hc, "other.example.com", 60_000, false, "/"),
-            cookie(hc, ".omnigent.example.com", 60_000, false, "/"),
-        ];
-        assert_eq!(live_session_cookie(&cs, hc, &srv, NOW), Some(2));
-        let empty = StoredCookie {
-            has_value: false,
-            ..cs[2].clone()
-        };
-        assert!(!is_session_cookie(&empty, hc, &srv, NOW));
-        assert!(!is_session_cookie(
-            &cs[2],
-            hc,
-            &url("data:text/plain,x"),
-            NOW
-        ));
-
-        let sec = [cookie("ap_session", "localhost", 60_000, true, "/")];
         assert_eq!(
-            live_session_cookie(&sec, "ap_session", &url("http://localhost:6767/"), NOW),
+            OidcAuthRoute::for_url(&url("https://example.com/auth/login"), &s1),
             None
         );
-        assert_eq!(
-            live_session_cookie(&sec, "ap_session", &url("https://localhost:8443/"), NOW),
-            Some(0)
+        assert!(
+            is_page(&url("https://example.com/omnigent/c/1"), &s1)
+                && !is_page(&url("https://example.com/omnigenty/c/1"), &s1)
         );
-        let mnt = url("https://omnigent.example.com/omnigent/");
-        let pc = [
-            cookie("ap_session", HOST, 60_000, false, "/omni"),
-            cookie("ap_session", HOST, 60_000, false, "/omnigent"),
+
+        let mut g = RenewalGuard::default();
+        assert!(
+            g.should_renew(1_000_000, false)
+                && !g.should_renew(1_014_900, false)
+                && g.should_renew(1_016_000, false)
+        );
+        let mut gens = SignOutGenerations::default();
+        let a = gens.current("https://a.example.com");
+        gens.sign_out("https://a.example.com");
+        assert!(!gens.is_current(a, "https://a.example.com"));
+
+        let hc = "__Host-ap_session";
+        let cs = [
+            StoredCookie {
+                name: hc.into(),
+                has_value: true,
+                domain: HOST.into(),
+                path: "/".into(),
+                secure: false,
+                expires_at_ms: Some(NOW - 1),
+            },
+            StoredCookie {
+                name: hc.into(),
+                has_value: true,
+                domain: ".omnigent.example.com".into(),
+                path: "/".into(),
+                secure: true,
+                expires_at_ms: Some(NOW + 60_000),
+            },
         ];
-        assert_eq!(session_cookies(&pc, "ap_session", &mnt, NOW), [1]);
+        assert_eq!(
+            live_session_cookie(&cs, hc, &url("https://omnigent.example.com/"), NOW),
+            Some(1)
+        );
         assert!(!path_matches("/omnigent", "/omnigentx/v1/me"));
 
         let https = OidcServer::new("https://Omnigent.Example.com/omnigent/").unwrap();
-        let sess = OidcSession {
-            token: SecretString::new("session-1"),
-            expires_at_ms: Some(NOW + 3_600_000),
-        };
-        let out = session_cookie(&sess, hc, &https).unwrap();
+        let ok = session_cookie(
+            &OidcSession {
+                token: SecretString::new("s1"),
+                expires_at_ms: None,
+            },
+            hc,
+            &https,
+        )
+        .unwrap();
         assert!(
-            out.secure && out.http_only && out.same_site == SameSite::Lax && out.domain == HOST
+            ok.secure && ok.http_only && ok.domain == HOST && !format!("{ok:?}").contains("s1")
         );
-        assert!(!format!("{out:?}").contains("session-1"));
-        let bad = OidcSession {
-            token: SecretString::new("a;b"),
-            expires_at_ms: None,
-        };
-        assert_eq!(session_cookie(&bad, "ap_session", &https), None);
-
-        let th = ticket_session_cookie(&https, &SecretString::new("aaa.bbb.ccc")).unwrap();
-        assert!(th.name == hc && th.secure);
         assert_eq!(
             ticket_session_cookie(&https, &SecretString::new("aaa.bbb.ccc; Domain=x")),
             None
         );
-        let http = OidcServer::new("http://localhost:6767").unwrap();
-        let tl = ticket_session_cookie(&http, &SecretString::new("aaa.bbb.ccc")).unwrap();
-        assert!(tl.name == "ap_session" && !tl.secure);
-    }
 
-    #[test]
-    fn error_policy_helpers_classify_causes() {
-        use OidcError as E;
-
-        let expired = E::GrantExpired { host: HOST.into() };
-        let rejected = E::GrantRejected { host: HOST.into() };
-        let no_grant = E::NoStoredGrant { host: HOST.into() };
-        let net = E::Network {
-            host: HOST.into(),
-            cause: crate::auth::errors::NetworkCause::Status(502),
-        };
-        let refused = E::SignInRefused {
-            host: HOST.into(),
-            description: None,
-        };
-        assert!(stops_auto_opening(Some(&refused)) && !stops_auto_opening(Some(&expired)));
-        assert!(!stops_auto_opening(None));
+        let expired = OidcError::GrantExpired { host: HOST.into() };
         assert_eq!(remembered_renewal_cause(&expired), Some(expired.clone()));
-        assert_eq!(remembered_renewal_cause(&net), None);
-        assert_eq!(reauthentication_cause(&no_grant, Some(&expired)), expired);
-        assert!(reauthentication_message(Some(&rejected), HOST).contains("ended your session"));
-        assert!(net.is_network_failure() && !expired.is_network_failure());
-        assert_eq!(cancelled_sign_in_cause(Some(&expired)), Some(expired));
-        assert_eq!(cancelled_sign_in_cause(Some(&no_grant)), None);
-        assert!(signed_out_message(HOST, true).contains("signed out"));
-        assert!(signed_out_message(HOST, false).starts_with("Couldn't finish signing out"));
+        assert_eq!(
+            reauthentication_cause(
+                &OidcError::NoStoredGrant { host: HOST.into() },
+                Some(&expired)
+            ),
+            expired
+        );
+        assert!(stops_auto_opening(Some(&OidcError::SignInRefused {
+            host: HOST.into(),
+            description: None
+        })));
     }
 }

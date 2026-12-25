@@ -71,10 +71,8 @@ pub(super) fn content(value: &Value, path: &WorkspacePath) -> Result<FileContent
 
 impl<T: HttpTransport> ClientCore<T> {
     /// Reads an inline image under the displayed workspace or an authorized family workspace.
-    ///
     /// # Errors
-    ///
-    /// See [`WorkspaceError`]. A missing scope acknowledgement declines the preview.
+    /// See [`WorkspaceError`].
     #[allow(
         clippy::future_not_send,
         reason = "Send-ness follows the host transport"

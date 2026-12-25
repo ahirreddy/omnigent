@@ -7,31 +7,26 @@ public import OmnigentPlatform
   public import UIKit
 #endif
 
-/// The board's scroll: where it is, its content and the view, as the scroll view reports them.
 nonisolated struct CanvasScroll: Equatable {
   var offset: CGPoint
   var content: CGSize
   var container: CGSize
-  /// What shows, in the content's coordinates.
   var visible: CGRect
 }
 
-/// The board's drawn area around its cards, and the zoom that fits it in a viewport.
 nonisolated struct CanvasGeometry: Equatable {
   static let cardWidth: CGFloat = 280
   static let cardHeight: CGFloat = 132
   static let gridStep: CGFloat = 32
-  /// Room around the outermost cards.
   static let margin: CGFloat = 64
   static let minZoom: CGFloat = 0.05
   static let maxZoom: CGFloat = 2.5
   static let zoomStep: CGFloat = 1.25
-  /// Past this many dots the lattice is left out; a huge board would redraw too slowly.
   static let maxDots: CGFloat = 60_000
+  static let drawMargin: CGFloat = 400
+  static let maxCoordinate = 1_000_000
 
-  /// The board point drawn at the content's top-left corner.
   let origin: CGPoint
-  /// The content's size at zoom 1.
   let size: CGSize
 
   init(cards: [CanvasCard]) {
@@ -52,27 +47,19 @@ nonisolated struct CanvasGeometry: Equatable {
     }
     origin = CGPoint(x: CGFloat(minX) - Self.margin, y: CGFloat(minY) - Self.margin)
     size = CGSize(
-      width: CGFloat(maxX) - CGFloat(minX) + Self.cardWidth + 2 * Self.margin,
-      height: CGFloat(maxY) - CGFloat(minY) + Self.cardHeight + 2 * Self.margin)
+      width: CGFloat(maxX - minX) + Self.cardWidth + 2 * Self.margin,
+      height: CGFloat(maxY - minY) + Self.cardHeight + 2 * Self.margin)
   }
 
-  /// Where `card` is drawn in the content.
   func offset(of card: CanvasCard) -> CGSize {
     CGSize(width: CGFloat(card.left) - origin.x, height: CGFloat(card.top) - origin.y)
   }
 
-  /// The largest zoom, at most 1, that shows every card in `viewport`.
   func fitZoom(_ viewport: CGSize) -> CGFloat {
     guard viewport.width > 0, viewport.height > 0 else { return 1 }
-    let fit = min(viewport.width / size.width, viewport.height / size.height, 1)
-    return Self.clamp(fit)
+    return Self.clamp(min(viewport.width / size.width, viewport.height / size.height, 1))
   }
 
-  /// Room around the view inside which cards are drawn, so a scroll shows them at once.
-  static let drawMargin: CGFloat = 400
-
-  /// Whether `card` is in or near `visible`, the scroll view's rectangle in the zoomed
-  /// content; before the scroll view reports one, every card is.
   func isVisible(_ card: CanvasCard, zoom: CGFloat, in visible: CGRect) -> Bool {
     guard visible.width > 0, visible.height > 0 else { return true }
     let offset = offset(of: card)
@@ -82,7 +69,6 @@ nonisolated struct CanvasGeometry: Equatable {
     return frame.intersects(visible.insetBy(dx: -Self.drawMargin, dy: -Self.drawMargin))
   }
 
-  /// Where to scroll so the middle of `visible` stays put as the zoom goes from `old` to `new`.
   static func scrolled(_ visible: CGRect, from old: CGFloat, to new: CGFloat) -> CGPoint {
     let scale = old > 0 ? new / old : 1
     return CGPoint(
@@ -90,59 +76,41 @@ nonisolated struct CanvasGeometry: Equatable {
       y: max(0, visible.midY * scale - visible.height / 2))
   }
 
-  static func clamp(_ zoom: CGFloat) -> CGFloat {
-    min(max(zoom, minZoom), maxZoom)
-  }
+  static func clamp(_ zoom: CGFloat) -> CGFloat { min(max(zoom, minZoom), maxZoom) }
 
-  /// Where to scroll so the middle of the view stays put as it goes from `old` to `new`, from
-  /// `origin`, the scroll view's top-left corner, which a resize leaves in place.
   static func recentered(_ origin: CGPoint, from old: CGSize, to new: CGSize) -> CGPoint {
     CGPoint(
       x: max(0, origin.x - (new.width - old.width) / 2),
       y: max(0, origin.y - (new.height - old.height) / 2))
   }
 
-  /// Whether the board scrolled from `old` to `new` by a wheel, trackpad or touch rather than by
-  /// its own layout: the same content and view, and an offset that moved for more than a clamp
-  /// into a smaller range.
   static func isUserScroll(from old: CanvasScroll, to new: CanvasScroll) -> Bool {
     guard old.content == new.content, old.container == new.container else { return false }
-    let maxX = max(0, new.content.width - new.container.width)
-    let maxY = max(0, new.content.height - new.container.height)
     let clamped = CGPoint(
-      x: min(max(old.offset.x, 0), maxX), y: min(max(old.offset.y, 0), maxY))
+      x: min(max(old.offset.x, 0), max(0, new.content.width - new.container.width)),
+      y: min(max(old.offset.y, 0), max(0, new.content.height - new.container.height)))
     return abs(clamped.x - new.offset.x) > 0.5 || abs(clamped.y - new.offset.y) > 0.5
   }
 
-  /// The furthest a saved coordinate goes, as the core's bound.
-  static let maxCoordinate = 1_000_000
-
-  /// The grid coordinate a card at `position` lands on after a drag by `translation`: the
-  /// nearest grid line, halves rounding up, within the saved bound, as the core's snap.
   static func snapped(_ position: Int, by translation: CGFloat) -> Int {
     let bounded = min(max(moved(position, by: translation), -maxCoordinate), maxCoordinate)
     let step = Int(gridStep)
     return Int((Double(bounded) / Double(step) + 0.5).rounded(.down)) * step
   }
 
-  /// How far a dragged card is drawn from its spot: at the grid point it would land on, so it
-  /// snaps as it moves, as the web's.
   static func snappedOffset(left: Int, top: Int, by translation: CGSize) -> CGSize {
     CGSize(
       width: CGFloat(snapped(left, by: translation.width)) - CGFloat(left),
       height: CGFloat(snapped(top, by: translation.height)) - CGFloat(top))
   }
 
-  /// A card's coordinate after a drag; a stored position at the limit of `Int` stays there.
   static func moved(_ position: Int, by translation: CGFloat) -> Int {
     guard translation.isFinite else { return position }
     let distance = Int(exactly: translation.rounded()) ?? (translation < 0 ? .min : .max)
     let (sum, overflowed) = position.addingReportingOverflow(distance)
-    guard overflowed else { return sum }
-    return distance < 0 ? .min : .max
+    return overflowed ? (distance < 0 ? .min : .max) : sum
   }
 
-  /// How many dots fill `size`, or `nil` when there are too many to draw.
   static func dotLattice(in size: CGSize) -> (columns: Int, rows: Int)? {
     let columns = (size.width / gridStep).rounded(.down) + 1
     let rows = (size.height / gridStep).rounded(.down) + 1
@@ -151,7 +119,6 @@ nonisolated struct CanvasGeometry: Equatable {
   }
 }
 
-/// Card content stays in board units while its frame scales in scroll coordinates.
 final class CanvasCardView: NativeLayoutView {
   weak var board: CanvasBoardSurface?
   private(set) var card: CanvasCard?
@@ -160,9 +127,6 @@ final class CanvasCardView: NativeLayoutView {
     insets: .init(horizontal: Theme.Spacing.large, vertical: Theme.Spacing.medium))
   private var link: ContentAction?
   private var style: Style?
-  #if os(macOS)
-    private var start: CGPoint?
-  #endif
 
   private struct Style: Equatable {
     let selected: Bool
@@ -176,14 +140,7 @@ final class CanvasCardView: NativeLayoutView {
     super.init(frame: frame)
     addSubview(column)
     configureAccessibility(role: .button, isElement: true)
-    #if os(macOS)
-      wantsLayer = true
-      focusRingType = .exterior
-    #else
-      let tap = UITapGestureRecognizer(target: self, action: #selector(selectCard))
-      tap.delegate = self
-      addGestureRecognizer(tap)
-    #endif
+    installPlatformCard()
   }
 
   func show(_ card: CanvasCard, selected: Bool, in context: NativeViewContext) {
@@ -193,27 +150,38 @@ final class CanvasCardView: NativeLayoutView {
     guard self.card != card || style != next else { return }
     self.card = card
     style = next
-    column.reset()
     column.backdrop = ThemeBackdrop(
-      .card(stroke: selected ? .accent : .border),
-      in: context, radius: Theme.Radius.medium)
+      .card(stroke: selected ? .accent : .border), in: context, radius: Theme.Radius.medium)
     let title = NativeStack(.horizontal, spacing: Theme.Spacing.small, alignment: .center)
     title.append(badge(card, in: context))
     let label = contentLabel(card.title, font: next.font, lines: 1)
     label.explain(card.title)
     title.append(label, share: 1)
-    column.append(title)
-    column.append(
-      contentLabel(card.state.label, font: context.font(.caption1), color: .secondaryText))
-    column.append(detail(card.workspace, symbol: "folder", in: context))
+    var rows: [NativeView] = [
+      title,
+      contentLabel(card.state.label, font: context.font(.caption1), color: .secondaryText),
+      detail(card.workspace, symbol: "folder", in: context),
+    ]
     if let branch = card.branch {
-      column.append(detail(branch, symbol: "arrow.triangle.branch", in: context))
+      rows.append(detail(branch, symbol: "arrow.triangle.branch", in: context))
     }
-    #if os(iOS)
-      accessibilityCustomActions = nil
-    #endif
     link = card.pullRequest.map { makeLink($0, in: context) }
-    if let link { column.append(link) }
+    if let link, let request = card.pullRequest {
+      rows.append(link)
+      setCustomAccessibilityActions([
+        (
+          request.accessibilityLabel,
+          { @MainActor [weak link] in
+            guard let link else { return false }
+            link.invoke()
+            return true
+          }
+        )
+      ])
+    } else {
+      setCustomAccessibilityActions([])
+    }
+    column.setViews(rows)
     configureAccessibility(
       id: "canvas-card-\(card.id)",
       label: "\(card.title). \(card.state.label). \(card.workspace)",
@@ -223,52 +191,19 @@ final class CanvasCardView: NativeLayoutView {
       cornerRadius: Theme.Radius.medium)
   }
 
-  func position(at frame: CGRect, zoom: CGFloat) {
-    let size = CGSize(width: CanvasGeometry.cardWidth, height: CanvasGeometry.cardHeight)
-    #if os(macOS)
-      place(in: frame)
-      if bounds.size != size { setBoundsSize(size) }
-    #else
-      if bounds.size != size { bounds.size = size }
-      let scale = CGAffineTransform(scaleX: zoom, y: zoom)
-      if transform != scale { transform = scale }
-      center = CGPoint(x: frame.midX, y: frame.midY)
-    #endif
-  }
-
   private func makeLink(_ request: CanvasPullRequest, in context: NativeViewContext)
     -> ContentAction
   {
-    let button = ContentAction(
-      request.text, symbol: "arrow.triangle.pull", in: context
-    ) { [weak self] in
-      guard let self, let url = card?.pullRequest?.url else { return }
-      board?.openLink(url)
+    let button = ContentAction(request.text, symbol: "arrow.triangle.pull", in: context) {
+      [weak self] in
+      if let url = self?.card?.pullRequest?.url { self?.board?.openLink(url) }
     }
     button.identify("canvas-card-pull-request")
     button.explain(request.tooltip)
     button.describeContent(request.accessibilityLabel)
-    #if os(macOS)
-      button.alignment = .natural
-      button.font = context.font(.caption1, weight: .medium)
-      button.lineBreakMode = .byTruncatingTail
-      button.contentTintColor = Theme.link.resolve(in: context)
-    #else
-      button.configuration?.titleLineBreakMode = .byTruncatingTail
-      button.configuration?.contentInsets = .zero
-      button.configuration?.attributedTitle = AttributedString(
-        request.text,
-        attributes: AttributeContainer().font(context.font(.caption1, weight: .medium)))
-      button.contentHorizontalAlignment = .leading
-      button.tintColor = Theme.link.resolve(in: context)
-      accessibilityCustomActions = [
-        UIAccessibilityCustomAction(name: request.accessibilityLabel) { [weak button] _ in
-          guard let button else { return false }
-          button.invoke()
-          return true
-        }
-      ]
-    #endif
+    button.applyLinkStyle(
+      title: request.text, font: context.font(.caption1, weight: .medium),
+      color: Theme.link.resolve(in: context))
     return button
   }
 
@@ -289,9 +224,7 @@ final class CanvasCardView: NativeLayoutView {
     let row = NativeStack(.horizontal, spacing: Theme.Spacing.extraSmall, alignment: .center)
     let size = context.font(.caption1).pointSize
     row.append(contentIcon(symbol, size: size))
-    let label = contentLabel(
-      text, font: .monospaced(size: size),
-      color: .secondaryText, lines: 1)
+    let label = contentLabel(text, font: .monospaced(size: size), color: .secondaryText, lines: 1)
     label.lineBreakMode = .byTruncatingMiddle
     row.append(label, share: 1)
     row.explain(text)
@@ -303,8 +236,16 @@ final class CanvasCardView: NativeLayoutView {
   }
 
   #if os(macOS)
-    override var acceptsFirstResponder: Bool { true }
+    private var start: CGPoint?
+    private func installPlatformCard() { focusRingType = .exterior }
 
+    func position(at frame: CGRect, zoom: CGFloat) {
+      let size = CGSize(width: CanvasGeometry.cardWidth, height: CanvasGeometry.cardHeight)
+      place(in: frame)
+      if bounds.size != size { setBoundsSize(size) }
+    }
+
+    override var acceptsFirstResponder: Bool { true }
     override func accessibilityPerformPress() -> Bool {
       selectCard()
       return true
@@ -312,8 +253,7 @@ final class CanvasCardView: NativeLayoutView {
 
     override func hitTest(_ point: NSPoint) -> NSView? {
       guard let hit = super.hitTest(point) else { return nil }
-      if let link, hit === link || hit.isDescendant(of: link) { return hit }
-      return self
+      return if let link, hit === link || hit.isDescendant(of: link) { hit } else { self }
     }
 
     override func keyDown(with event: NSEvent) {
@@ -324,13 +264,12 @@ final class CanvasCardView: NativeLayoutView {
     }
 
     override func mouseDown(with event: NSEvent) {
-      _ = unsafe window?.makeFirstResponder(self)
+      focusKeyboard()
       start = event.locationInWindow
     }
 
     override func mouseDragged(with event: NSEvent) {
-      guard let delta = movement(event), let card else { return }
-      board?.drag(card, delta: delta, ended: false)
+      if let delta = movement(event), let card { board?.drag(card, delta: delta, ended: false) }
     }
 
     override func mouseUp(with event: NSEvent) {
@@ -352,6 +291,20 @@ final class CanvasCardView: NativeLayoutView {
       return hypot(delta.width, delta.height) >= 3 ? delta : nil
     }
   #else
+    private func installPlatformCard() {
+      let tap = UITapGestureRecognizer(target: self, action: #selector(selectCard))
+      tap.delegate = self
+      addGestureRecognizer(tap)
+    }
+
+    func position(at frame: CGRect, zoom: CGFloat) {
+      let size = CGSize(width: CanvasGeometry.cardWidth, height: CanvasGeometry.cardHeight)
+      if bounds.size != size { bounds.size = size }
+      let scale = CGAffineTransform(scaleX: zoom, y: zoom)
+      if transform != scale { transform = scale }
+      center = CGPoint(x: frame.midX, y: frame.midY)
+    }
+
     override var canBecomeFocused: Bool { true }
     override func accessibilityActivate() -> Bool {
       selectCard()
@@ -376,21 +329,18 @@ final class CanvasCardView: NativeLayoutView {
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch)
       -> Bool
     {
-      guard let link else { return true }
-      return touch.view?.isDescendant(of: link) != true
+      link.map { touch.view?.isDescendant(of: $0) != true } ?? true
     }
   }
 #endif
 
-/// The Canvas (the web's `/canvas`): every top-level session as a card on a board, one board per
-/// project plus Main. Cards can be dragged and snap to the grid; the board pans, zooms and fits
-/// itself to its cards until the user zooms by hand. A card's session opens beside the board
-/// where there is room, as the web's split; "+" after the tabs makes a project.
+/// Spatial canvas displaying top-level sessions as draggable cards grouped by project board.
 public struct CanvasView {
   let state: CanvasViewState
   let actions: CanvasActions
   let quickView: ((String) -> NativeView)?
   let projectActions: SidebarActions?
+
   /// Creates the canvas page with board tabs, interactive session cards, and optional quick view.
   public init(
     state: CanvasViewState, actions: CanvasActions, quickView: ((String) -> NativeView)? = nil,
@@ -425,7 +375,7 @@ private final class CanvasPane: NativeLayoutView {
   private let board = NativeSlot()
   private let main = NativeStack()
   private let panel = ProjectBoardQuickView()
-  private var width = UserDefaults.standard.double(forKey: ProjectBoardQuickView.widthKey)
+  private var width = ProjectBoardQuickView.storedWidth()
   private var panelID: String?
   private var awaitedProject: String?
   private var previous: CanvasViewState?
@@ -437,19 +387,15 @@ private final class CanvasPane: NativeLayoutView {
     super.init(frame: frame)
     let strip = NativeScrollPane(content: tabs, axis: .horizontal)
     strip.describeContent("Canvases")
-    main.append(header)
-    main.append(strip)
-    main.append(failure)
-    main.append(contentDivider())
+    main.setViews([header, strip, failure, contentDivider()])
     main.append(board, share: 1)
     addSubview(main)
     addSubview(panel)
-    if width < ProjectBoardQuickView.minimum { width = 460 }
     panel.resize = { [weak self] delta in
       guard let self else { return }
-      let changed = self.width + (self.context.isRightToLeft ? delta : -delta)
-      self.width = max(ProjectBoardQuickView.minimum, min(changed, self.bounds.width - 120))
-      UserDefaults.standard.set(self.width, forKey: ProjectBoardQuickView.widthKey)
+      self.width = ProjectBoardQuickView.resizeWidth(
+        self.width, delta: delta, rtl: self.context.isRightToLeft,
+        containerWidth: self.bounds.width)
       self.requestLayout()
     }
   }
@@ -462,9 +408,7 @@ private final class CanvasPane: NativeLayoutView {
     self.context = context
     model = input
     let state = input.state
-    if previous == nil || styleChanged {
-      main.backdrop = ThemeBackdrop(.canvas, in: context)
-    }
+    if previous == nil || styleChanged { main.backdrop = ThemeBackdrop(.canvas, in: context) }
     if styleChanged || previous?.cards.count != state.cards.count
       || previous?.isRefreshing != state.isRefreshing
     {
@@ -481,13 +425,11 @@ private final class CanvasPane: NativeLayoutView {
     if styleChanged || previous?.refreshError != state.refreshError {
       failure.content = state.refreshError.map { message in
         let warning = contentCaption(
-          "Refresh failed: \(message)", symbol: "exclamationmark.triangle",
-          in: context)
+          "Refresh failed: \(message)", symbol: "exclamationmark.triangle", in: context)
         return NativeStack(
           insets: .init(
-            leading: Theme.Spacing.gutter,
-            bottom: Theme.Spacing.small, trailing: Theme.Spacing.gutter),
-          views: [warning]
+            leading: Theme.Spacing.gutter, bottom: Theme.Spacing.small,
+            trailing: Theme.Spacing.gutter), views: [warning]
         ).named("canvas-refresh-error")
       }
     }
@@ -503,9 +445,8 @@ private final class CanvasPane: NativeLayoutView {
   }
 
   override func arrange(in rect: CGRect) {
-    let side = min(width, max(0, rect.width - 120))
     let split = rect.divided(
-      atDistance: panel.isHidden ? 0 : side,
+      atDistance: panel.isHidden ? 0 : min(width, max(0, rect.width - 120)),
       from: context.isRightToLeft ? .minXEdge : .maxXEdge)
     if !panel.isHidden { panel.place(in: split.slice) }
     main.place(in: split.remainder)
@@ -527,8 +468,8 @@ private final class CanvasPane: NativeLayoutView {
     return NativeStack(
       spacing: Theme.Spacing.tiny,
       insets: .init(
-        top: Theme.Spacing.small,
-        leading: Theme.Spacing.gutter, trailing: Theme.Spacing.gutter), views: [title, row])
+        top: Theme.Spacing.small, leading: Theme.Spacing.gutter, trailing: Theme.Spacing.gutter),
+      views: [title, row])
   }
 
   private func refreshTabs(_ state: CanvasViewState) {
@@ -537,8 +478,7 @@ private final class CanvasPane: NativeLayoutView {
       let selected = item.id == state.activeBoard
       let text = [item.icon, item.name].compactMap { $0 }.joined(separator: " ")
       let label = contentLabel(
-        text, font: context.font(.body), color: selected ? .primaryText : .secondaryText,
-        lines: 1)
+        text, font: context.font(.body), color: selected ? .primaryText : .secondaryText, lines: 1)
       let tab = NativeStack(
         insets: .init(horizontal: Theme.Spacing.medium, vertical: Theme.Spacing.tiny),
         views: [label])
@@ -551,19 +491,14 @@ private final class CanvasPane: NativeLayoutView {
       }
       button.button.explain(item.name)
       button.button.configureAccessibility(id: "canvas-board-\(item.id)", selected: selected)
-      #if os(macOS)
-        button.button.state = selected ? .on : .off
-      #else
-        button.button.isSelected = selected
-      #endif
+      button.button.setSelectedState(selected)
       tabs.append(button, fixed: min(200, button.contentSizeThatFits().width))
     }
     if hasProjectButton {
       tabs.append(
-        ContentAction(
-          "New project", symbol: "plus", iconOnly: true,
-          in: context
-        ) { [weak self] in self?.makeProject() }.named("canvas-new-project"))
+        ContentAction("New project", symbol: "plus", iconOnly: true, in: context) { [weak self] in
+          self?.makeProject()
+        }.named("canvas-new-project"))
     }
   }
 
@@ -574,8 +509,8 @@ private final class CanvasPane: NativeLayoutView {
       create(name, icon, session)
     }
     let dialogs = ProjectDialogs(
-      prompt: .local(.create(moving: nil)), name: .local(""),
-      confirmingDelete: .local(nil), actions: actions)
+      prompt: .local(.create(moving: nil)), name: .local(""), confirmingDelete: .local(nil),
+      actions: actions)
     var anchor = context
     anchor.presentationAnchor = self
     dialogs.present(in: anchor)
@@ -583,17 +518,10 @@ private final class CanvasPane: NativeLayoutView {
 
   private func refreshBoard(_ input: CanvasView) {
     if let error = input.state.loadError {
-      let message = NativeStack(
-        spacing: Theme.Spacing.medium, insets: .init(Theme.Spacing.large),
-        alignment: .center)
-      message.append(contentIcon("exclamationmark.triangle", size: 36))
-      message.append(context.formHeading("Canvas could not load"))
-      message.append(contentLabel(error, font: context.font(.body), color: .secondaryText))
-      if let retry = input.actions.retry {
-        message.append(ContentAction("Retry", in: context, action: retry))
-      }
-      board.content = NativeScrollPane(content: message, centersShortContent: true).named(
-        "canvas-load-error")
+      board.content = contentErrorState(
+        symbol: "exclamationmark.triangle", title: "Canvas could not load", message: error,
+        in: context, retry: input.actions.retry
+      ).named("canvas-load-error")
     } else if input.state.isLoading {
       let spinner = inspectorSpinner()
       spinner.describeContent("Loading Canvas")

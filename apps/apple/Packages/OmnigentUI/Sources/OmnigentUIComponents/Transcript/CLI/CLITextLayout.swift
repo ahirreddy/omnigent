@@ -9,60 +9,39 @@ import Synchronization
   import UIKit
 #endif
 
-/// What a CLI text draws beside its text, in its own coordinates: table rules and a prompt
-/// quote's bar, and columns of markers (a quote's `>`s).
 nonisolated enum CLITextDecoration: Equatable, Sendable {
-  /// A rectangle filled with a color.
   case fill(CGRect, SRGB, opacity: Double)
-  /// `glyph` on each line from the rectangle's top, on the text's pitch, cut off at its bottom.
   case markers(String, CGRect, SRGB)
-  /// Where the reader acts on something, by id: a tool call, or "… +N lines" (``morePrefix``).
   case region(CGRect, String)
-
-  /// The start of a region's id that opens what it names.
   static let morePrefix = "more:"
 }
 
-/// A table wider than the CLI column draws its rows and rules in a horizontal scroll view.
 nonisolated struct CLITextOverflow: @unchecked Sendable {
-  /// From the table's first line, at its leading edge, across the rest of the text's width.
   var frame: CGRect
-  /// The rows, never wrapping, their leading edge at the frame's.
   var text: NSAttributedString
-  /// The table's width past its leading edge.
   var contentWidth: CGFloat
-  /// The rules under the rows, in the frame's coordinates.
   var rules: [CLITextDecoration]
 }
 
-/// Text, dimensions and decorations shared by raster and live views of one CLI block.
 nonisolated final class CLITextDocument: @unchecked Sendable {
   let text: MessageTextDocument
   let width: CGFloat
   let height: CGFloat
-  /// The width at which all lines fit naturally and the document can follow a changing column.
   let unwrappedWidth: CGFloat?
   let decorations: [CLITextDecoration]
-  /// Tables wider than the text, which scroll sideways.
   let overflows: [CLITextOverflow]
-  /// What each region reads as, by its id (``CLITextBuild/labels``).
   let regionLabels: [String: String]
-
   init(
     text: MessageTextDocument, width: CGFloat, height: CGFloat,
     unwrappedWidth: CGFloat?, decorations: [CLITextDecoration], overflows: [CLITextOverflow] = [],
     regionLabels: [String: String] = [:]
   ) {
     self.text = text
-    self.width = width
-    self.height = height
-    self.unwrappedWidth = unwrappedWidth
+    (self.width, self.height, self.unwrappedWidth) = (width, height, unwrappedWidth)
     self.decorations = decorations
     self.overflows = overflows
     self.regionLabels = regionLabels
   }
-
-  /// Builds `spec` in `style` and lays it out `width` wide.
   static func make(
     _ spec: CLITextSpec, style: CLITextStyle, width: CGFloat, palette: MessageTextPalette
   ) -> CLITextDocument {
@@ -78,42 +57,30 @@ nonisolated final class CLITextDocument: @unchecked Sendable {
   }
 }
 
-/// Which CLI text a document lays out, in which style, at which width.
 nonisolated struct CLITextKey: Hashable, Sendable {
   var spec: CLITextSpec
   var style: CLITextStyle
   var width: CGFloat
 }
 
-/// Built CLI documents, shared by the cells and the prewarm that builds them off the main actor.
 nonisolated final class CLITextDocuments: Sendable {
   static let shared = CLITextDocuments(limit: 1024)
 
   private struct State {
     var entries: BoundedCache<CLITextKey, CLITextDocument>
-    /// The style the last document was asked for in.
     var style: CLITextStyle?
   }
-
   private let state: Mutex<State>
-
-  init(limit: Int) {
-    state = Mutex(State(entries: BoundedCache(limit: limit)))
-  }
-
-  /// The document built for `key`, if one was.
+  init(limit: Int) { state = Mutex(State(entries: BoundedCache(limit: limit))) }
   func cached(_ key: CLITextKey) -> CLITextDocument? {
     state.withLock { $0.entries.cached(key) }
   }
-
-  /// The document for `key`, built now on a miss. A new style lets the old one's go.
   func document(for key: CLITextKey, palette: MessageTextPalette) -> CLITextDocument {
     if let cached = cached(key) { return cached }
     let built = CLITextDocument.make(key.spec, style: key.style, width: key.width, palette: palette)
     store(built, for: key)
     return cached(key) ?? built
   }
-
   func store(_ document: CLITextDocument, for key: CLITextKey) {
     state.withLock { state in
       if let style = state.style, style != key.style {
@@ -123,28 +90,20 @@ nonisolated final class CLITextDocuments: Sendable {
       state.entries.store(document, for: key)
     }
   }
-
-  /// Documents kept, for tests.
   var count: Int { state.withLock { $0.entries.count } }
 }
 
-/// TextKit counts the lines once. The layout places each text and its decorations at the
-/// same offsets as the separate controls that render live work.
 nonisolated enum CLITextLayout {
   struct LaidOut {
-    /// The text with each text's spacing set.
     var text: NSAttributedString
-    /// The space above the first text.
     var topInset: CGFloat
     var height: CGFloat
     var decorations: [CLITextDecoration]
     var overflows: [CLITextOverflow] = []
-    /// Each text's top and its lines, for tests.
     var tops: [CGFloat]
     var lines: [Int]
     var unwrappedWidth: CGFloat?
   }
-
   static func layOut(_ build: CLITextBuild, width: CGFloat, metrics: CLITextMetrics) -> LaidOut {
     let (lines, naturalWidth) = measureLines(build, width: width)
     var geometry = Geometry(units: build.units, lines: lines, metrics: metrics, width: width)
@@ -155,7 +114,6 @@ nonisolated enum CLITextLayout {
       let previous = geometry.tops[index - 1] + CGFloat(lines[index - 1]) * metrics.pitch
       let spacing = max(0, geometry.tops[index] - previous)
       let paragraph = text.paragraph(startingAt: unit.range.location)
-      // Nothing reads the effective range back.
       guard
         let style = unsafe text.attribute(
           .paragraphStyle, at: unit.range.location, effectiveRange: nil) as? NSParagraphStyle,
@@ -170,9 +128,6 @@ nonisolated enum CLITextLayout {
       decorations: geometry.decorations, overflows: overflows, tops: geometry.tops,
       lines: lines, unwrappedWidth: naturalWidth)
   }
-
-  /// A wide table's rows, copied for the view that scrolls them and left unseen in `text`, where
-  /// they keep their lines.
   private static func hide(
     _ table: WideTable, units: [CLITextUnit], in text: NSMutableAttributedString
   ) -> CLITextOverflow {
@@ -183,14 +138,10 @@ nonisolated enum CLITextLayout {
     text.addAttribute(.foregroundColor, value: PlatformColor.clear, range: range)
     for key: NSAttributedString.Key in [
       .link, .backgroundColor, .underlineStyle, .strikethroughStyle,
-    ] {
-      text.removeAttribute(key, range: range)
-    }
+    ] { text.removeAttribute(key, range: range) }
     return CLITextOverflow(
       frame: table.frame, text: copy, contentWidth: table.contentWidth, rules: table.rules)
   }
-
-  /// Counts lines and measures the natural width when this simple stack has no soft wraps.
   private static func measureLines(_ build: CLITextBuild, width: CGFloat) -> ([Int], CGFloat?) {
     var lines = [Int](repeating: 0, count: build.units.count)
     guard !build.units.isEmpty else { return (lines, nil) }
@@ -224,7 +175,6 @@ nonisolated enum CLITextLayout {
       }
       return true
     }
-    // Tabs, bidi text and trailing whitespace can position glyphs using the offered width.
     guard let naturalWidth, naturalWidth < width,
       build.text.string.utf8.allSatisfy({ $0 == 10 || (32..<127).contains($0) }),
       !build.text.string.split(separator: "\n", omittingEmptySubsequences: false).contains(where: {
@@ -234,7 +184,6 @@ nonisolated enum CLITextLayout {
     return (lines, ceil(naturalWidth) + 1)
   }
 
-  /// A table wider than the text: its rows' units, where it is, how wide, and its rules.
   private struct WideTable {
     var rows: Range<Int>
     var frame: CGRect
@@ -246,22 +195,14 @@ nonisolated enum CLITextLayout {
     let units: [CLITextUnit]
     let lines: [Int]
     let metrics: CLITextMetrics
-    /// The width the text lays out at, which regions and bands span.
     let width: CGFloat
     var tops: [CGFloat]
     var decorations: [CLITextDecoration] = []
-    /// Tables wider than the text, which scroll sideways.
     var wideTables: [WideTable] = []
-
     init(units: [CLITextUnit], lines: [Int], metrics: CLITextMetrics, width: CGFloat) {
-      self.units = units
-      self.lines = lines
-      self.metrics = metrics
-      self.width = width
+      (self.units, self.lines, self.metrics, self.width) = (units, lines, metrics, width)
       tops = [CGFloat](repeating: 0, count: units.count)
     }
-
-    /// A node's height, including its internal spacing.
     func height(of node: CLITextNode) -> CGFloat {
       switch node {
       case .text(let index):
@@ -279,13 +220,9 @@ nonisolated enum CLITextLayout {
       case .quote(let content, _, _), .bar(let content, _, _), .marked(let content, _, _),
         .region(let content, _), .background(let content, _, _, _):
         return height(of: content)
-      case .table(let rows, _, _, _):
-        return rows.reduce(0) { $0 + height(of: .text($1)) }
+      case .table(let rows, _, _, _): return rows.reduce(0) { $0 + height(of: .text($1)) }
       }
     }
-
-    /// Places `node` at `top`, recording its texts' tops and its decorations.
-    /// - Returns: Its height.
     mutating func place(_ node: CLITextNode, at top: CGFloat) -> CGFloat {
       switch node {
       case .text(let index):
@@ -322,12 +259,9 @@ nonisolated enum CLITextLayout {
       case .table(let rows, let rules, let columns, let color):
         placeTable(rows: rows, rules: rules, columns: columns, color: color, at: top)
         return height(of: node)
-      case .marked, .region, .background:
-        return placeMarked(node, at: top)
+      case .marked, .region, .background: return placeMarked(node, at: top)
       }
     }
-
-    /// Places a node with something beside it: a marker in the gutter, a region, a band.
     private mutating func placeMarked(_ node: CLITextNode, at top: CGFloat) -> CGFloat {
       switch node {
       case .marked(let content, let glyph, let color):
@@ -348,14 +282,9 @@ nonisolated enum CLITextLayout {
             CGRect(x: leading, y: top, width: max(0, width - leading), height: height), color,
             opacity: opacity))
         return place(content, at: top)
-      default:
-        return place(node, at: top)
+      default: return place(node, at: top)
       }
     }
-
-    /// Places a table's rows and the rules under them. A table wider than the text sits on the
-    /// pixel, as its scroll view does, and keeps its rules for the copy that scrolls it
-    /// sideways; what follows it doesn't move.
     private mutating func placeTable(
       rows: [Int], rules: [CGFloat], columns: [CLITextColumn], color: SRGB, at top: CGFloat
     ) {
@@ -374,7 +303,6 @@ nonisolated enum CLITextLayout {
               color, opacity: 1))
         }
       }
-      // Rows are consecutive units: a table's rows are its own texts, in order.
       guard trailing > width + 0.5, let first = rows.first, let last = rows.last,
         last - first + 1 == rows.count
       else {
@@ -396,16 +324,9 @@ nonisolated enum CLITextLayout {
   }
 }
 
-// MARK: - CLITextPrewarm
-
-/// Builds and lays out CLI texts off the main actor, once a CLI text cell has shown the style
-/// and width they draw at, and draws those asked for ahead (``MessageTextRaster``): a row
-/// about to scroll in then only takes its drawing, and a row far from view is measured from
-/// its built document. The table transcript asks for the rows near the reader, nearest first.
 nonisolated final class CLITextPrewarm: Sendable {
   static let shared = CLITextPrewarm(limit: 256)
 
-  /// The style and width CLI texts lay out at, and, to draw them ahead, the scale and colors.
   struct Context: Sendable {
     var style: CLITextStyle
     var width: CGFloat
@@ -413,19 +334,13 @@ nonisolated final class CLITextPrewarm: Sendable {
     var scale: CGFloat = 0
     var raster: MessageTextRasterStyle?
   }
-
-  /// How many texts lay out at once: one per three cores, up to three.
   static let workers = min(3, max(1, ProcessInfo.processInfo.activeProcessorCount / 3))
-
   private let queue: MessageTextPrewarmQueue<Context>
-  /// Specs whose key doesn't spell them out (tool work), by key, until they lay out.
   private let specs: SpecTable
 
-  /// Specs by key, shared with the queue's workers.
   private final class SpecTable: Sendable {
     let entries = Mutex<[String: CLITextSpec]>([:])
   }
-
   init(
     limit: Int, documents: CLITextDocuments = .shared, rasters: MessageTextRasters = .shared,
     workers: Int = CLITextPrewarm.workers
@@ -438,9 +353,6 @@ nonisolated final class CLITextPrewarm: Sendable {
       Self.prepare(spec, draws: draws, context: context, documents: documents, rasters: rasters)
     }
   }
-
-  /// Notes the style, width and drawing a cell showed its text at; a change lays out the texts
-  /// asked for so far again.
   func note(_ context: Context) {
     queue.setContext(context) { current in
       current.style == context.style && current.width == context.width
@@ -448,47 +360,30 @@ nonisolated final class CLITextPrewarm: Sendable {
         && current.palette.style == context.palette.style
     }
   }
-
-  /// Asks for texts about to show, at their places in the transcript, the nearest first.
   func prioritize(_ specs: [CLITextSpec], at positions: [Double]) {
     queue.prioritize(register(specs), at: positions)
   }
-
-  /// Queues texts to lay out, not draw, behind those asked for ahead, in order.
   func offer(_ specs: [CLITextSpec]) {
     for key in register(specs) { queue.offer(key) }
   }
-
-  /// Keeps the specs whose keys don't spell them out, for the workers.
-  /// - Returns: Their keys.
   private func register(_ specs: [CLITextSpec]) -> [String] {
     let keys = specs.map(\.key)
     self.specs.entries.withLock { kept in
-      // A bounded table: the oldest asks are the queue's to drop too.
       if kept.count > 1_024 { kept.removeAll() }
-      for (key, spec) in zip(keys, specs) where CLITextSpec(key: key) == nil {
-        kept[key] = spec
-      }
+      for (key, spec) in zip(keys, specs) where CLITextSpec(key: key) == nil { kept[key] = spec }
     }
     return keys
   }
-
-  /// Where the reader is and which way they scroll (+1 down, -1 up, 0 still).
   func focus(at position: Double, direction: Int) {
     queue.focus(at: position, direction: direction)
   }
-
-  /// The context texts lay out in, once a cell has shown one.
   var context: Context? { queue.context }
-
-  /// The texts waiting, in the order they would go now, for tests.
   var pendingSpecs: [CLITextSpec] {
     let keys = queue.pendingTexts
     return specs.entries.withLock { kept in
       keys.compactMap { CLITextSpec(key: $0) ?? kept[$0] }
     }
   }
-
   private static func prepare(
     _ spec: CLITextSpec, draws: Bool, context: Context, documents: CLITextDocuments,
     rasters: MessageTextRasters
@@ -507,9 +402,6 @@ nonisolated final class CLITextPrewarm: Sendable {
   }
 }
 
-// MARK: - NativeCLIText
-
-/// Standalone CLI blocks share the transcript cells’ width-keyed TextKit documents.
 final class NativeCLIText: NativeLayoutView {
   let markdown = MarkdownRenderMemo()
   private var stream = MarkdownStream(convert: SourceTinting.spans)
@@ -521,17 +413,14 @@ final class NativeCLIText: NativeLayoutView {
   private var visible: CLITextDocument?
   var onMore: (@MainActor (String) -> Void)?
   private var overlays: [NativeView] = []
-
   override init(frame: CGRect) {
     super.init(frame: frame)
     addSubview(run)
   }
-
   convenience init(_ spec: CLITextSpec, in context: NativeViewContext) {
     self.init(frame: .zero)
     show(spec, in: context)
   }
-
   func show(_ source: CLISourceText, in context: NativeViewContext) {
     let spans: [SourceTinting.Span]
     if !source.tintsMarkdown {
@@ -547,7 +436,6 @@ final class NativeCLIText: NativeLayoutView {
         raw, spans + source.referenceSpans, context.cliPalette[keyPath: source.color],
         source.command), in: context)
   }
-
   func show(_ spec: CLITextSpec, in context: NativeViewContext) {
     self.spec = spec
     self.context = context
@@ -555,18 +443,15 @@ final class NativeCLIText: NativeLayoutView {
     palette = MessageTextPalette(MessageTextStyle(environment: context, code: MessageCodeFont()))
     invalidateMeasurement()
   }
-
   private func document(width: CGFloat) -> CLITextDocument? {
     guard let style, let palette, width > 0 else { return nil }
     return CLITextDocuments.shared.document(
       for: CLITextKey(spec: spec, style: style, width: width), palette: palette)
   }
-
   override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
     let width = limit.width ?? Theme.transcriptWidth
     return CGSize(width: width, height: document(width: width)?.height ?? 0)
   }
-
   private func addMore(_ identifier: String, frame: CGRect, document: CLITextDocument) {
     guard identifier.hasPrefix(CLITextDecoration.morePrefix),
       let title = document.regionLabels[identifier], onMore != nil
@@ -581,7 +466,6 @@ final class NativeCLIText: NativeLayoutView {
     addSubview(target)
     overlays.append(target)
   }
-
   override func arrange(in rect: CGRect) {
     guard let document = document(width: rect.width), let style else { return }
     run.place(in: rect)
@@ -596,14 +480,16 @@ final class NativeCLIText: NativeLayoutView {
       switch decoration {
       case .fill(let frame, let color, let opacity):
         let view = NativeView(frame: frame)
+        view.setInteractionEnabled(false)
         view.setSurface(background: color.platformColor.withAlphaComponent(opacity))
-        insertFillBelowRun(view)
+        insert(view, below: run)
         overlays.append(view)
       case .markers(let glyph, let frame, let color):
         let metrics = style.metrics
         let lines = max(1, Int(ceil(frame.height / metrics.pitch)))
         let marker = NativeLabel("", font: metrics.font())
-        marker.attributedText = CLITextBuilder.glyphs(glyph, lines: lines, color: color, style: style)
+        marker.attributedText = CLITextBuilder.glyphs(
+          glyph, lines: lines, color: color, style: style)
         marker.configureAccessibility(isElement: false)
         marker.place(in: frame)
         addSubview(marker)
@@ -622,10 +508,6 @@ final class NativeCLIText: NativeLayoutView {
 
 #if os(macOS)
   extension NativeCLIText: NSTextViewDelegate {
-    fileprivate func insertFillBelowRun(_ view: NativeView) {
-      addSubview(view, positioned: .below, relativeTo: run)
-    }
-
     fileprivate func makeOverflowView(
       _ overflow: CLITextOverflow, palette: MessageTextPalette
     ) -> NativeView {
@@ -646,7 +528,6 @@ final class NativeCLIText: NativeLayoutView {
       }
       return view
     }
-
     func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
       guard let url = link as? URL ?? (link as? String).flatMap(URL.init(string:)) else {
         return false
@@ -657,11 +538,6 @@ final class NativeCLIText: NativeLayoutView {
   }
 #else
   extension NativeCLIText {
-    fileprivate func insertFillBelowRun(_ view: NativeView) {
-      view.isUserInteractionEnabled = false
-      insertSubview(view, belowSubview: run)
-    }
-
     fileprivate func makeOverflowView(
       _ overflow: CLITextOverflow, palette: MessageTextPalette
     ) -> NativeView {
@@ -689,79 +565,52 @@ final class NativeCLIText: NativeLayoutView {
   }
 #endif
 
-// MARK: - CLIWorkText
-
-/// A settled turn's tool work as CLI text, as ``CLIWorkGroup`` and ``CLIToolLines`` draw it:
-/// its cells a block gap apart, each a `•` line with what it left on the `└` branch.
 nonisolated struct CLIWorkSpec: Hashable, Sendable {
   var cells: [CLIWorkCell]
 }
 
-/// One cell of tool work: a tool call's line, an "Explored" line, a reasoning line or a
-/// collapsed group's summary, and its details.
 nonisolated struct CLIWorkCell: Hashable, Sendable {
-  /// What the reader acts on in the cell: a tool call, an activity or the group, by id.
   var id: String
   var line: CLILineText
-  /// The marker's color; `nil` for the bullet's.
   var marker: SRGB?
   var glyph = CLIBullet.glyph
   var details: [CLIWorkDetail] = []
-  /// The space between the line and each of its details.
   var gap = Gap.lineSpacing
 
-  /// A tool call's details sit a line spacing apart; an activity's a small gap.
   enum Gap: Hashable, Sendable {
     case lineSpacing
     case small
   }
 }
 
-/// What a cell shows under its line.
 nonisolated enum CLIWorkDetail: Hashable, Sendable {
-  /// `└ ` then text, its first `limit` lines unless `showsAll`, then "… +N lines", which
-  /// `action` opens; `indent` characters in.
   case tree(CLIWorkTree)
-  /// A command's lines after its first, each behind `│ `, past `limit` how many more.
   case commandLines([String], limit: Int, showsAll: Bool, action: String)
-  /// An edit's files and their first `limit` changed lines, then how many more.
   case diff([CLIDiffFile], limit: Int, action: String)
-  /// A plan update's note and steps.
   case plan(note: String?, steps: [CLIPlanStep])
-  /// One line under "Explored", `id` its own, and its calls' output once opened.
   case branch(CLILineText, isFirst: Bool, id: String, trees: [CLIWorkTree])
 }
 
-/// Text on the `└` branch (``CLIOutputTree``).
 nonisolated struct CLIWorkTree: Hashable, Sendable {
   var text: String
   var color: SRGB
   var limit: Int
   var showsAll: Bool
-  /// What "… +N lines" opens.
   var action: String
-  /// Characters in from the cell's column.
   var indent = 0
 }
 
-/// The work the reader opened or closed, by id: a tool call's output, an explored line's, an
-/// activity's details, a group collapsed. A cell showing other rows once it scrolls away, the
-/// choice lives with the table. ``serial`` rises with each change.
 @MainActor
 final class CLIWorkExpansions {
   private(set) var opened: Set<String> = []
   private(set) var collapsed: Set<String> = []
   private(set) var serial = 0
-
   func isOpen(_ id: String) -> Bool { opened.contains(id) }
-
   func isCollapsed(_ id: String) -> Bool { collapsed.contains(id) }
-
   func toggle(_ id: String) {
     if opened.remove(id) == nil { opened.insert(id) }
     serial += 1
   }
-
   func toggleCollapsed(_ id: String) {
     if collapsed.remove(id) == nil { collapsed.insert(id) }
     serial += 1

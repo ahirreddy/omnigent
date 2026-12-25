@@ -1,12 +1,4 @@
 //! Web-context identity and workspace-session navigation policy.
-//!
-//! Ports `DatabricksWebContext` (`web/ios/Omnigent/DatabricksWebContext.swift`) and the URL policy
-//! of `DatabricksWebSession` (`DatabricksSessionClient.swift`).
-//!
-//! A [`WebContext`] binds a page to one credential scope and one isolated web-data store. The
-//! store identifier is derived from the scope, so it is stable across equivalent URLs and differs
-//! by workspace and client; hosts open their persistent web store (a `WKWebsiteDataStore`) with
-//! it, and it matches what the Swift app already created.
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -19,13 +11,12 @@ use super::error::DatabricksError;
 use super::query;
 use super::scope::CredentialScope;
 use crate::auth::mode::ServerAuthentication;
+use crate::macros::pub_structs;
 use crate::server_url;
 
 /// The name of the workspace session cookie.
 pub const SESSION_COOKIE_NAME: &str = "DBAUTH";
 
-/// The path as Foundation's `URL.path` reports it: percent-decoded, without a trailing slash
-/// (except for the root).
 fn decoded_path(url: &Url) -> String {
     let raw = url.path();
     let path = query::percent_decode(raw).unwrap_or_else(|| raw.to_owned());
@@ -47,8 +38,7 @@ pub fn is_login_path(path: &str) -> bool {
         || path == "/auth/session/create"
 }
 
-/// The 16-byte identifier of a context's isolated web-data store, shaped as an RFC 9562
-/// version 8 UUID.
+/// The 16-byte identifier of a context's isolated web-data store, shaped as an RFC 9562 version 8 UUID.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct StoreIdentifier([u8; 16]);
 
@@ -61,7 +51,6 @@ impl StoreIdentifier {
 }
 
 impl fmt::Display for StoreIdentifier {
-    /// Upper-case hyphenated form, as Foundation's `UUID.uuidString`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         for (index, byte) in self.0.iter().enumerate() {
             if matches!(index, 4 | 6 | 8 | 10) {
@@ -82,12 +71,9 @@ pub struct WebContext {
 }
 
 impl WebContext {
-    /// The context for a workspace `url`. A bare workspace root becomes the SPA mount.
-    ///
+    /// The context for a workspace `url`.
     /// # Errors
-    ///
-    /// [`DatabricksError::InvalidWorkspace`] for the OAuth redirect page, a login or OAuth path,
-    /// or a URL [`CredentialScope::new`] rejects.
+    /// [`DatabricksError::InvalidWorkspace`] for the OAuth redirect page, a login or OAuth path, or a URL [`CredentialScope::new`] rejects.
     pub fn new(url: &Url, configuration: &OAuthConfiguration) -> Result<Self, DatabricksError> {
         if configuration.is_redirect_page(url) || is_login_path(&decoded_path(url)) {
             return Err(DatabricksError::InvalidWorkspace);
@@ -100,12 +86,8 @@ impl WebContext {
         })
     }
 
-    /// The context for `url` when it is on a Databricks workspace domain; `Ok(None)` for apps and
-    /// generic servers, which keep their own sign-in strategy. `configuration` is only loaded for
-    /// workspace hosts, so a build without a client id still opens other servers.
-    ///
+    /// The context for `url` when it is on a Databricks workspace domain; `Ok(None)` for apps and generic servers, which keep their own sign-in strategy.
     /// # Errors
-    ///
     /// The configuration error, or see [`WebContext::new`].
     pub fn resolve(
         url: &Url,
@@ -117,13 +99,9 @@ impl WebContext {
         Self::new(url, &configuration()?).map(Some)
     }
 
-    /// The same scope and store, showing `url` (recovery and in-app navigation never switch
-    /// workspaces).
-    ///
+    /// The same scope and store, showing `url` (recovery and in-app navigation never switch workspaces).
     /// # Errors
-    ///
-    /// [`DatabricksError::WorkspaceChanged`] when both URLs name different `o=` workspaces, or
-    /// see [`WebContext::new`] for `url` itself.
+    /// [`DatabricksError::WorkspaceChanged`] when both URLs name different `o=` workspaces, or see [`WebContext::new`] for `url` itself.
     pub fn navigating(&self, url: &Url) -> Result<Self, DatabricksError> {
         let target = Self::new(url, &self.configuration)?;
         if let (Some(current), Some(next)) =
@@ -157,8 +135,7 @@ impl WebContext {
         &self.page_url
     }
 
-    /// `SHA-256("omnigent.databricks.web.v1:" + account)`, truncated to 16 bytes with the UUID
-    /// version (8) and variant bits set.
+    /// `SHA-256("omnigent.databricks.web.v1:" + account)`, truncated to 16 bytes with the UUID version (8) and variant bits set.
     #[must_use]
     pub fn store_identifier(&self) -> StoreIdentifier {
         let digest = Sha256::digest(format!(
@@ -175,7 +152,6 @@ impl WebContext {
     }
 }
 
-/// Lower-case hex SHA-256 of the URL's serialization.
 fn fingerprint(url: &Url) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut hex = String::with_capacity(64);
@@ -190,10 +166,6 @@ fn fingerprint(url: &Url) -> String {
 }
 
 /// Which web-data strategy a URL uses.
-///
-/// `generic` for non-workspace servers, the store identifier for a workspace, and
-/// `invalid-workspace:<fingerprint>` when the workspace URL was rejected (so a failed context is
-/// never confused with a valid one).
 #[must_use]
 pub fn context_identity(
     url: &Url,
@@ -227,23 +199,18 @@ pub fn server_label(url: &Url, context: Option<&WebContext>) -> String {
     }
 }
 
-/// A session cookie as the host's cookie store reports it.
-#[derive(Clone, PartialEq, Eq)]
-pub struct SessionCookie {
-    /// Cookie name.
-    pub name: String,
-    /// Cookie value (a credential: `Debug` redacts it).
-    pub value: String,
-    /// Domain attribute; a leading `.` allows subdomains.
-    pub domain: String,
-    /// Path attribute.
-    pub path: String,
-    /// `Secure`.
-    pub secure: bool,
-    /// `HttpOnly`.
-    pub http_only: bool,
-    /// Expiry in ms since the Unix epoch; `None` for a session cookie.
-    pub expires_at_ms: Option<u64>,
+pub_structs! {
+    /// A session cookie as the host's cookie store reports it.
+    #[derive(Clone, PartialEq, Eq)]
+    pub struct SessionCookie {
+        pub name: String => "Cookie name.",
+        pub value: String => "Cookie value (a credential: `Debug` redacts it).",
+        pub domain: String => "Domain attribute; a leading `.` allows subdomains.",
+        pub path: String => "Path attribute.",
+        pub secure: bool => "`Secure`.",
+        pub http_only: bool => "`HttpOnly`.",
+        pub expires_at_ms: Option<u64> => "Expiry in ms since the Unix epoch; `None` for a session cookie.",
+    }
 }
 
 impl fmt::Debug for SessionCookie {
@@ -268,8 +235,7 @@ impl SessionCookie {
             .map_or_else(|| domain.clone(), str::to_owned)
     }
 
-    /// Whether the cookie would be sent to `url` at `now_ms`: domain (exact, or a subdomain for
-    /// a leading-dot domain), path on a segment boundary, `Secure` only over https, unexpired.
+    /// Whether the cookie would be sent to `url` at `now_ms`: domain (exact, or a subdomain for a leading-dot domain), path on a segment boundary, `Secure` only over https, unexpired.
     #[must_use]
     pub fn applies_to(&self, url: &Url, now_ms: u64) -> bool {
         let Some(host) = url.host_str().map(str::to_ascii_lowercase) else {
@@ -302,20 +268,16 @@ impl SessionCookie {
     }
 }
 
-/// A created workspace session: the page to load, the cookies to install, and the origins the
-/// web view may stay on.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WorkspaceSession {
-    /// The page to load after installing the cookies.
-    pub page_url: Url,
-    /// Cookie updates to install in the context's store.
-    pub cookies: Vec<SessionCookie>,
-    /// Workspace origins (`https://host`) this session may navigate within.
-    pub allowed_origins: BTreeSet<String>,
-    /// The client configuration.
-    pub configuration: OAuthConfiguration,
-    /// The `o=` workspace the session is bound to, when known.
-    pub workspace_id: Option<String>,
+pub_structs! {
+    /// A created workspace session: the page to load, the cookies to install, and the origins the web view may stay on.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct WorkspaceSession {
+        pub page_url: Url => "The page to load after installing the cookies.",
+        pub cookies: Vec<SessionCookie> => "Cookie updates to install in the context's store.",
+        pub allowed_origins: BTreeSet<String> => "Workspace origins (`https://host`) this session may navigate within.",
+        pub configuration: OAuthConfiguration => "The client configuration.",
+        pub workspace_id: Option<String> => "The `o=` workspace the session is bound to, when known.",
+    }
 }
 
 impl WorkspaceSession {
@@ -347,8 +309,7 @@ impl WorkspaceSession {
         self.page_scope(url).is_some() && is_login_path(&decoded_path(url))
     }
 
-    /// Whether `url` is this session's logout navigation (`/auth/logout`, `/logout`, or
-    /// `/login.html?logout=1`), handled as local sign-out.
+    /// Whether `url` is this session's logout navigation (`/auth/logout`, `/logout`, or `/login.html?logout=1`), handled as local sign-out.
     #[must_use]
     pub fn is_sign_out_url(&self, url: &Url) -> bool {
         if self.page_scope(url).is_none() {
@@ -365,9 +326,7 @@ impl WorkspaceSession {
                 .is_some_and(|items| query::values(&items, "logout").contains(&Some("1")))
     }
 
-    /// `url` normalized onto the bound workspace (https, canonical host, default port, and this
-    /// session's `o=` when the page omits it), or `None` for other workspaces, login paths, and
-    /// insecure URLs.
+    /// `url` normalized onto the bound workspace (https, canonical host, default port, and this session's `o=` when the page omits it), or `None` for other workspaces, login paths, and insecure URLs.
     #[must_use]
     pub fn navigation_url(&self, url: &Url) -> Option<Url> {
         let scope = self.page_scope(url)?;
@@ -393,8 +352,7 @@ impl WorkspaceSession {
             .map(|host| format!("https://{}", host.to_ascii_lowercase()))
     }
 
-    /// Whether `installed` (the store's cookies after installation) holds a live, `Secure`,
-    /// `HttpOnly` [`SESSION_COOKIE_NAME`] cookie for the page that is one this session issued.
+    /// Whether `installed` (the store's cookies after installation) holds a live, `Secure`, `HttpOnly` [`SESSION_COOKIE_NAME`] cookie for the page that is one this session issued.
     #[must_use]
     pub fn has_installed_session_cookie(&self, installed: &[SessionCookie], now_ms: u64) -> bool {
         installed.iter().any(|cookie| {

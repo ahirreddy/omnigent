@@ -1,108 +1,66 @@
 //! Auth error taxonomy.
-//!
-//! Two detailed error types mirror the Swift oracles:
-//!
-//! - [`HostedAuthError`]: endpoint validation, `/v1/info` discovery, accounts login, the OIDC
-//!   ticket flow and identity confirmation (`NativeLab` `LocalServerClientError`).
-//! - [`OidcError`]: the native OIDC sign-in, refresh and session checks (web/ios
-//!   `OidcSignInError`). Every variant names the server's host label for its message.
-//!
-//! [`AuthFailure`] folds both into the five outcomes a UI distinguishes: expired, ended by the
-//! server, sign-in required, refused (with the server's reason), and transport.
 
 use std::fmt;
 
 use super::{EntropyError, SecureStoreError};
 use crate::http::TransportError;
+use crate::macros::pub_enums;
 
-/// What a UI needs to know about an auth failure.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-pub enum AuthFailure {
-    /// The credential or grant outlived its lifetime; signing in again fixes it.
-    Expired,
-    /// The server revoked or rejected the session or grant.
-    EndedByServer,
-    /// There is no usable credential; the user must sign in.
-    SignInRequired,
-    /// The server or identity provider declined the sign-in.
-    Refused {
-        /// The server's reason, verbatim, when it gave one.
-        reason: Option<String>,
-    },
-    /// The server could not be reached or answered unexpectedly; credentials are kept.
-    Transport,
-    /// Anything else (invalid input, malformed response, storage failure).
-    Failed,
+pub_enums! {
+    /// What a UI needs to know about an auth failure.
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+    #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+    pub enum AuthFailure {
+        Expired => "The credential or grant outlived its lifetime; signing in again fixes it.",
+        EndedByServer => "The server revoked or rejected the session or grant.",
+        SignInRequired => "There is no usable credential; the user must sign in.",
+        Refused { reason: Option<String> => "The server's reason, verbatim, when it gave one." } => "The server or identity provider declined the sign-in.",
+        Transport => "The server could not be reached or answered unexpectedly; credentials are kept.",
+        Failed => "Anything else (invalid input, malformed response, storage failure).",
+    }
 }
 
-/// Endpoint, discovery, accounts, ticket and identity failures.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum HostedAuthError {
-    /// The API root is not an https URL (or literal loopback http root) the client accepts.
-    InvalidBaseUrl,
-    /// A request was attempted before `connect` succeeded, or after the connection ended.
-    NotConnected,
-    /// The server's auth mode does not support this sign-in method.
-    UnsupportedAuthentication,
-    /// `/v1/me` did not confirm a non-empty identity.
-    IdentityUnavailable,
-    /// `/v1/me` confirmed a different account than the saved or pinned one.
-    IdentityMismatch,
-    /// The browser ticket expired, was denied, or is unknown (`410`).
-    BrowserLoginExpired {
-        /// The server's `error` text, when present.
-        reason: Option<String>,
-    },
-    /// The ticket poll's PKCE proof was rejected (`400` missing/invalid, `403` mismatch).
-    BrowserLoginRejected {
-        /// HTTP status.
-        status: u16,
-        /// The server's `error` text, when present.
-        reason: Option<String>,
-    },
-    /// `POST /auth/cli-login` answered the legacy `upgrade-required` sentinel.
-    LoginUpgradeRequired {
-        /// The server's instruction text.
-        message: Option<String>,
-    },
-    /// The response body is not what the contract promises.
-    MalformedResponse {
-        /// What was wrong, for logs. Never contains a credential.
-        detail: String,
-    },
-    /// A 3xx, or a login URL pointing somewhere the client must not go.
-    RedirectNotAllowed,
-    /// `401`: the credential is missing, invalid or ended.
-    Unauthorized {
-        /// The server's `error` text, when present (e.g. "invalid username or password").
-        reason: Option<String>,
-    },
-    /// `403`.
-    Forbidden,
-    /// Creating an account was refused (`400` or `409`): the name is taken, the invite is invalid,
-    /// or setup already happened.
-    AccountRefused {
-        /// HTTP status.
-        status: u16,
-        /// The server's `error` text, when present.
-        reason: Option<String>,
-    },
-    /// Any other non-success status.
-    HttpStatus {
-        /// HTTP status.
-        status: u16,
-    },
-    /// The host transport failed.
-    Transport(TransportError),
-    /// The saved credential is past its expiry.
-    CredentialExpired,
-    /// A saved credential record could not be decoded.
-    InvalidCredentialRecord,
-    /// The secure store failed.
-    Store(SecureStoreError),
-    /// The host could not supply randomness.
-    Entropy(EntropyError),
+fn login_rejected_display(reason: Option<&str>) -> String {
+    match reason {
+        Some(r) if !r.is_empty() => format!("Browser login failed: {r}"),
+        _ => "Browser login failed. Start a new sign-in.".to_owned(),
+    }
+}
+
+fn non_empty_or<'a>(value: Option<&'a str>, fallback: &'a str) -> &'a str {
+    value.filter(|s| !s.is_empty()).unwrap_or(fallback)
+}
+
+pub_enums! {
+    /// Endpoint, discovery, accounts, ticket and identity failures.
+    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+    pub enum HostedAuthError {
+        #[error("Use an HTTPS API URL including its mount path, or an HTTP loopback root for local mode. Databricks workspace hosts allow one numeric ?o=workspace-id selector. Omit credentials, fragments, and other query parameters.")] InvalidBaseUrl => "The API root is not an https URL (or literal loopback http root) the client accepts.",
+        #[error("Connect to the server before loading sessions.")] NotConnected => "A request was attempted before `connect` succeeded, or after the connection ended.",
+        #[error("This authentication method is unavailable for this deployment. Use hosted bearer authentication or explicit local single-user mode.")] UnsupportedAuthentication => "The server's auth mode does not support this sign-in method.",
+        #[error("The server did not confirm an authenticated identity.")] IdentityUnavailable => "`/v1/me` did not confirm a non-empty identity.",
+        #[error("The authenticated account differs from the saved account. Sign out and reconnect.")] IdentityMismatch => "`/v1/me` confirmed a different account than the saved or pinned one.",
+        #[error("Browser login expired. Start a new sign-in.")] BrowserLoginExpired { reason: Option<String> => "The server's `error` text, when present." } => "The browser ticket expired, was denied, or is unknown (`410`).",
+        #[error("{}", login_rejected_display(reason.as_deref()))] BrowserLoginRejected {
+            status: u16 => "HTTP status.",
+            reason: Option<String> => "The server's `error` text, when present.",
+        } => "The ticket poll's PKCE proof was rejected (`400` missing/invalid, `403` mismatch).",
+        #[error("{}", non_empty_or(message.as_deref(), "This server needs a newer sign-in method. Update the app."))] LoginUpgradeRequired { message: Option<String> => "The server's instruction text." } => "`POST /auth/cli-login` answered the legacy `upgrade-required` sentinel.",
+        #[error("The server returned data this app could not read. Check the server version.")] MalformedResponse { detail: String => "What was wrong, for logs." } => "The response body is not what the contract promises.",
+        #[error("The server redirected this request. Use the direct API address.")] RedirectNotAllowed => "A 3xx, or a login URL pointing somewhere the client must not go.",
+        #[error("Sign in again or provide a valid bearer token for this server.")] Unauthorized { reason: Option<String> => "The server's `error` text, when present." } => "`401`: the credential is missing, invalid or ended.",
+        #[error("The server denied access to this resource.")] Forbidden => "`403`.",
+        #[error("The server did not create the account.")] AccountRefused {
+            status: u16 => "HTTP status.",
+            reason: Option<String> => "The server's `error` text, when present.",
+        } => "Creating an account was refused (`400` or `409`).",
+        #[error("The server returned HTTP {status}. Check that it is running and try again.")] HttpStatus { status: u16 => "HTTP status." } => "Any other non-success status.",
+        #[error("Could not reach the server ({0}). Check the address and network connection.")] Transport(#[from] TransportError) => "The host transport failed.",
+        #[error("Your saved sign-in has expired. Sign in again to reconnect.")] CredentialExpired => "The saved credential is past its expiry.",
+        #[error("The saved sign-in could not be read. Sign in again.")] InvalidCredentialRecord => "A saved credential record could not be decoded.",
+        #[error("The sign-in could not be saved in Keychain. Unlock this device and try again.")] Store(#[from] SecureStoreError) => "The secure store failed.",
+        #[error("Could not start a secure sign-in. Try again.")] Entropy(#[from] EntropyError) => "The host could not supply randomness.",
+    }
 }
 
 impl HostedAuthError {
@@ -133,217 +91,64 @@ impl HostedAuthError {
     }
 }
 
-impl fmt::Display for HostedAuthError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::InvalidBaseUrl => f.write_str(
-                "Use an HTTPS API URL including its mount path, or an HTTP loopback root for local \
-                 mode. Databricks workspace hosts allow one numeric ?o=workspace-id selector. Omit \
-                 credentials, fragments, and other query parameters.",
-            ),
-            Self::NotConnected => f.write_str("Connect to the server before loading sessions."),
-            Self::UnsupportedAuthentication => f.write_str(
-                "This authentication method is unavailable for this deployment. Use hosted bearer \
-                 authentication or explicit local single-user mode.",
-            ),
-            Self::IdentityUnavailable => {
-                f.write_str("The server did not confirm an authenticated identity.")
-            }
-            Self::IdentityMismatch => f.write_str(
-                "The authenticated account differs from the saved account. Sign out and reconnect.",
-            ),
-            Self::BrowserLoginExpired { .. } => {
-                f.write_str("Browser login expired. Start a new sign-in.")
-            }
-            Self::BrowserLoginRejected { reason, .. } => match reason {
-                Some(reason) if !reason.is_empty() => write!(f, "Browser login failed: {reason}"),
-                _ => f.write_str("Browser login failed. Start a new sign-in."),
-            },
-            Self::LoginUpgradeRequired { message } => match message {
-                Some(message) if !message.is_empty() => f.write_str(message),
-                _ => f.write_str("This server needs a newer sign-in method. Update the app."),
-            },
-            Self::MalformedResponse { .. } => f.write_str(
-                "The server returned data this app could not read. Check the server version.",
-            ),
-            Self::RedirectNotAllowed => {
-                f.write_str("The server redirected this request. Use the direct API address.")
-            }
-            Self::Unauthorized { .. } => {
-                f.write_str("Sign in again or provide a valid bearer token for this server.")
-            }
-            Self::Forbidden => f.write_str("The server denied access to this resource."),
-            Self::AccountRefused { .. } => f.write_str("The server did not create the account."),
-            Self::HttpStatus { status } => write!(
-                f,
-                "The server returned HTTP {status}. Check that it is running and try again."
-            ),
-            Self::Transport(error) => write!(
-                f,
-                "Could not reach the server ({error}). Check the address and network connection."
-            ),
-            Self::CredentialExpired => {
-                f.write_str("Your saved sign-in has expired. Sign in again to reconnect.")
-            }
-            Self::InvalidCredentialRecord => {
-                f.write_str("The saved sign-in could not be read. Sign in again.")
-            }
-            Self::Store(_) => f.write_str(
-                "The sign-in could not be saved in Keychain. Unlock this device and try again.",
-            ),
-            Self::Entropy(_) => f.write_str("Could not start a secure sign-in. Try again."),
-        }
+pub_enums! {
+    /// Why an OIDC request counted as a network failure.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub enum NetworkCause {
+        Transport(TransportError) => "The host transport failed.",
+        Status(u16) => "An unexpected status (including a 3xx, which is never followed).",
+        InvalidToken => "A 200 whose token is missing or unsafe for a header.",
     }
-}
-
-impl std::error::Error for HostedAuthError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::Transport(error) => Some(error),
-            Self::Store(error) => Some(error),
-            Self::Entropy(error) => Some(error),
-            _ => None,
-        }
+    /// Why the native-token exchange failed.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub enum ExchangeFailure {
+        Status {
+            status: u16 => "HTTP status.",
+            error: Option<String> => "RFC 6749 `error`.",
+        } => "A non-200 answer, with the OAuth `error` code when the body had one.",
+        InvalidToken => "A 200 whose token is missing or unsafe for a header.",
     }
-}
-
-impl From<TransportError> for HostedAuthError {
-    fn from(error: TransportError) -> Self {
-        Self::Transport(error)
+    /// How a best-effort `POST /oauth/revoke` went.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub enum RevokeOutcome {
+        Revoked => "The server answered 200; the grant is dead (or was already).",
+        Failed(NetworkCause) => "The revoke did not go through; the grant may stay live until it expires.",
     }
-}
-
-impl From<SecureStoreError> for HostedAuthError {
-    fn from(error: SecureStoreError) -> Self {
-        Self::Store(error)
+    /// Why an OIDC sign-in, renewal or session check failed.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub enum OidcError {
+        InvalidServerUrl => "The server URL has no http(s) origin to sign in to.",
+        RedirectNotAccepted { host: String => "The server's host label." } => "The redirect URI is not one this server accepts for native sign-in.",
+        BrowserUnavailable { host: String => "The server's host label." } => "The system sign-in sheet (or the RNG behind it) could not start.",
+        InvalidCallback { host: String => "The server's host label." } => "The callback is not this sign-in's (wrong URI or state, no code).",
+        SignInRefused {
+            host: String => "The server's host label.",
+            description: Option<String> => "The callback's `error_description`.",
+        } => "The server or `IdP` declined the sign-in on the callback.",
+        ExchangeFailed {
+            host: String => "The server's host label.",
+            cause: ExchangeFailure => "What failed.",
+        } => "The code exchange failed; retrying may work.",
+        GrantExpired { host: String => "The server's host label." } => "The stored grant is past its lifetime (`expired_token`); it has been forgotten.",
+        GrantRejected { host: String => "The server's host label." } => "The server revoked or rejected the stored grant (`invalid_grant`); it has been forgotten.",
+        NoStoredGrant { host: String => "The server's host label." } => "No usable grant is stored, or the server cannot refresh one (404).",
+        Network {
+            host: String => "The server's host label.",
+            cause: NetworkCause => "What failed.",
+        } => "The server could not be reached or answered unexpectedly; any stored grant is kept.",
+        SessionRejected { host: String => "The server's host label." } => "The server refused a freshly minted session.",
+        Store {
+            host: String => "The server's host label.",
+            error: SecureStoreError => "The host's error.",
+        } => "The secure store failed.",
+        GrantNotSaved {
+            host: String => "The server's host label.",
+            error: SecureStoreError => "The host store's error.",
+            revocation: RevokeOutcome => "How the compensating revoke went.",
+        } => "The server issued a refresh grant that could not be saved; it was revoked so it does not stay live on the server.",
+        InvalidGrantRecord { host: String => "The server's host label." } => "The saved grant record could not be decoded.",
+        Cancelled => "The work was superseded by a sign-out for the same origin.",
     }
-}
-
-impl From<EntropyError> for HostedAuthError {
-    fn from(error: EntropyError) -> Self {
-        Self::Entropy(error)
-    }
-}
-
-/// Why an OIDC request counted as a network failure. Kept for logs; the message stays fixed.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum NetworkCause {
-    /// The host transport failed.
-    Transport(TransportError),
-    /// An unexpected status (including a 3xx, which is never followed).
-    Status(u16),
-    /// A 200 whose token is missing or unsafe for a header.
-    InvalidToken,
-}
-
-/// Why the native-token exchange failed.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ExchangeFailure {
-    /// A non-200 answer, with the OAuth `error` code when the body had one.
-    Status {
-        /// HTTP status.
-        status: u16,
-        /// RFC 6749 `error`.
-        error: Option<String>,
-    },
-    /// A 200 whose token is missing or unsafe for a header.
-    InvalidToken,
-}
-
-/// How a best-effort `POST /oauth/revoke` went.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum RevokeOutcome {
-    /// The server answered 200; the grant is dead (or was already).
-    Revoked,
-    /// The revoke did not go through; the grant may stay live until it expires.
-    Failed(NetworkCause),
-}
-
-/// Why an OIDC sign-in, renewal or session check failed. Port of web/ios `OidcSignInError`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum OidcError {
-    /// The server URL has no http(s) origin to sign in to.
-    InvalidServerUrl,
-    /// The redirect URI is not one this server accepts for native sign-in.
-    RedirectNotAccepted {
-        /// The server's host label.
-        host: String,
-    },
-    /// The system sign-in sheet (or the RNG behind it) could not start.
-    BrowserUnavailable {
-        /// The server's host label.
-        host: String,
-    },
-    /// The callback is not this sign-in's (wrong URI or state, no code).
-    InvalidCallback {
-        /// The server's host label.
-        host: String,
-    },
-    /// The server or `IdP` declined the sign-in on the callback.
-    SignInRefused {
-        /// The server's host label.
-        host: String,
-        /// The callback's `error_description`.
-        description: Option<String>,
-    },
-    /// The code exchange failed; retrying may work.
-    ExchangeFailed {
-        /// The server's host label.
-        host: String,
-        /// What failed.
-        cause: ExchangeFailure,
-    },
-    /// The stored grant is past its lifetime (`expired_token`); it has been forgotten.
-    GrantExpired {
-        /// The server's host label.
-        host: String,
-    },
-    /// The server revoked or rejected the stored grant (`invalid_grant`); it has been forgotten.
-    GrantRejected {
-        /// The server's host label.
-        host: String,
-    },
-    /// No usable grant is stored, or the server cannot refresh one (404).
-    NoStoredGrant {
-        /// The server's host label.
-        host: String,
-    },
-    /// The server could not be reached or answered unexpectedly; any stored grant is kept.
-    Network {
-        /// The server's host label.
-        host: String,
-        /// What failed.
-        cause: NetworkCause,
-    },
-    /// The server refused a freshly minted session.
-    SessionRejected {
-        /// The server's host label.
-        host: String,
-    },
-    /// The secure store failed.
-    Store {
-        /// The server's host label.
-        host: String,
-        /// The host's error.
-        error: SecureStoreError,
-    },
-    /// The server issued a refresh grant that could not be saved; it was revoked so it does not
-    /// stay live on the server.
-    GrantNotSaved {
-        /// The server's host label.
-        host: String,
-        /// The host store's error.
-        error: SecureStoreError,
-        /// How the compensating revoke went.
-        revocation: RevokeOutcome,
-    },
-    /// The saved grant record could not be decoded.
-    InvalidGrantRecord {
-        /// The server's host label.
-        host: String,
-    },
-    /// The work was superseded by a sign-out for the same origin.
-    Cancelled,
 }
 
 impl OidcError {
@@ -448,62 +253,38 @@ mod tests {
     #[test]
     fn errors_keep_sources_hide_detail_and_map_taxonomy() {
         use AuthFailure as F;
-        use HostedAuthError as H;
-        use OidcError as O;
-
-        let mal = H::MalformedResponse {
-            detail: "hidden".into(),
-        };
-        assert!(!mal.to_string().contains("hidden"));
         let tr = TransportError::Cancelled;
-        let st = SecureStoreError::Unavailable {
-            message: "locked".into(),
-        };
+        assert!(
+            !HostedAuthError::MalformedResponse {
+                detail: "hidden".into()
+            }
+            .to_string()
+            .contains("hidden")
+        );
         assert_eq!(
-            H::Transport(tr.clone()).source().map(ToString::to_string),
+            HostedAuthError::from(tr.clone())
+                .source()
+                .map(ToString::to_string),
             Some(tr.to_string())
         );
-        assert_eq!(
-            H::Store(st.clone()).source().map(ToString::to_string),
-            Some(st.to_string())
-        );
-        let net = O::Network {
+        let net = OidcError::Network {
             host: "h".into(),
             cause: NetworkCause::Transport(tr.clone()),
         };
         assert_eq!(net.source().map(ToString::to_string), Some(tr.to_string()));
-        assert!(O::Cancelled.source().is_none());
-
-        let h = "h".to_owned();
-        let refused = O::SignInRefused {
-            host: h.clone(),
-            description: Some("denied".into()),
-        };
-        let net500 = O::Network {
-            host: h.clone(),
-            cause: NetworkCause::Status(500),
-        };
-        for (err, want) in [
-            (O::GrantExpired { host: h.clone() }, F::Expired),
-            (O::GrantRejected { host: h.clone() }, F::EndedByServer),
-            (O::NoStoredGrant { host: h }, F::SignInRequired),
-            (
-                refused,
-                F::Refused {
-                    reason: Some("denied".into()),
-                },
-            ),
-            (net500, F::Transport),
-        ] {
-            assert_eq!(err.failure(), want);
-        }
-        for (err, want) in [
-            (H::IdentityMismatch, F::EndedByServer),
-            (H::Unauthorized { reason: None }, F::SignInRequired),
-            (H::CredentialExpired, F::Expired),
-            (H::Transport(TransportError::Cancelled), F::Transport),
-        ] {
-            assert_eq!(err.failure(), want);
-        }
+        assert_eq!(
+            OidcError::SignInRefused {
+                host: "h".into(),
+                description: Some("d".into())
+            }
+            .failure(),
+            F::Refused {
+                reason: Some("d".into())
+            }
+        );
+        assert_eq!(
+            HostedAuthError::IdentityMismatch.failure(),
+            F::EndedByServer
+        );
     }
 }

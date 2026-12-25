@@ -1,5 +1,4 @@
-//! Server-side session search (`GET /v1/sessions?search_query=`), for the command palette's
-//! title matches beyond the loaded list and its "In messages" group.
+//! Server-side session search (`GET /v1/sessions?search_query=`), for the command palette's title matches beyond the loaded list and its "In messages" group.
 
 use omnigent_protocol::FromWire;
 use omnigent_protocol::sessions::SessionList;
@@ -28,17 +27,10 @@ impl SearchScope {
 }
 
 impl<T: HttpTransport> ClientCore<T> {
-    /// The first `limit` sessions matching `query` in `scope`, archived included, most recent
-    /// first. The results are not cached, so a snippet never replaces a list row's preview.
+    /// The first `limit` sessions matching `query` in `scope`, archived included, most recent first.
     ///
     /// # Errors
-    ///
-    /// [`SessionError::InvalidPageLimit`] before any request; the read errors;
-    /// [`SessionError::MalformedResponse`]. A blank query returns nothing without a request.
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
+    /// [`SessionError::InvalidPageLimit`] before any request; the read errors; [`SessionError::MalformedResponse`].
     pub async fn search_sessions(
         &self,
         query: &str,
@@ -53,12 +45,7 @@ impl<T: HttpTransport> ClientCore<T> {
     /// The latest sessions for the palette, including archived sessions, without changing the sidebar.
     ///
     /// # Errors
-    ///
     /// Returns page validation, transport, or projection errors.
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     pub async fn recent_palette_sessions(
         &self,
         limit: u32,
@@ -68,18 +55,10 @@ impl<T: HttpTransport> ClientCore<T> {
         result.map(|page| page.sessions)
     }
 
-    /// The page after `after` (the first when `None`) of up to `limit` sessions matching
-    /// `query` in `scope`, archived ones only when `include_archived`, most recent first.
+    /// The page after `after` (the first when `None`) of up to `limit` sessions matching `query` in `scope`, archived ones only when `include_archived`, most recent first.
     ///
     /// # Errors
-    ///
-    /// [`SessionError::InvalidPageLimit`] and [`SessionError::InvalidPagination`] before any
-    /// request; the read errors; [`SessionError::MalformedResponse`]. A blank query returns an
-    /// empty last page without a request.
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
+    /// [`SessionError::InvalidPageLimit`] and [`SessionError::InvalidPagination`] before any request; the read errors; [`SessionError::MalformedResponse`].
     pub async fn search_session_page(
         &self,
         query: &str,
@@ -95,10 +74,6 @@ impl<T: HttpTransport> ClientCore<T> {
         result
     }
 
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     async fn search(
         &self,
         filter: Option<(&str, SearchScope)>,

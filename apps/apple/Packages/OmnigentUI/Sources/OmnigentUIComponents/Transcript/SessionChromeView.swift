@@ -9,8 +9,6 @@ public import OmnigentPlatform
 #endif
 
 extension NativeViewContext {
-  /// The window shows its session's toolbar controls and right panel around its tabs
-  /// (``SessionChrome``), so a conversation inside shows neither.
   var hostsSessionChrome: Bool {
     get { self[HostsSessionChromeOption.self] }
     set { self[HostsSessionChromeOption.self] = newValue }
@@ -21,9 +19,7 @@ extension NativeViewContext {
   }
 }
 
-/// A session's toolbar controls (Agent info, the session menu, Share and the right-panel
-/// toggle, with the Chat / Terminal switch where no tab carries it) and its right panel, with
-/// what they act on.
+/// Session toolbar controls and right-panel presentation state.
 public struct SessionChrome {
   let state: ConversationViewState
   let extras: ConversationExtras
@@ -42,18 +38,13 @@ public struct SessionChrome {
     inspectorWidth: NativeValue<CGFloat?>? = nil,
     inspectorTab: NativeValue<InspectorTab>, fork: NativeValue<ForkViewState?>
   ) {
-    self.state = state
-    self.extras = extras
+    (self.state, self.extras) = (state, extras)
     self.actions = actions
-    self.mode = mode
-    self.showsInspector = showsInspector
-    self.inspectorWidth = inspectorWidth
-    self.inspectorTab = inspectorTab
-    self.fork = fork
+    (self.mode, self.showsInspector) = (mode, showsInspector)
+    (self.inspectorWidth, self.inspectorTab, self.fork) = (inspectorWidth, inspectorTab, fork)
   }
 }
 extension SessionChrome {
-  /// Shows the right panel on `tab`, setting aside any open file or diff.
   func showPanel(_ tab: InspectorTab) {
     if let show = extras.showPanelTab {
       show(tab)
@@ -63,7 +54,6 @@ extension SessionChrome {
       showsInspector.wrappedValue = true
     }
   }
-
   var creatorAction: TabMenuEntry.Item? {
     guard let open = actions.openSession, let creator = extras.menuContext.createdBy,
       !creator.id.isEmpty, creator.id != state.header.id
@@ -76,7 +66,6 @@ extension SessionChrome {
       creator.title?.trimmingCharacters(in: .whitespacesAndNewlines))
     return item
   }
-
   func appendSessionActions(
     to menu: inout [TabMenuEntry], in context: NativeViewContext,
     showLogs: @escaping @MainActor () -> Void
@@ -140,8 +129,6 @@ extension SessionRowMenu.Entry {
   }
 }
 
-// MARK: - SessionChromeView
-
 /// One owner for a window's selected session, or for an independent conversation.
 public final class SessionChromeView: NativeSlot {
   private let ownsSession: Bool
@@ -184,17 +171,13 @@ public final class SessionChromeView: NativeSlot {
       if attached { self?.watch() } else { self?.observation.cancel() }
     }
   }
-
-  @available(*, unavailable)
   required init?(coder: NSCoder) { nil }
 
   /// Applies the selected session and an optional window-wide panel binding.
   public func update(
     _ chrome: SessionChrome?, panelShown: NativeValue<Bool>? = nil, in context: NativeViewContext
   ) {
-    self.chrome = chrome
-    self.panelShown = panelShown
-    self.context = context
+    (self.chrome, self.panelShown, self.context) = (chrome, panelShown, context)
     self.context.presentationAnchor = self
     if cachedDefaults !== context.settingsDefaults {
       cachedDefaults = context.settingsDefaults
@@ -210,7 +193,6 @@ public final class SessionChromeView: NativeSlot {
     var overview: Bool
     var fork: ForkViewState?
   }
-
   private func watch() {
     let session = chrome
     let shown = panelShown ?? session?.showsInspector ?? noPanel
@@ -222,11 +204,9 @@ public final class SessionChromeView: NativeSlot {
       self?.display(display, shown: shown)
     }
   }
-
   private var layoutWidth: LayoutWidth { context.layoutWidth }
   private var hasHinge: Bool { context.hasDeviceHinge }
   private var tabsInTitlebar: Bool { context.tabsInTitlebar }
-
   private var dockedOverview: NativeValue<Bool>? {
     guard context.offersSessionOverview, !hasHinge, let chrome, chrome.mode.value == .chat,
       !(panelShown ?? chrome.showsInspector).value, !viewingLogs,
@@ -239,7 +219,6 @@ public final class SessionChromeView: NativeSlot {
         defaults.set(opened ? "open" : "closed", forKey: overviewKey)
       })
   }
-
   private func display(_ display: Display, shown: NativeValue<Bool>) {
     var nested = context
     nested.hostsSessionChrome = true
@@ -289,7 +268,6 @@ public final class SessionChromeView: NativeSlot {
     row.requestLayout()
     if contentIsAttached { syncSheet(fork: display.fork) }
   }
-
   private func updateToolbar(_ items: ConversationToolbarItems?) {
     if context.publishConversationToolbar == nil, let items, context.isShownTabPane {
       if let view = toolbar.content {
@@ -330,7 +308,6 @@ extension SessionChromeView {
         body: { sheet in ForkSheet(state: fork, actions: actions).makeView(in: sheet) })
     }
   }
-
   private func share() {
     guard let value = chrome?.extras.share, sheet == nil else { return }
     sharing = true
@@ -340,7 +317,6 @@ extension SessionChromeView {
     }
     if sheet != nil { chrome?.extras.shareOpened?() }
   }
-
   private func logs() {
     guard let source = chrome?.extras.executionLogs, sheet == nil else { return }
     viewingLogs = true
@@ -349,7 +325,6 @@ extension SessionChromeView {
     }
     watch()
   }
-
   private func present(
     title: String, size: CGSize, onDismiss: @escaping @MainActor () -> Void = {},
     body: (NativeViewContext) -> NativeView
@@ -370,21 +345,15 @@ extension SessionChromeView {
       })
     if sheet == nil { clearSheet() }
   }
-
   private func clearSheet() {
-    sheet = nil
-    sheetContext = nil
+    (sheet, sheetContext) = (nil, nil)
     sheetContent = nil
-    sheetSession = nil
-    forkID = nil
-    sharing = false
-    viewingLogs = false
+    (sheetSession, forkID, sharing, viewingLogs) = (nil, nil, false, false)
   }
 }
 
 extension SessionChromeView {
   private enum Prompt { case rename, delete, stop, leave }
-
   private func prompt(_ prompt: Prompt, _ session: SessionSummary) {
     guard let chrome else { return }
     SessionMenuDialogs(
@@ -393,24 +362,16 @@ extension SessionChromeView {
       confirmingDelete: .local(prompt == .delete ? session : nil),
       confirmingLeave: .local(prompt == .leave ? session : nil),
       confirmingStop: .local(prompt == .stop ? session : nil),
-      actions: chrome.extras.sessionActions,
-      branch: chrome.extras.menuContext.branch
+      actions: chrome.extras.sessionActions, branch: chrome.extras.menuContext.branch
     ).present(in: context)
   }
-
-  /// Only a chat whose harness has a terminal offers the terminal view.
   private func offersTerminal(_ chrome: SessionChrome) -> Bool {
     chrome.state.terminalAvailable && context.offersTerminalView
   }
-
-  /// The session's chat tab in the titlebar's strip carries the Chat / Terminal switch.
   private var tabCarriesViewSwitch: Bool { tabsInTitlebar && context.tabCarriesViewSwitch }
-
-  /// The Chat / Terminal switch shows among the trailing toolbar items, beside the tabs.
   private func showsViewSwitch(_ chrome: SessionChrome) -> Bool {
     offersTerminal(chrome) && tabsInTitlebar && layoutWidth == .regular && !tabCarriesViewSwitch
   }
-
   private func trailingItems(_ chrome: SessionChrome) -> Int {
     TitlebarTrailingItems.count(
       chrome.state, hasShare: chrome.extras.share != nil, tabsInTitlebar: tabsInTitlebar,
@@ -418,13 +379,10 @@ extension SessionChromeView {
       + (showsViewSwitch(chrome) ? TitlebarTrailingItems.viewSwitch : 0)
       + (showsTerminalSplit(chrome) ? TerminalSplitToolbarItems.width : 0)
   }
-
-  /// The Terminal view shows its split actions among the trailing items.
   private func showsTerminalSplit(_ chrome: SessionChrome) -> Bool {
     chrome.extras.terminalSplit != nil && offersTerminal(chrome) && layoutWidth == .regular
       && chrome.mode.wrappedValue == .terminal
   }
-
   private func toolbarItems(_ chrome: SessionChrome) -> ConversationToolbarItems {
     let creator = chrome.creatorAction
     return ConversationToolbarItems(
@@ -439,7 +397,6 @@ extension SessionChromeView {
       creatorAction: creator,
       titleMenu: { [weak self] in self?.titleMenu(chrome, creator: creator) ?? [] })
   }
-
   private func titleMenu(_ chrome: SessionChrome, creator: TabMenuEntry.Item?) -> [TabMenuEntry] {
     let state = chrome.state
     var menu = [TabMenuEntry]()
@@ -469,9 +426,7 @@ extension SessionChromeView {
     if hasHinge || layoutWidth == .compact {
       let panels = CompactPanelItems(
         labels: InspectorTabLabels(state: state, slots: chrome.extras.slots)
-      ) {
-        chrome.showPanel($0)
-      }
+      ) { chrome.showPanel($0) }
       menu += [.divider, .submenu("Right Panel", panels.entries, symbol: "sidebar.trailing")]
     }
     menu += transcriptTitleMenuItems(
@@ -480,13 +435,9 @@ extension SessionChromeView {
         openAppearance: context.openAppearanceSettings))
     return menu
   }
-
-  /// The sidebar row's menu for this session (as the web's header menu mirrors its row), with
-  /// Share opening this chrome's sheet.
   private func sessionMenu(_ summary: SessionSummary, _ chrome: SessionChrome) -> SessionRowMenu {
     var actions = chrome.extras.sessionActions
     actions.share = nil
-    // Nests are the sidebar's, as on the web; the header files into projects only.
     actions.moveToNest = nil
     if chrome.extras.share != nil {
       let present: @MainActor (SessionSummary) -> Void = { [weak self] _ in self?.share() }
@@ -506,28 +457,22 @@ extension SessionChromeView {
   }
 }
 
-// MARK: - SessionHeaderParts
-
-/// A sub-agent or side chat links back to its parent above the transcript.
 struct SessionOriginBar {
   enum Relation {
     case subagentOf
     case sideChatOf
-
     var label: String {
       switch self {
       case .subagentOf: "Sub-agent of"
       case .sideChatOf: "Side chat of"
       }
     }
-
     var help: String {
       switch self {
       case .subagentOf: "Go back to the session that started this sub-agent"
       case .sideChatOf: "Go back to the conversation this side chat is about"
       }
     }
-
     var identifier: String {
       switch self {
       case .subagentOf: "session-open-parent"
@@ -535,11 +480,9 @@ struct SessionOriginBar {
       }
     }
   }
-
   let relation: Relation
   let origin: CreatingSession
   let open: @MainActor (String) -> Void
-
   func makeView(in context: NativeViewContext) -> NativeView {
     let stack = NativeStack(.vertical)
     let line = NativeStack(
@@ -551,19 +494,7 @@ struct SessionOriginBar {
     let button = ContentAction(origin.title ?? "another session", in: context) { open(origin.id) }
     button.identify(relation.identifier)
     button.explain(relation.help)
-    #if os(macOS)
-      button.font = context.font(.caption1)
-      button.lineBreakMode = .byTruncatingTail
-      button.alignment = .left
-    #else
-      button.contentHorizontalAlignment = .leading
-      button.configuration?.titleLineBreakMode = .byTruncatingTail
-      button.configuration?.titleTextAttributesTransformer = .init { incoming in
-        var attributes = incoming
-        attributes.font = context.font(.caption1)
-        return attributes
-      }
-    #endif
+    button.styleCaptionLink(font: context.font(.caption1))
     line.append(button, share: 1)
     stack.backdrop = ThemeBackdrop(.canvas, in: context)
     stack.append(line)
@@ -572,37 +503,25 @@ struct SessionOriginBar {
   }
 }
 
-// MARK: - SessionOriginViews
-
-/// A message another session sent with `sys_session_message`, as the web shows it by default:
-/// collapsed to "From @sender" and its first line until the reader opens it.
 nonisolated enum SessionOrigin {
-  /// Where the reader's open or closed choice for message `rowID` is kept.
   static func disclosureKey(_ rowID: String) -> String { "origin-\(rowID)" }
-
-  /// The first non-blank line of `text`, which a collapsed message shows.
   static func preview(_ text: String) -> String {
     text.split(separator: "\n", omittingEmptySubsequences: false)
       .first { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
       .map(String.init) ?? ""
   }
-
-  /// The sender's name as the line shows it: its title, "Untitled session" for a blank one.
   static func name(_ title: String?) -> String? {
     guard let title else { return nil }
     return title.isEmpty ? "Untitled session" : title
   }
 }
 
-/// "From @sender" over a message another session sent (the web's `SessionMessageOriginLine`).
-/// The sender opens its session; one this app can't name reads "another session".
 struct SessionOriginLine {
   let sessionID: String
   var verb = "From"
   var symbol = "arrow.turn.down.right"
   var identifier = "message-origin"
   var stacksRecipient = false
-
   func makeView(in context: NativeViewContext) -> NativeView {
     let actions = context.conversationActions
     let line = NativeStack(
@@ -633,7 +552,6 @@ struct SessionOriginLine {
 struct SessionOriginHeader {
   let sessionID: String
   let collapse: @MainActor () -> Void
-
   func makeView(in context: NativeViewContext) -> NativeView {
     NativeStack(
       .horizontal, spacing: Theme.Spacing.medium, alignment: .center,
@@ -650,7 +568,6 @@ struct CollapsedSessionMessage {
   let sessionID: String
   let preview: String
   let expand: @MainActor () -> Void
-
   func makeView(in context: NativeViewContext) -> NativeView {
     let line = NativeStack(.horizontal, spacing: Theme.Spacing.small, alignment: .center)
     line.append(SessionOriginLine(sessionID: sessionID).makeView(in: context))
@@ -663,17 +580,13 @@ struct CollapsedSessionMessage {
 }
 
 extension MessageRowView {
-  /// Who VoiceOver says sent the message.
   var speaker: String {
     if row.originSessionId != nil { return "Another session said" }
     return decoration.showsAvatar ? "\(row.author ?? "Someone") said" : "You said"
   }
 }
 
-// MARK: - ChatTasksPreview
-
-/// The chat's one-line task preview (the web's `ChatTasksPreview`): "Tasks 3/7 · Profiling the
-/// request".
+/// Summary of session tasks displayed in the preview bar above the transcript.
 nonisolated public struct ChatTasksPreviewState: Hashable, Sendable {
   /// The words that lead a task waiting for the user.
   public static let waitingForYou = "Waiting for you"
@@ -689,16 +602,11 @@ nonisolated public struct ChatTasksPreviewState: Hashable, Sendable {
 
   /// Creates a task preview state.
   public init(finished: Int, total: Int, text: String?, planName: String?) {
-    self.finished = finished
-    self.total = total
+    (self.finished, self.total) = (finished, total)
     self.text = text
     self.planName = planName
   }
-
-  /// A task waits for the user, which the line names first.
   var isWaiting: Bool { text?.hasPrefix("\(Self.waitingForYou):") == true }
-
-  /// What VoiceOver reads.
   var accessibilityLabel: String {
     let plan = planName.map { " for \($0)" } ?? ""
     let rest = text.map { ": \($0)" } ?? ""
@@ -706,8 +614,6 @@ nonisolated public struct ChatTasksPreviewState: Hashable, Sendable {
   }
 }
 
-/// The preview pinned above the chat while the session has tasks; a click opens the Tasks tab.
-/// It reads the tasks itself, so their changes draw it and not the conversation.
 struct ChatTasksPreviewBar {
   let read: @MainActor () -> ChatTasksPreviewState?
   let open: @MainActor () -> Void
@@ -745,11 +651,9 @@ struct ChatTasksPreviewBar {
       return ContentColumn(
         button, maximum: width,
         insets: .init(
-          horizontal: Theme.Spacing.medium,
-          vertical: Theme.Spacing.extraSmall))
+          horizontal: Theme.Spacing.medium, vertical: Theme.Spacing.extraSmall))
     }
   }
-
   private func description(_ text: String, waiting: Bool, in context: NativeViewContext)
     -> NativeView
   {

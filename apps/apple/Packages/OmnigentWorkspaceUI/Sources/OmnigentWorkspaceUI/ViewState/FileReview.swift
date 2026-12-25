@@ -1,40 +1,40 @@
 public import CoreGraphics
 public import Foundation
 
-/// What saving an edited file did (`workspace::FileSave`).
+/// Result of saving an edited file.
 nonisolated public enum FileSaveResult: Hashable, Sendable {
-  /// The text was written.
+  /// Edit was saved.
   case saved
-  /// Someone else changed the file since it was read, so nothing was written.
+  /// Concurrent edit detected with optional latest file contents.
   case conflict(latest: String?)
 }
 
-/// A review comment on a file and the line it starts on.
+/// Review comment anchored to a file and optional line or mark.
 nonisolated public struct FileCommentLine: Hashable, Sendable, Identifiable {
-  /// The comment's id.
+  /// Unique comment identifier.
   public var id: String
-  /// The 1-based line; `nil` when it has no position in the current text.
+  /// 1-based starting line number, if positioned in current text.
   public var line: UInt64?
-  /// Its half-open range in the current source, in Unicode scalar offsets.
+  /// Half-open Unicode scalar offset range in current source.
   public var sourceRange: Range<UInt64>?
-  /// The comment.
+  /// Comment body text.
   public var body: String
-  /// The commented text when it was left.
+  /// Quoted anchor text when the comment was created.
   public var anchor: String?
-  /// Who left it; `nil` in single-user mode.
+  /// Author display name in multi-user sessions.
   public var author: String?
-  /// When it was left.
+  /// Creation timestamp.
   public var createdAt: Date
-  /// Open (the web's `draft`); `false` once sent to the agent or resolved (`addressed`).
+  /// Whether the comment is still open.
   public var isOpen: Bool
-  /// The viewer may edit and delete it: they wrote it, or nobody is recorded as its author.
+  /// Whether the viewer can edit or delete this comment.
   public var canModify: Bool
-  /// Where it is on a PDF's page, for a comment on a PDF's selected text.
+  /// PDF highlight location for PDF comments.
   public var pdfMark: PdfMark?
-  /// On an HTML file, which copy of its anchor (0-based, in rendered order) the preview marks.
+  /// 0-based rendered occurrence index for HTML comments.
   public var htmlOccurrence: Int?
 
-  /// A comment.
+  /// Creates a file comment line.
   public init(
     id: String, line: UInt64?, body: String, anchor: String? = nil, author: String? = nil,
     createdAt: Date = .now, isOpen: Bool = true, canModify: Bool = true
@@ -50,38 +50,38 @@ nonisolated public struct FileCommentLine: Hashable, Sendable, Identifiable {
   }
 }
 
-/// Text selected on a PDF's page (the web's PDF comment anchor).
+/// Fractional text highlight region on a PDF page.
 nonisolated public struct PdfMark: Hashable, Sendable {
-  /// The 1-based page.
+  /// 1-based page number.
   public var page: Int
-  /// The selected lines, as fractions of the page from its top left corner.
+  /// Selected line rects as fractions of page dimensions from top-left.
   public var rects: [CGRect]
 
-  /// A mark.
+  /// Creates a PDF mark.
   public init(page: Int, rects: [CGRect]) {
     self.page = page
     self.rects = rects
   }
 }
 
-/// A span of a file's text chosen for review: a selection, or a whole line.
+/// Selected or single-line text span in a file chosen for review.
 nonisolated public struct FileTextSpan: Hashable, Sendable {
-  /// The file.
+  /// Environment-relative file path.
   public var path: String
-  /// Where it starts: a 0-based character (Unicode scalar) offset, as comments count.
+  /// 0-based Unicode scalar start offset.
   public var start: UInt64
-  /// Where it ends, exclusive.
+  /// Exclusive Unicode scalar end offset.
   public var end: UInt64
-  /// The first 1-based line.
+  /// First 1-based line number.
   public var firstLine: UInt64
-  /// The last 1-based line.
+  /// Last 1-based line number.
   public var lastLine: UInt64
-  /// The text.
+  /// Selected text content.
   public var text: String
-  /// Where on a PDF's page the text was selected; the comment then stores the selection.
+  /// Optional PDF mark when selected from a PDF page.
   public var pdfMark: PdfMark?
 
-  /// A span.
+  /// Creates a file text span.
   public init(
     path: String, start: UInt64, end: UInt64, firstLine: UInt64, lastLine: UInt64, text: String
   ) {
@@ -93,19 +93,16 @@ nonisolated public struct FileTextSpan: Hashable, Sendable {
     self.text = text
   }
 
-  /// `range` of `text`, or `nil` when it is empty or only whitespace.
+  /// Creates a span from `range` in `text`, returning `nil` for empty or whitespace selections.
   public static func selection(
     _ range: Range<String.Index>, in text: String, path: String, crlf: Bool = false
   ) -> Self? {
     let selected = String(text[range])
     guard !selected.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
     let before = text[..<range.lowerBound].unicodeScalars
-    let breaksBefore = UInt64(before.count { $0 == "\n" })
-    let firstLine = breaksBefore + 1
-    // A selection that ends with the line break stays on the line it breaks.
-    let scalars = selected.unicodeScalars
-    let selectedBreaks = UInt64(scalars.count { $0 == "\n" })
-    let lastLine = firstLine + selectedBreaks - (scalars.last == "\n" ? 1 : 0)
+    let scalars = text[range].unicodeScalars
+    let (firstLine, lastLine, breaksBefore, selectedBreaks) = lineBounds(
+      before: before, within: scalars)
     let start = UInt64(before.count) + (crlf ? breaksBefore : 0)
     let length = UInt64(scalars.count) + (crlf ? selectedBreaks : 0)
     return Self(
@@ -113,7 +110,7 @@ nonisolated public struct FileTextSpan: Hashable, Sendable {
       text: crlf ? selected.replacingOccurrences(of: "\n", with: "\r\n") : selected)
   }
 
-  /// The 1-based `line` of `text`, without its line break, or `nil` past the last line.
+  /// Creates a span covering 1-based `line` in `text` without its line break.
   public static func line(_ line: UInt64, in text: String, path: String) -> Self? {
     guard let range = range(ofLine: line, in: text) else { return nil }
     let start = UInt64(text[..<range.lowerBound].unicodeScalars.count)
@@ -132,20 +129,19 @@ nonisolated public struct FileTextSpan: Hashable, Sendable {
       start = scalars.index(after: newline)
     }
     let end = scalars[start...].firstIndex(of: "\n") ?? scalars.endIndex
-    let row = scalars[start..<end]
-    return start..<(row.last == "\r" ? scalars.index(before: end) : end)
+    return start..<(scalars[start..<end].last == "\r" ? scalars.index(before: end) : end)
   }
 
-  /// The composer's reference to the span, as the web's "Attach to agent": `path:3-7`.
+  /// Composer attachment reference (`path:first-last`).
   public var reference: String { "\(path):\(firstLine)-\(lastLine)" }
 
-  /// "line 3" or "lines 3-7"; "page 2" for a PDF's text.
+  /// Human-readable line or page range title.
   public var linesTitle: String {
     if let pdfMark { return "page \(pdfMark.page)" }
     return firstLine == lastLine ? "line \(firstLine)" : "lines \(firstLine)-\(lastLine)"
   }
 
-  /// Text selected in rendered HTML preview with its corresponding source byte offsets.
+  /// Creates a span for rendered HTML text mapped to source scalar offsets.
   public static func html(
     _ selected: String, range: Range<UInt64>?, in text: String, path: String
   ) -> Self {
@@ -158,21 +154,28 @@ nonisolated public struct FileTextSpan: Hashable, Sendable {
     let upper =
       scalars.index(lower, offsetBy: Int(clamping: bounds.count), limitedBy: scalars.endIndex)
       ?? scalars.endIndex
-    let firstLine = UInt64(scalars[..<lower].count { $0 == "\n" }) + 1
-    let within = scalars[lower..<upper]
-    let breaks = UInt64(within.count { $0 == "\n" })
-    let lastLine = firstLine + breaks - (within.last == "\n" ? 1 : 0)
+    let (firstLine, lastLine, _, _) = lineBounds(
+      before: scalars[..<lower], within: scalars[lower..<upper])
     return Self(
       path: path, start: bounds.lowerBound, end: bounds.upperBound, firstLine: firstLine,
       lastLine: lastLine, text: selected)
   }
 
-  /// Text selected on a PDF's page.
+  /// Creates a span anchored to a PDF page selection.
   public static func pdf(_ text: String, mark: PdfMark, path: String) -> Self {
     var span = Self(
       path: path, start: 0, end: 0, firstLine: UInt64(mark.page), lastLine: UInt64(mark.page),
       text: text)
     span.pdfMark = mark
     return span
+  }
+
+  private static func lineBounds(
+    before: Substring.UnicodeScalarView, within: Substring.UnicodeScalarView
+  ) -> (first: UInt64, last: UInt64, beforeBreaks: UInt64, withinBreaks: UInt64) {
+    let beforeBreaks = UInt64(before.count { $0 == "\n" })
+    let withinBreaks = UInt64(within.count { $0 == "\n" })
+    let first = beforeBreaks + 1
+    return (first, first + withinBreaks - (within.last == "\n" ? 1 : 0), beforeBreaks, withinBreaks)
   }
 }

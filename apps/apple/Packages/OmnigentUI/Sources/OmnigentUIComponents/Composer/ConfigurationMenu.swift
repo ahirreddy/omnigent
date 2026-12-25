@@ -239,11 +239,9 @@ final class ComposerMenuFace: NativeSlot {
     self.trigger = trigger
     super.init(frame: .zero)
     content = face
-    #if os(macOS)
-      face.setAccessibilityElement(false)
-    #else
-      face.accessibilityElementsHidden = true
-      face.isUserInteractionEnabled = false
+    face.configureAccessibility(isElement: false)
+    face.hideFromAccessibilityTree()
+    #if os(iOS)
       trigger.configuration = nil
     #endif
     addSubview(trigger)
@@ -318,26 +316,16 @@ struct StartConfigurationMenus {
   }
 }
 
-/// Who made a model, as opposed to who serves it (Claude through Bedrock is Anthropic), as the
-/// web's `modelCreators` reads it from a catalog row's ids: a `<creator>/<model>` namespace, a
-/// Bedrock `<creator>.<model>` prefix, then the model name. The model menu groups long catalogs
-/// by it.
 nonisolated struct ModelCreator: Hashable, Sendable {
-  /// A stable id.
   let id: String
-  /// Its name.
   let label: String
 
-  /// Unknown ids stay selectable under this group, which sorts last.
   static let other = Self(id: "other", label: "Other models")
-
-  /// Catalogs at least this long group by creator when they span creators.
   static let browseMinimum = 10
 
   private struct Rule {
     let creator: ModelCreator
     let namespaces: [String]
-    /// A regular expression the lowercased model name matches.
     let models: String
   }
 
@@ -382,25 +370,16 @@ nonisolated struct ModelCreator: Hashable, Sendable {
     Rule(creator: Self(id: id, label: label), namespaces: namespaces, models: models)
   }
 
-  /// Path segments that are neither a host nor an organization (`accounts/…/models/<model>`).
   private static let pathSegments: Set<String> = ["accounts", "models"]
 
-  /// The creator of a catalog row, or ``other`` when its ids don't name one.
-  /// - Parameters:
-  ///   - id: The row's id.
-  ///   - model: Its provider model name.
-  ///   - displayName: Its display name.
-  /// - Returns: The creator.
   static func of(id: String, model: String?, displayName: String?) -> Self {
     var references = [model, id].compactMap(\.self)
-    // Under an organization (`host/<org>/<model>`) a display name may name a fine-tune's base.
     if !references.contains(where: { $0.split(separator: "/").count > 2 }) {
       references += [displayName].compactMap(\.self)
     }
     return references.lazy.compactMap(rule(for:)).first?.creator ?? .other
   }
 
-  /// The groups' order: the rules' order, then ``other``.
   var rank: Int { Self.rules.firstIndex { $0.creator == self } ?? Self.rules.count }
 
   private static func rule(for reference: String) -> Rule? {
@@ -434,8 +413,6 @@ nonisolated struct ModelCreator: Hashable, Sendable {
 }
 
 nonisolated extension ModelCreator {
-  /// `models` by creator, in the groups' order with catalog order within; a single group when
-  /// the catalog is shorter than ``browseMinimum`` or one creator made it all.
   static func groups(_ models: [ModelOption]) -> [(creator: ModelCreator, models: [ModelOption])] {
     guard models.count >= browseMinimum else { return [(.other, models)] }
     var order: [ModelCreator] = []
@@ -557,7 +534,7 @@ struct SmartRoutingToggle {
       model.lineBreakMode = .byTruncatingMiddle
       for label in [model, effort] {
         label.configureAccessibility(isElement: false)
-        label.cell?.setAccessibilityElement(false)
+        label.hideControlCellAccessibility()
         addSubview(label)
       }
     }

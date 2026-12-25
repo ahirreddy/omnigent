@@ -12,45 +12,36 @@ public import OmnigentPlatform
 public struct HarnessesSettingsHost: Identifiable, Equatable, Sendable {
   /// Host id.
   public let id: String
-  /// Name.
+  /// Display name.
   public let name: String
-  /// Online.
+  /// Whether the host is online.
   public let isOnline: Bool
-
   /// Creates a host.
   public init(id: String, name: String, isOnline: Bool) {
-    self.id = id
-    self.name = name
-    self.isOnline = isOnline
+    (self.id, self.name, self.isOnline) = (id, name, isOnline)
   }
 }
 
 /// One harness on the selected host.
 public struct HarnessesSettingsRow: Identifiable, Equatable, Sendable {
-  /// The harness id.
+  /// Harness id.
   public let id: String
-  /// Name.
+  /// Display name.
   public let name: String
-  /// One line.
+  /// One-line summary.
   public let description: String
-  /// Status line, e.g. Configured or Needs sign-in; `nil` when the host does not report it.
+  /// Status line, or `nil` when unreported.
   public let status: String?
-  /// Ready.
+  /// Whether the harness is ready.
   public let isReady: Bool
-  /// Not ready: offer Set Up.
+  /// Whether to offer the Set Up action.
   public let needsSetup: Bool
-
   /// Creates a row.
   public init(
-    id: String, name: String, description: String, status: String?, isReady: Bool,
-    needsSetup: Bool
+    id: String, name: String, description: String, status: String?, isReady: Bool, needsSetup: Bool
   ) {
-    self.id = id
-    self.name = name
-    self.description = description
-    self.status = status
-    self.isReady = isReady
-    self.needsSetup = needsSetup
+    (self.id, self.name, self.description) = (id, name, description)
+    (self.status, self.isReady, self.needsSetup) = (status, isReady, needsSetup)
   }
 }
 
@@ -58,39 +49,35 @@ public struct HarnessesSettingsRow: Identifiable, Equatable, Sendable {
 public struct HarnessesSettingsState: Equatable, Sendable {
   /// Hosts, online first.
   public var hosts: [HarnessesSettingsHost]
-  /// The host whose harnesses show.
+  /// Selected host id.
   public var selectedHostID: String?
-  /// Its harnesses.
+  /// Harnesses on the selected host.
   public var rows: [HarnessesSettingsRow]
-  /// Still loading.
+  /// Whether hosts or harnesses are loading.
   public var isLoading: Bool
-  /// Why loading failed.
+  /// Load failure message, if any.
   public var errorMessage: String?
-
   /// Creates the state.
   public init(
     hosts: [HarnessesSettingsHost] = [], selectedHostID: String? = nil,
     rows: [HarnessesSettingsRow] = [], isLoading: Bool = false, errorMessage: String? = nil
   ) {
-    self.hosts = hosts
-    self.selectedHostID = selectedHostID
-    self.rows = rows
-    self.isLoading = isLoading
-    self.errorMessage = errorMessage
+    (self.hosts, self.selectedHostID, self.rows, self.isLoading, self.errorMessage) = (
+      hosts, selectedHostID, rows, isLoading, errorMessage
+    )
   }
 }
 
 /// What the Harnesses section can do.
 public struct HarnessesSettingsActions {
-  /// Shows another host.
+  /// Selects another host.
   public var selectHost: @MainActor (String) -> Void
   /// Opens the setup sheet for a harness on the selected host.
   public var setUp: @MainActor (HarnessesSettingsRow) -> Void
-  /// Reads the hosts' readiness again.
+  /// Refreshes host readiness.
   public var refresh: @MainActor () -> Void
-  /// Opens a harness's details; `nil` hides the Details buttons.
+  /// Opens a harness's details; `nil` hides Details buttons.
   public var open: (@MainActor (HarnessesSettingsRow) -> Void)?
-
   /// Creates the actions.
   public init(
     selectHost: @escaping @MainActor (String) -> Void,
@@ -98,10 +85,7 @@ public struct HarnessesSettingsActions {
     refresh: @escaping @MainActor () -> Void,
     open: (@MainActor (HarnessesSettingsRow) -> Void)? = nil
   ) {
-    self.selectHost = selectHost
-    self.setUp = setUp
-    self.refresh = refresh
-    self.open = open
+    (self.selectHost, self.setUp, self.refresh, self.open) = (selectHost, setUp, refresh, open)
   }
 }
 
@@ -109,148 +93,128 @@ public struct HarnessesSettingsActions {
 public struct HarnessesSettingsSection: SettingsContent {
   private let state: HarnessesSettingsState
   private let actions: HarnessesSettingsActions
-
   /// Creates the harnesses settings section.
   public init(state: HarnessesSettingsState, actions: HarnessesSettingsActions) {
-    self.state = state
-    self.actions = actions
+    (self.state, self.actions) = (state, actions)
   }
-
   /// Creates the searchable list of harnesses.
   public func makeView(in context: NativeViewContext = .init()) -> NativeView {
-    ContentFormHost(self) { input in
-      let query = NativeValue.local("")
-      let configured = NativeValue.local(false)
-      let form = SettingsColumn(in: context)
+    hostForm { input in
+      let (query, configured) = (NativeValue.local(""), NativeValue.local(false))
       let hosts = ObservedContent(
-        reading: { input.value.state.hosts },
-        render: { hosts in
-          let selection = NativeValue(
-            get: { input.value.state.selectedHostID ?? "" },
-            set: { input.value.actions.selectHost($0) })
-          return context.settingsChoice(
-            "Host", identifier: "harness-settings-host", selection: selection,
+        { input.value.state.hosts },
+        { hosts in
+          context.choiceRow(
+            "Host", id: "harness-settings-host",
+            selection: NativeValue(
+              { input.value.state.selectedHostID ?? "" }, { input.value.actions.selectHost($0) }),
             choices: hosts.isEmpty ? [""] : hosts.map(\.id)
           ) { id in
             guard let host = hosts.first(where: { $0.id == id }) else { return "No hosts" }
             return host.isOnline ? host.name : "\(host.name) (offline)"
           }
         })
-      let filter = form.choice(
-        "Show", identifier: "harness-settings-filter", selection: configured,
-        segmented: true, choices: [false, true]
-      ) { $0 ? "Configured" : "All" }
-      let search = context.settingsField(
-        "Search", placeholder: "Search harnesses", text: query,
-        identifier: "harness-settings-search")
-      form.stack.append(settingsGroup(in: context, rows: [hosts, filter, search]))
-      form.stack.append(
-        ObservedContent {
-          let source = input.value.state
-          guard source.hosts.isEmpty, !source.isLoading else { return nil }
-          return context.formDetail("Connect a host to see and set up its harnesses.")
-        })
-      let refresh = ContentAction("Refresh", symbol: "arrow.clockwise", iconOnly: true, in: context)
-      {
-        input.value.actions.refresh()
+      let noHosts = ObservedContent {
+        let src = input.value.state
+        return src.hosts.isEmpty && !src.isLoading
+          ? context.formDetail("Connect a host to see and set up its harnesses.") : nil
       }
-      refresh.explain("Check the host's harnesses again")
-      form.stack.append(
-        context.settingsActions([refresh], leading: context.formHeading("Harnesses")))
-      form.stack.append(
-        ObservedContent {
-          input.value.rows(query.value, configuredOnly: configured.value, in: context)
-        })
-      form.apply(context)
-      return NativeScrollPane(content: NativeStack(insets: ContentInsets(16), views: [form]))
+      let refresh = context.actionButton(
+        "Refresh", symbol: "arrow.clockwise", iconOnly: true,
+        help: "Check the host's harnesses again"
+      ) { input.value.actions.refresh() }
+      let form = settingsForm(in: context) { col in
+        [
+          context.group([
+            hosts,
+            col.choice(
+              "Show", identifier: "harness-settings-filter", selection: configured,
+              segmented: true, choices: [false, true]
+            ) { $0 ? "Configured" : "All" },
+            context.fieldRow(
+              "Search", placeholder: "Search harnesses", text: query, id: "harness-settings-search"
+            ),
+          ]),
+          noHosts, context.bar([refresh], leading: context.formHeading("Harnesses")),
+          ObservedContent {
+            input.value.rows(query.value, configuredOnly: configured.value, in: context)
+          },
+        ]
+      }
+      return context.scrollPage([form])
     }
   }
-
   /// Refreshes available harnesses without replacing the search field.
-  public func update(_ view: NativeView, in context: NativeViewContext) {
-    (view as? ContentFormHost<Self>)?.input.value = self
-  }
+  public func update(_ view: NativeView, in context: NativeViewContext) { refreshForm(view) }
 
-  private func rows(_ query: String, configuredOnly: Bool, in context: NativeViewContext)
-    -> NativeView
+  private func rows(_ query: String, configuredOnly: Bool, in ctx: NativeViewContext) -> NativeView
   {
-    var rows: [NativeView] = []
-    if state.isLoading && state.rows.isEmpty { rows.append(LoadingCaptionView(title: "Loading…")) }
-    if let error = state.errorMessage { rows.append(context.settingsError(error)) }
-    let visible = visibleRows(query: query, configuredOnly: configuredOnly)
-    for row in visible { rows.append(harness(row, in: context)) }
-    if visible.isEmpty && !state.rows.isEmpty {
-      rows.append(context.formDetail(Self.emptyMessage(query: query)))
+    var views: [NativeView] = []
+    if state.isLoading && state.rows.isEmpty { views.append(LoadingCaptionView(title: "Loading…")) }
+    if let error = state.errorMessage { views.append(ctx.errorView(error)) }
+    let needle = query.trimmedSpaces.lowercased()
+    let visible = state.rows.filter {
+      (!configuredOnly || $0.isReady)
+        && (needle.isEmpty || $0.name.lowercased().contains(needle)
+          || $0.description.lowercased().contains(needle))
     }
-    return settingsGroup(in: context, rows: rows)
+    views += visible.map { harness($0, in: ctx) }
+    if visible.isEmpty && !state.rows.isEmpty {
+      views.append(ctx.formDetail(Self.emptyMessage(query: query)))
+    }
+    return ctx.group(views)
   }
 
-  private func harness(_ row: HarnessesSettingsRow, in context: NativeViewContext) -> NativeView {
-    let line = NativeStack(.horizontal, spacing: Theme.Spacing.medium)
-    line.append(HarnessGlyph(harness: row.id, size: 22).makeView(in: context))
-    let title = NativeStack(
-      spacing: 2,
-      views: [
-        context.settingsCaption(row.name),
-        contentLabel(
-          row.description, font: context.font(.caption1), color: .secondaryText, lines: 2),
+  private func harness(_ row: HarnessesSettingsRow, in ctx: NativeViewContext) -> NativeView {
+    let title = vStack(
+      2,
+      [
+        ctx.caption(row.name),
+        contentLabel(row.description, font: ctx.font(.caption1), color: .secondaryText, lines: 2),
       ])
     if let status = row.status {
       title.append(
         contentCaption(
-          status, symbol: row.isReady ? "checkmark.circle" : "exclamationmark.triangle",
-          in: context, color: row.isReady ? .systemGreen : .systemOrange))
+          status, symbol: row.isReady ? "checkmark.circle" : "exclamationmark.triangle", in: ctx,
+          color: row.isReady ? .systemGreen : .systemOrange))
     }
-    line.append(title, share: 1)
+    var trailing: [NativeView] = []
     if row.needsSetup {
-      line.append(
-        ContentAction("Set Up…", in: context) { actions.setUp(row) }
-          .named("harness-settings-setup-\(row.id)"))
+      trailing.append(
+        ctx.actionButton("Set Up…", id: "harness-settings-setup-\(row.id)") { actions.setUp(row) })
     }
     if let open = actions.open, row.status != nil {
-      let details = ContentAction("Details", symbol: "chevron.forward", iconOnly: true, in: context)
-      { open(row) }.named("harness-settings-open-\(row.id)")
-      details.explain("Show \(row.name)’s account and startup settings")
-      line.append(details)
+      trailing.append(
+        ctx.actionButton(
+          "Details", symbol: "chevron.forward", iconOnly: true,
+          id: "harness-settings-open-\(row.id)",
+          help: "Show \(row.name)’s account and startup settings"
+        ) { open(row) })
     }
-    return line.named("harness-settings-row-\(row.id)")
+    return settingsRow(
+      leading: HarnessGlyph(harness: row.id, size: 22).makeView(in: ctx), title, trailing: trailing,
+      spacing: Theme.Spacing.medium
+    ).named("harness-settings-row-\(row.id)")
   }
 
   static func emptyMessage(query: String) -> String {
-    let typed = query.trimmingCharacters(in: .whitespaces)
+    let typed = query.trimmedSpaces
     return typed.isEmpty
       ? "No configured harnesses." : "No harnesses match \u{201C}\(typed)\u{201D}."
   }
-
-  private func visibleRows(query: String, configuredOnly: Bool) -> [HarnessesSettingsRow] {
-    let needle = query.trimmingCharacters(in: .whitespaces).lowercased()
-    return state.rows.filter { row in
-      (!configuredOnly || row.isReady)
-        && (needle.isEmpty || row.name.lowercased().contains(needle)
-          || row.description.lowercased().contains(needle))
-    }
-  }
 }
-
-// MARK: - HarnessCatalogState
 
 /// A harness's MCP servers, skills, and plugins on a host.
 public struct HarnessCatalogState: Equatable, Sendable {
-  /// The page's tabs, in order.
+  /// Catalog tabs in display order.
   public enum Tab: String, CaseIterable, Identifiable, Sendable {
-    /// MCP servers.
     case mcpServers
-    /// Skills.
     case skills
-    /// Plugins.
     case plugins
-    /// The credential and startup configuration.
     case settings
-
-    /// The tab itself.
+    /// Stable tab identity.
     public var id: Self { self }
-
-    /// The label before its count.
+    /// Display label before any count.
     public var title: String {
       switch self {
       case .mcpServers: "MCP servers"
@@ -260,23 +224,21 @@ public struct HarnessCatalogState: Equatable, Sendable {
       }
     }
   }
-
   /// An MCP server backed directly by ``InventoryMcpServer``.
   public typealias Server = InventoryMcpServer
   /// A skill backed directly by ``InventorySkill``.
   public typealias Skill = InventorySkill
   /// A plugin backed directly by ``InventoryPlugin``.
   public typealias Plugin = InventoryPlugin
-
   /// MCP servers.
   public var servers: [InventoryMcpServer] = []
-  /// Skills no plugin ships.
+  /// Standalone skills.
   public var skills: [InventorySkill] = []
-  /// Plugins.
+  /// Installed plugins.
   public var plugins: [InventoryPlugin] = []
-  /// Whether skill rows open a detail page for this harness family.
+  /// Whether skill rows open a detail page.
   public var skillsOpen = false
-  /// Whether top-level MCP server rows expand to probe their tools.
+  /// Whether MCP server rows expand to probe tools.
   public var probesServers = false
   /// Tool probe state by MCP server id.
   public var serverProbes: [String: HarnessMcpProbe] = [:]
@@ -284,21 +246,19 @@ public struct HarnessCatalogState: Equatable, Sendable {
   public var serverStatuses: [String: HarnessMcpStatus] = [:]
   /// Pending or overridden Omnigent switches by MCP server id.
   public var serverSwitches: [String: HarnessMcpSwitch] = [:]
-  /// What shows instead of the servers: loading, a failure or none; `nil` lists them.
+  /// Replacement notice for the servers list.
   public var serversNotice: String?
-  /// What shows instead of the skills.
+  /// Replacement notice for the skills list.
   public var skillsNotice: String?
-  /// What shows instead of the plugins.
+  /// Replacement notice for the plugins list.
   public var pluginsNotice: String?
-  /// The lists are being read, so the tabs show no counts.
+  /// Whether the catalog lists are still loading.
   public var isLoading = false
-  /// The tab that opens first: MCP servers for a ready harness, else Settings.
+  /// Initial tab shown when opening the detail page.
   public var firstTab: Tab = .mcpServers
-
   /// Creates the state.
   public init() {}
-
-  /// A tab's label: `MCP servers · 2` once read, the bare label while reading.
+  /// Returns `title · count` once loaded, or the bare title while loading.
   public func label(_ tab: Tab) -> String {
     let count: Int? =
       switch tab {
@@ -310,8 +270,7 @@ public struct HarnessCatalogState: Equatable, Sendable {
     guard let count, !isLoading else { return tab.title }
     return "\(tab.title) \u{00B7} \(count)"
   }
-
-  /// The Omnigent on/off switch for `server`, incorporating any pending write.
+  /// Returns the Omnigent on/off switch for `server`, incorporating any pending write.
   public func omnigentSwitch(for server: InventoryMcpServer) -> HarnessMcpSwitch? {
     if let pending = serverSwitches[server.id] { return pending }
     guard server.switchHarness != nil else { return nil }
@@ -324,7 +283,6 @@ nonisolated extension InventorySkill {
   public var id: String { name }
   /// Plugin skill identifier.
   public var sourceID: String? { sourceId }
-
   /// Convenience initializer matching the legacy view-state shape.
   public init(name: String, title: String, description: String = "", sourceID: String? = nil) {
     self.init(name: name, title: title, description: description, sourceId: sourceID)
@@ -333,389 +291,289 @@ nonisolated extension InventorySkill {
 
 /// A skill's page: its description and `SKILL.md`, rendered as Markdown.
 public struct HarnessSkillPageState: Equatable, Sendable {
-  /// The name asked for: `review`, or `toolkit:lint`.
+  /// Requested skill name.
   public var name: String
-  /// Back to the list it came from: "Skills", or the plugin's name.
+  /// Title for the back button.
   public var backTitle: String
-  /// What it does.
+  /// Short description.
   public var description: String
-  /// Its contents.
+  /// Markdown contents.
   public var content: String
-  /// Cut at the host's 256 KiB limit.
+  /// Whether contents hit the host size limit.
   public var truncated: Bool
-  /// Loading or why it can't show; `nil` shows the contents.
+  /// Loading or error notice replacing contents when non-nil.
   public var notice: String?
-
   /// Creates a page.
   public init(
     name: String, backTitle: String, description: String = "", content: String = "",
     truncated: Bool = false, notice: String? = nil
   ) {
-    self.name = name
-    self.backTitle = backTitle
-    self.description = description
-    self.content = content
-    self.truncated = truncated
-    self.notice = notice
+    (self.name, self.backTitle, self.description) = (name, backTitle, description)
+    (self.content, self.truncated, self.notice) = (content, truncated, notice)
   }
 }
 
-/// An MCP server's switch for Omnigent sessions, as the web's `McpSwitch`.
+/// An MCP server's switch for Omnigent sessions.
 public struct HarnessMcpSwitch: Equatable, Sendable {
-  /// On for Omnigent sessions (the change in flight, while one is).
+  /// On for Omnigent sessions.
   public var isOn: Bool
-  /// An organization fixed it.
+  /// Locked by an organization policy.
   public var isLocked: Bool
-  /// A change is in flight.
+  /// Whether a toggle change is in flight.
   public var isSaving: Bool
-
   /// Creates a switch.
   public init(isOn: Bool, isLocked: Bool = false, isSaving: Bool = false) {
-    self.isOn = isOn
-    self.isLocked = isLocked
-    self.isSaving = isSaving
+    (self.isOn, self.isLocked, self.isSaving) = (isOn, isLocked, isSaving)
   }
 }
 
-// MARK: - HarnessCatalogViews
-
-struct HarnessCatalogTabs: SettingsContent {
-  let catalog: HarnessCatalogState
-  @NativeValue var tab: HarnessCatalogState.Tab
-
-  func makeView(in context: NativeViewContext) -> NativeView {
-    context.settingsChoice(
-      "View", identifier: "harness-catalog-tabs", selection: $tab,
-      segmented: true, choices: HarnessCatalogState.Tab.allCases, title: catalog.label)
-  }
-}
-
-struct HarnessCatalogList: SettingsContent {
-  let catalog: HarnessCatalogState
-  let tab: HarnessCatalogState.Tab
-  let openSkill: (@MainActor (HarnessCatalogState.Skill) -> Void)?
-  let openPlugin: @MainActor (HarnessCatalogState.Plugin) -> Void
-  var probeServer: (@MainActor (String) -> Void)?
-  var setServerEnabled: (@MainActor (String, Bool) -> Void)?
-  var expanded: NativeValue<Set<String>> = .local([])
-
-  func makeView(in context: NativeViewContext) -> NativeView {
-    let rows: [NativeView]
-    switch tab {
-    case .mcpServers:
-      if let notice = catalog.serversNotice {
-        rows = [context.formDetail(notice)]
-      } else {
-        rows = catalog.servers.map { server($0, in: context) }
-      }
-    case .skills:
-      if let notice = catalog.skillsNotice {
-        rows = [context.formDetail(notice)]
-      } else {
-        rows = catalog.skills.map {
-          HarnessSkillRow(skill: $0, opens: catalog.skillsOpen, open: openSkill).makeView(
-            in: context)
-        }
-      }
-    case .plugins:
-      if let notice = catalog.pluginsNotice {
-        rows = [context.formDetail(notice)]
-      } else {
-        rows = catalog.plugins.map { plugin in
-          let detail = [plugin.detail, plugin.description].compactMap { $0 }.joined(
-            separator: " · ")
-          return catalogLine(
-            plugin.name, symbol: "powerplug", detail: detail,
-            identifier: "harness-plugin-\(plugin.name)", in: context
-          ) { openPlugin(plugin) }
-        }
-      }
-    case .settings: rows = []
-    }
-    return settingsGroup(in: context, rows: rows).named("harness-catalog-\(tab.rawValue)")
-  }
-
-  private func server(_ server: HarnessCatalogState.Server, in context: NativeViewContext)
-    -> NativeView
-  {
-    let line = NativeStack(.horizontal, spacing: 8, alignment: .start)
-    if catalog.probesServers, !server.isOff, let probeServer {
-      let open = NativeValue(
-        get: { expanded.value.contains(server.id) },
-        set: { visible in
-          if visible { expanded.value.insert(server.id) } else { expanded.value.remove(server.id) }
-        })
-      let row = HarnessProbedServerRow(
-        server: server, probe: catalog.serverProbes[server.id],
-        status: catalog.serverStatuses[server.id], onProbe: probeServer, expanded: open)
-      line.append(row.makeView(in: context), share: 1)
-    } else {
-      line.append(HarnessServerRow(server: server).makeView(in: context), share: 1)
-    }
-    if let current = catalog.omnigentSwitch(for: server) {
-      let control = NativeToggle(
-        isOn: current.isOn, label: "Enable \(server.title)", id: "harness-mcp-switch-\(server.id)")
-      control.explain(current.isLocked ? "Managed by your organization" : "Omnigent sessions only")
-      control.isEnabled =
-        context.isEnabled && !current.isLocked && !current.isSaving && setServerEnabled != nil
-      control.onChange = { [weak control] isOn in
-        if control?.isEnabled == true { setServerEnabled?(server.id, isOn) }
-      }
-      #if os(macOS)
-        control.controlSize = .small
-      #endif
-      line.append(control)
-    }
-    return line
-  }
-}
-
-private func catalogLine(
-  _ title: String, symbol: String, detail: String, identifier: String,
-  in context: NativeViewContext, action: (@MainActor () -> Void)? = nil
-) -> NativeView {
-  let line = NativeStack(.horizontal, spacing: 8)
-  line.append(contentIcon(symbol))
-  line.append(context.settingsCaption(title, detail: detail.isEmpty ? nil : detail), share: 1)
-  guard let action else {
-    line.identify(identifier)
-    return line
-  }
-  line.append(contentIcon("chevron.forward", size: 13))
-  let button = PressableContent(line, label: title, in: context, action: action)
-  button.button.identify(identifier)
-  return button
-}
-
-struct HarnessServerRow: SettingsContent {
-  let server: HarnessCatalogState.Server
-
-  func makeView(in context: NativeViewContext) -> NativeView {
-    let detail = [server.detail, server.isOff ? "Off" : nil].compactMap { $0 }.joined(
-      separator: " · ")
-    let line = catalogLine(
-      server.title, symbol: "server.rack", detail: detail,
-      identifier: "harness-mcp-\(server.id)", in: context)
-    line.fade(server.isOff ? 0.5 : 1)
-    return line
-  }
-}
-
-struct HarnessSkillRow: SettingsContent {
-  let skill: HarnessCatalogState.Skill
-  let opens: Bool
-  let open: (@MainActor (HarnessCatalogState.Skill) -> Void)?
-
-  func makeView(in context: NativeViewContext) -> NativeView {
-    var action: (@MainActor () -> Void)?
-    if opens, let open { action = { open(skill) } }
-    return catalogLine(
-      skill.title, symbol: "sparkle", detail: skill.description,
-      identifier: "harness-skill-\(skill.name)", in: context, action: action)
-  }
-}
-
-struct HarnessPluginPage: SettingsContent {
-  let plugin: HarnessCatalogState.Plugin
-  let skillsOpen: Bool
-  let back: @MainActor () -> Void
-  let openSkill: (@MainActor (HarnessCatalogState.Skill) -> Void)?
-  var showsServers: NativeValue<Bool> = .local(false)
-
-  func makeView(in context: NativeViewContext) -> NativeView {
-    let form = SettingsColumn(in: context)
-    form.stack.append(
-      ContentAction("Plugins", symbol: "chevron.backward", in: context, action: back)
-        .named("harness-plugin-back"))
-    let info = NativeStack(
-      spacing: 6, views: [context.formHeading(plugin.name), context.formDetail(plugin.detail)])
-    if let description = plugin.description { info.append(context.settingsCaption(description)) }
-    let tabs = form.choice(
-      "Plugin view", identifier: "harness-plugin-tabs", selection: showsServers,
-      segmented: true, choices: [false, true]
-    ) { $0 ? "MCPs · \(plugin.mcpServers.count)" : "Skills · \(plugin.skills.count)" }
-    form.stack.append(settingsGroup(in: context, rows: [info, tabs]))
-    form.stack.append(
-      ObservedContent(
-        reading: { showsServers.value },
-        render: {
-          settingsGroup(in: context, rows: rows($0, in: context)).named("harness-plugin-page")
-        }))
-    form.apply(context)
-    return form
-  }
-
-  private func rows(_ servers: Bool, in context: NativeViewContext) -> [NativeView] {
-    if servers {
-      var rows: [NativeView] = []
-      if let notice = plugin.mcpNotice { rows.append(context.formDetail(notice)) }
-      if plugin.mcpServers.isEmpty { rows.append(context.formDetail("No MCPs found.")) }
-      for server in plugin.mcpServers {
-        rows.append(HarnessServerRow(server: server).makeView(in: context))
-      }
-      return rows
-    }
-    if let notice = plugin.skillsNotice { return [context.formDetail(notice)] }
-    guard !plugin.skills.isEmpty else { return [context.formDetail("No skills found.")] }
-    let opens = skillsOpen && plugin.skillsNotice == nil
-    return plugin.skills.map {
-      HarnessSkillRow(skill: $0, opens: opens, open: openSkill).makeView(in: context)
-    }
-  }
-}
-
-struct HarnessSkillPage: SettingsContent {
-  let page: HarnessSkillPageState
-  let back: @MainActor () -> Void
-
-  func makeView(in context: NativeViewContext) -> NativeView {
-    let column = NativeStack(spacing: 14)
-    column.append(
-      ContentAction(page.backTitle, symbol: "chevron.backward", in: context, action: back)
-        .named("harness-skill-back"))
-    var rows = [context.formHeading(page.name)]
-    if let notice = page.notice {
-      rows.append(context.formDetail(notice))
-    } else if !page.description.isEmpty {
-      rows.append(context.settingsCaption(page.description))
-    }
-    column.append(settingsGroup(in: context, rows: rows))
-    if page.notice == nil {
-      var content: [NativeView] = []
-      if page.truncated {
-        content.append(context.formDetail("Contents truncated (256 KiB limit)."))
-      }
-      content.append(MarkdownView(page.content).makeView(in: context))
-      column.append(
-        settingsGroup("Contents", in: context, rows: content).named("harness-skill-page"))
-    }
-    return column
-  }
-}
-
-// MARK: - HarnessMcpProbeState
-
-/// What an opened MCP server row shows, as the web's tool probe has it.
+/// Probe state for an expanded MCP server row.
 public enum HarnessMcpProbe: Equatable, Sendable {
-  /// The host is connecting to the server.
   case loading
-  /// It isn't connected, or the probe failed: why.
   case notice(String)
-  /// Connected: its tools, and whether only the first 500 are listed.
   case tools([HarnessMcpTool], truncated: Bool)
 }
 
 /// One tool an MCP server offers.
 public struct HarnessMcpTool: Equatable, Sendable, Hashable {
-  /// Its name.
+  /// Tool name.
   public var name: String
-  /// What it does.
+  /// Optional tool description.
   public var description: String?
-
   /// Creates a tool.
   public init(name: String, description: String? = nil) {
-    self.name = name
-    self.description = description
+    (self.name, self.description) = (name, description)
   }
 }
 
-/// The connection badge on a probed MCP server's row.
+/// Connection badge on a probed MCP server row.
 public struct HarnessMcpStatus: Equatable, Sendable {
-  /// How it went.
+  /// Badge severity tone.
   public enum Tone: Equatable, Sendable {
-    /// Connected.
     case connected
-    /// Needs a sign-in.
     case attention
-    /// Failed to connect.
     case failed
   }
-
-  /// "Connected", "Needs auth" or "Failed to connect".
+  /// Status label.
   public var label: String
-  /// Its color.
+  /// Badge color tone.
   public var tone: Tone
-  /// "3 tools" once connected.
+  /// Optional formatted tool count.
   public var toolCount: String?
-
   /// Creates a status.
   public init(label: String, tone: Tone, toolCount: String? = nil) {
-    self.label = label
-    self.tone = tone
-    self.toolCount = toolCount
+    (self.label, self.tone, self.toolCount) = (label, tone, toolCount)
   }
 }
 
-// MARK: - HarnessProbedServerRow
-
-struct HarnessProbedServerRow: SettingsContent {
-  let server: HarnessCatalogState.Server
-  let probe: HarnessMcpProbe?
-  let status: HarnessMcpStatus?
-  let onProbe: @MainActor (String) -> Void
-  var expanded: NativeValue<Bool> = .local(false)
-
-  func makeView(in context: NativeViewContext) -> NativeView {
-    let line = NativeStack(.horizontal, spacing: 8)
-    line.append(contentIcon("server.rack"))
-    let title = server.title + (status?.toolCount.map { " · \($0)" } ?? "")
-    line.append(context.settingsCaption(title, detail: server.detail), share: 1)
-    if let status {
-      let color: NativeColor =
-        switch status.tone {
-        case .connected: .systemGreen
-        case .attention: .systemOrange
-        case .failed: .systemRed
+func harnessCatalogList(
+  _ catalog: HarnessCatalogState, tab: HarnessCatalogState.Tab,
+  openSkill: (@MainActor (HarnessCatalogState.Skill) -> Void)?,
+  openPlugin: @escaping @MainActor (HarnessCatalogState.Plugin) -> Void,
+  probeServer: (@MainActor (String) -> Void)? = nil,
+  setServerEnabled: (@MainActor (String, Bool) -> Void)? = nil,
+  expanded: NativeValue<Set<String>> = .local([]), in ctx: NativeViewContext
+) -> NativeView {
+  let rows: [NativeView] =
+    switch tab {
+    case .mcpServers:
+      catalog.serversNotice.map { [ctx.formDetail($0)] }
+        ?? catalog.servers.map {
+          harnessCatalogServerRow(
+            $0, in: catalog, probeServer: probeServer, setServerEnabled: setServerEnabled,
+            expanded: expanded, ctx: ctx)
         }
-      let badge = NativeStack(
-        .horizontal, spacing: 4,
-        views: [
-          contentIcon("circle.fill", size: 8, color: color), context.formDetail(status.label),
-        ])
-      badge.identify("harness-mcp-status")
-      line.append(badge)
+    case .skills:
+      catalog.skillsNotice.map { [ctx.formDetail($0)] }
+        ?? catalog.skills.map {
+          harnessSkillRow($0, opens: catalog.skillsOpen, open: openSkill, in: ctx)
+        }
+    case .plugins:
+      catalog.pluginsNotice.map { [ctx.formDetail($0)] }
+        ?? catalog.plugins.map { plugin in
+          let detail = [plugin.detail, plugin.description].compactMap { $0 }.joined(
+            separator: " · ")
+          return ctx.listLink(
+            plugin.name, symbol: "powerplug", detail: detail, id: "harness-plugin-\(plugin.name)"
+          ) { openPlugin(plugin) }
+        }
+    case .settings: []
     }
-    line.append(
-      ObservedContent(
-        reading: { expanded.value },
-        render: { visible in
-          contentIcon(visible ? "chevron.down" : "chevron.forward", size: 12)
-        }))
-    let toggle = PressableContent(line, label: title, in: context) {
-      expanded.value.toggle()
-      if expanded.value { onProbe(server.id) }
+  return ctx.group(rows).named("harness-catalog-\(tab.rawValue)")
+}
+
+private func harnessCatalogServerRow(
+  _ server: HarnessCatalogState.Server, in catalog: HarnessCatalogState,
+  probeServer: (@MainActor (String) -> Void)?,
+  setServerEnabled: (@MainActor (String, Bool) -> Void)?,
+  expanded: NativeValue<Set<String>>, ctx: NativeViewContext
+) -> NativeView {
+  let body: NativeView
+  if catalog.probesServers, !server.isOff, let probeServer {
+    let open = NativeValue(
+      { expanded.value.contains(server.id) },
+      { if $0 { expanded.value.insert(server.id) } else { expanded.value.remove(server.id) } })
+    body = harnessProbedServerRow(
+      server, probe: catalog.serverProbes[server.id], status: catalog.serverStatuses[server.id],
+      onProbe: probeServer, expanded: open, in: ctx)
+  } else {
+    body = harnessServerRow(server, in: ctx)
+  }
+  var trailing: [NativeView] = []
+  if let current = catalog.omnigentSwitch(for: server) {
+    let control = NativeToggle(
+      isOn: current.isOn, label: "Enable \(server.title)", id: "harness-mcp-switch-\(server.id)")
+    control.explain(current.isLocked ? "Managed by your organization" : "Omnigent sessions only")
+    control.isEnabled =
+      ctx.isEnabled && !current.isLocked && !current.isSaving && setServerEnabled != nil
+    control.onChange = { [weak control] isOn in
+      if control?.isEnabled == true { setServerEnabled?(server.id, isOn) }
     }
-    toggle.button.identify("harness-mcp-\(server.id)")
+    control.setSmallControlSize()
+    trailing.append(control)
+  }
+  return settingsRow(body, trailing: trailing, alignment: .start)
+}
+
+private func harnessServerRow(_ server: HarnessCatalogState.Server, in ctx: NativeViewContext)
+  -> NativeView
+{
+  let detail = [server.detail, server.isOff ? "Off" : nil].compactMap { $0 }.joined(
+    separator: " · ")
+  let line = settingsRow(
+    leading: contentIcon("server.rack"), ctx.caption(server.title, detail: detail.nilIfEmpty)
+  ).named("harness-mcp-\(server.id)")
+  line.fade(server.isOff ? 0.5 : 1)
+  return line
+}
+
+private func harnessSkillRow(
+  _ skill: HarnessCatalogState.Skill, opens: Bool,
+  open: (@MainActor (HarnessCatalogState.Skill) -> Void)?, in ctx: NativeViewContext
+) -> NativeView {
+  let id = "harness-skill-\(skill.name)"
+  if opens, let open {
+    return ctx.listLink(skill.title, symbol: "sparkle", detail: skill.description, id: id) {
+      open(skill)
+    }
+  }
+  return settingsRow(
+    leading: contentIcon("sparkle"), ctx.caption(skill.title, detail: skill.description.nilIfEmpty)
+  ).named(id)
+}
+
+func harnessPluginPage(
+  _ plugin: HarnessCatalogState.Plugin, skillsOpen: Bool, back: @escaping @MainActor () -> Void,
+  openSkill: (@MainActor (HarnessCatalogState.Skill) -> Void)?,
+  showsServers: NativeValue<Bool>, in ctx: NativeViewContext
+) -> NativeView {
+  settingsForm(in: ctx) { col in
+    let info = vStack(6, [ctx.formHeading(plugin.name), ctx.formDetail(plugin.detail)])
+    if let description = plugin.description { info.append(ctx.caption(description)) }
+    let tabs = col.choice(
+      "Plugin view", identifier: "harness-plugin-tabs", selection: showsServers, segmented: true,
+      choices: [false, true]
+    ) { $0 ? "MCPs · \(plugin.mcpServers.count)" : "Skills · \(plugin.skills.count)" }
     let body = ObservedContent(
-      reading: { expanded.value },
-      render: { [weak button = toggle.button] visible in
-        button?.configureAccessibility(value: visible ? "Expanded" : "Collapsed")
-        return visible ? tools(in: context) : nil
-      })
-    return NativeStack(spacing: 6, views: [toggle, body])
-  }
-
-  private func tools(in context: NativeViewContext) -> NativeView {
-    switch probe {
-    case nil, .loading: return LoadingCaptionView(title: "Loading tools…")
-    case .notice(let text): return context.formDetail(text)
-    case .tools(let tools, let truncated):
-      let list = NativeStack(spacing: 6, insets: ContentInsets(leading: 18))
-      if tools.isEmpty { list.append(context.formDetail("No tools reported.")) }
-      if truncated { list.append(context.formDetail("Showing the first 500 tools.")) }
-      let font = NativeFont.monospaced(size: context.font(.caption1).pointSize)
-      for tool in tools {
-        if let description = tool.description {
-          list.append(
-            contentDisclosure(tool.name, expanded: .local(false), in: context) {
-              contentLabel(
-                description, font: context.font(.caption1), color: .secondaryText, selectable: true)
-            })
+      reading: { showsServers.value },
+      render: { (servers: Bool) in
+        var rows: [NativeView] = []
+        if servers {
+          if let notice = plugin.mcpNotice { rows.append(ctx.formDetail(notice)) }
+          if plugin.mcpServers.isEmpty { rows.append(ctx.formDetail("No MCPs found.")) }
+          rows += plugin.mcpServers.map { harnessServerRow($0, in: ctx) }
+        } else if let notice = plugin.skillsNotice {
+          rows = [ctx.formDetail(notice)]
+        } else if plugin.skills.isEmpty {
+          rows = [ctx.formDetail("No skills found.")]
         } else {
-          list.append(contentLabel(tool.name, font: font))
+          rows = plugin.skills.map {
+            harnessSkillRow($0, opens: skillsOpen, open: openSkill, in: ctx)
+          }
         }
-      }
-      return list
-    }
+        return ctx.group(rows).named("harness-plugin-page")
+      })
+    return [
+      ctx.backButton("Plugins", id: "harness-plugin-back", action: back), ctx.group([info, tabs]),
+      body,
+    ]
   }
+}
+
+func harnessSkillPage(
+  _ page: HarnessSkillPageState, back: @escaping @MainActor () -> Void, in ctx: NativeViewContext
+) -> NativeView {
+  var headerRows = [ctx.formHeading(page.name)]
+  if let notice = page.notice {
+    headerRows.append(ctx.formDetail(notice))
+  } else if !page.description.isEmpty {
+    headerRows.append(ctx.caption(page.description))
+  }
+  var views: [NativeView] = [
+    ctx.backButton(page.backTitle, id: "harness-skill-back", action: back), ctx.group(headerRows),
+  ]
+  if page.notice == nil {
+    let note = page.truncated ? [ctx.formDetail("Contents truncated (256 KiB limit).")] : []
+    views.append(
+      ctx.group("Contents", note + [MarkdownView(page.content).makeView(in: ctx)])
+        .named("harness-skill-page"))
+  }
+  return vStack(14, views)
+}
+
+private func harnessProbedServerRow(
+  _ server: HarnessCatalogState.Server, probe: HarnessMcpProbe?, status: HarnessMcpStatus?,
+  onProbe: @escaping @MainActor (String) -> Void, expanded: NativeValue<Bool>,
+  in ctx: NativeViewContext
+) -> NativeView {
+  let title = server.title + (status?.toolCount.map { " · \($0)" } ?? "")
+  var trailing: [NativeView] = []
+  if let status {
+    let color: NativeColor =
+      switch status.tone {
+      case .connected: .systemGreen
+      case .attention: .systemOrange
+      case .failed: .systemRed
+      }
+    trailing.append(
+      hStack(4, [contentIcon("circle.fill", size: 8, color: color), ctx.formDetail(status.label)])
+        .named("harness-mcp-status"))
+  }
+  trailing.append(
+    ObservedContent(
+      { expanded.value }, { contentIcon($0 ? "chevron.down" : "chevron.forward", size: 12) }))
+  let line = settingsRow(
+    leading: contentIcon("server.rack"), ctx.caption(title, detail: server.detail),
+    trailing: trailing)
+  let toggle = PressableContent(line, label: title, in: ctx) {
+    expanded.value.toggle()
+    if expanded.value { onProbe(server.id) }
+  }
+  toggle.button.identify("harness-mcp-\(server.id)")
+  let body = ObservedContent(
+    { expanded.value },
+    { [weak button = toggle.button] visible in
+      button?.configureAccessibility(value: visible ? "Expanded" : "Collapsed")
+      guard visible else { return nil }
+      switch probe {
+      case nil, .loading: return LoadingCaptionView(title: "Loading tools…")
+      case .notice(let text): return ctx.formDetail(text)
+      case .tools(let tools, let truncated):
+        let list = NativeStack(spacing: 6, insets: ContentInsets(leading: 18))
+        if tools.isEmpty { list.append(ctx.formDetail("No tools reported.")) }
+        if truncated { list.append(ctx.formDetail("Showing the first 500 tools.")) }
+        let font = NativeFont.monospaced(size: ctx.font(.caption1).pointSize)
+        for tool in tools {
+          list.append(
+            tool.description.map { desc in
+              contentDisclosure(tool.name, expanded: .local(false), in: ctx) {
+                contentLabel(
+                  desc, font: ctx.font(.caption1), color: .secondaryText, selectable: true)
+              }
+            } ?? contentLabel(tool.name, font: font))
+        }
+        return list
+      }
+    })
+  return vStack(6, [toggle, body])
 }

@@ -1,8 +1,4 @@
 //! Display-only events, activity previews and sparse session metadata.
-//!
-//! Ported from `NativeLab`'s `LiveEventPresentation.swift` (`applyPresentationEvent`,
-//! `upsertActivity`, `presentError`, `presentUnknownEvent`), plus the server event types
-//! `NativeLab` did not handle (wire-contract divergence D2).
 
 use omnigent_protocol::ServerStreamEvent;
 use omnigent_protocol::display;
@@ -28,17 +24,11 @@ use super::state::{
     Row, RowRole, update_record,
 };
 
-/// Unknown-event rows kept at most; the oldest is dropped first.
 const MAX_UNKNOWN_ROWS: usize = 80;
-/// Bound of a streamed tool output buffer, in characters.
 const TOOL_OUTPUT_CHARS: usize = 65_536;
-/// Bound of a streamed reasoning summary, in characters.
 const REASONING_CHARS: usize = 16_000;
-/// Bound of a reasoning summary line, in characters.
 const REASONING_SUMMARY_CHARS: usize = 180;
-/// The event type `NativeLab` handled that the server no longer sends (D3).
 const SKILLS_EVENT: &str = "session.skills";
-/// The action-name prefix that sends a `browser.devtools_request` to the browser directory.
 const DEVTOOLS_ACTION_PREFIX: &str = "devtools.";
 
 fn changed() -> Effects {
@@ -48,7 +38,14 @@ fn changed() -> Effects {
     }
 }
 
-/// One activity row to insert or replace.
+fn reconcile() -> Effects {
+    Effects {
+        changed: true,
+        reconcile: true,
+        ..Effects::default()
+    }
+}
+
 struct ActivityUpdate<'a> {
     id: String,
     kind: ActivityKind,
@@ -107,8 +104,6 @@ fn error_value(error: &StreamErrorDetail) -> Value {
 }
 
 impl LiveReducer {
-    /// Events outside the response lifecycle: metadata, activity previews and placeholders.
-    /// Heartbeats, `ui.open_file` and the `turn.*` edges change nothing (divergence D2).
     pub(super) fn apply_presentation_event(&mut self, event: &ServerStreamEvent) -> Effects {
         use ServerStreamEvent as E;
         match event {
@@ -142,17 +137,12 @@ impl LiveReducer {
                 Self::browser_devtools(&self.snap.header.id, request)
             }
             E::SessionBtwSidechat(sidechat) => self.sidechat(sidechat),
-            E::Unknown { event_type, .. } if event_type == SKILLS_EVENT => Effects {
-                changed: true,
-                reconcile: true,
-                ..Effects::default()
-            },
+            E::Unknown { event_type, .. } if event_type == SKILLS_EVENT => reconcile(),
             E::Unknown { event_type, raw } => self.present_unknown(event_type, raw),
             other => self.apply_metadata_event(other),
         }
     }
 
-    /// Sparse session metadata events.
     fn apply_metadata_event(&mut self, event: &ServerStreamEvent) -> Effects {
         use ServerStreamEvent as E;
         match event {
@@ -187,11 +177,7 @@ impl LiveReducer {
                     details: sandbox.details.clone(),
                 });
                 // The session's row learns the stage from the read this asks for.
-                Effects {
-                    changed: true,
-                    reconcile: true,
-                    ..Effects::default()
-                }
+                reconcile()
             }
             E::SessionCollaborationMode(mode) => {
                 self.state().collaboration_mode = Some(mode.mode.clone());
@@ -226,7 +212,6 @@ impl LiveReducer {
         }
     }
 
-    /// Resource, child-session and changed-files events.
     fn apply_resource_event(&mut self, event: &ServerStreamEvent) -> Effects {
         use ServerStreamEvent as E;
         match event {
@@ -237,11 +222,7 @@ impl LiveReducer {
                 if let Some(terminals) = &mut state.terminal_activity {
                     terminals.remove(&deleted.resource_id);
                 }
-                Effects {
-                    changed: true,
-                    reconcile: true,
-                    ..Effects::default()
-                }
+                reconcile()
             }
             E::SessionTerminalActivity(activity) => {
                 if !activity.terminal_id.is_empty() {
@@ -259,11 +240,7 @@ impl LiveReducer {
                     return Effects::default();
                 }
                 self.state().superseded_by = Some(superseded.target_conversation_id.clone());
-                Effects {
-                    changed: true,
-                    reconcile: true,
-                    ..Effects::default()
-                }
+                reconcile()
             }
             E::SessionChangedFilesInvalidated(invalidated) => {
                 let environment = invalidated.environment_id().to_owned();
@@ -332,11 +309,7 @@ impl LiveReducer {
         }
         let state = self.state();
         update_record(&mut state.resources, &id, Some(created.resource.clone()));
-        Effects {
-            changed: true,
-            reconcile: true,
-            ..Effects::default()
-        }
+        reconcile()
     }
 
     fn child_created(&mut self, created: &SessionCreatedEvent) -> Effects {
@@ -677,8 +650,6 @@ impl LiveReducer {
         }
     }
 
-    /// The agent's browser proxy asking about the owner's browser: no transcript row. It
-    /// reaches the host as a browser action named `devtools.<op>`, claimed the same way.
     fn browser_devtools(session_id: &str, request: &BrowserActionRequestEvent) -> Effects {
         Effects {
             browser_action: Some(super::live::BrowserActionRequest {
@@ -691,7 +662,6 @@ impl LiveReducer {
         }
     }
 
-    /// A `/btw` answer goes over the composer, as on the web, not into the transcript.
     fn sidechat(&mut self, sidechat: &SessionBtwSidechatEvent) -> Effects {
         self.state().quick_answer = Some(QuickAnswer {
             question: display::safe_display_str(&sidechat.question),
@@ -701,7 +671,6 @@ impl LiveReducer {
         changed()
     }
 
-    /// An event type this client does not know: a bounded, sanitised placeholder row.
     fn present_unknown(&mut self, event_type: &str, raw: &Value) -> Effects {
         let text = display::safe_display_text(raw);
         let id = format!(
@@ -744,7 +713,6 @@ impl LiveReducer {
         changed()
     }
 
-    /// A readable error row, unless the persisted error item is already shown.
     pub(super) fn present_error(
         &mut self,
         message: &str,
@@ -842,14 +810,10 @@ impl LiveReducer {
     }
 }
 
-/// What a reasoning event contributes to the visible summary.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ReasoningInput<'a> {
-    /// `response.reasoning.started`: a paragraph break before the next summary.
     Started,
-    /// `response.reasoning_text.delta`: private raw reasoning, never shown.
     Private,
-    /// `response.reasoning_summary_text.delta`: public summary text.
     Summary(&'a str),
 }
 

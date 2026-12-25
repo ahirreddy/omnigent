@@ -8,27 +8,22 @@ import OmnigentWorkspaceUI
   public import UIKit
 #endif
 
-/// The Pull Requests tab: the session's linked PRs with Link and Refresh, or the one the user
-/// opened (``PullRequestDetailView``).
+/// The Pull Requests tab showing linked pull requests or the opened detail view.
 public struct PullRequestsPanel {
   let state: PullRequestsPanelState
   let extras: PullRequestPanelExtras
   let open: (@MainActor (URL) -> Void)?
   let refresh: (@MainActor () -> Void)?
-
   fileprivate let autoSelectSingle: Bool
 
-  /// The pull request list or detail in a session inspector or its own tab.
+  /// Creates the pull request list or detail panel.
   public init(
     state: PullRequestsPanelState, extras: PullRequestPanelExtras = PullRequestPanelExtras(),
     open: (@MainActor (URL) -> Void)?, refresh: (@MainActor () -> Void)?,
     autoSelectSingle: Bool = true
   ) {
-    self.state = state
-    self.extras = extras
-    self.open = open
-    self.refresh = refresh
-    self.autoSelectSingle = autoSelectSingle
+    (self.state, self.extras, self.open) = (state, extras, open)
+    (self.refresh, self.autoSelectSingle) = (refresh, autoSelectSingle)
   }
 
   fileprivate var soleURL: String? {
@@ -43,7 +38,7 @@ public struct PullRequestsPanel {
 
   /// Builds the pull request panel for the current workspace.
   public func makeView(in context: NativeViewContext = .init()) -> NativeView {
-    let panel = RequestPanelContent(frame: .zero)
+    let panel = RequestPanelContent()
     update(panel, in: context)
     return panel
   }
@@ -55,8 +50,8 @@ public struct PullRequestsPanel {
 }
 
 private final class RequestPanelContent: NativeLayoutView {
-  private let remote = NativeSlot(frame: .zero)
-  private let body = NativeSlot(frame: .zero)
+  private let remote = NativeSlot()
+  private let body = NativeSlot()
   private let activity = VisibleActivity()
   private let images = PullRequestImagePage(reader: nil)
   private var source: PullRequestsPanel?
@@ -86,26 +81,20 @@ private final class RequestPanelContent: NativeLayoutView {
   isolated deinit { refresh?.cancel() }
 
   func show(_ source: PullRequestsPanel, in context: NativeViewContext) {
-    self.source = source
+    (self.source, self.context) = (source, context)
     let extras = source.extras
-    self.context = context
     self.context.presentationAnchor = self
     self.context.pullRequestMarkdownSearch = extras.markdownSearch
-    remote.content = PullRequestBaseRemotePicker(extras: extras).makeView(in: self.context)
+    remote.content = prBaseRemotePicker(extras, in: self.context)
     images.update(reader: extras.detail == nil ? nil : extras.imageReader)
     if let detail = extras.detail {
-      let page = PullRequestDetailView(
-        content: detail, extras: extras, listCount: source.listCount, open: source.open)
-      let environment = images.context(self.context)
-      if let current = body.content, !(current is RequestListContent) {
-        page.update(current, in: environment)
-      } else {
-        body.content = page.makeView(in: environment)
-      }
+      PullRequestDetailView(
+        content: detail, extras: extras, listCount: source.listCount, open: source.open
+      ).mount(
+        in: body, keeping: !(body.content is RequestListContent),
+        context: images.context(self.context))
     } else {
-      let list = body.content as? RequestListContent ?? RequestListContent(frame: .zero)
-      list.show(source, in: self.context)
-      body.content = list
+      body.reuse { RequestListContent() }.show(source, in: self.context)
     }
     updateActivity()
   }
@@ -128,12 +117,11 @@ private final class RequestPanelContent: NativeLayoutView {
 }
 
 private final class RequestListContent: NativeLayoutView {
-  private let toolbar = NativeSlot(frame: .zero)
-  private let discovery = NativeSlot(frame: .zero)
-  private let entry = RequestLinkEntry(frame: .zero)
-  private let error = NativeSlot(frame: .zero)
-  private let list = NativeSlot(frame: .zero)
-  private var linking = false
+  private let toolbar = NativeSlot()
+  private let discovery = NativeSlot()
+  private let entry = RequestLinkEntry()
+  private let error = NativeSlot()
+  private let list = NativeSlot()
   private var source: PullRequestsPanel?
   private var context = NativeViewContext()
 
@@ -145,52 +133,38 @@ private final class RequestListContent: NativeLayoutView {
   }
 
   func show(_ source: PullRequestsPanel, in context: NativeViewContext) {
-    self.source = source
-    self.context = context
+    (self.source, self.context) = (source, context)
     toolbar.content = controls(source, in: context)
     discovery.content = source.extras.discovery
-    entry.show(linking: linking, extras: source.extras, in: context) { [weak self] in
-      self?.setLinking(false)
+    entry.configure(extras: source.extras, in: context) { [weak self] in
+      guard let self, let source = self.source, source.listCount == 0 else { return }
+      self.showList(source, in: self.context)
     }
     error.content = source.extras.error.map {
-      PullRequestErrorBar(message: $0, dismiss: source.extras.actions.dismissError).makeView(
-        in: context)
+      prErrorBar($0, dismiss: source.extras.actions.dismissError, in: context)
     }
     showList(source, in: context)
   }
 
-  private func setLinking(_ next: Bool) {
-    guard let source else { return }
-    linking = next
-    entry.show(linking: linking, extras: source.extras, in: context) { [weak self] in
-      self?.setLinking(false)
-    }
-    if source.listCount == 0 { showList(source, in: context) }
-  }
-
   private func controls(_ source: PullRequestsPanel, in context: NativeViewContext) -> NativeView? {
     guard source.extras.actions.link != nil || source.refresh != nil else { return nil }
-    let row = NativeStack(
-      .horizontal, spacing: Theme.Spacing.small,
+    let row = prRow(
       insets: .init(horizontal: Theme.Spacing.medium, vertical: Theme.Spacing.small))
     let count = source.listCount == 1 ? "1 pull request" : "\(source.listCount) pull requests"
-    row.append(contentLabel(count, font: context.font(.caption1), color: .secondaryText), share: 1)
+    row.append(prLabel(count, style: .caption1, in: context), share: 1)
     if source.extras.actions.link != nil {
-      let button = ContentAction("Link a PR", symbol: "plus", in: context) { [weak self] in
-        guard let self else { return }
-        self.setLinking(!self.linking)
-      }
-      button.explain("Link a pull request to this session")
-      row.append(button.named("pr-link"))
+      row.append(
+        prAction(
+          "Link a PR", symbol: "plus", help: "Link a pull request to this session", id: "pr-link",
+          in: context
+        ) { [weak self] in self?.entry.toggle() })
     }
     if let open = source.extras.openInTab {
       row.append(
         ContentAction("Open in Tab", symbol: "rectangle.on.rectangle", in: context, action: open))
     }
     if let refresh = source.refresh {
-      row.append(
-        ContentAction(
-          "Refresh", symbol: "arrow.clockwise", iconOnly: true, in: context, action: refresh))
+      row.append(prIconAction("Refresh", symbol: "arrow.clockwise", in: context, action: refresh))
     }
     return NativeStack(views: [row, contentDivider()])
   }
@@ -214,30 +188,21 @@ private final class RequestListContent: NativeLayoutView {
         : source.extras.notSyncedHint
           ?? "The server hasn't read this session's pull requests from its host yet."
       var link: NativeView?
-      if !linking, source.extras.actions.link != nil {
-        link = ContentAction("Link a PR", in: context) { [weak self] in self?.setLinking(true) }
+      if !entry.isOpen, source.extras.actions.link != nil {
+        link = ContentAction("Link a PR", in: context) { [weak self] in self?.entry.setOpen(true) }
       }
       list.content = requestNotice(
         synced ? "No pull requests" : "Looking for pull requests",
         message: message, action: link, in: context)
     case .loaded(let requests, _):
-      let rows = PullRequestList(
+      PullRequestList(
         pullRequests: requests, open: source.open, actions: source.extras.actions,
-        rows: source.extras.rows, providerName: source.extras.provider.name)
-      if let current = list.content as? LinkedRequestContent {
-        rows.update(current, in: context)
-      } else {
-        list.content = rows.makeView(in: context)
-      }
+        rows: source.extras.rows, providerName: source.extras.provider.name
+      ).mount(in: list, context: context)
     }
   }
 }
 
-// MARK: - PullRequestList
-
-private typealias LinkedRequests = LinkedPullRequestList
-
-/// A pull request's status as the web's icon set draws it.
 struct PullRequestStatusIcon {
   let status: PullRequestSummary.Status
 
@@ -269,31 +234,19 @@ struct PullRequestStatusIcon {
   }
 }
 
-/// Linked pull requests, newest first as the server orders them. Choosing one opens it in the
-/// panel when the app can read it, otherwise its page.
-struct PullRequestList {
+struct PullRequestList: PRMountable {
   let pullRequests: [PullRequestSummary]
   let open: (@MainActor (URL) -> Void)?
   var actions = PullRequestPanelActions()
-  /// Each PR's live checks or offline badge, by URL.
   var rows: [String: PullRequestRowExtras] = [:]
-  /// The provider, for "Open in GitHub".
   var providerName = "GitHub"
-
-  func makeView(in context: NativeViewContext = .init()) -> NativeView {
-    let list = LinkedRequestContent(frame: .zero)
-    update(list, in: context)
-    return list
-  }
-
-  func update(_ view: NativeView, in context: NativeViewContext) {
-    (view as? LinkedRequestContent)?.show(self, in: context)
-  }
+  func makeHost(in context: NativeViewContext) -> LinkedRequestContent { LinkedRequestContent() }
 }
 
-final class LinkedRequestContent: NativeSlot {
+final class LinkedRequestContent: NativeSlot, PRViewHost {
   private var clock: Timer?
   private var visible = false
+  private var lastContext = NativeViewContext()
 
   override init(frame: CGRect) {
     super.init(frame: frame)
@@ -303,25 +256,20 @@ final class LinkedRequestContent: NativeSlot {
   isolated deinit { clock?.invalidate() }
 
   func show(_ source: PullRequestList, in context: NativeViewContext) {
-    visible = !context.isTabContentHidden
+    (visible, lastContext) = (!context.isTabContentHidden, context)
     if source.pullRequests.isEmpty {
       content = requestNotice(
         "No pull requests",
         message: "Pull requests created or worked on in this session appear here.", in: context)
     } else {
-      let table = LinkedRequests(source: source, now: .now)
-      if let list = content as? BoundControl<LinkedRequests> {
-        list.apply(table, in: context)
-      } else {
-        content = table.makeView(in: context)
-      }
+      reuse { LinkedPullRequestListView() }.update(source, environment: context, now: .now)
     }
     schedule()
   }
 
   private func schedule() {
-    guard visible, contentIsAttached, let list = content as? BoundControl<LinkedRequests>,
-      list.configuration.source.rows.values.contains(where: { $0.updatedAt != nil })
+    guard visible, contentIsAttached, let list = content as? LinkedPullRequestListView,
+      list.source?.rows.values.contains(where: { $0.updatedAt != nil }) == true
     else {
       clock?.invalidate()
       clock = nil
@@ -330,9 +278,10 @@ final class LinkedRequestContent: NativeSlot {
     guard clock == nil else { return }
     let timer = Timer(timeInterval: 60, repeats: true) { [weak self] _ in
       MainActor.assumeIsolated {
-        guard let list = self?.content as? BoundControl<LinkedRequests> else { return }
-        let table = LinkedRequests(source: list.configuration.source, now: .now)
-        list.apply(table, in: list.context.environment)
+        guard let self, let list = self.content as? LinkedPullRequestListView,
+          let source = list.source
+        else { return }
+        list.update(source, environment: self.lastContext, now: .now)
       }
     }
     timer.tolerance = 5

@@ -1,53 +1,36 @@
-//! The tab state one attach knows: navigation, control, cursor, text input, viewport, settings,
-//! stats and open dialogs, kept current from host messages.
+//! The tab state one attach knows: navigation, control, cursor, text input, viewport, settings, stats and open dialogs, kept current from host messages.
 
+use crate::macros::pub_structs;
 use omnigent_protocol::remote_browser::{
     AttachMode, ControlState, CursorUpdate, DialogOpened, Holder, HostHello, HostMessage,
     MobileEmulation, NavState, Owner, ScrollMetrics, SelectionState, Settings, Stats,
     TabClosedReason, TextInputMode, TextInputUpdate, Viewport, ViewportScope,
 };
 
-/// What the client shows for one remote tab.
-#[derive(Debug, Clone, PartialEq)]
-pub struct TabState {
-    /// The tab's profile, from `hello`.
-    pub profile: Option<String>,
-    /// The host build, from `hello`.
-    pub host_version: Option<String>,
-    /// The authoritative mode, from `hello`.
-    pub mode: Option<AttachMode>,
-    /// Optional capabilities the host announced.
-    pub features: Vec<String>,
-    /// Stream codecs the current host can send.
-    pub codecs: Vec<String>,
-    /// Navigation.
-    pub nav: Option<NavState>,
-    /// Control ownership.
-    pub control: Option<ControlState>,
-    /// The cursor to draw locally.
-    pub cursor: CursorUpdate,
-    /// The focused field's keyboard mode.
-    pub text_input: TextInputUpdate,
-    /// The viewport.
-    pub viewport: Option<Viewport>,
-    /// Whose viewport is applied (v1.1; `Tab` before the host says otherwise).
-    pub viewport_scope: ViewportScope,
-    /// Mobile emulation (v1.1).
-    pub mobile: MobileEmulation,
-    /// The agent's viewport while a control-scoped one is applied (v1.1).
-    pub agent_viewport: Option<Viewport>,
-    /// The page's selection or caret, while reported (v1.1).
-    pub selection: Option<SelectionState>,
-    /// The main frame's scroll metrics, while reported (v1.1).
-    pub scroll: Option<ScrollMetrics>,
-    /// Effective settings.
-    pub settings: Option<Settings>,
-    /// The latest stats, while requested.
-    pub stats: Option<Stats>,
-    /// Open JS dialogs, oldest first.
-    pub dialogs: Vec<DialogOpened>,
-    /// Set once the host said the tab ended.
-    pub closed: Option<TabClosedReason>,
+pub_structs! {
+    /// What the client shows for one remote tab.
+    #[derive(Debug, Clone, PartialEq)]
+    pub struct TabState {
+        pub profile: Option<String> => "The tab's profile, from `hello`.",
+        pub host_version: Option<String> => "The host build, from `hello`.",
+        pub mode: Option<AttachMode> => "The authoritative mode, from `hello`.",
+        pub features: Vec<String> => "Optional capabilities the host announced.",
+        pub codecs: Vec<String> => "Stream codecs the current host can send.",
+        pub nav: Option<NavState> => "Navigation.",
+        pub control: Option<ControlState> => "Control ownership.",
+        pub cursor: CursorUpdate => "The cursor to draw locally.",
+        pub text_input: TextInputUpdate => "The focused field's keyboard mode.",
+        pub viewport: Option<Viewport> => "The viewport.",
+        pub viewport_scope: ViewportScope => "Whose viewport is applied (v1.1; `Tab` before the host says otherwise).",
+        pub mobile: MobileEmulation => "Mobile emulation (v1.1).",
+        pub agent_viewport: Option<Viewport> => "The agent's viewport while a control-scoped one is applied (v1.1).",
+        pub selection: Option<SelectionState> => "The page's selection or caret, while reported (v1.1).",
+        pub scroll: Option<ScrollMetrics> => "The main frame's scroll metrics, while reported (v1.1).",
+        pub settings: Option<Settings> => "Effective settings.",
+        pub stats: Option<Stats> => "The latest stats, while requested.",
+        pub dialogs: Vec<DialogOpened> => "Open JS dialogs, oldest first.",
+        pub closed: Option<TabClosedReason> => "Set once the host said the tab ended.",
+    }
 }
 
 impl Default for TabState {
@@ -136,8 +119,7 @@ impl TabState {
         *self != before
     }
 
-    /// Whether the host announced a protocol v1.1 feature
-    /// ([`omnigent_protocol::remote_browser::features`]).
+    /// Whether the host announced a protocol v1.1 feature ([`omnigent_protocol::remote_browser::features`]).
     #[must_use]
     pub fn has_feature(&self, feature: &str) -> bool {
         self.features.iter().any(|known| known == feature)
@@ -151,8 +133,7 @@ impl TabState {
         })
     }
 
-    /// Whether the user owns the tab but no connection holds control (the grace period after
-    /// the holder left).
+    /// Whether the user owns the tab but no connection holds control (the grace period after the holder left).
     #[must_use]
     pub fn in_grace_period(&self) -> bool {
         self.control
@@ -177,24 +158,20 @@ impl TabState {
     }
 }
 
-/// A decoded custom cursor image.
-#[derive(Debug, Clone, PartialEq)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-#[cfg_attr(feature = "uniffi", uniffi(name = "RemoteCursorImage"))]
-pub struct CursorImage {
-    /// PNG bytes.
-    pub png: Vec<u8>,
-    /// Hotspot x in image px.
-    pub hotspot_x: f64,
-    /// Hotspot y in image px.
-    pub hotspot_y: f64,
-    /// Image px per CSS px.
-    pub scale: f64,
+pub_structs! {
+    /// A decoded custom cursor image.
+    #[derive(Debug, Clone, PartialEq)]
+    #[cfg_attr(feature = "uniffi", derive(uniffi::Record), uniffi(name = "RemoteCursorImage"))]
+    pub struct CursorImage {
+        pub png: Vec<u8> => "PNG bytes.",
+        pub hotspot_x: f64 => "Hotspot x in image px.",
+        pub hotspot_y: f64 => "Hotspot y in image px.",
+        pub scale: f64 => "Image px per CSS px.",
+    }
 }
 
 impl TabState {
-    /// The custom cursor image, when the cursor is `custom`. `Err` carries why the image could
-    /// not be decoded; draw the default cursor then.
+    /// The custom cursor image, when the cursor is `custom`.
     #[must_use]
     pub fn custom_cursor(&self) -> Option<Result<CursorImage, String>> {
         use base64::Engine;

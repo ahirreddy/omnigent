@@ -30,7 +30,6 @@ final class ExtensionPageController {
   private(set) var state: ExtensionPageState
   let channel: ExtensionFrameChannel
   @ObservationIgnored private let port: any ExtensionFramePort
-
   @ObservationIgnored private var extensionItem: Extension
   @ObservationIgnored private let page: ExtensionPage
   @ObservationIgnored private let bundle: ExtensionBundleSource
@@ -46,7 +45,6 @@ final class ExtensionPageController {
   @ObservationIgnored private var handshakeDone = false
   @ObservationIgnored private var staleRetryDone = false
   @ObservationIgnored private(set) var isDark = false
-
   init(
     extensionItem: Extension, page: ExtensionPage, bundle: ExtensionBundleSource,
     services: any ExtensionHostServices, timeout: Duration = .seconds(10),
@@ -54,34 +52,25 @@ final class ExtensionPageController {
     port: (any ExtensionFramePort)? = nil
   ) {
     let channel = ExtensionFrameChannel()
-    self.channel = channel
-    self.port = port ?? channel
-    self.extensionItem = extensionItem
-    self.page = page
-    self.bundle = bundle
-    self.services = services
-    self.timeout = timeout
-    self.makeNonce = makeNonce
+    (self.channel, self.port, self.extensionItem, self.page) = (
+      channel, port ?? channel, extensionItem, page
+    )
+    (self.bundle, self.services, self.timeout, self.makeNonce) = (
+      bundle, services, timeout, makeNonce
+    )
     state = ExtensionPageState(title: page.title, phase: .loading)
     channel.loaded = { [weak self] in self?.frameLoaded() }
     channel.reloaded = { [weak self] in self?.fail("Extension frame reloaded during activation") }
     channel.stopped = { [weak self] in self?.fail("Extension frame stopped") }
     channel.received = { [weak self] in self?.receive($0) }
   }
-
   nonisolated static func randomNonce() -> String {
     var generator = SystemRandomNumberGenerator()
-    return (0..<24).map { _ in
-      let byte = UInt8.random(in: .min ... .max, using: &generator)
-      let hex = String(byte, radix: 16)
-      return byte < 16 ? "0\(hex)" : hex
-    }.joined()
+    return (0..<24).map { _ in UInt8.random(in: .min ... .max, using: &generator) }.lowerHexString
   }
-
   func matches(_ item: Extension, _ page: ExtensionPage) -> Bool {
     item.id == extensionItem.id && page == self.page
   }
-
   func start() {
     closeRuntime()
     handshakeDone = false
@@ -89,24 +78,20 @@ final class ExtensionPageController {
     loading?.cancel()
     loading = Task { [weak self] in await self?.mount() }
   }
-
   func retry() {
     staleRetryDone = false
     start()
   }
-
   func stop() {
     loading?.cancel()
     loading = nil
     closeRuntime()
   }
-
   func themeChanged(dark: Bool) {
     guard dark != isDark else { return }
     isDark = dark
     if state.phase == .ready { sendTheme() }
   }
-
   private func mount() async {
     let source: (script: String, styles: String)
     do { source = try await readBundle(extensionItem) } catch let failure as BundleFailure {
@@ -133,7 +118,6 @@ final class ExtensionPageController {
       self?.fail("Extension activation timed out")
     }
   }
-
   private func frameLoaded() {
     guard let identity, state.phase == .activating else { return }
     guard !handshakeDone else {
@@ -144,7 +128,6 @@ final class ExtensionPageController {
     let message = extensionInitMessage(identity: identity, capabilities: granted.sorted())
     Task { [port] in _ = await port.start(message) }
   }
-
   func receive(_ text: String) {
     guard let identity, let message = extensionInbound(text: text, identity: identity) else {
       return
@@ -160,8 +143,7 @@ final class ExtensionPageController {
       let sdk =
         sdkApiVersion.rounded() == sdkApiVersion ? "\(Int(sdkApiVersion))" : "\(sdkApiVersion)"
       fail("Extension SDK API \(sdk) is incompatible with host API \(identity.apiVersion)")
-    case .failed(let message):
-      fail(message)
+    case .failed(let message): fail(message)
     case .cancel(let requestID):
       if let entry = pending.removeValue(forKey: requestID) {
         entry.timer.cancel()
@@ -171,7 +153,6 @@ final class ExtensionPageController {
       handle(requestID, method: method, params: params, identity: identity)
     }
   }
-
   private func sendError(
     _ requestID: String, code: String, message: String, identity: ExtensionIdentity
   ) {
@@ -179,7 +160,6 @@ final class ExtensionPageController {
       extensionErrorMessage(
         identity: identity, requestId: requestID, code: code, message: message))
   }
-
   private func handle(
     _ requestID: String, method: String, params: String?, identity: ExtensionIdentity
   ) {
@@ -207,7 +187,6 @@ final class ExtensionPageController {
     }
     pending[requestID] = (work, timer)
   }
-
   private func finish(
     _ requestID: String, method: String, outcome: Result<String, ExtensionHostFault>,
     identity: ExtensionIdentity
@@ -225,7 +204,6 @@ final class ExtensionPageController {
       sendError(requestID, code: code, message: message, identity: identity)
     }
   }
-
   nonisolated static func fault(_ error: any Error) -> ExtensionHostFault {
     switch error {
     case let fault as ExtensionHostFault: fault
@@ -234,7 +212,6 @@ final class ExtensionPageController {
     default: .Failed(code: "HostError", message: "Host call failed")
     }
   }
-
   private func timedOut(_ requestID: String, identity: ExtensionIdentity) {
     guard identity == self.identity, let entry = pending.removeValue(forKey: requestID) else {
       return
@@ -243,7 +220,6 @@ final class ExtensionPageController {
     sendError(
       requestID, code: "RequestTimeout", message: "Host request timed out", identity: identity)
   }
-
   private func sendTheme() {
     guard let identity,
       let event = extensionEventMessage(
@@ -251,12 +227,10 @@ final class ExtensionPageController {
     else { return }
     port.send(event)
   }
-
   private func fail(_ message: String) {
     closeRuntime()
     state = ExtensionPageState(title: page.title, phase: .failed(String(message.prefix(512))))
   }
-
   private func closeRuntime() {
     activation?.cancel()
     activation = nil
@@ -271,14 +245,10 @@ final class ExtensionPageController {
     }
     identity = nil
   }
-
-  // MARK: Bundle
-
   private struct BundleFailure: Error {
     let message: String
     let isStale: Bool
   }
-
   private func readBundle(_ item: Extension) async throws -> (script: String, styles: String) {
     do { return try await readAssets(item) } catch let failure as BundleFailure
       where failure.isStale && !staleRetryDone
@@ -291,19 +261,16 @@ final class ExtensionPageController {
       return try await readAssets(refreshed)
     }
   }
-
   private func readAssets(_ item: Extension) async throws -> (script: String, styles: String) {
     guard let assets = item.bundle else {
       throw BundleFailure(message: "Extension bundle is unavailable", isStale: false)
     }
     let script = try await asset(item.id, assets.scriptUrl, kind: "script")
     let styles =
-      if let styleURL = assets.styleUrl {
-        try await asset(item.id, styleURL, kind: "styles")
-      } else { "" }
+      if let styleURL = assets.styleUrl { try await asset(item.id, styleURL, kind: "styles") } else
+      { "" }
     return (script, styles)
   }
-
   private func asset(_ extensionID: String, _ url: String, kind: String) async throws -> String {
     let read: ExtensionAsset
     do { read = try await bundle.read(extensionID, url) } catch {
@@ -318,18 +285,14 @@ final class ExtensionPageController {
   }
 }
 
-// MARK: - Page Adapter
-
 struct ExtensionPageAdapter: PageAdapter {
   let connection: ConnectionStore
   let extensionID: String
   let route: String
   let show: @MainActor (SidebarDestination) -> Void
   let newSession: @MainActor (ProjectSummary?) -> Void
-
   var local = NativeValue<ExtensionPageController?>.local(nil)
   var identity: AnyHashable { ObjectIdentifier(connection) }
-
   func render(in page: PageAdapterContent<Self>) {
     let open = page.context.openURL
     page.load("mount", key: "\(extensionID)/\(route)/\(resolved?.1.id ?? "")") { mount(open: open) }
@@ -348,13 +311,10 @@ struct ExtensionPageAdapter: PageAdapter {
           channel: ExtensionFrameChannel(), actions: .inert))
     }
   }
-
   func stop() { local.value?.stop() }
-
   private var resolved: (Extension, ExtensionPage)? {
     connection.extensions?.page(extensionID: extensionID, route: route)
   }
-
   private func mount(open: @escaping @MainActor (URL) -> Void) {
     let controller = local.value
     guard let (item, page) = resolved else {
@@ -373,7 +333,6 @@ struct ExtensionPageAdapter: PageAdapter {
     local.value = made
     made.start()
   }
-
   static func controller(
     _ item: Extension, page: ExtensionPage, connection: ConnectionStore,
     routes: ExtensionNavigationRoutes
@@ -383,8 +342,7 @@ struct ExtensionPageAdapter: PageAdapter {
     }
     let services = LiveExtensionHostServices(
       extensionItem: item, connection: connection, routes: routes, storage: storage)
-    let extensions = connection.extensions
-    let core = connection.core
+    let (extensions, core) = (connection.extensions, connection.core)
     let controller = ExtensionPageController(
       extensionItem: item, page: page,
       bundle: ExtensionBundleSource(
@@ -399,16 +357,12 @@ struct ExtensionPageAdapter: PageAdapter {
   }
 }
 
-// MARK: - User Storage
-
 @MainActor
 final class ExtensionUserStorage {
   static let maxBytes = 256 * 1024
   static let maxKeys = 128
-
   private let defaults: UserDefaults
   private let key: String
-
   init(server: String, userID: String, extensionID: String, defaults: UserDefaults = .standard) {
     self.defaults = defaults
     let parts = [server, userID, extensionID].map {
@@ -416,13 +370,10 @@ final class ExtensionUserStorage {
     }
     key = "omnigent.extension-storage.v1/" + parts.joined(separator: "/")
   }
-
   private var values: [String: String] {
     defaults.dictionary(forKey: key) as? [String: String] ?? [:]
   }
-
   func get(_ key: String) -> String? { values[key] }
-
   func set(_ write: ExtensionStorageWrite) throws(ExtensionHostFault) {
     var stored = values
     stored[write.key] = write.json
@@ -431,7 +382,6 @@ final class ExtensionUserStorage {
     else { throw .Failed(code: "QuotaExceeded", message: "Extension storage quota exceeded") }
     defaults.set(stored, forKey: key)
   }
-
   func delete(_ key: String) {
     var stored = values
     if stored.removeValue(forKey: key) != nil { defaults.set(stored, forKey: self.key) }

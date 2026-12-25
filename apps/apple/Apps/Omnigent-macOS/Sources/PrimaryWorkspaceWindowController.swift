@@ -4,20 +4,22 @@ import OmnigentDesktop
 import OmnigentPlatform
 import OmnigentUIComponents
 
-/// An independently restorable workspace opened from File or a routed request.
 @MainActor
 final class PrimaryWorkspaceWindowController: NSWindowController, NSWindowDelegate,
   MacWorkspaceCommandProvider
 {
   static weak var restorationDelegate: OmnigentMacAppDelegate?
+  private static let serverKey = "serverURL"
+  private static let sidebarKey = "sidebarHidden"
+  private static let styleKey = "transcriptStyle"
   private let binding: WindowBinding
   private let workspace: ServerWindowWorkspace
   private let edits: UnsavedEditsWindowGuard
   private var lifetime: Task<Void, Never>?
+  var didClose: (() -> Void)?
   var workspaceCommandValues: NativeViewContext? {
     (window?.contentViewController?.view as? ServerWorkspaceView)?.commandValues
   }
-  var didClose: (() -> Void)?
 
   init(
     id: ServerWindowID, registry: ServerWindowRegistry, restoring: Bool,
@@ -29,8 +31,7 @@ final class PrimaryWorkspaceWindowController: NSWindowController, NSWindowDelega
     #if DEBUG
       ChaosDriver.observeToolbar(in: window)
     #endif
-    window.restorationClass = Self.self
-    window.isRestorable = true
+    (window.restorationClass, window.isRestorable) = (Self.self, true)
     registry.attach(window, to: id, restoringSharedFrame: !restoring)
     var content = root(NativeValue.constant(binding).id)
     content.owner = .appKit
@@ -38,47 +39,34 @@ final class PrimaryWorkspaceWindowController: NSWindowController, NSWindowDelega
     self.workspace = workspace
     edits = UnsavedEditsWindowGuard { [weak workspace] in workspace?.session }
     registry.setSettingsPage(for: id.instance, ServerWindowRoot.windowPage(workspace.settings))
-    let host = NSViewController()
-    let view = content.makeView()
-    host.view = view
-    window.contentViewController = host
+    let (host, view) = (NSViewController(), content.makeView())
+    (host.view, window.contentViewController) = (view, host)
     window.setContentSize(ServerWindowMetrics.defaultSize)
     window.center()
     super.init(window: window)
-    window.delegate = self
-    binding.window = window
+    (window.delegate, binding.window) = (self, window)
     workspace.styleDidChange = { [weak window] in window?.invalidateRestorableState() }
     workspace.sidebarVisibility.didChange = workspace.styleDidChange
     lifetime = Task { [session = view.session, content] in await content.run(session) }
   }
-
   deinit { lifetime?.cancel() }
-
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
-
+  @available(*, unavailable) required init?(coder: NSCoder) {
+    fatalError("init(coder:) is not supported")
+  }
   func windowShouldClose(_ sender: NSWindow) -> Bool { edits.windowShouldClose(sender) }
-
   func windowWillClose(_ notification: Notification) {
     lifetime?.cancel()
     lifetime = nil
     didClose?()
   }
-
   func window(_ window: NSWindow, willEncodeRestorableState state: NSCoder) {
     if let url = binding.id.serverURL { state.encode(url.absoluteString, forKey: Self.serverKey) }
     state.encode(workspace.sidebarVisibility.isHidden, forKey: Self.sidebarKey)
     state.encode(workspace.transcriptStyle, forKey: Self.styleKey)
   }
 
-  private static let serverKey = "serverURL"
-  private static let sidebarKey = "sidebarHidden"
-  private static let styleKey = "transcriptStyle"
-
   @Observable fileprivate final class WindowBinding {
-    var id: ServerWindowID {
-      didSet { if oldValue != id { window?.invalidateRestorableState() } }
-    }
+    var id: ServerWindowID { didSet { if oldValue != id { window?.invalidateRestorableState() } } }
     @ObservationIgnored weak var window: NSWindow?
     init(_ id: ServerWindowID) { self.id = id }
   }
@@ -93,10 +81,8 @@ extension PrimaryWorkspaceWindowController: NSWindowRestoration {
       completionHandler(nil, nil)
       return
     }
-    let owner = restorationDelegate.primaryWorkspace(id, restoredState: state)
-    completionHandler(owner.window, nil)
+    completionHandler(restorationDelegate.primaryWorkspace(id, restoredState: state).window, nil)
   }
-
   static func restorePreferences(_ workspace: ServerWindowWorkspace, from state: NSCoder) {
     if state.containsValue(forKey: sidebarKey) {
       workspace.sidebarVisibility.restore(isHidden: state.decodeBool(forKey: sidebarKey))
@@ -107,7 +93,6 @@ extension PrimaryWorkspaceWindowController: NSWindowRestoration {
       workspace.transcriptStyle = TranscriptStyle(rawValue: style)?.rawValue ?? ""
     }
   }
-
   static func restoredID(_ identifier: NSUserInterfaceItemIdentifier, state: NSCoder)
     -> ServerWindowID?
   {

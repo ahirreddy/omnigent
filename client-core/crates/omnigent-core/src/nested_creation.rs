@@ -1,16 +1,4 @@
 //! Add nested agent: a new, independent session in the same family as a source session.
-//!
-//! The rules are the web's `NewChatDialog` in sibling mode and the server's
-//! `session_families.require_sibling_destination`:
-//!
-//! - The composer offers the ordinary (non-sandbox) hosts plus the source's own sandbox host.
-//!   Unless the policy is `any_host`, only the source's host is offered.
-//! - "New sandbox" is offered unless the policy is `current_host`, and only when the server
-//!   provisions sandboxes. "Connect a host" only with `any_host`.
-//! - The request is the normal `POST /v1/sessions` plus `sibling_source_id`, never
-//!   `project_id`, `initial_items` or `parent_session_id`, with the
-//!   `omnigent.client_create_token` label so a list row that arrives before the response is
-//!   recognised as this create's.
 
 use serde_json::{Map, Value};
 
@@ -19,6 +7,7 @@ use crate::creation::{
     CreationAgent, CreationCatalog, CreationError, CreationSelection, SandboxTarget, creation_body,
     creation_rejection, sandbox_creation_body,
 };
+use crate::macros::pub_structs;
 use crate::session_families::SiblingDestinations;
 
 /// Picker choice resolved against the fresh parent snapshot before starting a nested session.
@@ -73,8 +62,7 @@ pub enum NestedDestination<'a> {
     NewSandbox,
 }
 
-/// Why `policy` refuses `destination` for a source on `source_host_id`, in the server's words;
-/// `None` when it is allowed.
+/// Why `policy` refuses `destination` for a source on `source_host_id`, in the server's words; `None` when it is allowed.
 #[must_use]
 pub fn destination_refusal(
     policy: SiblingDestinations,
@@ -98,16 +86,15 @@ pub fn destination_refusal(
     }
 }
 
-/// What the Add nested agent composer offers.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-pub struct NestedHostChoices {
-    /// The hosts it may start on, in the catalog's order.
-    pub host_ids: Vec<String>,
-    /// "New sandbox" rows are offered.
-    pub offers_new_sandbox: bool,
-    /// "Connect a host" is offered.
-    pub offers_connect_host: bool,
+pub_structs! {
+    /// What the Add nested agent composer offers.
+    #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+    pub struct NestedHostChoices {
+        pub host_ids: Vec<String> => "The hosts it may start on, in the catalog's order.",
+        pub offers_new_sandbox: bool => "\"New sandbox\" rows are offered.",
+        pub offers_connect_host: bool => "\"Connect a host\" is offered.",
+    }
 }
 
 impl NestedHostChoices {
@@ -146,21 +133,19 @@ impl NestedHostChoices {
     }
 }
 
-/// The sibling fields of one nested create.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-pub struct NestedRequest {
-    /// The session the new one starts beside.
-    pub source_id: String,
-    /// The source's host, whose sandbox may be reused and which the policy always allows.
-    pub source_host_id: Option<String>,
-    /// A fresh token for [`CLIENT_CREATE_TOKEN_LABEL`].
-    pub client_token: String,
+pub_structs! {
+    /// The sibling fields of one nested create.
+    #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+    pub struct NestedRequest {
+        pub source_id: String => "The session the new one starts beside.",
+        pub source_host_id: Option<String> => "The source's host, whose sandbox may be reused and which the policy always allows.",
+        pub client_token: String => "A fresh token for [`CLIENT_CREATE_TOKEN_LABEL`].",
+    }
 }
 
 impl CreationCatalog {
-    /// Why `agent_id` cannot start as a nested agent on `host_id`, or `None` when it can: as
-    /// [`Self::unavailable_reason`], except that the source's own sandbox host is allowed.
+    /// Why `agent_id` cannot start as a nested agent on `host_id`, or `None` when it can: as [`Self::unavailable_reason`], except that the source's own sandbox host is allowed.
     #[must_use]
     pub fn nested_unavailable_reason(
         &self,
@@ -171,11 +156,8 @@ impl CreationCatalog {
         self.host_unavailable_reason(agent_id, host_id, source_host_id)
     }
 
-    /// Checks a nested agent on an existing host: the capability, the policy, then
-    /// [`Self::validate`] with the source's sandbox host allowed.
-    ///
+    /// Checks a nested agent on an existing host: the capability, the policy, then [`Self::validate`] with the source's sandbox host allowed.
     /// # Errors
-    ///
     /// [`CreationError::Unavailable`] with the reason.
     pub fn validate_nested(
         &self,
@@ -187,11 +169,8 @@ impl CreationCatalog {
         self.validate_on(selection, models, source_host_id)
     }
 
-    /// Checks a nested agent on a new sandbox: the capability, the policy, then
-    /// [`Self::validate_sandbox`].
-    ///
+    /// Checks a nested agent on a new sandbox: the capability, the policy, then [`Self::validate_sandbox`].
     /// # Errors
-    ///
     /// [`CreationError::Unavailable`] with the reason.
     pub fn validate_nested_sandbox(
         &self,
@@ -225,8 +204,6 @@ impl CreationCatalog {
 /// What the composer says on a server without nested agents.
 pub const NESTED_AGENTS_UNAVAILABLE: &str = "Nested agents are not available on this server.";
 
-/// The `POST /v1/sessions` body of a nested agent on an existing host: the external create
-/// with `sibling_source_id` and the token label, and never a project.
 pub(crate) fn nested_creation_body(
     selection: &CreationSelection,
     title: &str,
@@ -246,9 +223,6 @@ pub(crate) fn nested_creation_body(
     )
 }
 
-/// The `POST /v1/sessions` body of a nested agent on a new sandbox. The workspace and git
-/// block are pinned to null: the server files it in the source's project, whose configured
-/// folder or worktree a managed create would refuse.
 pub(crate) fn nested_sandbox_creation_body(
     selection: &CreationSelection,
     target: &SandboxTarget,
@@ -303,7 +277,6 @@ fn with_sibling_fields(
     Value::Object(object)
 }
 
-/// The server's refusal of a nested create (`403`, `400` or `409`), in words for the composer.
 pub(crate) fn nested_rejection(body: &[u8], status: u16) -> String {
     let server = creation_rejection(body, status);
     let known = [

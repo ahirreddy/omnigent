@@ -1,8 +1,3 @@
-// Chromium engine. A separate product from `OmnigentBrowser` so builds that must not contain
-// Chromium (the Mac App Store edition, iOS) never link it. Chromium itself runs out of process in
-// `Omnigent Web Host.app`; this file adapts the OmnigentWebLayer client to `BrowserEngine`.
-// Register it with `DefaultBrowserEngineProvider.withChromium()`.
-
 #if os(macOS)
   public import Foundation
   public import OmnigentBrowser
@@ -13,18 +8,15 @@
     /// Always `.chromium`.
     public let kind = BrowserEngineKind.chromium
     private let configuration: ChromiumConfiguration
-
     /// Creates a factory with Chromium start-up settings.
     public init(configuration: ChromiumConfiguration = .standard()) {
       self.configuration = configuration
     }
-
-    /// See `BrowserEngineFactory.availability()`.
+    /// Reports whether the bundled Chromium web host can start.
     public func availability() -> BrowserEngineAvailability {
       ChromiumBrowserEngine.availability(configuration: configuration)
     }
-
-    /// See `BrowserEngineFactory.start()`.
+    /// Starts the Chromium web host and returns a running engine.
     public func start() throws(BrowserError) -> any BrowserEngine {
       try ChromiumBrowserEngine.start(configuration: configuration)
     }
@@ -46,22 +38,18 @@
     public var session: SessionConfiguration
     /// The browser folder whose extension store is read at start-up; nil loads none.
     public var extensionsDirectory: URL?
-
     /// Creates a configuration.
     public init(session: SessionConfiguration) { self.session = session }
-
     /// Defaults derived from `bundle`; see `SessionConfiguration.standard(bundle:)`.
     public static func standard(bundle: Bundle = .main) -> Self {
       Self(session: .standard(bundle: bundle))
     }
-
     /// The configuration with agents' DevTools pipe on.
     public func withAgentDevTools() -> Self {
       var copy = self
       copy.session.agentDevTools = true
       return copy
     }
-
     /// Returns a configuration loading extensions from `directory`.
     public func withExtensions(from directory: URL) -> Self {
       var copy = self
@@ -76,17 +64,13 @@
     public let kind = BrowserEngineKind.chromium
     /// The host session behind every tab.
     public let session: Session
-
     private var downloads: [UInt32: BrowserDownload] = [:]
-
     private init(session: Session) {
       self.session = session
       session.downloads.onChange = { [weak self] download in self?.downloadChanged(download) }
     }
-
     /// The CEF version of the running host, once it is ready.
     public var hostVersion: String? { session.hostInfo?.cefVersion }
-
     /// Checks the app bundle without launching anything.
     public static func availability(configuration: ChromiumConfiguration)
       -> BrowserEngineAvailability
@@ -99,7 +83,7 @@
           .engineNotBundled(
             .chromium, reason: "\(host.lastPathComponent) is not in the app bundle."))
       }
-      // The host inherits the app's sandbox, and stock CEF's helper sandbox cannot nest in it.
+      // Stock CEF's helper sandbox cannot nest inside App Sandbox.
       if ProcessInfo.processInfo.environment["APP_SANDBOX_CONTAINER_ID"] != nil,
         !configuration.session.disableSandbox
       {
@@ -110,7 +94,6 @@
       }
       return .available
     }
-
     /// Starts the host and returns immediately; tabs created now appear once it is ready.
     public static func start(configuration: ChromiumConfiguration) throws(BrowserError) -> Self {
       if case .unavailable(let error) = availability(configuration: configuration) { throw error }
@@ -119,107 +102,91 @@
       session.start()
       return Self(session: session)
     }
-
     /// Creates an engine sharing an already-started web host session.
     public static func attach(to session: Session) -> Self {
       session.start()
       return Self(session: session)
     }
-
-    /// See `BrowserEngine.makeTab(profile:initialURL:)`.
-    public func makeTab(profile: BrowserProfile, initialURL: URL?) -> any BrowserTab {
-      let webProfile = session.profile(
+    private func webProfile(for profile: BrowserProfile) -> Profile {
+      session.profile(
         identifier: profile.identifier,
         persistence: profile.persistence == .persistent ? .persistent : .ephemeral)
-      return ChromiumBrowserTab(
-        profile: profile, webView: webProfile.makeWebView(initialURL: initialURL), engine: self)
     }
-
+    /// Creates a Chromium tab in `profile` and optionally loads `initialURL`.
+    public func makeTab(profile: BrowserProfile, initialURL: URL?) -> any BrowserTab {
+      ChromiumBrowserTab(
+        profile: profile,
+        webView: webProfile(for: profile).makeWebView(initialURL: initialURL), engine: self)
+    }
     func track(_ download: BrowserDownload, as webDownload: WebDownload) {
       downloads[webDownload.id] = download
       downloadChanged(webDownload)
     }
-
     private func downloadChanged(_ webDownload: WebDownload) {
       guard let download = downloads[webDownload.id] else { return }
       download.receivedBytes = webDownload.receivedBytes
       download.totalBytes = webDownload.totalBytes
-      switch webDownload.state {
-      case .inProgress: download.state = .inProgress
-      case .paused: download.state = .paused
-      case .complete: download.state = .complete
-      case .cancelled: download.state = .cancelled
-      case .interrupted: download.state = .failed("Chromium interrupted the download.")
-      }
+      download.state =
+        switch webDownload.state {
+        case .inProgress: .inProgress
+        case .paused: .paused
+        case .complete: .complete
+        case .cancelled: .cancelled
+        case .interrupted: .failed("Chromium interrupted the download.")
+        }
       if webDownload.state.isFinal { downloads[webDownload.id] = nil }
     }
   }
 
   extension ChromiumBrowserEngine: BrowserAgentDevToolsGate {
     private static let readyWait = Duration.seconds(30)
-
-    /// See `BrowserAgentDevToolsGate.agentDevToolsEndpoint(scope:)`.
+    /// Opens or returns the agent DevTools endpoint for `scope`.
     public func agentDevToolsEndpoint(scope: String) async throws(BrowserError)
       -> BrowserAgentDevToolsEndpoint
     {
-      do throws(WebLayerError) {
+      try await ChromiumBrowserTab.mappingAsyncErrors {
         try await session.waitUntilReady(timeout: Self.readyWait)
         let endpoint = try await session.agentDevToolsEndpoint(scope: scope)
         return BrowserAgentDevToolsEndpoint(port: endpoint.port, path: endpoint.path)
-      } catch {
-        throw ChromiumBrowserTab.convert(error)
       }
     }
-
-    /// See `BrowserAgentDevToolsGate.setAgentDevToolsScope(_:targets:)`.
+    /// Replaces the allowed DevTools targets for `scope`.
     public func setAgentDevToolsScope(_ scope: String, targets: Set<String>) {
       session.setAgentDevToolsScope(scope, targets: targets)
     }
-
-    /// See `BrowserAgentDevToolsGate.addAgentDevToolsTarget(_:scope:)`.
+    /// Adds a DevTools target to `scope`.
     public func addAgentDevToolsTarget(_ target: String, scope: String) {
       session.addAgentDevToolsTarget(target, scope: scope)
     }
-
-    /// See `BrowserAgentDevToolsGate.closeAgentDevToolsEndpoint()`.
+    /// Closes the agent DevTools endpoint.
     public func closeAgentDevToolsEndpoint() { session.closeAgentDevToolsEndpoint() }
   }
 
   extension ChromiumBrowserEngine {
-    /// See `BrowserEngine.removeData(_:for:since:origins:)`.
+    /// Clears cookies, cache, or site data for `profile`.
     public func removeData(
       _ types: BrowserDataTypes, for profile: BrowserProfile, since: Date?, origins: [URL]
     ) async throws(BrowserError) {
       let engineTypes = types.intersection(.engineData)
       guard !engineTypes.isEmpty else { return }
-      let webProfile = session.profile(
-        identifier: profile.identifier,
-        persistence: profile.persistence == .persistent ? .persistent : .ephemeral)
-      let existing = webProfile.views.first { $0.status == .live }
-      let view = existing ?? webProfile.makeWebView(initialURL: URL(string: "about:blank"))
+      let profileRef = webProfile(for: profile)
+      let existing = profileRef.views.first { $0.status == .live }
+      let view = existing ?? profileRef.makeWebView(initialURL: URL(string: "about:blank"))
       defer { if existing == nil { view.close() } }
-      do throws(WebLayerError) {
+      try await ChromiumBrowserTab.mappingAsyncErrors {
         try await waitUntilLive(view)
         try await clear(engineTypes, origins: origins, in: view)
-      } catch {
-        throw ChromiumBrowserTab.convert(error)
       }
     }
-
     private func waitUntilLive(_ view: WebView) async throws(WebLayerError) {
       try await session.waitUntilReady()
       let deadline = ContinuousClock.now + .seconds(20)
       while view.status != .live {
         if case .unavailable(let error) = view.status { throw error }
         guard ContinuousClock.now < deadline else { throw .notReady }
-        do {
-          try await Task.sleep(for: .milliseconds(50))
-        } catch {
-          throw .notReady
-        }
+        do { try await Task.sleep(for: .milliseconds(50)) } catch { throw .notReady }
       }
     }
-
     private func clear(_ types: BrowserDataTypes, origins: [URL], in view: WebView)
       async throws(WebLayerError)
     {
@@ -239,8 +206,7 @@
         _ = try await view.callDevToolsMethod("Storage.clearDataForOrigin", paramsJSON: params)
       }
     }
-
-    /// See `BrowserEngine.deleteProfileData(_:)`.
+    /// Deletes on-disk or ephemeral storage for `profile`.
     public func deleteProfileData(_ profile: BrowserProfile) async throws(BrowserError) {
       switch profile.persistence {
       case .ephemeral:
@@ -248,7 +214,6 @@
       case .persistent: try await deletePersistentStorage(profile.identifier)
       }
     }
-
     func deletePersistentStorage(_ identifier: String, retryDelay: Duration = .milliseconds(200))
       async throws(BrowserError)
     {
@@ -261,24 +226,19 @@
         throw .storageFailed(error.localizedDescription)
       }
     }
-
     private static func origin(_ url: URL) -> String? {
       guard let scheme = url.scheme, scheme == "http" || scheme == "https",
         let host = url.host(percentEncoded: false)
       else { return nil }
       return "\(scheme)://\(host)\(url.port.map { ":\($0)" } ?? "")"
     }
-
     static func json(_ object: some Encodable) throws(WebLayerError) -> String {
       let data: Data
-      do {
-        data = try JSONEncoder().encode(object)
-      } catch {
+      do { data = try JSONEncoder().encode(object) } catch {
         throw .invalidArgument(error.localizedDescription)
       }
       return try utf8Text(data)
     }
-
     static func utf8Text(_ data: Data) throws(WebLayerError) -> String {
       guard let text = String(bytes: data, encoding: .utf8) else {
         throw .invalidArgument("DevTools parameters are not UTF-8.")
@@ -295,33 +255,27 @@
       session.extensionDirectories = settings.folders
       session.agentsMayUseExtensions = settings.agentsMayUse
     }
-
-    /// See `BrowserExtensionEngine.loadedExtensionFolders`.
+    /// Folders currently loaded as unpacked Chromium extensions.
     public var loadedExtensionFolders: [URL] { session.extensionDirectories }
-
-    /// See `BrowserExtensionEngine.restart(loadingExtensions:)`.
+    /// Restarts the Chromium host with the given extension folders.
     public func restart(loadingExtensions folders: [URL]) {
       session.extensionDirectories = folders
       session.restart()
     }
-
-    /// See `BrowserExtensionEngine.setAgentsMayUseExtensions(_:)`.
+    /// Configures whether agent sessions may load user extensions.
     public func setAgentsMayUseExtensions(_ allowed: Bool) {
       session.agentsMayUseExtensions = allowed
     }
-
-    /// See `BrowserExtensionEngine.runExtensionCommand(_:extensionID:in:)`.
+    /// Dispatches a named extension command in `tab`.
     public func runExtensionCommand(
       _ command: String, extensionID: String, in tab: any BrowserTab
     ) async throws(BrowserError) {
       guard let chromiumTab = tab as? ChromiumBrowserTab else {
         throw .featureUnsupported(feature: "extension commands", engine: tab.engineKind)
       }
-      do throws(WebLayerError) {
+      try await ChromiumBrowserTab.mappingAsyncErrors {
         try await session.dispatchExtensionCommand(
           command, extensionID: extensionID, in: chromiumTab.webView)
-      } catch {
-        throw ChromiumBrowserTab.convert(error)
       }
     }
   }

@@ -11,34 +11,26 @@ import OmnigentPlatform
 
 // MARK: - AgentGraphView
 
-/// Cross-platform agent spawn graph with shared card drawing, connectors, and zoom controls.
 final class AgentGraphView: NativeLayoutView {
-  private let zoomHost: AgentGraphScrollHost
+  private static let zoomSide: CGFloat = platformValue(mac: 28, ios: 44)
+  private let zoomHost = AgentGraphScrollHost()
   private let zoomSurface = NativeBlurSurface(style: .popover, cornerRadius: Theme.Radius.small)
   private let zoomStack = NativeStack()
   private var zoomButtons: [ContentAction] = []
-  private var state: AgentTreeState
-  private var open: (@MainActor (String) -> Void)?
   private var zoom: CGFloat = 1
   private var context: NativeViewContext
 
-  init(_ source: AgentTreeGraph, in context: NativeViewContext) {
-    state = source.state
-    open = source.openOtherAgent
+  init(state: AgentTreeState, open: (@MainActor (String) -> Void)?, in context: NativeViewContext) {
     self.context = context
-    zoomHost = AgentGraphScrollHost()
     super.init(frame: .zero)
-    addSubview(zoomHost)
     zoomSurface.content = zoomStack
-    addSubview(zoomSurface)
-    configureAccessibility(label: "Agents graph", role: .group, isElement: true)
-    #if os(iOS)
-      accessibilityContainerType = .semanticGroup
-    #endif
+    addSubviews([zoomHost, zoomSurface])
+    configureSemanticGroup()
+    configureAccessibility(label: "Agents graph")
     addZoom("Zoom in", "plus.magnifyingglass", AgentGraphGeometry.Zoom.larger)
     addZoom("Zoom out", "minus.magnifyingglass", AgentGraphGeometry.Zoom.smaller)
     addZoom("Actual size", "1.magnifyingglass") { _ in 1 }
-    show(source, in: context)
+    show(state: state, open: open, in: context)
   }
 
   private func addZoom(
@@ -47,25 +39,16 @@ final class AgentGraphView: NativeLayoutView {
     let button = ContentAction(title, symbol: symbol, iconOnly: true, in: context) { [weak self] in
       guard let self else { return }
       self.zoom = adjust(self.zoomHost.currentZoom)
-      self.zoomHost.setZoom(self.zoom, state: self.state, open: self.open, environment: self.context)
+      self.zoomHost.setZoom(self.zoom)
     }
-    #if os(macOS)
-      button.contentTintColor = .secondaryLabelColor
-    #else
-      button.tintColor = .secondaryLabel
-    #endif
+    button.setButtonTint(.secondaryLabel)
     zoomButtons.append(button)
-    #if os(macOS)
-      let side: CGFloat = 28
-    #else
-      let side: CGFloat = 44
-    #endif
-    zoomStack.append(button, fixed: side)
+    zoomStack.append(button, fixed: Self.zoomSide)
   }
 
-  func show(_ source: AgentTreeGraph, in context: NativeViewContext) {
-    state = source.state
-    open = source.openOtherAgent
+  func show(
+    state: AgentTreeState, open: (@MainActor (String) -> Void)?, in context: NativeViewContext
+  ) {
     self.context = context
     for button in zoomButtons { button.isEnabled = context.isEnabled }
     zoomHost.show(state, zoom: zoom, open: open, environment: context)
@@ -74,20 +57,11 @@ final class AgentGraphView: NativeLayoutView {
 
   override func arrange(in rect: CGRect) {
     zoomHost.place(in: rect)
-    let inset = Theme.Spacing.small
-    #if os(macOS)
-      let side: CGFloat = 28
-      let safe = rect
-      let left = context.isRightToLeft
-    #else
-      let side: CGFloat = 44
-      let safe = rect.inset(by: safeAreaInsets)
-      let left = effectiveUserInterfaceLayoutDirection == .rightToLeft
-    #endif
-    let height = side * 3
+    let (inset, safe, height) = (Theme.Spacing.small, safeContentRect(in: rect), Self.zoomSide * 3)
+    let left = platformValue(mac: context.isRightToLeft, ios: isLayoutRightToLeft)
     zoomSurface.place(
-      x: left ? safe.minX + inset : safe.maxX - side - inset,
-      y: safe.maxY - height - inset, width: side, height: height)
+      x: left ? safe.minX + inset : safe.maxX - Self.zoomSide - inset,
+      y: safe.maxY - height - inset, width: Self.zoomSide, height: height)
   }
 }
 
@@ -100,10 +74,9 @@ final class AgentGraphView: NativeLayoutView {
 
     init() {
       super.init(frame: .zero)
-      drawsBackground = false
-      hasHorizontalScroller = true
-      hasVerticalScroller = true
-      autohidesScrollers = true
+      (drawsBackground, hasHorizontalScroller, hasVerticalScroller, autohidesScrollers) = (
+        false, true, true, true
+      )
       documentView = canvas
     }
 
@@ -114,15 +87,17 @@ final class AgentGraphView: NativeLayoutView {
       _ state: AgentTreeState, zoom: CGFloat, open: (@MainActor (String) -> Void)?,
       environment: NativeViewContext
     ) {
-      canvas.show(state, zoom: zoom, open: open, environment: environment)
+      let topologyChanged = canvas.show(state, open: open, environment: environment)
+      if zoom != canvas.zoom || topologyChanged { setZoom(zoom) }
       canvas.updateVisibleActivity(in: documentVisibleRect)
     }
 
-    func setZoom(
-      _ zoom: CGFloat, state: AgentTreeState, open: (@MainActor (String) -> Void)?,
-      environment: NativeViewContext
-    ) {
-      show(state, zoom: zoom, open: open, environment: environment)
+    func setZoom(_ zoom: CGFloat) {
+      canvas.zoom = zoom
+      let size = canvas.geometry.size
+      canvas.setFrameSize(NSSize(width: size.width * zoom, height: size.height * zoom))
+      canvas.setBoundsSize(size)
+      canvas.updateVisibleActivity(in: documentVisibleRect)
     }
 
     override func reflectScrolledClipView(_ clipView: NSClipView) {
@@ -139,9 +114,9 @@ final class AgentGraphView: NativeLayoutView {
     override init(frame: CGRect) {
       super.init(frame: frame)
       scroll.delegate = self
-      scroll.minimumZoomScale = AgentGraphGeometry.Zoom.minimum
-      scroll.maximumZoomScale = AgentGraphGeometry.Zoom.maximum
-      scroll.contentInsetAdjustmentBehavior = .never
+      (scroll.minimumZoomScale, scroll.maximumZoomScale, scroll.contentInsetAdjustmentBehavior) = (
+        AgentGraphGeometry.Zoom.minimum, AgentGraphGeometry.Zoom.maximum, .never
+      )
       scroll.addSubview(canvas)
       addSubview(scroll)
       canvas.revealCard = { [weak self] card in
@@ -154,18 +129,14 @@ final class AgentGraphView: NativeLayoutView {
       _ state: AgentTreeState, zoom: CGFloat, open: (@MainActor (String) -> Void)?,
       environment: NativeViewContext
     ) {
-      canvas.show(state, zoom: scroll.zoomScale, open: open, environment: environment)
+      canvas.zoom = scroll.zoomScale
+      _ = canvas.show(state, open: open, environment: environment)
       syncCanvasSize()
-      updateVisible()
     }
 
-    func setZoom(
-      _ zoom: CGFloat, state: AgentTreeState, open: (@MainActor (String) -> Void)?,
-      environment: NativeViewContext
-    ) {
+    func setZoom(_ zoom: CGFloat) {
       scroll.setZoomScale(zoom, animated: false)
       syncCanvasSize()
-      updateVisible()
     }
 
     override func arrange(in rect: CGRect) {
@@ -176,9 +147,12 @@ final class AgentGraphView: NativeLayoutView {
     private func syncCanvasSize() {
       let base = canvas.geometry.size
       canvas.bounds.size = base
-      let scaled = CGSize(width: base.width * scroll.zoomScale, height: base.height * scroll.zoomScale)
-      canvas.center = CGPoint(x: scaled.width / 2, y: scaled.height / 2)
-      scroll.contentSize = scaled
+      let scaled = CGSize(
+        width: base.width * scroll.zoomScale, height: base.height * scroll.zoomScale)
+      (canvas.center, scroll.contentSize) = (
+        CGPoint(x: scaled.width / 2, y: scaled.height / 2), scaled
+      )
+      updateVisible()
     }
 
     private func updateVisible() {
@@ -194,57 +168,48 @@ final class AgentGraphView: NativeLayoutView {
 
 // MARK: - AgentGraphCanvasView
 
-/// Renders connector edges over `CGContext` and hosts reusable ``AgentGraphButton`` cards.
 final class AgentGraphCanvasView: NativeLayoutView {
   private var nodes: [AgentTreeNode] = []
   private var cards: [String: AgentGraphButton] = [:]
   private var animating: [AgentGraphButton] = []
   private(set) var geometry = AgentGraphGeometry([])
-  private(set) var zoom: CGFloat = 0
+  var zoom: CGFloat = 0
   private var currentID: String?
-  private var style: AgentGraphCardStyle?
+  private var style: AgentTreeCellStyle?
   private var open: (@MainActor (String) -> Void)?
-  #if os(iOS)
-    var revealCard: ((AgentGraphButton) -> Void)?
-  #endif
+  var revealCard: ((AgentGraphButton) -> Void)?
 
   override init(frame: CGRect) {
     super.init(frame: frame)
-    #if os(iOS)
-      isOpaque = false
-      backgroundColor = .clear
-    #endif
+    makeTransparentDrawing()
   }
 
+  @discardableResult
   func show(
-    _ state: AgentTreeState, zoom: CGFloat, open: (@MainActor (String) -> Void)?,
-    environment: NativeViewContext
-  ) {
-    let nextStyle = AgentGraphCardStyle(environment)
-    let canOpen = self.open != nil
+    _ state: AgentTreeState, open: (@MainActor (String) -> Void)?, environment: NativeViewContext
+  ) -> Bool {
+    let (nextStyle, canOpen, changed) = (
+      AgentTreeCellStyle(environment: environment), self.open != nil, nodes != state.nodes
+    )
     self.open = open
-    let changed = nodes != state.nodes
     let topologyChanged = changed && !AgentGraphGeometry.sameTopology(nodes, state.nodes)
     if topologyChanged { placeCards(state.nodes) }
-    #if os(macOS)
-      if zoom != self.zoom || topologyChanged {
-        self.zoom = zoom
-        setFrameSize(NSSize(width: geometry.size.width * zoom, height: geometry.size.height * zoom))
-        setBoundsSize(geometry.size)
+    guard changed || currentID != state.currentID || style != nextStyle || canOpen != (open != nil)
+    else { return topologyChanged }
+    let redrawEdges =
+      topologyChanged
+      || !nodes.elementsEqual(state.nodes) {
+        ($0.activity == .working) == ($1.activity == .working)
       }
-    #else
-      self.zoom = zoom
-    #endif
-    if changed || currentID != state.currentID || style != nextStyle || canOpen != (open != nil) {
-      let redrawEdges =
-        topologyChanged
-        || !nodes.elementsEqual(state.nodes) { ($0.activity == .working) == ($1.activity == .working) }
-      nodes = state.nodes
-      currentID = state.currentID
-      style = nextStyle
-      updateCards(state, style: nextStyle)
-      if redrawEdges { setNeedsRedraw() }
+    (nodes, currentID, style) = (state.nodes, state.currentID, nextStyle)
+    animating.removeAll(keepingCapacity: true)
+    for node in state.nodes {
+      guard let button = cards[node.id] else { continue }
+      button.show(node, current: node.id == state.currentID, canOpen: open != nil, style: nextStyle)
+      if button.showsActivity { animating.append(button) }
     }
+    if redrawEdges { setNeedsRedraw() }
+    return topologyChanged
   }
 
   private func placeCards(_ nodes: [AgentTreeNode]) {
@@ -258,24 +223,16 @@ final class AgentGraphCanvasView: NativeLayoutView {
       let button = cards[node.id] ?? AgentGraphButton()
       if cards[node.id] == nil {
         cards[node.id] = button
-        button.onActivate = { [weak self] id in self?.open?(id) }
-        #if os(iOS)
-          button.reveal = { [weak self, weak button] in
-            if let button { self?.revealCard?(button) }
-          }
-        #endif
+        button.onActivate = { [weak self] id in
+          guard let self, id != self.currentID else { return }
+          self.open?(id)
+        }
+        button.reveal = { [weak self, weak button] in
+          if let button { self?.revealCard?(button) }
+        }
         addSubview(button)
       }
       button.place(in: frame)
-    }
-  }
-
-  private func updateCards(_ state: AgentTreeState, style: AgentGraphCardStyle) {
-    animating.removeAll(keepingCapacity: true)
-    for node in state.nodes {
-      guard let button = cards[node.id] else { continue }
-      button.show(node, current: node.id == state.currentID, canOpen: open != nil, style: style)
-      if button.showsActivity { animating.append(button) }
     }
   }
 
@@ -283,16 +240,10 @@ final class AgentGraphCanvasView: NativeLayoutView {
     for button in animating { button.setSpinning(visible.intersects(button.frame)) }
   }
 
-  override func arrange(in rect: CGRect) {
-    // Card frames are laid out in unscaled canvas coordinates by `placeCards(_:)`.
-  }
+  override func arrange(in rect: CGRect) {}
 
   override func draw(_ dirtyRect: CGRect) {
-    #if os(macOS)
-      guard let context = NSGraphicsContext.current?.cgContext else { return }
-    #else
-      guard let context = UIGraphicsGetCurrentContext() else { return }
-    #endif
+    guard let context = currentDrawingContext() else { return }
     geometry.drawEdges(
       in: context, dirtyRect: dirtyRect, nodes: nodes, color: NativeColor.secondaryLabel.cgColor)
   }
@@ -300,22 +251,19 @@ final class AgentGraphCanvasView: NativeLayoutView {
 
 // MARK: - AgentGraphButton
 
-/// Reusable graph node card drawn over `CGContext` on both macOS and iOS.
 final class AgentGraphButton: ContentButton {
   private(set) var node: AgentTreeNode?
   private var current = false
-  private var style: AgentGraphCardStyle?
+  private var style: AgentTreeCellStyle?
   private var identity: NativeImage?
   private var tile: NativeImage?
   private var spinner: NativeSpinner?
   var onActivate: ((String) -> Void)?
-  #if os(iOS)
-    var reveal: (() -> Void)?
-  #endif
+  var reveal: (() -> Void)?
 
   private static var captionFont: NativeFont { .systemFont(ofSize: 10) }
   private static var nameFont: NativeFont { .systemFont(ofSize: 13, weight: .medium) }
-  private static var costFont: NativeFont { .monospacedDigit(size: 10, weight: .regular) }
+  private static var costFont: NativeFont { .monospacedDigit(size: 10) }
   private static let textStyle: NSParagraphStyle = {
     let paragraph = NSMutableParagraphStyle()
     paragraph.lineBreakMode = .byTruncatingTail
@@ -324,50 +272,26 @@ final class AgentGraphButton: ContentButton {
 
   var showsActivity: Bool { node?.activity == .working || node?.activity == .launching }
 
-  #if os(macOS)
-    override var isFlipped: Bool { true }
-  #endif
-
   init() {
     super.init(frame: .zero)
-    #if os(macOS)
-      title = ""
-      isBordered = false
-      setButtonType(.momentaryPushIn)
-      target = self
-      action = #selector(activate)
-    #else
-      isOpaque = false
-      backgroundColor = .clear
-      addTarget(self, action: #selector(activate), for: .primaryActionTriggered)
-    #endif
+    configurePlainPress(target: self, action: #selector(activate), transparent: true)
     configureAccessibility(role: .button, isElement: true)
   }
 
   @available(*, unavailable)
   required init?(coder: NSCoder) { nil }
 
-  func show(_ node: AgentTreeNode, current: Bool, canOpen: Bool, style: AgentGraphCardStyle) {
+  func show(_ node: AgentTreeNode, current: Bool, canOpen: Bool, style: AgentTreeCellStyle) {
     guard
       self.node != node || self.current != current || isEnabled != canOpen || self.style != style
     else { return }
     if self.node?.role != node.role || self.node?.harness != node.harness || self.style != style {
-      if let harness = node.knownHarness {
-        identity = AgentHarnessImageKey(
-          identifier: harness.identifier, scheme: style.cell.scheme, scale: style.cell.scale
-        ).image()
-      } else {
-        identity = NativeImage.symbol(node.role.systemImage, pointSize: 14, tint: .secondaryLabel)
-      }
+      identity = style.identityImage(for: node)
     }
     if self.node?.activity != node.activity || self.style != style {
-      tile = NativeImage.symbol(
-        node.activity.tileSymbol, pointSize: 10, weight: .bold, tint: style.cell.tint(node.activity))
+      tile = style.tileImage(for: node.activity)
     }
-    self.node = node
-    self.current = current
-    self.style = style
-    isEnabled = canOpen
+    (self.node, self.current, self.style, isEnabled) = (node, current, style, canOpen)
     setToolTip("\(node.name): \(node.statusHelp)")
     configureAccessibility(
       id: "agent-graph.\(node.id)", label: node.accessibilityLabel,
@@ -377,9 +301,7 @@ final class AgentGraphButton: ContentButton {
   }
 
   private func directed(_ rect: CGRect) -> CGRect {
-    guard isLayoutRightToLeft else { return rect }
-    return CGRect(
-      x: bounds.width - rect.maxX, y: rect.minY, width: rect.width, height: rect.height)
+    directedFrame(rect, in: bounds.width, rtl: isLayoutRightToLeft)
   }
 
   private var tileFrame: CGRect {
@@ -395,9 +317,7 @@ final class AgentGraphButton: ContentButton {
     if active, spinner == nil {
       let view = NativeSpinner(size: .mini, spinning: true)
       view.configureAccessibility(isElement: false)
-      #if os(iOS)
-        view.isUserInteractionEnabled = false
-      #endif
+      view.setInteractionEnabled(false)
       addSubview(view)
       spinner = view
     } else if !active, let spinner {
@@ -405,61 +325,56 @@ final class AgentGraphButton: ContentButton {
       spinner.removeFromSuperview()
       self.spinner = nil
     }
-    if let spinner { spinner.place(in: directed(tileFrame).insetBy(dx: 2, dy: 2)) }
+    spinner?.place(in: directed(tileFrame).insetBy(dx: 2, dy: 2))
   }
 
-  @objc private func activate() {
-    if !current, let id = node?.id { onActivate?(id) }
-  }
+  @objc private func activate() { if !current, let id = node?.id { onActivate?(id) } }
 
   #if os(macOS)
+    override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { isEnabled }
     override func hitTest(_ point: NSPoint) -> NSView? { super.hitTest(point) == nil ? nil : self }
-
     override func becomeFirstResponder() -> Bool {
       guard super.becomeFirstResponder() else { return false }
       scrollToVisible(bounds)
       return true
     }
-
     override var focusRingMaskBounds: NSRect { bounds }
     override func drawFocusRingMask() {
       NSBezierPath(roundedRect: bounds, xRadius: Theme.Radius.small, yRadius: Theme.Radius.small)
         .fill()
     }
+    private func drawImage(_ image: NativeImage?, in rect: CGRect) {
+      image?.draw(
+        in: rect, from: .zero, operation: .sourceOver, fraction: isEnabled ? 1 : 0.5,
+        respectFlipped: true, hints: nil)
+    }
   #else
     override var isHighlighted: Bool { didSet { setNeedsDisplay() } }
-
     override func accessibilityElementDidBecomeFocused() {
       super.accessibilityElementDidBecomeFocused()
       reveal?()
     }
+    private func drawImage(_ image: NativeImage?, in rect: CGRect) {
+      image?.draw(in: rect, blendMode: .normal, alpha: isEnabled ? 1 : 0.5)
+    }
   #endif
 
   override func draw(_ dirtyRect: CGRect) {
-    #if os(macOS)
-      guard let node, let style, let context = NSGraphicsContext.current?.cgContext else { return }
-      let fill: NativeColor = isHighlighted ? .controlBackgroundColor : .windowBackgroundColor
-    #else
-      guard let node, let style, let context = UIGraphicsGetCurrentContext() else { return }
-      let fill: NativeColor = isHighlighted ? .secondarySystemBackground : .systemBackground
-    #endif
+    guard let node, let style, let context = currentDrawingContext() else { return }
     let borderWidth: CGFloat = current ? 2 : 1
-    let rect = bounds.insetBy(dx: borderWidth / 2, dy: borderWidth / 2)
     let outline = unsafe CGPath(
-      roundedRect: rect, cornerWidth: Theme.Radius.small, cornerHeight: Theme.Radius.small,
-      transform: nil)
+      roundedRect: bounds.insetBy(dx: borderWidth / 2, dy: borderWidth / 2),
+      cornerWidth: Theme.Radius.small, cornerHeight: Theme.Radius.small, transform: nil)
     context.addPath(outline)
-    context.setFillColor(fill.cgColor)
+    context.setFillColor((isHighlighted ? NativeColor.surfaceFill : .windowBackground).cgColor)
     context.setStrokeColor(style.outline(node.activity).cgColor)
     context.setLineWidth(borderWidth)
     context.drawPath(using: .fillStroke)
 
     let tileRect = directed(tileFrame)
-    let tilePath = unsafe CGPath(roundedRect: tileRect, cornerWidth: 5, cornerHeight: 5, transform: nil)
-    context.addPath(tilePath)
-    context.setFillColor(style.cell.tint(node.activity).withAlphaComponent(0.15).cgColor)
-    context.fillPath()
+    context.fillRoundedRect(
+      tileRect, radius: 5, color: style.tint(node.activity).withAlphaComponent(0.15).cgColor)
     if !showsActivity { drawImage(tile, in: tileRect.insetBy(dx: 4, dy: 4)) }
     drawImage(
       identity, in: directed(CGRect(x: Theme.Spacing.small, y: titleY + 1, width: 16, height: 16)))
@@ -491,42 +406,21 @@ final class AgentGraphButton: ContentButton {
   private func drawText(
     _ string: String, at frame: CGRect, font: NativeFont, color: NativeColor = .secondaryLabel
   ) {
-    #if os(macOS)
-      let ink: NativeColor = isEnabled ? color : .disabledControlTextColor
-    #else
-      let ink: NativeColor = isEnabled ? color : .tertiaryLabel
-    #endif
     string.draw(
       in: directed(frame),
-      withAttributes: [.font: font, .foregroundColor: ink, .paragraphStyle: Self.textStyle])
-  }
-
-  private func drawImage(_ image: NativeImage?, in rect: CGRect) {
-    guard let image else { return }
-    #if os(macOS)
-      image.draw(
-        in: rect, from: .zero, operation: .sourceOver, fraction: isEnabled ? 1 : 0.5,
-        respectFlipped: true, hints: nil)
-    #else
-      image.draw(in: rect, blendMode: .normal, alpha: isEnabled ? 1 : 0.5)
-    #endif
+      withAttributes: [
+        .font: font, .foregroundColor: isEnabled ? color : NativeColor.disabledLabel,
+        .paragraphStyle: Self.textStyle,
+      ])
   }
 }
 
-// MARK: - AgentTreeRowView
+// MARK: - AgentTreeRowView & Notice
 
-private final class AgentOpenButton: ContentButton {
-  #if os(macOS)
-    override var isFlipped: Bool { true }
-    override func hitTest(_ point: NSPoint) -> NSView? { super.hitTest(point) == nil ? nil : self }
-  #endif
-}
-
-/// Cross-platform row cell for the Agents tree list.
-final class AgentTreeRowView: NativeLayoutView {
+final class AgentTreeRowView: InspectorAutoRow {
   private let highlight = NativeView(frame: .zero)
   private let fold = ContentButton(frame: .zero)
-  private let button = AgentOpenButton(frame: .zero)
+  private let button = InteractiveRowButton(frame: .zero)
   private let statusTile = NativeView(frame: .zero)
   private let statusIcon = NativeIcon()
   private let identity = NativeIcon()
@@ -537,6 +431,7 @@ final class AgentTreeRowView: NativeLayoutView {
   private let spinner = NativeSpinner(size: .mini, spinning: false)
   var open: ((String) -> Void)?
   var toggle: ((String) -> Void)?
+  override var defaultRowHeight: CGFloat { platformValue(mac: 30, ios: 44) }
 
   private struct Presentation: Equatable {
     let node: AgentTreeNode
@@ -549,74 +444,53 @@ final class AgentTreeRowView: NativeLayoutView {
 
   override init(frame: CGRect) {
     super.init(frame: frame)
-    addSubview(highlight)
-    #if os(macOS)
-      for control in [fold, button] as [NSButton] {
-        control.title = ""
-        control.isBordered = false
-        control.target = self
-      }
-      fold.action = #selector(toggleChildren)
-      fold.imagePosition = .imageOnly
-      fold.contentTintColor = .secondaryLabelColor
-      button.action = #selector(openChat)
-    #else
-      highlight.isUserInteractionEnabled = false
-      fold.tintColor = .secondaryLabel
-      fold.addTarget(self, action: #selector(toggleChildren), for: .primaryActionTriggered)
-      button.addTarget(self, action: #selector(openChat), for: .primaryActionTriggered)
-    #endif
-    addSubview(fold)
-    addSubview(button)
+    highlight.setInteractionEnabled(false)
+    fold.configurePlainPress(target: self, action: #selector(toggleChildren))
+    fold.setImageOnly()
+    fold.setButtonTint(.secondaryLabel)
+    button.onPress = { [weak self] in
+      if let displayed = self?.displayed, !displayed.current { self?.open?(displayed.node.id) }
+    }
+    addSubviews([highlight, fold, button])
     statusTile.addSubview(statusIcon)
-    for element in [identity, statusTile, statusIcon, spinner, title, preview, model, cost]
-      as [NativeView]
-    {
+    let passive: [NativeView] = [
+      identity, statusTile, statusIcon, spinner, title, preview, model, cost,
+    ]
+    for element in passive {
       element.configureAccessibility(isElement: false)
-      #if os(iOS)
-        element.isUserInteractionEnabled = false
-      #endif
+      element.setInteractionEnabled(false)
     }
-    for element in [identity, statusTile, title, preview, model, cost, spinner] as [NativeView] {
-      button.addSubview(element)
-    }
-    preview.font = .systemFont(ofSize: 11)
-    model.font = .monospaced(size: 10, weight: .regular)
-    cost.font = .monospacedDigit(size: 10, weight: .regular)
+    button.addSubviews([identity, statusTile, title, preview, model, cost, spinner])
+    (preview.font, model.font, cost.font) = (
+      .systemFont(ofSize: 11), .monospaced(size: 10), .monospacedDigit(size: 10)
+    )
   }
 
   func show(
     _ node: AgentTreeNode, current: Bool, collapsed: Bool, canOpen: Bool,
-    style: AgentTreeCellStyle
+    style: AgentTreeCellStyle, width: CGFloat = 0
   ) {
     let next = Presentation(
       node: node, current: current, collapsed: collapsed, canOpen: canOpen, style: style)
-    guard displayed != next else { return }
+    guard displayed != next else {
+      if width > 1 { measure(width: width) }
+      return
+    }
     displayed = next
-    let root = node.depth == 0
+    let nameSize: CGFloat = platformValue(
+      mac: NativeFont.preferredFont(forTextStyle: .body).pointSize, ios: 15)
     title.value = node.name
-    #if os(macOS)
-      let nameSize = NSFont.systemFontSize
-    #else
-      let nameSize: CGFloat = 15
-    #endif
-    title.font = .systemFont(ofSize: nameSize, weight: root ? .semibold : .regular)
-    preview.value = node.preview ?? ""
-    preview.isHidden = node.preview == nil
-    model.value = node.routedModel ?? ""
+    title.font = .systemFont(ofSize: nameSize, weight: node.depth == 0 ? .semibold : .regular)
+    (preview.value, preview.isHidden) = (node.preview ?? "", node.preview == nil)
+    (model.value, cost.value) = (node.routedModel ?? "", node.costLabel ?? "")
     model.setToolTip(node.routedModelHelp)
-    cost.value = node.costLabel ?? ""
     cost.setToolTip(node.costHelp)
     updateIcons(node, style: style)
     fold.isHidden = !node.canFold
-    let foldSymbol = NativeImage.symbol(
-      collapsed ? "chevron.right" : "chevron.down", pointSize: 9, weight: .semibold,
-      tint: .secondaryLabel)
-    #if os(macOS)
-      fold.image = foldSymbol
-    #else
-      fold.setImage(foldSymbol, for: .normal)
-    #endif
+    fold.setButtonImage(
+      NativeImage.symbol(
+        collapsed ? "chevron.right" : "chevron.down", pointSize: 9, weight: .semibold,
+        tint: .secondaryLabel))
     fold.configureAccessibility(
       id: "agents.fold-\(node.id)", label: node.foldLabel(collapsed: collapsed))
     button.isEnabled = canOpen
@@ -624,77 +498,52 @@ final class AgentTreeRowView: NativeLayoutView {
       id: node.rowIdentifier, label: node.accessibilityLabel, value: node.rowAccessibilityValue,
       selected: current)
     button.setToolTip(
-      [current ? "This chat" : "Open \(node.name)", node.statusHelp, node.routedModelHelp,
-       node.accessibleCost].compactMap { $0 }.joined(separator: "\n"))
+      [
+        current ? "This chat" : "Open \(node.name)", node.statusHelp, node.routedModelHelp,
+        node.accessibleCost,
+      ].compactMap { $0 }.joined(separator: "\n"))
     highlight.isHidden = !current
     if current { highlight.setSurface(background: .quaternaryFill, cornerRadius: 5) }
     setOpacity(node.isSettled && !current ? 0.6 : 1)
-    requestLayout()
+    refreshRow(width: width)
   }
 
   private func updateIcons(_ node: AgentTreeNode, style: AgentTreeCellStyle) {
-    let root = node.depth == 0
-    if let harness = node.knownHarness {
-      identity.image = AgentHarnessImageKey(
-        identifier: harness.identifier, scheme: style.scheme, scale: style.scale
-      ).image()
-      #if os(macOS)
-        identity.contentTintColor = nil
-      #else
-        identity.tintColor = nil
-      #endif
-    } else {
-      identity.show(symbol: node.role.systemImage, pointSize: 14, tintColor: .secondaryLabel)
-    }
-    statusTile.isHidden = root
-    let tint = style.tint(node.activity)
-    statusTile.setSurface(background: tint.withAlphaComponent(0.15), cornerRadius: 6)
+    identity.image = style.identityImage(for: node)
+    identity.setIconTint(node.knownHarness == nil ? .secondaryLabel : nil)
+    statusTile.isHidden = node.depth == 0
+    statusTile.setSurface(
+      background: style.tint(node.activity).withAlphaComponent(0.15), cornerRadius: 6)
     let spins = node.showsActivitySpinner
     statusIcon.isHidden = spins
-    if !spins {
-      statusIcon.image = NativeImage.symbol(
-        node.activity.tileSymbol, pointSize: 10, weight: .bold, tint: tint)
-    }
+    if !spins { statusIcon.image = style.tileImage(for: node.activity) }
     statusTile.setToolTip(node.statusHelp)
-    spinner.isHidden = !spins
-    spinner.isSpinning = spins
+    (spinner.isHidden, spinner.isSpinning) = (!spins, spins)
   }
 
-  override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
-    let hasPreview = displayed?.node.preview != nil
-    #if os(macOS)
-      let height: CGFloat = hasPreview ? 46 : 30
-    #else
-      let height: CGFloat = hasPreview ? 56 : 44
-    #endif
-    return CGSize(width: limit.width ?? bounds.width, height: height)
+  override func rowHeight(for width: CGFloat) -> CGFloat {
+    displayed?.node.preview != nil
+      ? platformValue(mac: 46, ios: 56) : platformValue(mac: 30, ios: 44)
   }
 
-  override func arrange(in rect: CGRect) {
-    guard let displayed else { return }
+  override func layoutRow(in rect: CGRect) -> CGFloat {
+    let rowH = rowHeight(for: rect.width)
+    guard let displayed else { return rowH }
     highlight.place(in: rect.insetBy(dx: 2, dy: 1))
-    let node = displayed.node
-    let root = node.depth == 0
-    #if os(macOS)
-      let foldWidth: CGFloat = 14
-      let foldGap: CGFloat = 18
-    #else
-      let foldWidth: CGFloat = 32
-      let foldGap: CGFloat = 34
-    #endif
+    let (node, root) = (displayed.node, displayed.node.depth == 0)
+    let (foldWidth, foldGap) = (
+      platformValue(mac: CGFloat(14), ios: 32), platformValue(mac: CGFloat(18), ios: 34)
+    )
     let indent = min(rect.width / 2, 8 + CGFloat(max(0, node.depth - 1)) * Theme.Spacing.large)
     let start = indent + (root ? 0 : foldGap)
     fold.place(x: indent, y: floor((rect.height - 22) / 2), width: foldWidth, height: 22)
     button.place(x: start, y: 0, width: max(0, rect.width - start - 6), height: rect.height)
-    let nameStart: CGFloat = root ? 20 : 48
-    let width = button.bounds.width
-    let hasPreview = !preview.isHidden
-    let top = hasPreview ? 5 : max(0, floor((rect.height - 20) / 2))
+    let (nameStart, width) = (CGFloat(root ? 20 : 48), button.bounds.width)
+    let top = !preview.isHidden ? 5 : max(0, floor((rect.height - 20) / 2))
     statusTile.place(x: 0, y: top, width: 22, height: 22)
     statusIcon.place(x: 4, y: 4, width: 14, height: 14)
     identity.place(x: nameStart - 20, y: top + 2, width: 16, height: 16)
-    let costWidth = min(cost.lineWidth, width * 0.25)
-    let costX = width - (node.costLabel == nil ? 0 : costWidth)
+    let costX = width - (node.costLabel == nil ? 0 : min(cost.lineWidth, width * 0.25))
     cost.place(x: costX, y: top + 2, width: width - costX, height: 16)
     let modelEnd = max(0, costX - (node.costLabel == nil ? 0 : 4))
     let modelWidth = node.routedModel == nil ? 0 : min(model.lineWidth, width * 0.36)
@@ -707,52 +556,40 @@ final class AgentTreeRowView: NativeLayoutView {
     spinner.place(x: spinnerX, y: top + 5, width: 12, height: 12)
     let previewX: CGFloat = root ? 0 : 28
     preview.place(x: previewX, y: top + 20, width: max(0, width - previewX), height: 16)
+    return rowH
   }
 
-  @objc private func openChat() {
-    if let displayed, !displayed.current { open?(displayed.node.id) }
-  }
-
-  @objc private func toggleChildren() {
-    if let displayed { toggle?(displayed.node.id) }
-  }
+  @objc private func toggleChildren() { if let displayed { toggle?(displayed.node.id) } }
 }
 
-// MARK: - AgentTreeNoticeRowView
-
-final class AgentTreeNoticeRowView: NativeLayoutView {
+final class AgentTreeNoticeRowView: InspectorAutoRow {
   private let icon = NativeIcon(symbol: "exclamationmark.triangle", pointSize: 13)
   let label = NativeLabel()
 
   override init(frame: CGRect) {
     super.init(frame: frame)
     label.font = .preferredFont(forTextStyle: .caption1)
-    addSubview(icon)
-    addSubview(label)
+    addSubviews([icon, label])
   }
 
-  func show(_ message: String, isError: Bool, color: NativeColor) {
+  func show(_ message: String, isError: Bool, color: NativeColor, width: CGFloat = 0) {
     icon.isHidden = !isError
     if isError { icon.show(symbol: "exclamationmark.triangle", pointSize: 13, tintColor: color) }
-    label.value = message
-    label.textColor = color
-    invalidateMeasurement()
+    (label.value, label.textColor) = (message, color)
+    refreshRow(width: width)
   }
 
-  override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
-    let width = limit.width ?? bounds.width
+  override func rowHeight(for width: CGFloat) -> CGFloat {
     let leading: CGFloat = icon.isHidden ? 10 : 30
-    let height = max(28, label.height(for: max(1, width - leading - 10)) + 12)
-    return CGSize(width: width, height: ceil(height))
+    return ceil(max(28, label.height(for: max(1, width - leading - 10)) + 12))
   }
 
-  override func arrange(in rect: CGRect) {
+  override func layoutRow(in rect: CGRect) -> CGFloat {
     let leading: CGFloat = icon.isHidden ? 10 : 30
-    if !icon.isHidden {
-      icon.place(x: 10, y: floor((rect.height - 14) / 2), width: 14, height: 14)
-    }
+    if !icon.isHidden { icon.place(x: 10, y: floor((rect.height - 14) / 2), width: 14, height: 14) }
     let available = max(1, rect.width - leading - 10)
     let height = label.height(for: available)
     label.place(x: leading, y: floor((rect.height - height) / 2), width: available, height: height)
+    return rowHeight(for: rect.width)
   }
 }

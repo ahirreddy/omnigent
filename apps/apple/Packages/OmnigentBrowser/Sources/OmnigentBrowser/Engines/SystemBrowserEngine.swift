@@ -13,13 +13,9 @@ public final class SystemBrowserEngine: BrowserEngine {
   /// Always `.system`.
   public let kind = BrowserEngineKind.system
   private var ephemeralStores: [String: WKWebsiteDataStore] = [:]
-
   /// Creates the engine, removing data stores of profiles deleted while they were in use.
-  public init() {
-    Task { await Self.removeQueuedStores() }
-  }
-
-  /// See `BrowserEngine.makeTab(profile:initialURL:)`.
+  public init() { Task { await Self.removeQueuedStores() } }
+  /// Creates a WebKit tab in `profile` and optionally loads `initialURL`.
   public func makeTab(profile: BrowserProfile, initialURL: URL?) throws(BrowserError)
     -> any BrowserTab
   {
@@ -27,9 +23,7 @@ public final class SystemBrowserEngine: BrowserEngine {
     if let initialURL { tab.load(initialURL) }
     return tab
   }
-
   func forgetEphemeralStore(_ profile: BrowserProfile) { ephemeralStores[profile.identifier] = nil }
-
   func dataStore(for profile: BrowserProfile) -> WKWebsiteDataStore {
     switch profile.persistence {
     case .persistent: return WKWebsiteDataStore(forIdentifier: profile.dataStoreIdentifier)
@@ -54,24 +48,17 @@ final class SystemBrowserTab: NSObject, BrowserTab {
   var bridgeFrames: [String: WKFrameInfo] = [:]
   var audibleFrames: [String: Bool] = [:]
   private(set) lazy var agentInput: any BrowserAgentInput = SystemAgentInput(tab: self)
-
   var popupPolicy = BrowserPopupPolicy.requireUserGesture {
     didSet { applyPopupPolicy() }
   }
-
   var urlPolicy: (any BrowserURLPolicy)?
-
   var platformView: BrowserPlatformView { webView }
-
   convenience init(profile: BrowserProfile, dataStore: WKWebsiteDataStore) {
     let configuration = WKWebViewConfiguration()
     configuration.websiteDataStore = dataStore
-    #if os(iOS)
-      configuration.allowsInlineMediaPlayback = true
-    #endif
+    Self.configurePlatform(configuration)
     self.init(profile: profile, configuration: configuration)
   }
-
   init(
     profile: BrowserProfile, configuration: WKWebViewConfiguration,
     makeWebView: (WKWebViewConfiguration) -> WKWebView = {
@@ -86,13 +73,10 @@ final class SystemBrowserTab: NSObject, BrowserTab {
     webView.navigationDelegate = self
     webView.uiDelegate = self
     webView.isInspectable = true
-    #if os(iOS)
-      webView.isFindInteractionEnabled = true
-    #endif
+    configurePlatformWebView()
     SystemPageBridge.shared.register(self)
     observeWebView()
   }
-
   private func observeWebView() {
     func watch<Value>(
       _ keyPath: KeyPath<WKWebView, Value>, options: NSKeyValueObservingOptions = [.new]
@@ -106,17 +90,14 @@ final class SystemBrowserTab: NSObject, BrowserTab {
       watch(\.estimatedProgress), watch(\.canGoBack), watch(\.canGoForward), watch(\.pageZoom),
     ]
   }
-
   private func syncState() {
-    state.url = webView.url
-    state.title = webView.title ?? ""
-    state.isLoading = webView.isLoading
-    state.estimatedProgress = webView.estimatedProgress
-    state.canGoBack = webView.canGoBack
-    state.canGoForward = webView.canGoForward
-    state.zoomFactor = webView.pageZoom
+    (state.url, state.title, state.isLoading, state.estimatedProgress) = (
+      webView.url, webView.title ?? "", webView.isLoading, webView.estimatedProgress
+    )
+    (state.canGoBack, state.canGoForward, state.zoomFactor) = (
+      webView.canGoBack, webView.canGoForward, webView.pageZoom
+    )
   }
-
   func load(_ url: URL) {
     guard !state.isClosed else { return }
     if let urlPolicy, case .deny(let reason) = urlPolicy.evaluate(url) {
@@ -130,38 +111,32 @@ final class SystemBrowserTab: NSObject, BrowserTab {
       webView.load(URLRequest(url: url))
     }
   }
-
   func goBack() { if !state.isClosed { webView.goBack() } }
   func goForward() { if !state.isClosed { webView.goForward() } }
   func reload() { if !state.isClosed { webView.reload() } }
   func stopLoading() { if !state.isClosed { webView.stopLoading() } }
-
+  private static func scriptOutcome(_ value: Any?, error: (any Error)? = nil)
+    -> Result<BrowserScriptValue, BrowserError>
+  {
+    if let error { return .failure(scriptError(error)) }
+    return Result { () throws(BrowserError) in try BrowserScriptValue(foundationObject: value) }
+  }
   func evaluateJavaScript(_ script: String) async throws(BrowserError) -> BrowserScriptValue {
     guard !state.isClosed else { throw .tabClosed }
-    typealias Outcome = Result<BrowserScriptValue, BrowserError>
-    let result: Outcome = await withCheckedContinuation { continuation in
+    let result: Result<BrowserScriptValue, BrowserError> = await withCheckedContinuation {
+      continuation in
       webView.evaluateJavaScript(script) { value, error in
-        if let error {
-          continuation.resume(returning: .failure(Self.scriptError(error)))
-          return
-        }
-        continuation.resume(
-          returning: Result { () throws(BrowserError) in
-            try BrowserScriptValue(foundationObject: value)
-          })
+        continuation.resume(returning: Self.scriptOutcome(value, error: error))
       }
     }
     return try result.get()
   }
-
   static func scriptError(_ error: any Error) -> BrowserError {
     let nsError = error as NSError
-    if let message = nsError.userInfo["WKJavaScriptExceptionMessage"] as? String {
-      return .scriptFailed(message: message)
-    }
-    return .scriptFailed(message: nsError.localizedDescription)
+    let message =
+      nsError.userInfo["WKJavaScriptExceptionMessage"] as? String ?? nsError.localizedDescription
+    return .scriptFailed(message: message)
   }
-
   func takeSnapshotPNG() async throws(BrowserError) -> Data {
     guard !state.isClosed else { throw .tabClosed }
     let image: BrowserPlatformImage
@@ -173,7 +148,6 @@ final class SystemBrowserTab: NSObject, BrowserTab {
     guard let data = image.browserPNGData() else { throw .snapshotFailed("PNG encoding failed.") }
     return data
   }
-
   func find(_ text: String, forward: Bool, caseSensitive: Bool) async throws(BrowserError)
     -> BrowserFindResult
   {
@@ -189,24 +163,20 @@ final class SystemBrowserTab: NSObject, BrowserTab {
     }
     return BrowserFindResult(matchFound: matchFound, matchCount: nil, activeMatch: nil)
   }
-
   func showDevTools() throws(BrowserError) {
     throw .featureUnsupported(
       feature: "opening DevTools from the app (use Safari's Develop menu; the view is inspectable)",
       engine: .system)
   }
-
   func close() {
     guard !state.isClosed else { return }
     state.isClosed = true
     withdrawPrompts(reason: "The tab was closed.")
     observations.removeAll()
     webView.stopLoading()
-    webView.navigationDelegate = nil
-    webView.uiDelegate = nil
+    (webView.navigationDelegate, webView.uiDelegate) = (nil, nil)
     webView.removeFromSuperview()
   }
-
   func report(_ error: any Error, url: URL?) {
     let nsError = error as NSError
     if nsError.domain == NSURLErrorDomain, nsError.code == NSURLErrorCancelled {
@@ -214,53 +184,25 @@ final class SystemBrowserTab: NSObject, BrowserTab {
       return
     }
     if nsError.domain == WKErrorDomain, nsError.code == Self.frameLoadInterruptedByPolicyChange {
-      return  // The tab cancelled it on purpose (download or policy) and reported why.
+      return  // Cancelled on purpose (download or policy) with its own error.
     }
     state.lastError = .navigationFailed(
       url: url, code: nsError.code, message: nsError.localizedDescription)
   }
-
   static let frameLoadInterruptedByPolicyChange = 102
-
   private func applyPopupPolicy() {
-    // WebKit's own blocker handles opens without a user gesture; such blocks are not reported
-    // because WebKit exposes no callback for them.
+    // WebKit's own blocker handles non-gesture opens without exposing a callback.
     webView.configuration.preferences.javaScriptCanOpenWindowsAutomatically = popupPolicy == .allow
   }
 }
 
-#if os(macOS)
-  typealias BrowserPlatformImage = NSImage
-
-  extension NSImage {
-    fileprivate func browserPNGData() -> Data? {
-      guard let cgImage = cgImage(forProposedRect: nil, context: nil, hints: nil) else {
-        return nil
-      }
-      return NSBitmapImageRep(cgImage: cgImage).representation(using: .png, properties: [:])
-    }
-  }
-#else
-  typealias BrowserPlatformImage = UIImage
-
-  extension UIImage {
-    fileprivate func browserPNGData() -> Data? { pngData() }
-  }
-#endif
-
 extension SystemBrowserTab {
   func reload(ignoringCache: Bool) {
     guard !state.isClosed else { return }
-    if ignoringCache {
-      webView.reloadFromOrigin()
-    } else {
-      webView.reload()
-    }
+    if ignoringCache { webView.reloadFromOrigin() } else { webView.reload() }
   }
-
   func stopFinding() {
     guard !state.isClosed else { return }
-    // WKWebView selects the match; clearing the selection removes the highlight.
     let done: @MainActor (Result<Any, any Error>) -> Void = { [weak self] result in
       if case .failure(let error) = result {
         self?.state.report(.findFailed(error.localizedDescription))
@@ -270,33 +212,26 @@ extension SystemBrowserTab {
       "window.getSelection()?.removeAllRanges(); true", in: nil, in: .page,
       completionHandler: done)
   }
-
   func setZoomFactor(_ factor: Double) {
     guard !state.isClosed else { return }
     webView.pageZoom = factor
     state.zoomFactor = factor
   }
-
   func setAudioMuted(_ muted: Bool) {
     guard !state.isClosed else { return }
     state.isMuted = muted
-    for frame in bridgeFrames.values {
-      applyMute(in: frame)
-    }
+    for frame in bridgeFrames.values { applyMute(in: frame) }
   }
-
   func applyMute(in frame: WKFrameInfo?) {
     let script = "globalThis.__omnigentBrowser?.setMuted(\(state.isMuted)) ?? false"
     let done: @MainActor (Result<Any, any Error>) -> Void = { [weak self] result in
       guard case .failure(let error) = result else { return }
-      // A frame that went away since it said hello has nothing left to mute.
       if (error as NSError).code == WKError.Code.javaScriptInvalidFrameTarget.rawValue { return }
       self?.state.report(.scriptFailed(message: "Muting failed: \(error.localizedDescription)"))
     }
     webView.evaluateJavaScript(
       script, in: frame, in: SystemPageBridge.world, completionHandler: done)
   }
-
   var navigationHistory: BrowserNavigationHistory {
     let list = webView.backForwardList
     var items = list.backList
@@ -307,43 +242,27 @@ extension SystemBrowserTab {
       entries: items.map { BrowserNavigationEntry(url: $0.url, title: $0.title ?? "") },
       currentIndex: max(0, index))
   }
-
   var engineRestoreData: Data? { webView.interactionState as? Data }
-
   func restoreEngineState(_ data: Data) -> Bool {
     guard !state.isClosed else { return false }
     webView.interactionState = data
     return webView.backForwardList.currentItem != nil
   }
-
   func printPage() throws(BrowserError) {
     guard !state.isClosed else { throw .tabClosed }
-    #if os(macOS)
-      guard let window = webView.window else { throw .printFailed("The page is not in a window.") }
-      // coverage:off the print sheet; on a Mac the flow testPrintShowsThePrintSheetOnWebKit
-      let operation = webView.printOperation(with: NSPrintInfo.shared)
-      operation.view?.frame = webView.bounds
-      operation.runModal(for: window, delegate: nil, didRun: nil, contextInfo: nil)
-    #else
-      let controller = UIPrintInteractionController.shared
-      controller.printFormatter = webView.viewPrintFormatter()
-      controller.present(animated: true)
-    #endif
+    try presentPrintSheet()
   }
-  // coverage:on
-
   func viewSourceURL() async throws(BrowserError) -> URL {
     let value = try await evaluateJavaScript("document.documentElement.outerHTML")
     guard let html = value.stringValue else {
       throw .scriptFailed(message: "The page has no source to show.")
     }
-    let doctype = "<!DOCTYPE html>\n"
-    let encoded = Data((doctype + html).utf8).base64EncodedString()
-    let address = "data:text/plain;charset=utf-8;base64,\(encoded)"
-    guard let url = URL(string: address) else { throw .invalidURL("view-source") }
+    let encoded = Data(("<!DOCTYPE html>\n" + html).utf8).base64EncodedString()
+    guard let url = URL(string: "data:text/plain;charset=utf-8;base64,\(encoded)") else {
+      throw .invalidURL("view-source")
+    }
     return url
   }
-
   func bridgeMessage(_ body: [String: Any], frame: WKFrameInfo) {
     guard let type = body["type"] as? String, let frameID = body["frame"] as? String else {
       Logger.systemEngine.error("Bridge message without a type or frame.")
@@ -367,31 +286,23 @@ extension SystemBrowserTab {
       Logger.systemEngine.error("Unknown bridge message \(type, privacy: .public).")
     }
   }
-
   func mainFrameCommitted() {
     bridgeFrames.removeAll()
     audibleFrames.removeAll()
     state.isAudible = false
     state.faviconURL = nil
   }
-
   static let isolatedWorld = WKContentWorld.world(name: "omnigent-design-tools")
-
   var evaluatesInIsolatedWorld: Bool { true }
-
   func evaluateIsolatedJavaScript(_ script: String) async throws(BrowserError)
     -> BrowserScriptValue
   {
     guard !state.isClosed else { throw .tabClosed }
-    typealias Outcome = Result<BrowserScriptValue, BrowserError>
-    let result: Outcome = await withCheckedContinuation { continuation in
+    let result: Result<BrowserScriptValue, BrowserError> = await withCheckedContinuation {
+      continuation in
       webView.evaluateJavaScript(script, in: nil, in: Self.isolatedWorld) { outcome in
         switch outcome {
-        case .success(let value):
-          continuation.resume(
-            returning: Result { () throws(BrowserError) in
-              try BrowserScriptValue(foundationObject: value)
-            })
+        case .success(let value): continuation.resume(returning: Self.scriptOutcome(value))
         case .failure(let error): continuation.resume(returning: .failure(Self.scriptError(error)))
         }
       }
@@ -404,10 +315,8 @@ final class SystemPageBridge: NSObject, WKScriptMessageHandler {
   static let shared = SystemPageBridge()
   static let world = WKContentWorld.world(name: "omnigent-browser")
   static let handlerName = "omnigentBrowser"
-
   private let tabs = NSMapTable<WKWebView, SystemBrowserTab>.weakToWeakObjects()
   private let installed = NSHashTable<WKUserContentController>.weakObjects()
-
   func install(in controller: WKUserContentController) {
     guard !installed.contains(controller) else { return }
     installed.add(controller)
@@ -417,9 +326,7 @@ final class SystemPageBridge: NSObject, WKScriptMessageHandler {
         in: Self.world))
     controller.add(self, contentWorld: Self.world, name: Self.handlerName)
   }
-
   func register(_ tab: SystemBrowserTab) { tabs.setObject(tab, forKey: tab.webView) }
-
   func userContentController(
     _ userContentController: WKUserContentController, didReceive message: WKScriptMessage
   ) {
@@ -430,7 +337,6 @@ final class SystemPageBridge: NSObject, WKScriptMessageHandler {
     }
     tab.bridgeMessage(body, frame: message.frameInfo)
   }
-
   static let source = """
     (() => {
       if (globalThis.__omnigentBrowser) return;
@@ -507,25 +413,25 @@ extension Logger {
 }
 
 extension SystemBrowserEngine {
-  /// See `BrowserEngine.removeData(_:for:since:origins:)`. WebKit clears every site.
+  /// Removes WebKit website data for `profile` (WebKit clears all origins).
   public func removeData(
     _ types: BrowserDataTypes, for profile: BrowserProfile, since: Date?, origins: [URL]
   ) async throws(BrowserError) {
     var kinds: Set<String> = []
-    let all = WKWebsiteDataStore.allWebsiteDataTypes()
-    if types.contains(.cookies) { kinds.insert(WKWebsiteDataTypeCookies) }
     let caches: Set<String> = [
       WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache, WKWebsiteDataTypeFetchCache,
     ]
+    if types.contains(.cookies) { kinds.insert(WKWebsiteDataTypeCookies) }
     if types.contains(.cache) { kinds.formUnion(caches) }
     if types.contains(.siteData) {
-      kinds.formUnion(all.subtracting(caches).subtracting([WKWebsiteDataTypeCookies]))
+      kinds.formUnion(
+        WKWebsiteDataStore.allWebsiteDataTypes()
+          .subtracting(caches).subtracting([WKWebsiteDataTypeCookies]))
     }
     guard !kinds.isEmpty else { return }
     await dataStore(for: profile).removeData(ofTypes: kinds, modifiedSince: since ?? .distantPast)
   }
-
-  /// See `BrowserEngine.deleteProfileData(_:)`.
+  /// Removes all WebKit data for `profile` and deletes its persistent store if any.
   public func deleteProfileData(_ profile: BrowserProfile) async throws(BrowserError) {
     try await removeData(.engineData, for: profile, since: nil, origins: [])
     switch profile.persistence {
@@ -533,7 +439,8 @@ extension SystemBrowserEngine {
     case .persistent: await Self.removeStore(profile.dataStoreIdentifier)
     }
   }
-
+  typealias StoreRemoval = @MainActor (UUID) async throws -> Void
+  static let pendingRemovalKey = "ai.omnigent.browser.webkit.pendingStoreRemovals"
   static func removeStore(
     _ identifier: UUID, remove: StoreRemoval = WKWebsiteDataStore.remove(forIdentifier:),
     retryDelay: Duration = .milliseconds(300), defaults: UserDefaults = .standard
@@ -546,25 +453,15 @@ extension SystemBrowserEngine {
         Logger.systemEngine.info(
           "Data store busy (\(attempt)): \(error.localizedDescription, privacy: .public)")
       }
-      do {
-        try await Task.sleep(for: retryDelay * (attempt + 1))
-      } catch {
-        break
-      }
+      do { try await Task.sleep(for: retryDelay * (attempt + 1)) } catch { break }
     }
     queueStoreRemoval(identifier, defaults: defaults)
   }
-
-  typealias StoreRemoval = @MainActor (UUID) async throws -> Void
-
-  static let pendingRemovalKey = "ai.omnigent.browser.webkit.pendingStoreRemovals"
-
   static func queueStoreRemoval(_ identifier: UUID, defaults: UserDefaults = .standard) {
     var pending = defaults.stringArray(forKey: pendingRemovalKey) ?? []
     if !pending.contains(identifier.uuidString) { pending.append(identifier.uuidString) }
     defaults.set(pending, forKey: pendingRemovalKey)
   }
-
   static func removeQueuedStores(
     remove: StoreRemoval = WKWebsiteDataStore.remove(forIdentifier:),
     defaults: UserDefaults = .standard
@@ -586,3 +483,48 @@ extension SystemBrowserEngine {
     defaults.set(remaining, forKey: pendingRemovalKey)
   }
 }
+
+#if os(macOS)
+  typealias BrowserPlatformImage = NSImage
+
+  extension NSImage {
+    fileprivate func browserPNGData() -> Data? {
+      cgImage(forProposedRect: nil, context: nil, hints: nil).flatMap {
+        NSBitmapImageRep(cgImage: $0).representation(using: .png, properties: [:])
+      }
+    }
+  }
+
+  extension SystemBrowserTab {
+    static func configurePlatform(_ configuration: WKWebViewConfiguration) {}
+    func configurePlatformWebView() {}
+    func presentPrintSheet() throws(BrowserError) {
+      guard let window = webView.window else { throw .printFailed("The page is not in a window.") }
+      // coverage:off the print sheet; on a Mac the flow testPrintShowsThePrintSheetOnWebKit
+      let operation = webView.printOperation(with: NSPrintInfo.shared)
+      operation.view?.frame = webView.bounds
+      operation.runModal(for: window, delegate: nil, didRun: nil, contextInfo: nil)
+    }
+    // coverage:on
+  }
+#else
+  typealias BrowserPlatformImage = UIImage
+
+  extension UIImage {
+    fileprivate func browserPNGData() -> Data? { pngData() }
+  }
+
+  extension SystemBrowserTab {
+    static func configurePlatform(_ configuration: WKWebViewConfiguration) {
+      configuration.allowsInlineMediaPlayback = true
+    }
+    func configurePlatformWebView() { webView.isFindInteractionEnabled = true }
+    // coverage:off
+    func presentPrintSheet() throws(BrowserError) {
+      let controller = UIPrintInteractionController.shared
+      controller.printFormatter = webView.viewPrintFormatter()
+      controller.present(animated: true)
+    }
+    // coverage:on
+  }
+#endif

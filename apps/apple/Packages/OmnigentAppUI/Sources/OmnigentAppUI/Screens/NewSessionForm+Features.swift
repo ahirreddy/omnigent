@@ -5,8 +5,6 @@ import OmnigentPlatform
 import OmnigentStores
 import OmnigentUIComponents
 
-// MARK: - Nested
-
 struct NestedComposer: Equatable {
   enum Phase: Equatable {
     case loading
@@ -14,21 +12,16 @@ struct NestedComposer: Equatable {
     case sourceUnavailable
     case ready(OmnigentCoreFFI.SessionSummary)
   }
-
   static let heading = "Add nested agent"
   static let placeholder = "What should this agent work on?"
-
   let sourceID: String
   var phase = Phase.loading
   var token = CreationStore.newCreateToken()
   let draftKey = "nested-draft-\(UUID().uuidString.lowercased())"
-
   var source: OmnigentCoreFFI.SessionSummary? {
     if case .ready(let source) = phase { source } else { nil }
   }
-
   var sourceHostID: String? { source?.configuration?.hostId }
-
   var notice: String {
     switch phase {
     case .unavailable: "Nested agents are not available on this server."
@@ -36,9 +29,7 @@ struct NestedComposer: Equatable {
     case .loading, .ready: "Loading source session\u{2026}"
     }
   }
-
   var subtitle: String? { source.map { "A new conversation alongside \(Self.title(of: $0))" } }
-
   static func title(of source: OmnigentCoreFFI.SessionSummary) -> String {
     let title = source.title.trimmedText
     return title.isEmpty || title == "Untitled session" ? "Untitled" : title
@@ -60,7 +51,6 @@ extension NewSessionForm {
   static let inheritMode = "inherit"
   static let mcpServicesKey = "omnigent:last-mcp-services"
   static let pendingAgentID = "omnigent.pending-custom-agent"
-
   func startingSelection(_ creation: CreationStore) -> OmnigentCoreFFI.CreationSelection {
     var selection = selection
     // Routing stays chosen across agents but goes only with one the server routes.
@@ -71,7 +61,6 @@ extension NewSessionForm {
     }
     return selection
   }
-
   func approvalChoices(_ agent: OmnigentCoreFFI.CreationAgent?) -> ApprovalModes? {
     guard var menu = NewSessionAdapter.approvalModes(agent, selected: selection.approvalMode)
     else { return nil }
@@ -87,13 +76,10 @@ extension NewSessionForm {
     menu.selectedID = selection.approvalMode ?? Self.inheritMode
     return menu
   }
-
   var heading: String { heading(branded: nil) ?? NewSessionPage.defaultHeading }
-
   func heading(branded: String?) -> String? {
     nested != nil ? NestedComposer.heading : workflowHeading ?? project?.name ?? branded
   }
-
   func loadNested(_ creation: CreationStore) async {
     guard let sourceID = nested?.sourceID else { return }
     // A nested agent never defaults to a new sandbox or the last host used.
@@ -111,11 +97,9 @@ extension NewSessionForm {
       snapToSource(creation)
       if let catalog = creation.catalog.value { applyDefaults(catalog) }
       await reloadChoices(creation, selection)
-    case .failure:
-      nested?.phase = .sourceUnavailable
+    case .failure: nested?.phase = .sourceUnavailable
     }
   }
-
   func resumeNested(_ sourceID: String, _ creation: CreationStore) async -> Bool {
     guard nested?.sourceID == sourceID, nested?.source != nil else { return false }
     showNestedDraft(creation)
@@ -128,33 +112,25 @@ extension NewSessionForm {
     await reloadChoices(creation, selection)
     return true
   }
-
   func nestedChoices(_ creation: CreationStore) -> NestedHostChoices? {
     guard let nested, nested.source != nil, let catalog = creation.catalog.value else { return nil }
     return nestedHostChoices(catalog: catalog, sourceHostId: nested.sourceHostID)
   }
-
   func snapToSource(_ creation: CreationStore) {
     guard let nested, let source = nested.source, let hostID = nested.sourceHostID else { return }
-    isSandbox = false
-    hostWasChosen = true
+    (isSandbox, hostWasChosen) = (false, true)
     if hostID != selection.hostId { selection.hostId = hostID }
-    folder = ""
-    worktree = .none
-    seededFolderHost = hostID
+    (folder, worktree, seededFolderHost) = ("", .none, hostID)
     applyWorktree()
     if source.workspace.hasPrefix("/") { selectFolder(creation, source.workspace) }
   }
-
   func enforceNestedPolicy(_ creation: CreationStore) {
     guard let choices = nestedChoices(creation),
       !(isSandbox ? choices.offersNewSandbox : choices.hostIds.contains(selection.hostId))
     else { return }
     snapToSource(creation)
-    let selection = selection
-    Task { await reloadChoices(creation, selection) }
+    scheduleReload(creation)
   }
-
   func seedNestedFolder(_ creation: CreationStore, hostID: String) -> Bool {
     guard let nested else { return false }
     if hostID == nested.sourceHostID, let source = nested.source, source.workspace.hasPrefix("/") {
@@ -163,7 +139,6 @@ extension NewSessionForm {
     }
     return true
   }
-
   func startNested(_ creation: CreationStore, text: String) {
     guard let nested, nested.source != nil else { return }
     rememberAgent()
@@ -184,24 +159,18 @@ extension NewSessionForm {
       }
     }
   }
-
   func nestedCreateFailed(_ creation: CreationStore) {
     nested?.token = CreationStore.newCreateToken()
     showNestedDraft(creation)
   }
-
   func showNestedDraft(_ creation: CreationStore) {
     if let nested, let source = nested.source {
       creation.openNestedDraft(key: nested.draftKey, source: source, token: nested.token)
     }
   }
-
   func nestedCreated(_ sessionID: String, _ creation: CreationStore) {
     if let nested { creation.nestedDraftCreated(key: nested.draftKey, sessionID: sessionID) }
   }
-
-  // MARK: Workflow
-
   var workflowHeading: String? {
     switch workflow?.launch {
     case .run(let target): "Run \u{201C}\(target.name)\u{201D}"
@@ -209,7 +178,6 @@ extension NewSessionForm {
     case nil: nil
     }
   }
-
   var workflowSubtitle: String? {
     switch workflow?.launch {
     case .run(let target): target.description
@@ -217,7 +185,6 @@ extension NewSessionForm {
     case nil: nil
     }
   }
-
   var workflowPlaceholder: String? {
     if case .run = workflow?.launch {
       "Optional. Instructions to customize the workflow."
@@ -225,11 +192,9 @@ extension NewSessionForm {
       nil
     }
   }
-
   var sendsWorkflowWithoutText: Bool {
     if case .run = workflow?.launch { true } else { false }
   }
-
   func takeWorkflowLaunch(_ creation: CreationStore) -> String? {
     guard let launch = creation.workflowLaunch else { return nil }
     creation.workflowLaunch = nil
@@ -237,7 +202,6 @@ extension NewSessionForm {
     if case .plan(_, let prompt) = launch { return prompt }
     return nil
   }
-
   func workflowStart(text: String, selection: inout OmnigentCoreFFI.CreationSelection) -> (
     title: String, message: String
   ) {
@@ -256,32 +220,26 @@ extension NewSessionForm {
       guard !isSandbox else { return (title, text) }
       workflow?.plannerDraft = text
       return (title, "")
-    case nil:
-      return (typed, text)
+    case nil: return (typed, text)
     }
   }
-
   func clearWorkflow() { workflow = nil }
-
   func workflowControls(
     clearDraft: @escaping @MainActor () -> Void, openWorkflow: (@MainActor (String) -> Void)?
   ) -> NewSessionWorkflowControls? {
     guard let launch = workflow?.launch else { return nil }
-    let review: NativeValue<Bool>? =
-      if case .run = launch {
-        NativeValue(
-          get: { self.workflow?.reviewPlanFirst == true },
-          set: { self.workflow?.reviewPlanFirst = $0 })
-      } else {
-        nil
-      }
+    var review: NativeValue<Bool>?
+    if case .run = launch {
+      review = NativeValue(
+        get: { self.workflow?.reviewPlanFirst == true },
+        set: { self.workflow?.reviewPlanFirst = $0 })
+    }
     return NewSessionWorkflowControls(reviewPlanFirst: review) {
       self.clearWorkflow()
       clearDraft()
       openWorkflow?(launch.target.id)
     }
   }
-
   func planningStarted(
     _ sessionID: String, creation: CreationStore, workflows: WorkflowsStore?,
     openWorkflow: (@MainActor (String) -> Void)?
@@ -294,9 +252,6 @@ extension NewSessionForm {
     }
     return true
   }
-
-  // MARK: MCP, Completions & Pending Agent
-
   func loadMcpServices(_ creation: CreationStore) async {
     if !didReadMcpServices {
       didReadMcpServices = true
@@ -304,7 +259,6 @@ extension NewSessionForm {
     }
     await creation.loadMcpServices()
   }
-
   func toggleMcpService(_ id: String, enabled: Bool) {
     if enabled {
       if !mcpServices.contains(id) { mcpServices.append(id) }
@@ -313,20 +267,17 @@ extension NewSessionForm {
     }
     preferences.set(mcpServices, forKey: Self.mcpServicesKey)
   }
-
   func mcpLaunchServices(_ creation: CreationStore) -> [String] {
     guard creation.catalog.value?.mcpRegistry == true else { return [] }
     return launchMcpServices(
       selected: mcpServices, offered: creation.mcpServices.value?.map(\.id) ?? [])
   }
-
   func mcpProblem(_ creation: CreationStore) -> String? {
     guard creation.catalog.value?.mcpRegistry == true else { return nil }
     return launchMcpProblem(
       selected: mcpServices, registryLoading: creation.mcpServices.isPending,
       registryFailed: creation.mcpServices.error != nil)
   }
-
   func mcpChip(_ creation: CreationStore) -> McpLaunchServices? {
     guard creation.catalog.value?.mcpRegistry == true, nested == nil else { return nil }
     let selected = Set(mcpServices)
@@ -338,10 +289,9 @@ extension NewSessionForm {
     }
     let phase: McpLaunchServices.Phase = creation.mcpServices.project(
       loading: .loading, failed: { .failed($0.message) }, loaded: { _ in .loaded })
-    let count = phase == .loaded ? services.filter(\.isSelected).count : mcpServices.count
+    let count = phase == .loaded ? services.count(where: \.isSelected) : mcpServices.count
     return McpLaunchServices(phase: phase, services: services, selectedCount: count)
   }
-
   func skillsRequest(_ creation: CreationStore) -> LaunchSkillsRequest {
     if isSandbox {
       return LaunchSkillsRequest(
@@ -367,40 +317,32 @@ extension NewSessionForm {
         hostID: host.hostId, harness: harness, agentID: selection.agentId,
         folder: selection.workspace))
   }
-
   func mentionTarget(_ creation: CreationStore) -> LaunchCompletionsStore.Target? {
     guard let target = skillsRequest(creation).target,
       let harness = target.harness, harness.hasSuffix("-native") || harness.hasPrefix("native-")
     else { return nil }
     return target
   }
-
   func applyCompletions(_ launch: LaunchCompletionsStore?, to state: inout ComposerViewState) {
     guard let launch else { return }
-    state.slashCommands = launch.skills
-    state.slashCommandsNote = launch.skillsNote
-    state.mentionCandidates = launch.mentionCandidates
-    state.mentionsNote = launch.mentionProblem
-    state.mentions = launch.mentions
+    (state.slashCommands, state.slashCommandsNote) = (launch.skills, launch.skillsNote)
+    (state.mentionCandidates, state.mentionsNote, state.mentions) = (
+      launch.mentionCandidates, launch.mentionProblem, launch.mentions
+    )
   }
-
   var startsPendingAgent: Bool {
     pendingAgent != nil && selection.agentId == Self.pendingAgentID
   }
-
   func adoptPendingAgent(_ draft: OmnigentCoreFFI.AgentDraft) {
-    pendingAgent = draft
-    isSandbox = false
+    (pendingAgent, isSandbox) = (draft, false)
     resetAgent(Self.pendingAgentID, in: &selection)
   }
-
   var pendingChoice: OmnigentUIComponents.HarnessChoice? {
     guard let pendingAgent, !isSandbox else { return nil }
     return OmnigentUIComponents.HarnessChoice(
       id: Self.pendingAgentID, name: pendingAgent.name, harness: pendingAgent.harness,
       builtin: false)
   }
-
   var pendingCreationAgent: OmnigentCoreFFI.CreationAgent? {
     guard let pendingAgent, selection.agentId == Self.pendingAgentID else { return nil }
     return OmnigentCoreFFI.CreationAgent(
@@ -410,7 +352,6 @@ extension NewSessionForm {
       supportsCreation: true, supportsModelPreview: false, builtin: false, mine: true,
       changedAt: nil, pickerSection: .custom, isPrimaryHarness: false, pickerRank: 0)
   }
-
   func pendingAgentProblem(_ creation: CreationStore) -> String? {
     if selectedHost(creation)?.isAvailable != true {
       return "Connect this host before starting a session."
@@ -419,21 +360,17 @@ extension NewSessionForm {
   }
 }
 
-// MARK: - Nested Composer Drafts
-
 final class NestedComposerDrafts {
   private var forms: [String: NewSessionForm] = [:]
   private var files: [String: [PendingAttachment]] = [:]
   private var outside: [PendingAttachment] = []
   private var shown: String?
-
   func form(for sourceID: String) -> NewSessionForm {
     if let kept = forms[sourceID] { return kept }
     let form = NewSessionForm()
     forms[sourceID] = form
     return form
   }
-
   func arrive(_ sourceID: String, creation: CreationStore) {
     if let shown, shown != sourceID {
       keep(shown, creation)
@@ -443,33 +380,23 @@ final class NestedComposerDrafts {
     creation.restoreAttachments(files.removeValue(forKey: sourceID) ?? [])
     shown = sourceID
   }
-
   func leave(_ sourceID: String?, creation: CreationStore?) {
     guard let sourceID, let creation, shown == sourceID else { return }
     keep(sourceID, creation)
     creation.restoreAttachments(outside)
-    outside = []
-    shown = nil
+    (outside, shown) = ([], nil)
   }
-
   private func keep(_ sourceID: String, _ creation: CreationStore) {
     let mine = creation.takeAttachments()
     if forms[sourceID] != nil, !mine.isEmpty { files[sourceID] = mine }
   }
-
-  func discard(_ sourceID: String) {
-    forms[sourceID] = nil
-    files[sourceID] = nil
-  }
+  func discard(_ sourceID: String) { (forms[sourceID], files[sourceID]) = (nil, nil) }
 }
-
-// MARK: - Nest Picker Flow
 
 @MainActor
 @Observable
 final class NestPickerFlow: Identifiable {
   typealias Search = @MainActor (String, String?) async throws(CoreError) -> SessionSearchPage
-
   let session: OmnigentUIComponents.SessionSummary
   var query = "" { didSet { if query != oldValue { schedule() } } }
   private(set) var results = NestSearchResults()
@@ -479,30 +406,22 @@ final class NestPickerFlow: Identifiable {
   @ObservationIgnored private let search: Search
   @ObservationIgnored private let isOwned: @MainActor (OmnigentCoreFFI.SessionSummary) -> Bool
   @ObservationIgnored private let debounce: Duration
-
   nonisolated var id: String { session.id }
-
   init(
     session: OmnigentUIComponents.SessionSummary, debounce: Duration = .milliseconds(300),
     search: @escaping Search, isOwned: @escaping @MainActor (OmnigentCoreFFI.SessionSummary) -> Bool
   ) {
-    self.session = session
-    self.debounce = debounce
-    self.search = search
-    self.isOwned = isOwned
+    (self.session, self.debounce, self.search, self.isOwned) = (session, debounce, search, isOwned)
   }
-
   func more() {
     guard !results.isSearching, results.hasMore || results.failed, !results.query.isEmpty
     else { return }
     read(results.query)
   }
-
   func close() {
     pending?.cancel()
     reading?.cancel()
   }
-
   private func schedule() {
     pending?.cancel()
     let text = query.trimmingCharacters(in: .whitespaces)
@@ -512,18 +431,14 @@ final class NestPickerFlow: Identifiable {
       if (try? await Task.sleep(for: debounce)) != nil, !Task.isCancelled { self?.start(text) }
     }
   }
-
   private func start(_ text: String) {
     reading?.cancel()
-    cursor = nil
-    results = NestSearchResults(query: text)
+    (cursor, results) = (nil, NestSearchResults(query: text))
     if !text.isEmpty { read(text) }
   }
-
   private func read(_ text: String) {
     let after = cursor
-    results.isSearching = true
-    results.failed = false
+    (results.isSearching, results.failed) = (true, false)
     reading = Task { [weak self] in
       guard let self else { return }
       let outcome: Result<SessionSearchPage, CoreError>
@@ -535,10 +450,8 @@ final class NestPickerFlow: Identifiable {
       switch outcome {
       case .success(let page):
         results.found += page.sessions.filter(isOwned).map(OmnigentUIComponents.SessionSummary.init)
-        cursor = page.nextCursor
-        results.hasMore = page.nextCursor != nil
-      case .failure:
-        results.failed = true
+        (cursor, results.hasMore) = (page.nextCursor, page.nextCursor != nil)
+      case .failure: results.failed = true
       }
     }
   }

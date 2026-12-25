@@ -3,42 +3,35 @@ import Foundation
 import Observation
 import OmnigentCoreFFI
 
-/// Groups nested-agent families together under their head row.
 nonisolated enum SidebarFamilies {
-  enum GroupRule: Hashable {
-    case head
-    case first
-    case earliest(order: [String])
-  }
+  enum GroupRule: Hashable { case head, first, earliest(order: [String]) }
 
-  static func groups(
-    _ sessions: [SessionSummary], createdAt: (SessionSummary) -> Int64
-  ) -> [String: [SessionSummary]] {
+  static func groups(_ sessions: [SessionSummary], createdAt: (SessionSummary) -> Int64) -> [String:
+    [SessionSummary]]
+  {
     var families: [String: [SessionSummary]] = [:]
     for session in sessions {
       if let family = session.family { families[family.id, default: []].append(session) }
     }
-    return families.mapValues { members in
-      members.sorted { leads($0, $1, createdAt: createdAt) }
-    }
+    return families.mapValues { $0.sorted { leads($0, $1, createdAt: createdAt) } }
   }
 
   private static func leads(
     _ member: SessionSummary, _ other: SessionSummary, createdAt: (SessionSummary) -> Int64
   ) -> Bool {
-    let isRepresentative = { (session: SessionSummary) in
-      session.family?.representativeID == session.id
-    }
-    if isRepresentative(member) != isRepresentative(other) { return isRepresentative(member) }
+    let mRep = member.family?.representativeID == member.id
+    let oRep = other.family?.representativeID == other.id
+    if mRep != oRep { return mRep }
     if createdAt(member) != createdAt(other) { return createdAt(member) < createdAt(other) }
-    let isSource = { (session: SessionSummary) in session.family?.id == session.id }
-    if isSource(member) != isSource(other) { return isSource(member) }
+    let mSrc = member.family?.id == member.id
+    let oSrc = other.family?.id == other.id
+    if mSrc != oSrc { return mSrc }
     return member.id < other.id
   }
 
-  static func ordered(
-    _ sessions: [SessionSummary], createdAt: (SessionSummary) -> Int64
-  ) -> [SessionSummary] {
+  static func ordered(_ sessions: [SessionSummary], createdAt: (SessionSummary) -> Int64)
+    -> [SessionSummary]
+  {
     let families = groups(sessions, createdAt: createdAt)
     var listed = Set<String>(minimumCapacity: sessions.count)
     var result: [SessionSummary] = []
@@ -46,9 +39,7 @@ nonisolated enum SidebarFamilies {
     for session in sessions {
       if let family = session.family, let members = families[family.id] {
         guard !listed.contains(session.id) else { continue }
-        for member in members where listed.insert(member.id).inserted {
-          result.append(member)
-        }
+        for member in members where listed.insert(member.id).inserted { result.append(member) }
       } else if listed.insert(session.id).inserted {
         result.append(session)
       }
@@ -75,9 +66,9 @@ nonisolated enum SidebarFamilies {
     return destinations
   }
 
-  static func visible(
-    _ rows: some Sequence<SessionSummary>, isCollapsed: (String) -> Bool
-  ) -> [SessionSummary] {
+  static func visible(_ rows: some Sequence<SessionSummary>, isCollapsed: (String) -> Bool)
+    -> [SessionSummary]
+  {
     var heads = Set<String>()
     return rows.filter { row in
       guard let family = row.family else { return true }
@@ -85,28 +76,21 @@ nonisolated enum SidebarFamilies {
     }
   }
 
-  /// Share the snapshot's storage. Only the first position of each session needs indexing.
   struct LoadedSessions {
     private let sessions: [SessionSummary]
     private let positions: [String: Int]
-
     init(_ sessions: [SessionSummary]) {
       self.sessions = sessions
       positions = Dictionary(
-        sessions.indices.lazy.map { (sessions[$0].id, $0) },
-        uniquingKeysWith: { first, _ in first })
+        sessions.indices.lazy.map { (sessions[$0].id, $0) }, uniquingKeysWith: { first, _ in first }
+      )
     }
-
-    subscript(id: String) -> SessionSummary? {
-      positions[id].map { sessions[$0] }
-    }
+    subscript(id: String) -> SessionSummary? { positions[id].map { sessions[$0] } }
   }
 
-  /// One lookup for all the project folders drawn from the same list snapshot.
   struct Index {
     let loaded: LoadedSessions
     let pinnedIDs: Set<String>
-
     init(_ sessions: [SessionSummary]) {
       let loaded = LoadedSessions(sessions)
       self.loaded = loaded
@@ -114,22 +98,14 @@ nonisolated enum SidebarFamilies {
     }
   }
 
-  /// The sessions shown pinned, by the core's `session_shows_pinned`: a nested member follows its
-  /// loaded representative, else its family's pin, so a legacy pin of its own never pulls it out
-  /// of its family; any other session shows its own pin.
-  static func pinnedIDs(_ sessions: [SessionSummary]) -> Set<String> {
-    Index(sessions).pinnedIDs
-  }
+  static func pinnedIDs(_ sessions: [SessionSummary]) -> Set<String> { Index(sessions).pinnedIDs }
 
-  private static func isShownPinned(
-    _ session: SessionSummary, loaded: LoadedSessions
-  ) -> Bool {
+  private static func isShownPinned(_ session: SessionSummary, loaded: LoadedSessions) -> Bool {
     guard session.isNestedMember else { return session.isPinned }
-    let representative = session.nestedUnder.flatMap { loaded[$0] }
-    return representative?.isPinned ?? (session.family?.isPinned == true)
+    return session.nestedUnder.flatMap { loaded[$0] }?.isPinned
+      ?? (session.family?.isPinned == true)
   }
 
-  /// Each session's group by id, with every family moved into one group by `rule`.
   static func groupTitles(
     _ sessions: [SessionSummary], rule: GroupRule, createdAt: (SessionSummary) -> Int64,
     title: (SessionSummary) -> String
@@ -142,8 +118,7 @@ nonisolated enum SidebarFamilies {
       switch rule {
       case .head:
         if chosen[familyID] == nil { chosen[familyID] = families[familyID]?.first.map(title) }
-      case .first:
-        if chosen[familyID] == nil { chosen[familyID] = candidate }
+      case .first: if chosen[familyID] == nil { chosen[familyID] = candidate }
       case .earliest(let order):
         let rank = { (group: String) in order.firstIndex(of: group) ?? order.count }
         if chosen[familyID].map({ rank($0) > rank(candidate) }) ?? true {
@@ -156,51 +131,43 @@ nonisolated enum SidebarFamilies {
       uniquingKeysWith: { first, _ in first })
   }
 
-  /// Whether `selected` can move together (the core's `sessions_can_move_together`): each
-  /// nested member's representative is among them, since only that moves its family.
   static func canMoveTogether(_ selected: [SessionSummary]) -> Bool {
     let ids = Set(selected.map(\.id))
-    return selected.allSatisfy { session in session.nestedUnder.map(ids.contains) ?? true }
+    return selected.allSatisfy { $0.nestedUnder.map(ids.contains) ?? true }
   }
 }
 
-/// Pinned and each project have separate disclosures. A list family's choice follows it
-/// between group headings as its activity, status or date changes.
+/// Scope for family collapse disclosure keys across sections and project folders.
 nonisolated public struct SidebarFamilyScope: Hashable, Sendable {
   private let name: String
 
-  /// A list section's scope.
+  /// Scope for a list section.
   public static func section(_ title: String) -> Self {
     Self(name: title == "Pinned" ? "section:Pinned" : "section:Sessions")
   }
 
-  /// Restores a saved disclosure, normalizing legacy entries keyed by changing group headings.
+  /// Normalizes a persisted disclosure key.
   public static func restoredKey(_ key: String) -> String {
     let prefix = "section:"
     guard key.hasPrefix(prefix), let separator = key.firstIndex(of: "\n") else { return key }
-    let title = key[..<separator].dropFirst(prefix.count)
-    return section(String(title)).key(family: String(key[key.index(after: separator)...]))
+    return section(String(key[..<separator].dropFirst(prefix.count))).key(
+      family: String(key[key.index(after: separator)...]))
   }
 
-  /// A project folder's scope.
+  /// Scope for a project folder.
   public static func project(_ id: String) -> Self { Self(name: "project:\(id)") }
 
-  /// The key ``SidebarViewState/collapsedFamilies`` holds for a family collapsed here.
+  /// Persistence key for `family` within this scope.
   public func key(family: String) -> String { "\(name)\n\(family)" }
 }
 
 nonisolated extension SidebarViewState {
-  /// Whether `family` is collapsed in `scope`.
   func isFamilyCollapsed(_ family: String, in scope: SidebarFamilyScope) -> Bool {
     collapsedFamilies.contains(scope.key(family: family))
   }
-
-  /// When a session was created, Unix seconds; its last update when unknown.
   func createdAt(_ session: SessionSummary) -> Int64 {
     rowInfo[session.id]?.createdAt ?? session.updatedAt
   }
-
-  /// `rows`, family-ordered, as `scope` shows them with its collapsed families.
   func visibleRows(_ rows: some Sequence<SessionSummary>, in scope: SidebarFamilyScope)
     -> [SessionSummary]
   {
@@ -209,14 +176,11 @@ nonisolated extension SidebarViewState {
 }
 
 nonisolated extension SidebarSections {
-  /// A group's reorder units top to bottom: each family's head and every other row.
   static func units(of group: SessionGroup, in state: SidebarViewState) -> [SessionSummary] {
     var seen = Set<String>()
     return rows(of: group, in: state).filter { seen.insert($0.orderKey).inserted }
   }
 
-  /// What a group's saved order holds for `rows`: Pinned's pin order its pins (a nested head's
-  /// pin is its representative's), a project's order each family by its id.
   static func orderIDs(_ rows: [SessionSummary], in group: SessionGroup) -> [String] {
     switch group {
     case .pinned: rows.filter { !$0.isNestedMember }.map(\.id)
@@ -225,27 +189,16 @@ nonisolated extension SidebarSections {
   }
 }
 
-// MARK: - SessionRowFamily
-
-/// Position of a row within its session family.
 enum SessionRowFamily {
   case standalone
   case nested(continues: Bool)
   case head(isExpanded: Bool, toggle: @MainActor () -> Void)
 
-  var isNested: Bool {
-    if case .nested = self { return true }
-    return false
-  }
-
-  func movesWithFamily(_ session: SessionSummary) -> Bool {
-    isNested || session.isNestedMember
-  }
-
+  var isNested: Bool { if case .nested = self { true } else { false } }
+  func movesWithFamily(_ session: SessionSummary) -> Bool { isNested || session.isNestedMember }
   var indent: CGFloat { isNested ? SessionFamilyMetrics.step : 0 }
 }
 
-/// Family disclosure and nesting layout for one section or project folder.
 struct SidebarFamilyLayout {
   let visible: [SessionSummary]
   private let scope: SidebarFamilyScope
@@ -259,8 +212,7 @@ struct SidebarFamilyLayout {
 
   init(
     rows: [SessionSummary], listedCount: Int = .max, scope: SidebarFamilyScope,
-    state: SidebarViewState,
-    setCollapsed: (@MainActor (String, Bool) -> Void)?
+    state: SidebarViewState, setCollapsed: (@MainActor (String, Bool) -> Void)?
   ) {
     var heads = Set<String>()
     var folded = Set<String>()
@@ -281,12 +233,10 @@ struct SidebarFamilyLayout {
         }
       }
     }
-    let visible: [SessionSummary]
-    if folded.isEmpty {
-      visible = listedCount >= rows.count ? rows : Array(rows.prefix(listedCount))
-    } else {
-      visible = SidebarFamilies.visible(rows.prefix(listedCount), isCollapsed: folded.contains)
-    }
+    let visible =
+      folded.isEmpty
+      ? (listedCount >= rows.count ? rows : Array(rows.prefix(listedCount)))
+      : SidebarFamilies.visible(rows.prefix(listedCount), isCollapsed: folded.contains)
     var continuing = Set<String>()
     if !heads.isEmpty {
       for (row, next) in zip(visible, visible.dropFirst()) {
@@ -306,8 +256,6 @@ struct SidebarFamilyLayout {
     self.setCollapsed = setCollapsed
   }
 
-  /// How `session` sits in its family here: a chevron leads a head only when the family has
-  /// more than one loaded row here.
   func family(of session: SessionSummary) -> SessionRowFamily {
     guard let family = session.family, familySizes[family.id, default: 0] > 1 else {
       return .standalone
@@ -321,8 +269,6 @@ struct SidebarFamilyLayout {
     return .head(isExpanded: isExpanded, toggle: { setCollapsed(key, isExpanded) })
   }
 
-  /// The tooltip's family line (the web's `SessionFamilyDetail`): a head's "Nested sessions: 2"
-  /// over its members loaded here, or a member's "Nested in: <head>".
   func detail(of session: SessionSummary) -> String? {
     guard let family = session.family, familySizes[family.id, default: 0] > 1 else { return nil }
     if heads.contains(session.id) {
@@ -333,7 +279,6 @@ struct SidebarFamilyLayout {
   }
 }
 
-/// Sidebar nesting gutter and tree-connector geometry.
 enum SessionFamilyMetrics {
   static let gutter: CGFloat = 12
   static let chevronWidth: CGFloat = 6
@@ -347,7 +292,6 @@ enum SessionFamilyMetrics {
   static let connectorRadius: CGFloat = 5
 }
 
-/// Tree connector path drawn beside a nested session row.
 nonisolated struct SessionFamilyConnector {
   let turn: CGFloat
   let continues: Bool
@@ -371,18 +315,13 @@ nonisolated struct SessionFamilyConnector {
   }
 }
 
-// MARK: - SidebarGroups
-
-/// The section order and project membership for the rows installed in one native table.
 @MainActor
 final class SidebarGroups {
   @MainActor final class Snapshot {
     let sections: [SidebarSections.Section]
     let projectIndex: SidebarFamilies.Index
-
     fileprivate init(_ state: SidebarViewState, behavior: SidebarBehavior, calendar: Calendar) {
       projectIndex = SidebarFamilies.Index(state.list.sessions)
-      // Project lookups follow server order. The displayed sections honor pointer-held order.
       sections = SidebarSections.sections(
         behavior.holding(state), calendar: calendar,
         index: behavior.heldOrder.isEmpty ? projectIndex : nil)
@@ -405,9 +344,9 @@ final class SidebarGroups {
 
   private var previous: (inputs: Inputs, snapshot: Snapshot)?
 
-  func snapshot(
-    _ state: SidebarViewState, behavior: SidebarBehavior, calendar: Calendar = .current
-  ) -> Snapshot {
+  func snapshot(_ state: SidebarViewState, behavior: SidebarBehavior, calendar: Calendar = .current)
+    -> Snapshot
+  {
     let grouping = state.display.groupBy
     let dateGroups = grouping == .created || grouping == .updated
     let pinnedOrder = state.sort(of: .pinned)
@@ -425,7 +364,6 @@ final class SidebarGroups {
   }
 }
 
-/// Project disclosure and selection can update the table while its session sections stay intact.
 @MainActor final class SidebarSectionLayouts {
   let groups = SidebarGroups()
   private var state: SidebarViewState?
@@ -442,11 +380,9 @@ final class SidebarGroups {
 
   func layout(_ section: SidebarSections.Section, state: SidebarViewState) -> SidebarFamilyLayout {
     if let saved = layouts[section.title], saved.rows == section.sessions { return saved.layout }
-    let action: (@MainActor (String, Bool) -> Void)?
+    var action: (@MainActor (String, Bool) -> Void)?
     if setCollapsed != nil {
       action = { [weak self] key, value in self?.setCollapsed?(key, value) }
-    } else {
-      action = nil
     }
     let layout = SidebarFamilyLayout(
       rows: section.sessions, scope: .section(section.title), state: state, setCollapsed: action)
@@ -455,9 +391,6 @@ final class SidebarGroups {
   }
 }
 
-// MARK: - SidebarPagingControls
-
-/// Older matching sessions and the server-backed title and message search.
 @MainActor
 struct SidebarPagingControls {
   let state: SidebarViewState
@@ -482,29 +415,20 @@ struct SidebarPagingControls {
     }
     if showsLoadMore, let load {
       commands.nextPage = SidebarNextPage(
-        isLoading: state.paging.isLoading, loaded: state.paging.loadedCount,
-        autoLoads: autoLoads, scope: loadMoreScope, quickFilter: state.quickFilter,
-        hasMatches: !state.list.sessions.isEmpty, load: load)
+        isLoading: state.paging.isLoading, loaded: state.paging.loadedCount, autoLoads: autoLoads,
+        scope: "\(state.display.show)-\(state.quickFilter.map { "\($0)" } ?? "")-\(searchText)",
+        quickFilter: state.quickFilter, hasMatches: !state.list.sessions.isEmpty, load: load)
     }
     return commands
   }
-
-  /// What the list shows; each choice gets its own automatic Load more budget, as the web's tabs.
-  private var loadMoreScope: String {
-    "\(state.display.show)-\(state.quickFilter.map { "\($0)" } ?? "")-\(searchText)"
-  }
-
 }
 
-/// How many pages the Load more row read by itself in the current scope: the web loads up to
-/// three as the row scrolls into view, then waits for a click.
 @MainActor
 final class SidebarAutoLoads {
   static let limit = 3
   private var scope = ""
   private var count = 0
 
-  /// Counts one automatic load in `scope`; `false` once the scope used its three.
   func take(in scope: String) -> Bool {
     if scope != self.scope {
       self.scope = scope
@@ -516,7 +440,6 @@ final class SidebarAutoLoads {
   }
 }
 
-/// Search and page actions shared by the sidebar's standard and native controls.
 struct SidebarPagingCommands {
   var search: (@MainActor () -> Void)?
   var nextPage: SidebarNextPage?
@@ -524,7 +447,6 @@ struct SidebarPagingCommands {
 
 struct SidebarNextPage {
   let isLoading: Bool
-  /// Sessions loaded so far, read out to VoiceOver.
   let loaded: Int
   let autoLoads: SidebarAutoLoads
   let scope: String
@@ -539,24 +461,20 @@ struct SidebarNextPage {
     default: "Load more"
     }
   }
-
   var accessibilityLabel: String { isLoading ? "Loading more sessions" : title }
   var accessibilityValue: String { String(localized: "\(loaded) sessions loaded") }
 
   func shouldContinue(wasLoading: Bool, lastRead: Int?) -> Bool {
     wasLoading && !isLoading && quickFilter != nil && !hasMatches && lastRead != loaded
   }
-
   @MainActor func takeAutomaticRead() -> Bool { !isLoading && autoLoads.take(in: scope) }
 }
 
-/// Coordinates automatic and manual next-page loading across platform paging cells.
 @MainActor final class SidebarPagingTracker {
   private var appeared = false
   private var shouldContinue = false
   private var lastRead: Int?
   private var task: Task<Void, Never>?
-
   deinit { task?.cancel() }
 
   func reset() {
@@ -608,14 +526,11 @@ struct SidebarNextPage {
   }
 }
 
-// MARK: - SidebarSessionSource
-
 struct SidebarSessionSource {
   struct Identity: Equatable {
     let account: String?
     let sessionID: String
   }
-
   var account: String?
   var identity: Identity { Identity(account: account, sessionID: snapshot.session.id) }
   var selected: Bool
@@ -627,14 +542,12 @@ struct SidebarSessionSource {
   var drop: @MainActor (SidebarDragItem, SidebarRowDropZone) -> Bool
 }
 
-/// Keep the store subscription when a table update only rebinds the row's presentation and actions.
 @MainActor final class SidebarSessionFeed {
   private struct Subscription: Equatable {
     let store: ObjectIdentifier
     let identity: SidebarSessionSource.Identity
     let showsDraft: Bool
   }
-
   private var latest: SidebarRowContent?
   private var subscription: Subscription?
   private let observation = SidebarCellObservation()
@@ -662,7 +575,6 @@ struct SidebarSessionSource {
   }
 
   func startIfNeeded() { observation.startIfNeeded() }
-
   func cancel() {
     observation.cancel()
     display = nil
@@ -672,37 +584,27 @@ struct SidebarSessionSource {
 }
 
 extension SidebarView {
-  func tableSession(
-    _ summary: SessionSummary, place: SidebarRowPlace, box: SidebarBoxPart? = nil
-  )
+  func tableSession(_ summary: SessionSummary, place: SidebarRowPlace, box: SidebarBoxPart? = nil)
     -> SidebarSessionSource
   {
     let selected =
       selection == state.destination(of: summary) || state.gridSessions.contains(summary.id)
-    let snapshot = state.rowContent(summary)
-    let drag = rowDrag(summary, family: place.family)
     return SidebarSessionSource(
-      account: state.disclosureAccount, selected: selected, drag: drag, box: box,
-      snapshot: snapshot, live: actions.live,
-      row: { content in
-        sessionRow(content.current(live: nil, showsDraft: !selected), place: place)
-      },
-      drop: { item, zone in
-        !isBulkSelecting
-          && dropHandler.rowDrop(item, on: summary, zone: zone, target: place.target)
+      account: state.disclosureAccount, selected: selected,
+      drag: rowDrag(summary, family: place.family),
+      box: box, snapshot: state.rowContent(summary), live: actions.live,
+      row: { sessionRow($0.current(live: nil, showsDraft: !selected), place: place) },
+      drop: {
+        !isBulkSelecting && dropHandler.rowDrop($0, on: summary, zone: $1, target: place.target)
       })
   }
 }
 
-// MARK: - SidebarCellObservation
-
-/// Start live reads after the table update so the parent doesn't observe every cell's data.
 @MainActor final class SidebarCellObservation {
   private var pending: (() -> Void)?
   private var queued = false
   private var revision = 0
   private var worker: Task<Void, Never>?
-
   deinit { worker?.cancel() }
 
   func cancel() {
@@ -713,8 +615,7 @@ extension SidebarView {
   }
 
   func observe<Value: Sendable>(
-    _ read: @escaping @MainActor @Sendable () -> Value,
-    apply: @escaping @MainActor (Value) -> Void
+    _ read: @escaping @MainActor @Sendable () -> Value, apply: @escaping @MainActor (Value) -> Void
   ) {
     cancel()
     let revision = revision
@@ -744,9 +645,6 @@ extension SidebarView {
   }
 }
 
-// MARK: - SidebarCreatorTooltip
-
-/// Cancels a lookup when its sidebar cell changes sessions, leaves hover, or is recycled.
 @MainActor final class SidebarCreatorTooltip {
   let request: SessionCreatorLookup.Request
   private let task: Task<Void, Never>
@@ -758,8 +656,7 @@ extension SidebarView {
     self.request = request
     task = Task {
       let title = await lookup.title(afterHover: request)
-      guard !Task.isCancelled else { return }
-      receive(title)
+      if !Task.isCancelled { receive(title) }
     }
   }
 

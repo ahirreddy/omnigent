@@ -59,35 +59,25 @@ enum ComposerEditorCommand: Equatable {
   }
 }
 
-/// The Mac's own dictation (Edit › Start Dictation), which Mic starts.
 enum SystemDictation {
-  @MainActor static func start() -> Bool {
-    #if os(macOS)
-      NSApp.sendAction(Selector(("startDictation:")), to: nil, from: nil)
-    #else
-      false
-    #endif
-  }
+  @MainActor static func start() -> Bool { ComposerPlatform.startSystemDictation() }
 }
 
-/// The secondary controls adjacent to Send. A shortcut-only Expand is available in the Mac pill.
 struct ComposerEditorActions {
-  var dictate: NativeComposerEditorButton?
-  var dictateEnabled = true
-  var expand: NativeComposerEditorButton?
   enum SendChord {
     case enter, commandEnter
-
     var title: String { self == .enter ? "↵" : "⌘↵" }
     var help: String { self == .enter ? "Return sends" : "Command-Return sends" }
   }
 
+  var dictate: NativeComposerEditorButton?
+  var dictateEnabled = true
+  var expand: NativeComposerEditorButton?
   var sendChord: SendChord?
   var beforeSend = false
   var spacing = Theme.Spacing.extraSmall
 }
 
-/// The secondary controls share the primary action group's native layout and responder chain.
 final class ComposerEditorActionViews {
   private let dictate = ComposerEditorButtonView(frame: .zero)
   private let expand = ComposerEditorButtonView(frame: .zero)
@@ -124,15 +114,13 @@ final class ComposerEditorActionViews {
   func update(_ controls: ComposerEditorActions, environment: NativeViewContext) {
     if let command = controls.dictate {
       dictate.update(
-        command, environment: environment.setting(\.isEnabled, environment.isEnabled && controls.dictateEnabled))
+        command,
+        environment: environment.setting(
+          \.isEnabled, environment.isEnabled && controls.dictateEnabled))
     }
     if dictate.isHidden != (controls.dictate == nil) { dictate.isHidden = controls.dictate == nil }
     if let command = controls.expand { expand.update(command, environment: environment) }
-    #if os(macOS)
-      let hideExpand = controls.expand == nil
-    #else
-      let hideExpand = controls.expand?.shortcutOnly != false
-    #endif
+    let hideExpand = ComposerPlatform.hidesExpandButton(controls.expand)
     if expand.isHidden != hideExpand { expand.isHidden = hideExpand }
     let hideChord = controls.sendChord == nil
     if chord.isHidden != hideChord { chord.isHidden = hideChord }
@@ -165,7 +153,7 @@ struct NativeComposerEditorButton {
 }
 
 final class ComposerEditorButtonView: ContentButton {
-  private struct Face: Equatable {
+  fileprivate struct Face: Equatable {
     let command: ComposerEditorCommand
     let fontSize: CGFloat
     let locale: Locale
@@ -177,18 +165,7 @@ final class ComposerEditorButtonView: ContentButton {
 
   override init(frame: CGRect) {
     super.init(frame: frame)
-    #if os(macOS)
-      cell = AccessibleCell(textCell: "")
-      title = ""
-      imagePosition = .imageOnly
-      bezelStyle = .accessoryBarAction
-      showsBorderOnlyWhileMouseInside = true
-      target = self
-      action = #selector(press)
-    #else
-      isPointerInteractionEnabled = true
-      addTarget(self, action: #selector(press), for: .primaryActionTriggered)
-    #endif
+    configurePlatformEditorButton()
   }
 
   @available(*, unavailable)
@@ -200,73 +177,37 @@ final class ComposerEditorButtonView: ContentButton {
     return CGSize(width: side, height: side)
   }
 
-  private func apply(_ next: Face) {
-    let command = next.command
-    let title = String(localized: command.title, locale: next.locale)
-    let hint = String(localized: command.hint, locale: next.locale)
-    setToolTip(String(localized: command.help, locale: next.locale))
-    #if os(macOS)
-      // A zero-sized AppKit button can still paint its image outside its bounds.
-      image =
-        next.shortcutOnly
-        ? nil : NativeImage.symbol(command.symbol, pointSize: next.fontSize, weight: .medium)
-      contentTintColor = .secondaryLabelColor
-      keyEquivalent = String(command.shortcut.key.character)
-      var modifiers = NSEvent.ModifierFlags.command
-      if command.shortcut.modifiers.contains(.option) { modifiers.insert(.option) }
-      if command.shortcut.modifiers.contains(.shift) { modifiers.insert(.shift) }
-      keyEquivalentModifierMask = modifiers
-      configureAccessibility(
-        label: title, help: hint, isElement: !next.shortcutOnly)
-      identify(next.shortcutOnly ? nil : command.identifier)
-      cell?.setAccessibilityElement(!next.shortcutOnly)
-    #else
-      var style = UIButton.Configuration.plain()
-      style.contentInsets = .zero
-      style.image = UIImage(systemName: command.symbol)
-      style.preferredSymbolConfigurationForImage = .init(pointSize: next.fontSize, weight: .medium)
-      style.baseForegroundColor = command == .dictate(listening: true) ? nil : .secondaryLabel
-      style.cornerStyle = .capsule
-      if next.phonePortrait {
-        let inset = Theme.Spacing.extraSmall
-        style.background.backgroundInsets = .init(
-          top: inset, leading: inset, bottom: inset, trailing: inset)
-        style.background.backgroundColor = .quaternaryLabel
-      }
-      configuration = style
-      configureAccessibility(id: command.identifier, label: title, help: hint)
-    #endif
-  }
-
   func update(_ button: NativeComposerEditorButton, environment: NativeViewContext) {
     perform = button.action
     if isEnabled != environment.isEnabled { isEnabled = environment.isEnabled }
     let next = Face(
-      command: button.command,
-      fontSize: environment.font(.callout).pointSize,
+      command: button.command, fontSize: environment.font(.callout).pointSize,
       locale: environment.locale, phonePortrait: environment.usesPhonePortraitComposer,
       shortcutOnly: button.shortcutOnly)
     guard face != next else { return }
     let oldSize = intrinsicContentSize
     face = next
-    apply(next)
+    let command = next.command
+    let title = String(localized: command.title, locale: next.locale)
+    let hint = String(localized: command.hint, locale: next.locale)
+    setToolTip(String(localized: command.help, locale: next.locale))
+    applyPlatformEditorFace(next, title: title, hint: hint)
     if oldSize != intrinsicContentSize { invalidateIntrinsicContentSize() }
   }
 
-  @objc private func press() {
+  @objc fileprivate func press() {
     guard isEnabled, !isHidden else { return }
     perform?()
   }
 }
 
-/// Focus belongs to the mounted editor. Kept tabs can hide without leaving their window.
 final class ComposerEditorFocus {
   let binding = NativeValue.local(false)
   private var request: Int?
-  private var isShowing = false
-  private var owesFocus = false
-  private var canEdit = false
-  private var scheduled: Task<Void, Never>?
+  fileprivate var isShowing = false
+  fileprivate var owesFocus = false
+  fileprivate var canEdit = false
+  fileprivate var scheduled: Task<Void, Never>?
 
   func update(
     attached: Bool, editable: Bool, focusRequest: Int, in context: NativeViewContext
@@ -274,7 +215,6 @@ final class ComposerEditorFocus {
     canEdit = editable
     let explicit = request != nil && request != focusRequest
     request = focusRequest
-    // A menu command can target a visible secondary pane. Only automatic focus needs the active pane.
     let visible = attached && !context.isTabContentHidden
     let showing = visible && context.isActiveTabPane
     let appeared = !isShowing && showing
@@ -296,43 +236,10 @@ final class ComposerEditorFocus {
     } else if !editable && binding.value {
       binding.value = false
     }
-    guard appeared, !explicit else { return }
-    handleAppeared()
+    if appeared, !explicit { handleAppeared() }
   }
-
-  #if os(macOS)
-    private func handleAppeared() {
-      let event = NSApp.currentEvent
-      guard
-        !ComposerShowingKey.keepsFocusElsewhere(
-          isKeyDown: event?.type == .keyDown,
-          hasCommand: event?.modifierFlags.contains(.command) ?? false)
-      else { return }
-      scheduled = Task { [weak self] in
-        try? await Task.sleep(for: Theme.Timing.pause(.milliseconds(100)))
-        guard !Task.isCancelled, let self, self.isShowing, !self.binding.value, self.keyboardIsFree
-        else { return }
-        if self.canEdit {
-          self.binding.value = true
-        } else {
-          self.owesFocus = true
-        }
-      }
-    }
-
-    private var keyboardIsFree: Bool {
-      OwedFocus.isFree(firstResponder: NSApp.keyWindow?.firstResponder)
-    }
-  #else
-    private func handleAppeared() {
-      if binding.value { binding.value = false }
-    }
-
-    private var keyboardIsFree: Bool { true }
-  #endif
 }
 
-/// The composer editor's own keys; they act only while it has focus.
 struct ComposerKeyboard {
   let state: ComposerViewState
   let actions: ComposerActions
@@ -346,23 +253,14 @@ struct ComposerKeyboard {
   @NativeValue var modeHUD: ApprovalModeOption?
   let perform: (ComposerSendIntent) -> Void
 
-  /// The alternate send chord, including when Command-Return is the primary chord.
   private func isSendAll(_ modifiers: ShortcutModifiers) -> Bool {
-    let chord: ShortcutModifiers = state.submitWithCommandReturn ? [.command, .shift] : .command
-    return modifiers == chord
+    modifiers == (state.submitWithCommandReturn ? [.command, .shift] : .command)
   }
 
-  /// Applies a completion: a command fills the field; a folder opens (`@folder/`); a file
-  /// becomes a chip when the composer takes them (else `@path` stays in the text).
   func apply(_ item: ComposerCompletions.Item) {
-    if item.isFolder {
-      draft = completions.applying(item)
-    } else {
-      attach(item)
-    }
+    if item.isFolder { draft = completions.applying(item) } else { attach(item) }
   }
 
-  /// Attaches a path row (a folder whole) as a chip; a command fills the field.
   func attach(_ item: ComposerCompletions.Item) {
     if let path = item.mentionPath, let attach = actions.extras.attachMention {
       draft = completions.removingToken()
@@ -377,11 +275,7 @@ struct ComposerKeyboard {
       apply(item)
       return .handled
     }
-    #if os(iOS)
-      // Touch keyboards always insert a newline, as on the web; hardware keyboards use ⌘Return.
-      if !modifiers.contains(.command) { return .ignored }
-    #endif
-    // A pending request's Approve owns Command-Return while there is nothing to send.
+    if ComposerPlatform.requiresCommandForReturn, !modifiers.contains(.command) { return .ignored }
     if modifiers == .command, commandReturnOwner == .approve { return .ignored }
     if modifiers.contains(.command), modifiers.contains(.option) {
       if let alternative = rules.alternative {
@@ -444,7 +338,6 @@ struct ComposerKeyboard {
     return .ignored
   }
 
-  /// Whether Escape has something to close or stop here before the enclosing window handles it.
   var claimsEscape: Bool {
     (state.quickAnswer != nil && actions.extras.dismissQuickAnswer != nil)
       || (state.mcpPanel != nil && McpServersPanelState.isRequested(by: draft))
@@ -481,10 +374,9 @@ struct ComposerKeyboard {
     _ key: ShortcutKey, modifiers: ShortcutModifiers, atBoundary: Bool,
     editor: ComposerPasteReferences
   ) -> ShortcutResult {
-    #if os(macOS)
-      guard editor.activeEditor?.hasMarkedText() != true else { return .ignored }
-    #endif
-    guard modifiers.isDisjoint(with: [.command, .control, .option]) else { return .ignored }
+    guard !editor.hasMarkedText, modifiers.isDisjoint(with: [.command, .control, .option]) else {
+      return .ignored
+    }
     let isUp = key == .upArrow
     if !completions.items.isEmpty {
       let count = completions.items.count
@@ -522,3 +414,87 @@ struct ComposerKeyboard {
     return .handled
   }
 }
+
+#if os(macOS)
+  extension ComposerEditorButtonView {
+    fileprivate func configurePlatformEditorButton() {
+      cell = AccessibleCell(textCell: "")
+      title = ""
+      imagePosition = .imageOnly
+      bezelStyle = .accessoryBarAction
+      showsBorderOnlyWhileMouseInside = true
+      target = self
+      action = #selector(press)
+    }
+
+    fileprivate func applyPlatformEditorFace(_ next: Face, title: String, hint: String) {
+      let command = next.command
+      image =
+        next.shortcutOnly
+        ? nil : NativeImage.symbol(command.symbol, pointSize: next.fontSize, weight: .medium)
+      contentTintColor = .secondaryLabelColor
+      keyEquivalent = String(command.shortcut.key.character)
+      var modifiers = NSEvent.ModifierFlags.command
+      if command.shortcut.modifiers.contains(.option) { modifiers.insert(.option) }
+      if command.shortcut.modifiers.contains(.shift) { modifiers.insert(.shift) }
+      keyEquivalentModifierMask = modifiers
+      configureAccessibility(label: title, help: hint, isElement: !next.shortcutOnly)
+      identify(next.shortcutOnly ? nil : command.identifier)
+      cell?.setAccessibilityElement(!next.shortcutOnly)
+    }
+  }
+
+  extension ComposerEditorFocus {
+    fileprivate func handleAppeared() {
+      let event = NSApp.currentEvent
+      guard
+        !ComposerShowingKey.keepsFocusElsewhere(
+          isKeyDown: event?.type == .keyDown,
+          hasCommand: event?.modifierFlags.contains(.command) ?? false)
+      else { return }
+      scheduled = Task { [weak self] in
+        try? await Task.sleep(for: Theme.Timing.pause(.milliseconds(100)))
+        guard !Task.isCancelled, let self, self.isShowing, !self.binding.value, self.keyboardIsFree
+        else { return }
+        if self.canEdit { self.binding.value = true } else { self.owesFocus = true }
+      }
+    }
+
+    fileprivate var keyboardIsFree: Bool {
+      OwedFocus.isFree(firstResponder: NSApp.keyWindow?.firstResponder)
+    }
+  }
+#else
+  extension ComposerEditorButtonView {
+    fileprivate func configurePlatformEditorButton() {
+      isPointerInteractionEnabled = true
+      addTarget(self, action: #selector(press), for: .primaryActionTriggered)
+    }
+
+    fileprivate func applyPlatformEditorFace(_ next: Face, title: String, hint: String) {
+      let command = next.command
+      var style = UIButton.Configuration.plain()
+      style.contentInsets = .zero
+      style.image = UIImage(systemName: command.symbol)
+      style.preferredSymbolConfigurationForImage = .init(pointSize: next.fontSize, weight: .medium)
+      style.baseForegroundColor = command == .dictate(listening: true) ? nil : .secondaryLabel
+      style.cornerStyle = .capsule
+      if next.phonePortrait {
+        let inset = Theme.Spacing.extraSmall
+        style.background.backgroundInsets = .init(
+          top: inset, leading: inset, bottom: inset, trailing: inset)
+        style.background.backgroundColor = .quaternaryLabel
+      }
+      configuration = style
+      configureAccessibility(id: command.identifier, label: title, help: hint)
+    }
+  }
+
+  extension ComposerEditorFocus {
+    fileprivate func handleAppeared() {
+      if binding.value { binding.value = false }
+    }
+
+    fileprivate var keyboardIsFree: Bool { true }
+  }
+#endif

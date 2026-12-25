@@ -2,7 +2,6 @@
   import AppKit
   import OmnigentPlatform
 
-  /// AppKit owns the divider and sidebar collapse. Each column sizes only its own content.
   final class WorkspaceColumns: NativeLayoutView {
     let columns: ShellColumns
     let detail = BelowTitlebar(frame: .zero)
@@ -42,8 +41,6 @@
       list.isCollapsed = columns.visibility == .detailOnly
       let content = NSViewController()
       detail.wantsLayer = true
-      // The detail measures at its last width. Let the split controller fit the window
-      // before honoring that measurement, especially after a move to a smaller display.
       detail.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
       detail.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
       content.view = detail
@@ -52,7 +49,6 @@
       page.automaticallyAdjustsSafeAreaInsets = false
       controller.splitViewItems = [list, page]
       columns.sidebar = list
-      // Loading the controller's root installs both pane views in its split view.
       addSubview(controller.view)
       addSubview(peek)
       addSubview(tracking)
@@ -151,14 +147,11 @@
       compact = context.layoutWidth == .compact
     }
 
-    func destination(_ selection: NativeValue<SidebarDestination?>) -> NativeValue<
-      SidebarDestination?
-    > {
-      selection
-    }
+    func destination(_ selection: NativeValue<SidebarDestination?>)
+      -> NativeValue<SidebarDestination?>
+    { selection }
 
     func selected(_ destination: SidebarDestination?) {
-      // Removing the tab strip exposes the window title left by the previous tab.
       switch destination {
       case .newSession: titlebar.title("New Session", subtitle: "")
       case .nestedSession: titlebar.title("Add Nested Agent", subtitle: "")
@@ -196,9 +189,7 @@
       guard width > 0 else { return }
       let space = columns.stripSpace
       let span = controller.splitView.bounds.width - width
-      if !space.isSidebarHidden, span >= AppShellMetrics.sidebarMinWidth {
-        sidebarSpan = span
-      }
+      if !space.isSidebarHidden, span >= AppShellMetrics.sidebarMinWidth { sidebarSpan = span }
       if width != space.detailWidth { space.detailWidth = width }
       let next = LayoutWidth.measuring(width, compactBelow: 560, previous: measured)
       guard next != measured else { return }
@@ -277,7 +268,6 @@
   }
 
   extension NSView {
-    /// Prevent an enclosing system split view from placing detail content beneath the sidebar.
     func detailBesideSidebar() -> Self {
       if !subviews.contains(where: { $0 is DetailColumnProbe }) {
         addSubview(DetailColumnProbe(frame: .zero))
@@ -286,10 +276,13 @@
     }
   }
 
-  private final class DetailColumnProbe: NSView {
+  private final class DetailColumnProbe: NativeLayoutView {
     private var configurationPending = false
 
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    override init(frame: CGRect) {
+      super.init(frame: frame)
+      hitTestBehavior = .ignoreAll
+    }
 
     override func viewDidMoveToWindow() {
       super.viewDidMoveToWindow()
@@ -299,7 +292,6 @@
     func scheduleConfiguration() {
       guard !configurationPending, unsafe window != nil else { return }
       configurationPending = true
-      // Adjust the safe area outside the current layout pass.
       MainRunLoop.perform { [weak self] in
         MainActor.assumeIsolated {
           guard let self else { return }
@@ -312,9 +304,8 @@
       }
     }
   }
-  /// The split view item a view is in.
+
   enum DetailBesideSidebarItem {
-    /// The item of the nearest enclosing split view controller whose view holds `view`.
     static func item(holding view: NSView) -> NSSplitViewItem? {
       SidebarSlide.controller(holding: view)?.splitViewItems.first {
         view.isDescendant(of: $0.viewController.view)
@@ -322,7 +313,6 @@
     }
   }
 
-  /// Measures the room up to the controls after the tab strip's flexible space.
   @MainActor
   final class TitlebarControlMeasurement: NSObject {
     private weak var anchor: TitlebarStripAnchorView?
@@ -344,11 +334,8 @@
       schedule()
     }
 
-    @objc private func layoutChanged(_ notification: Notification) {
-      schedule()
-    }
+    @objc private func layoutChanged(_ notification: Notification) { schedule() }
 
-    /// Item frames change inside AppKit layout. Coalesce those notifications after its commit.
     func schedule() {
       guard anchor != nil, !pending else { return }
       pending = true
@@ -383,7 +370,6 @@
       }
     }
 
-    /// The clear space before New Tab includes the toolbar's native group padding.
     private func reservation(
       beside trailing: ArraySlice<NSToolbarItem>, strip: NSView, space: TitlebarStripSpace
     ) -> CGFloat? {
@@ -397,15 +383,11 @@
         strip.userInterfaceLayoutDirection == .rightToLeft
         ? stripFrame.maxX - firstFrame.maxX : firstFrame.minX - stripFrame.minX
       guard distance > 0 else { return nil }
-
-      // Overflowed and compressed controls still have fitting sizes, including the viewer stack.
       var needed: CGFloat = 0
       for item in trailing {
         guard let view = item.view else { continue }
         let ideal = view.fittingSize.width
-        needed +=
-          item.isVisible
-          ? max(0, ideal - view.frame.width) : ideal + Theme.Spacing.small
+        needed += item.isVisible ? max(0, ideal - view.frame.width) : ideal + Theme.Spacing.small
       }
       return (space.detailWidth - distance + needed + Theme.Spacing.extraLarge).rounded(.up)
     }
@@ -425,29 +407,19 @@
     }
   }
 
-  /// Sits in the strip and resizes its toolbar item with the window. The toolbar fits its items
-  /// before the detail column is measured, so a strip still at its old width would fold a
-  /// trailing item or show a folded one for that pass.
   final class TitlebarStripAnchorView: NSView {
     var space: TitlebarStripSpace?
     var isSidebarHidden = false {
-      didSet {
-        if oldValue != isSidebarHidden { settleSidebarWidth() }
-      }
+      didSet { if oldValue != isSidebarHidden { settleSidebarWidth() } }
     }
 
     private var room: TitlebarControlMeasurement?
     private var waitsForSidebarLayout = false
     private var contentWidth: CGFloat?
-    /// The strip's width at the last sizing, in or out of the toolbar.
     private var lastWidth: CGFloat?
     private var itemWidth: NSLayoutConstraint?
 
-    /// Prefer the live width while still allowing a toolbar in a narrow window to compress it.
     static let itemWidthPriority = NSLayoutConstraint.Priority(999.95)
-
-    /// How long a strip the toolbar left out waits, after its width last changed, to be offered
-    /// again.
     static var offerDelay: TimeInterval = 0.3
 
     override func viewDidMoveToWindow() {
@@ -466,8 +438,6 @@
       sizeItem()
     }
 
-    /// The toolbar still reserves the sidebar's old space inside the collapse. A wider strip
-    /// there would fold and remount its trailing controls before AppKit lays out the titlebar.
     private func settleSidebarWidth() {
       guard unsafe window != nil, !waitsForSidebarLayout else { return }
       waitsForSidebarLayout = true
@@ -485,14 +455,10 @@
       let width = content.frame.width
       defer { contentWidth = width }
       guard let space, let before = contentWidth, before != width else { return }
-      // The window's columns other than the detail keep their widths through a resize.
       space.detailWidth += width - before
       sizeItem()
     }
 
-    /// The toolbar folds away an item too wide for it and does not look at it again when it
-    /// narrows: a strip sized while the window's columns were still settling at launch stayed
-    /// out. One that narrowed while left out is offered again, as a new item, once it settles.
     private func scheduleOffer() {
       cancelOffer()
       perform(#selector(offerAgain), with: nil, afterDelay: Self.offerDelay, inModes: [.common])
@@ -503,7 +469,6 @@
         withTarget: self, selector: #selector(offerAgain), object: nil)
     }
 
-    /// One offer per width: a strip the window is too narrow for is not offered over and over.
     @objc private func offerAgain() {
       guard unsafe window == nil, let space, space.offeredWidth != stripWidth,
         isFoldedOnScreen(self)
@@ -512,8 +477,6 @@
       space.stripOffer += 1
     }
 
-    /// Whether a toolbar on screen holds this strip's item and has folded it away. Replaced in
-    /// tests, whose windows are never on screen.
     var isFoldedOnScreen: @MainActor (TitlebarStripAnchorView) -> Bool = { anchor in
       // coverage:off a toolbar folds its strip only in a window on screen; the relaunch flow
       for window in NSApp.windows where window.occlusionState.contains(.visible) {
@@ -527,16 +490,13 @@
       return false
     }
 
-    private var stripWidth: CGFloat? {
-      space?.stripWidth(sidebarHidden: isSidebarHidden)
-    }
+    private var stripWidth: CGFloat? { space?.stripWidth(sidebarHidden: isSidebarHidden) }
 
     func narrow(to width: CGFloat) {
       guard let itemWidth, itemWidth.isActive, width < itemWidth.constant else { return }
       itemWidth.constant = width
     }
 
-    /// Gives the strip's toolbar item the strip's width now, before the column's next layout.
     func sizeItem() {
       guard let width = stripWidth else { return }
       let narrowed = lastWidth.map { width < $0 } ?? false

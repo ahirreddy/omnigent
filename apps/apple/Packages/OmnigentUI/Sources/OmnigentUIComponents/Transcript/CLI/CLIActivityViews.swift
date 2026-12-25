@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import OmnigentCoreFFI
 import OmnigentPlatform
@@ -12,21 +13,16 @@ struct CLIActivityLine: Equatable {
   let row: Row
   private func recovery(_ activity: Activity, in context: NativeViewContext) -> CLIAction? {
     guard let recovery = activity.recovery, let retry = context.conversationActions.retryFailedTurn
-    else {
-      return nil
-    }
+    else { return nil }
     let row = row
     return CLIAction(
       title: recovery.title, systemImage: "arrow.clockwise",
       identifier: "error-retry-\(row.id)", perform: { retry(row) })
   }
-
   func makeView(in context: NativeViewContext) -> NativeView {
     guard let activity = row.activity,
       ![.sidechat, .unknown, .answeredDecision].contains(activity.kind)
-    else {
-      return ActivityRowView(row: row).makeView(in: context)
-    }
+    else { return ActivityRowView(row: row).makeView(in: context) }
     let expanded = RowDisclosure(context).binding("cli-activity-\(row.id)")
     if hasDetails {
       return ObservedContent(
@@ -37,7 +33,6 @@ struct CLIActivityLine: Equatable {
     }
     return body(activity, expanded: .constant(false), in: context)
   }
-
   private func body(
     _ activity: Activity, expanded: NativeValue<Bool>, in context: NativeViewContext
   ) -> NativeView {
@@ -47,8 +42,7 @@ struct CLIActivityLine: Equatable {
       stack.append(
         CLIBulletLine(
           line: line(activity, palette: palette),
-          marker: activity.isFailure ? palette.failure : nil,
-          isLive: row.isStreaming,
+          marker: activity.isFailure ? palette.failure : nil, isLive: row.isStreaming,
           glyph: activity.kind == .error ? CLIBullet.error : CLIBullet.glyph,
           spokenPrefix: activity.kind == .error ? "Error: " : ""
         ).makeView(in: context))
@@ -78,7 +72,6 @@ struct CLIActivityLine: Equatable {
     return stack.cliActions(actions(activity, expanded: expanded, in: context), in: context).named(
       identifier(activity))
   }
-
   nonisolated static func markerLine(
     _ activity: Activity, isStreaming: Bool, palette: CLIPalette
   ) -> CLILineText? {
@@ -101,12 +94,10 @@ struct CLIActivityLine: Equatable {
         line.append(" ")
         line.append(activity.summary, palette.strong)
       }
-    default:
-      return nil
+    default: return nil
     }
     return line
   }
-
   private func line(_ activity: Activity, palette: CLIPalette) -> CLILineText {
     if let line = Self.markerLine(activity, isStreaming: row.isStreaming, palette: palette) {
       return line
@@ -133,15 +124,10 @@ struct CLIActivityLine: Equatable {
     }
     return line
   }
-
-  /// Always visible, as in chat: it may be the turn's only way to recover.
   private func isOutputOnly(_ activity: Activity) -> Bool {
     let printed = ["stdout", "stderr"].contains { activity.detail($0)?.isEmpty == false }
     return printed && activity.detail("input")?.isEmpty != false
   }
-
-  /// What a shell-mode command printed, on the branch under it; its errors in the failure color.
-
   private func details(_ activity: Activity, in context: NativeViewContext) -> NativeView {
     let rich = context.transcriptAppearance.outputRendering == .rich
     let stack = NativeStack(
@@ -161,17 +147,14 @@ struct CLIActivityLine: Equatable {
     }
     return stack
   }
-
   private var hasDetails: Bool {
     guard let activity = row.activity else { return false }
     switch activity.kind {
     case .reasoning, .systemNotice: return CLIWork.detailText(of: activity) != nil
-    // A shell command's output always shows under it; a marker has nothing to open.
     case .terminal, .subagentMarker, .taskMarker: return false
     default: return !activity.details.isEmpty
     }
   }
-
   private func identifier(_ activity: Activity) -> String {
     switch activity.kind {
     case .reasoning: "reasoning-\(row.id)"
@@ -185,7 +168,6 @@ struct CLIActivityLine: Equatable {
     default: "activity-\(row.id)"
     }
   }
-
   private func toggleIdentifier(_ activity: Activity) -> String {
     switch activity.kind {
     case .reasoning: "reasoning-toggle-\(row.id)"
@@ -194,12 +176,10 @@ struct CLIActivityLine: Equatable {
     default: "activity-toggle-\(row.id)"
     }
   }
-
   private func actions(
     _ activity: Activity, expanded: NativeValue<Bool>, in context: NativeViewContext
   ) -> [CLIAction] {
     var actions: [CLIAction] = []
-
     if hasDetails {
       actions.append(
         CLIAction(
@@ -235,15 +215,11 @@ struct CLIActivityLine: Equatable {
   }
 }
 
-/// A settled turn's tool work. Its lines show, as a terminal shows them; the hover actions
-/// collapse them into one summary line ("Ran 3 shell commands, read 2 files").
-
 struct CLIWorkGroup: Equatable {
   let id: String
   let items: [TranscriptItem]
   let isLive: Bool
   let decorations: [String: MessageDecoration]
-
   func makeView(in context: NativeViewContext) -> NativeView {
     let folded = RowDisclosure(context).binding("cli-work-\(id)")
     if isLive { return contents(in: context).named("worked-\(items.first?.id ?? "empty")") }
@@ -263,7 +239,6 @@ struct CLIWorkGroup: Equatable {
       }
     ).named("worked-\(items.first?.id ?? "empty")")
   }
-
   private func contents(in context: NativeViewContext) -> NativeView {
     NativeStack(
       .vertical, spacing: CLIMetrics.blockGap,
@@ -271,10 +246,8 @@ struct CLIWorkGroup: Equatable {
         CLIItemView(item: $0, decorations: decorations).makeView(in: context)
       })
   }
-
   private static let lineClusterWidth =
     3 * Theme.Control.target + 3 * Theme.Spacing.tiny + 2 * Theme.Spacing.extraSmall
-
   nonisolated static func summary(of items: [TranscriptItem]) -> CLILineText {
     var line = CLILineText()
     let titles = items.flatMap { item -> [String] in
@@ -287,13 +260,11 @@ struct CLIWorkGroup: Equatable {
     line.append(" \u{2026}")
     return line
   }
-
 }
 
 struct CLIItemView {
   let item: TranscriptItem
   let decorations: [String: MessageDecoration]
-
   func makeView(in context: NativeViewContext) -> NativeView {
     switch item {
     case .message(let row):
@@ -312,7 +283,6 @@ struct CLIItemView {
 
 struct CLIFooterLine {
   let text: String
-
   func makeView(in context: NativeViewContext) -> NativeView {
     contentLabel(text, font: context.cliFont(), color: context.cliPalette.dim.color)
   }
@@ -321,7 +291,6 @@ struct CLIFooterLine {
 struct CLIWorkingLine {
   let isBlocked: Bool
   var startedAt: Date?
-
   func makeView(in context: NativeViewContext) -> NativeView {
     let palette = context.cliPalette
     let marker = context.cliMarker(
@@ -337,7 +306,6 @@ struct CLIWorkingLine {
     }
     return CLIMarkedContent(label, marker: marker, in: context).named("transcript-working")
   }
-
   static func line(
     isBlocked: Bool, startedAt: Date?, now: Date, layout: ComposerLayoutStyle, palette: CLIPalette
   ) -> CLILineText {
@@ -347,7 +315,6 @@ struct CLIWorkingLine {
       return line
     }
     line.append("Working", bold: true)
-    // Touch has no Esc; Stop sits in the composer.
     let hint = layout == .card ? "esc to interrupt" : nil
     let detail = [startedAt.map { TurnElapsed.elapsed(since: $0, now: now) }, hint]
       .compactMap(\.self)
@@ -358,33 +325,21 @@ struct CLIWorkingLine {
   }
 }
 
-// MARK: - CLILines
-
-/// Builds one colored terminal line from parts.
 nonisolated struct CLILineText: Hashable, Sendable {
   struct Part: Hashable, Sendable {
     var text: String
     var color: SRGB?
     var bold: Bool
-    /// Text that brings its own colors (highlighted code), drawn as it is.
     var styled: AttributedString?
-    /// The text is a shell command, highlighted as one.
     var isShell = false
   }
-
   var parts: [Part] = []
-
   mutating func append(_ text: String, _ color: SRGB? = nil, bold: Bool = false) {
     parts.append(Part(text: text, color: color, bold: bold))
   }
-
-  /// Appends text that is already colored.
   mutating func append(styled: AttributedString) {
-    parts.append(
-      Part(text: String(styled.characters), color: nil, bold: false, styled: styled))
+    parts.append(Part(text: String(styled.characters), color: nil, bold: false, styled: styled))
   }
-
-  /// Appends a shell command, highlighted as the Codex CLI colors one.
   @MainActor
   mutating func append(shell text: String, _ palette: CLIPalette) {
     parts.append(
@@ -392,7 +347,6 @@ nonisolated struct CLILineText: Hashable, Sendable {
         text: text, color: nil, bold: false, styled: CLIShell.highlighted(text, palette),
         isShell: true))
   }
-
   var attributed: AttributedString {
     var result = AttributedString()
     for part in parts {
@@ -403,7 +357,6 @@ nonisolated struct CLILineText: Hashable, Sendable {
     }
     return result
   }
-
   var plain: String { parts.map(\.text).joined() }
 }
 
@@ -413,7 +366,6 @@ extension NativeViewContext {
       points: CLIFontSize(self).points, scale: max(1, displayScale), palette: cliPalette,
       promptCommands: promptCommands, commandTint: SRGB(controlAccent))
   }
-
   func cliLine(_ line: CLILineText, lines: Int = 0) -> NativeView {
     let label = NativeLabel(attributed: AttributedString(), selectable: true)
     label.font = cliFont()
@@ -422,7 +374,6 @@ extension NativeViewContext {
     label.attributedText = CLITextBuilder(style: cliTextStyle).text(line)
     return label
   }
-
   func cliMarker(_ glyph: String, color: SRGB, live: Bool = false) -> NativeView {
     if live {
       return LoopingIndicator(
@@ -434,11 +385,9 @@ extension NativeViewContext {
   }
 }
 
-/// Keep the text's full proposed width. Its marker occupies the transcript's reserved gutter.
 final class CLIMarkedContent: NativeSlot {
   let marker: NativeView
   let width: CGFloat
-
   init(_ content: NativeView, marker: NativeView, in context: NativeViewContext) {
     self.marker = marker
     width = CLIFontSize(context).character * CGFloat(CLIMetrics.markerColumns)
@@ -450,10 +399,7 @@ final class CLIMarkedContent: NativeSlot {
     #endif
     addSubview(marker)
   }
-
-  @available(*, unavailable)
   required init?(coder: NSCoder) { nil }
-
   override func arrange(in rect: CGRect) {
     super.arrange(in: rect)
     let size = marker.contentSizeThatFits(width: width)
@@ -470,7 +416,6 @@ struct CLIBulletLine {
   var isLive = false
   var glyph = CLIBullet.glyph
   var spokenPrefix = ""
-
   func makeView(in context: NativeViewContext) -> NativeView {
     let mark = context.cliMarker(glyph, color: marker ?? context.cliPalette.bullet, live: isLive)
     let block = CLIMarkedContent(context.cliLine(line), marker: mark, in: context)
@@ -481,22 +426,18 @@ struct CLIBulletLine {
 
 nonisolated enum CLIBullet {
   static let glyph = "\u{2022}"
-  /// An error's marker.
   static let error = "\u{25A0}"
-  /// A failed edit's marker.
   static let failed = "\u{2718}"
 }
 
 struct CLIOutputTree {
   let text: String
   var color: KeyPath<CLIPalette, SRGB> = \.dim
-  /// How many lines show while `showsAll` is off.
   let limit: Int
   @NativeValue var showsAll: Bool
   nonisolated static func more(_ hidden: Int) -> String {
     "\u{2026} +\(hidden) \(hidden == 1 ? "line" : "lines")"
   }
-
   func makeView(in context: NativeViewContext) -> NativeView {
     ObservedContent(
       reading: { showsAll },
@@ -531,7 +472,6 @@ struct CLIDetailText {
   let text: String
   var color: KeyPath<CLIPalette, SRGB> = \.dim
   var maxLines = 40
-
   func makeView(in context: NativeViewContext) -> NativeView {
     let choice = RowDisclosure(context)
     return CLIOutputTree(

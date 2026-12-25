@@ -1,40 +1,4 @@
-//! Token scheduling and single-flight refresh, as a pure state machine. Port of
-//! `web/ios/Omnigent/DatabricksTokenManager.swift`.
-//!
-//! The Swift actor did three things at once: decide, perform Keychain I/O, and run the refresh
-//! task. Here the core only decides. The host performs every effect the machine asks for and
-//! reports the result; time arrives as `now_ms`.
-//!
-//! # Host contract
-//!
-//! - Keep one [`TokenManager`] per process and serialize calls into it (an actor or a mutex), so
-//!   callers cannot race a rotating refresh token for the same scope.
-//! - Perform each [`StoreWrite`] with the shared [`crate::auth::SecureStore`] (`set` with the
-//!   bytes, or `delete` when there are none), in the order the machine issued them, then call
-//!   [`TokenManager::write_finished`] with the outcome. Writes are idempotent; repeating one is
-//!   harmless.
-//! - For a [`LookupStep::Load`], `get` the ticket's key and pass the outcome to
-//!   [`TokenManager::loaded`]. A missing item is `Ok(None)`; a locked device is an error, never
-//!   `Ok(None)`.
-//! - For [`LookupStep::StartRefresh`], send the refresh (for example with
-//!   [`super::OAuthClient::refresh`]) in a task that **outlives the caller**: a cancelled caller
-//!   must not cancel the refresh, because a rotated grant must still be saved. Report the result
-//!   with [`TokenManager::refresh_finished`].
-//! - Hold each [`WaiterId`] until a [`WaiterCompletion`] for it arrives (from
-//!   [`TokenManager::refresh_finished`], [`TokenManager::write_finished`], a mutation, or
-//!   [`TokenManager::cancel_waiter`]).
-//!
-//! A host lookup loop, in outline:
-//!
-//! ```text
-//! step = manager.lookup(scope, mode)
-//! loop:
-//!   Write(w)        -> manager.write_finished(w.id, store.perform(w)).result?; step = manager.lookup(scope, mode)
-//!   Load(t)         -> step = manager.loaded(t, store.get(t.key()), now_ms)?
-//!   Ready(tokens)   -> return tokens
-//!   StartRefresh{refresh, waiter} -> spawn { manager.refresh_finished(refresh.id, client.refresh(..)) ... }; await waiter
-//!   Wait{waiter}    -> await waiter
-//! ```
+//! Token scheduling and single-flight refresh, as a pure state machine.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -44,6 +8,7 @@ use super::issuer::OAuthIssuer;
 use super::scope::CredentialScope;
 use super::tokens::{DatabricksTokens, decode_record, encode_record};
 use crate::auth::{RENEWAL_MARGIN_MS, SecretString, SecureStoreError, SecureStoreKey};
+use crate::macros::{pub_enums, pub_structs};
 
 /// A saved bundle is reused only while it has more than this much life left.
 pub const REFRESH_MARGIN_MS: u64 = RENEWAL_MARGIN_MS;
@@ -54,8 +19,7 @@ pub const fn is_usable(tokens: &DatabricksTokens, now_ms: u64) -> bool {
     tokens.expires_at_ms > now_ms.saturating_add(REFRESH_MARGIN_MS)
 }
 
-/// How long until `tokens` should be refreshed: zero once inside the safety margin. There are no
-/// background timers; a host that wants to refresh proactively can schedule on this.
+/// How long until `tokens` should be refreshed: zero once inside the safety margin.
 #[must_use]
 pub const fn refresh_due_in_ms(tokens: &DatabricksTokens, now_ms: u64) -> u64 {
     tokens
@@ -96,20 +60,18 @@ impl SignIn {
 pub enum LookupMode {
     /// Return the saved bundle while it is usable; refresh it otherwise.
     Cached,
-    /// The server rejected this (possibly unexpired) access token: refresh it once, but only if
-    /// it is still the saved bundle.
+    /// The server rejected this (possibly unexpired) access token: refresh it once, but only if it is still the saved bundle.
     Rejected(DatabricksTokens),
 }
 
-/// A secure-store write the host must perform. `Debug` never shows the record bytes.
-#[derive(Clone, PartialEq, Eq)]
-pub struct StoreWrite {
-    /// Report the outcome to [`TokenManager::write_finished`] with this id.
-    pub id: WriteId,
-    /// The item to write.
-    pub key: SecureStoreKey,
-    /// The record bytes to `set`, or `None` to `delete` the item.
-    pub value: Option<Vec<u8>>,
+pub_structs! {
+    /// A secure-store write the host must perform. `Debug` never shows the record bytes.
+    #[derive(Clone, PartialEq, Eq)]
+    pub struct StoreWrite {
+        pub id: WriteId => "Report the outcome to [`TokenManager::write_finished`] with this id.",
+        pub key: SecureStoreKey => "The item to write.",
+        pub value: Option<Vec<u8>> => "The record bytes to `set`, or `None` to `delete` the item.",
+    }
 }
 
 impl fmt::Debug for StoreWrite {
@@ -144,41 +106,30 @@ impl LoadTicket {
     }
 }
 
-/// A refresh the host must send.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RefreshTicket {
-    /// Report the outcome to [`TokenManager::refresh_finished`] with this id.
-    pub id: RefreshId,
-    /// The scope being refreshed.
-    pub scope: CredentialScope,
-    /// The grant to redeem.
-    pub refresh_token: SecretString,
-    /// The saved issuer; the refreshed bundle must keep it.
-    pub issuer: Option<OAuthIssuer>,
+pub_structs! {
+    /// A refresh the host must send.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct RefreshTicket {
+        pub id: RefreshId => "Report the outcome to [`TokenManager::refresh_finished`] with this id.",
+        pub scope: CredentialScope => "The scope being refreshed.",
+        pub refresh_token: SecretString => "The grant to redeem.",
+        pub issuer: Option<OAuthIssuer> => "The saved issuer; the refreshed bundle must keep it.",
+    }
 }
 
-/// The next thing a lookup needs.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum LookupStep {
-    /// Persist this earlier change first (a rotation or deletion whose write failed), report it,
-    /// then look up again. Saved tokens are never returned while a change is unpersisted.
-    Write(StoreWrite),
-    /// Read the saved record and pass it to [`TokenManager::loaded`].
-    Load(LoadTicket),
-    /// The answer: the usable bundle, or `None` when there is no reusable grant (sign-in needed).
-    Ready(Option<DatabricksTokens>),
-    /// Send `refresh` in a task that outlives this caller, and wait for `waiter`.
-    StartRefresh {
-        /// The refresh to send.
-        refresh: RefreshTicket,
-        /// This caller.
-        waiter: WaiterId,
-    },
-    /// Another caller's refresh is running; wait for `waiter`.
-    Wait {
-        /// This caller.
-        waiter: WaiterId,
-    },
+pub_enums! {
+    /// The next thing a lookup needs.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub enum LookupStep {
+        Write(StoreWrite) => "Persist this earlier change first (a rotation or deletion whose write failed), report it, then look up again.",
+        Load(LoadTicket) => "Read the saved record and pass it to [`TokenManager::loaded`].",
+        Ready(Option<DatabricksTokens>) => "The answer: the usable bundle, or `None` when there is no reusable grant (sign-in needed).",
+        StartRefresh {
+            refresh: RefreshTicket => "The refresh to send.",
+            waiter: WaiterId => "This caller.",
+        } => "Send `refresh` in a task that outlives this caller, and wait for `waiter`.",
+        Wait { waiter: WaiterId => "This caller." } => "Another caller's refresh is running; wait for `waiter`.",
+    }
 }
 
 /// The answer for one waiting caller.
@@ -186,50 +137,40 @@ pub enum LookupStep {
 pub struct WaiterCompletion {
     /// The caller.
     pub waiter: WaiterId,
-    /// Its result: the refreshed bundle, `None` when the grant was rejected and cleared, or the
-    /// error ([`DatabricksError::Cancelled`] when the caller was cancelled or superseded).
+    /// Its result: the refreshed bundle, `None` when the grant was rejected and cleared, or the error ([`DatabricksError::Cancelled`] when the caller was cancelled or superseded).
     pub result: Result<Option<DatabricksTokens>, DatabricksError>,
 }
 
-/// What a refresh result needs next.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum RefreshStep {
-    /// Persist the rotation (or the deletion after `invalid_grant`) and report it with
-    /// [`TokenManager::write_finished`], which answers the waiters.
-    Persist(StoreWrite),
-    /// The waiters' answers; nothing to persist (transient failures keep the saved grant).
-    Completed(Vec<WaiterCompletion>),
-    /// The refresh was superseded by a clear or a newer sign-in; its result is discarded.
-    Discarded,
+pub_enums! {
+    /// What a refresh result needs next.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub enum RefreshStep {
+        Persist(StoreWrite) => "Persist the rotation (or the deletion after `invalid_grant`) and report it with [`TokenManager::write_finished`], which answers the waiters.",
+        Completed(Vec<WaiterCompletion>) => "The waiters' answers; nothing to persist (transient failures keep the saved grant).",
+        Discarded => "The refresh was superseded by a clear or a newer sign-in; its result is discarded.",
+    }
 }
 
-/// The outcome of a store write.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WriteOutcome {
-    /// Whether the write was durable. A failed write stays pending and is retried before any
-    /// lookup can return saved tokens.
-    pub result: Result<(), DatabricksError>,
-    /// Waiters answered because this write persisted (or failed to persist) a refresh.
-    pub completions: Vec<WaiterCompletion>,
-}
-
-/// A save or clear: perform `write`, and answer `cancelled` (in-flight refresh waiters).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Mutation {
-    /// The write to perform; report it with [`TokenManager::write_finished`].
-    pub write: StoreWrite,
-    /// Waiters of a refresh this mutation invalidated, all answered with
-    /// [`DatabricksError::Cancelled`].
-    pub cancelled: Vec<WaiterCompletion>,
+pub_structs! {
+    /// The outcome of a store write.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct WriteOutcome {
+        pub result: Result<(), DatabricksError> => "Whether the write was durable.",
+        pub completions: Vec<WaiterCompletion> => "Waiters answered because this write persisted (or failed to persist) a refresh.",
+    }
+    /// A save or clear: perform `write`, and answer `cancelled` (in-flight refresh waiters).
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct Mutation {
+        pub write: StoreWrite => "The write to perform; report it with [`TokenManager::write_finished`].",
+        pub cancelled: Vec<WaiterCompletion> => "Waiters of a refresh this mutation invalidated, all answered with [`DatabricksError::Cancelled`].",
+    }
 }
 
 #[derive(Clone, PartialEq, Eq)]
 struct PendingWrite {
     id: WriteId,
     value: Option<Vec<u8>>,
-    /// The bundle being saved, for answering refresh waiters.
     tokens: Option<DatabricksTokens>,
-    /// The refresh whose result this write persists.
     refresh: Option<RefreshId>,
 }
 
@@ -300,13 +241,8 @@ impl TokenManager {
     }
 
     /// Continues a lookup with the store's answer for `ticket`.
-    ///
     /// # Errors
-    ///
-    /// [`DatabricksError::Storage`] when the store failed (never treated as "no credentials"),
-    /// [`DatabricksError::InvalidCredentialData`] for a malformed record (left in place), and for
-    /// [`LookupMode::Rejected`], [`DatabricksError::CredentialsChanged`] when the saved bundle is
-    /// no longer the rejected one (a newer sign-in must not be refreshed on its behalf).
+    /// [`DatabricksError::Storage`] when the store failed (never treated as "no credentials"), [`DatabricksError::InvalidCredentialData`] for a malformed record (left in place), and for [`LookupMode::Rejected`], [`DatabricksError::CredentialsChanged`] when the saved bundle is no longer the rejected one (a newer sign-in must not be refreshed on its behalf).
     pub fn loaded(
         &mut self,
         ticket: LoadTicket,
@@ -376,11 +312,6 @@ impl TokenManager {
     }
 
     /// Applies a refresh result.
-    ///
-    /// A success must keep the saved issuer (a response that drops it is
-    /// [`DatabricksError::InvalidTokenResponse`]) and is persisted before any waiter sees it.
-    /// [`DatabricksError::InvalidRefreshGrant`] deletes the grant and answers `None`. Every other
-    /// error keeps the saved grant and is passed to the waiters.
     pub fn refresh_finished(
         &mut self,
         refresh: RefreshId,
@@ -491,8 +422,7 @@ impl TokenManager {
         }
     }
 
-    /// Cancels one waiter. The refresh keeps running for the others (and is still persisted
-    /// when no waiter remains). `None` when the waiter was already answered.
+    /// Cancels one waiter.
     pub fn cancel_waiter(&mut self, waiter: WaiterId) -> Option<WaiterCompletion> {
         self.scopes
             .values_mut()
@@ -504,8 +434,7 @@ impl TokenManager {
             })
     }
 
-    /// Starts an interactive sign-in for `scope`. A newer sign-in or a clear makes this one's
-    /// commit fail.
+    /// Starts an interactive sign-in for `scope`.
     pub fn begin_sign_in(&mut self, scope: &CredentialScope) -> SignIn {
         let id = self.next();
         self.state(scope).sign_in = Some(id);
@@ -524,11 +453,8 @@ impl TokenManager {
     }
 
     /// Commits a sign-in's tokens.
-    ///
     /// # Errors
-    ///
-    /// [`DatabricksError::Cancelled`] when a newer sign-in or a clear superseded `sign_in`;
-    /// otherwise see [`TokenManager::save`].
+    /// [`DatabricksError::Cancelled`] when a newer sign-in or a clear superseded `sign_in`; otherwise see [`TokenManager::save`].
     pub fn save_signed_in(
         &mut self,
         sign_in: &SignIn,
@@ -540,11 +466,8 @@ impl TokenManager {
         self.save(&sign_in.scope, tokens)
     }
 
-    /// Replaces the saved bundle for `scope`. Any in-flight refresh is invalidated, so its late
-    /// result can never overwrite this bundle.
-    ///
+    /// Replaces the saved bundle for `scope`.
     /// # Errors
-    ///
     /// [`DatabricksError::InvalidCredentialData`] for invalid tokens, which are never persisted.
     pub fn save(
         &mut self,
@@ -600,13 +523,9 @@ impl TokenManager {
         }
     }
 
-    /// Whether `candidate` is still the durable bundle for `scope`, given the host's fresh read
-    /// of the store. Always false while a change is unpersisted.
-    ///
+    /// Whether `candidate` is still the durable bundle for `scope`, given the host's fresh read of the store.
     /// # Errors
-    ///
-    /// [`DatabricksError::Storage`] when the read failed, or
-    /// [`DatabricksError::InvalidCredentialData`] for a malformed record.
+    /// [`DatabricksError::Storage`] when the read failed, or [`DatabricksError::InvalidCredentialData`] for a malformed record.
     pub fn is_current(
         &self,
         scope: &CredentialScope,
@@ -627,7 +546,6 @@ impl TokenManager {
         }
     }
 
-    /// The write a lookup must flush first, if any.
     fn pending_write(&self, scope: &CredentialScope) -> Option<StoreWrite> {
         let pending = self.scopes.get(scope)?.pending.as_ref()?;
         Some(StoreWrite {
@@ -638,24 +556,21 @@ impl TokenManager {
     }
 }
 
-/// A debug-build fault for manual recovery testing against a real workspace.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CredentialFault {
-    /// Replace the access token and expire it: expect a silent refresh.
-    ClearedAccessToken,
-    /// Replace the access token but keep it unexpired: expect one server rejection, then one
-    /// refresh and retry.
-    RejectedAccessToken,
-    /// Replace both tokens and expire them: expect a sign-in prompt, not a silent retry.
-    ClearedRefreshToken,
+pub_enums! {
+    /// A debug-build fault for manual recovery testing against a real workspace.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum CredentialFault {
+        ClearedAccessToken => "Replace the access token and expire it: expect a silent refresh.",
+        RejectedAccessToken => "Replace the access token but keep it unexpired: expect one server rejection, then one refresh and retry.",
+        ClearedRefreshToken => "Replace both tokens and expire them: expect a sign-in prompt, not a silent retry.",
+    }
 }
 
 /// The value fault injection writes in place of a real token.
 pub const DEBUG_CLEARED_TOKEN: &str = "debug-cleared-by-tester";
 
 impl CredentialFault {
-    /// `saved` with only this fault's fields changed. Save the result with
-    /// [`TokenManager::save`].
+    /// `saved` with only this fault's fields changed.
     #[must_use]
     pub fn apply(self, saved: &DatabricksTokens, now_ms: u64) -> DatabricksTokens {
         let cleared = SecretString::new(DEBUG_CLEARED_TOKEN);

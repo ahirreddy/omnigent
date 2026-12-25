@@ -8,18 +8,12 @@ import OmnigentPlatform
   import UIKit
 #endif
 
-/// A link's place in a text, as a layout numbers characters: by UTF-16 unit from the start of
-/// each paragraph, where a line break ends a paragraph and is not counted.
-/// ``LinkGeometry/spans(in:)`` finds them.
 nonisolated struct LinkSpan: Hashable, Sendable {
   var paragraph: Int
   var range: Range<Int>
 }
 
-/// Where a laid-out text's links are, for the pointing hand the Mac shows over them.
 nonisolated enum LinkGeometry {
-  /// Each link in `text`, in order. Text with no link is read through its link runs alone,
-  /// never its characters.
   static func spans(in text: AttributedString) -> [LinkSpan] {
     var counter = SpanCounter()
     var position = text.startIndex
@@ -31,8 +25,6 @@ nonisolated enum LinkGeometry {
     return counter.spans
   }
 
-  /// As ``spans(in:)`` for a text drawn with one image in place of each run `isImage` accepts:
-  /// a layout numbers an image as one character.
   static func spans(
     in text: AttributedString, imageRuns isImage: (AttributedString.Runs.Run) -> Bool
   ) -> [LinkSpan] {
@@ -52,7 +44,6 @@ nonisolated enum LinkGeometry {
     let path: String
   }
 
-  /// The displayed characters of each file reference, including references which cannot open.
   static func fileCitations(
     in text: AttributedString, imageRuns: (AttributedString.Runs.Run) -> Bool = { _ in false }
   ) -> [FileCitation] {
@@ -74,7 +65,6 @@ nonisolated enum LinkGeometry {
     return result
   }
 
-  /// Counts a text's characters paragraph by paragraph, keeping the linked stretches.
   private struct SpanCounter {
     var spans: [LinkSpan] = []
     private var paragraph = 0
@@ -84,7 +74,6 @@ nonisolated enum LinkGeometry {
     mutating func count(_ units: AttributedString.UTF16View, isLinked: Bool) {
       var start = offset
       for unit in units {
-        // A line feed, a carriage return, the two together, or a paragraph separator.
         let isBreak = unit == 0x0A || unit == 0x0D || unit == 0x2029
         if isBreak, !(unit == 0x0A && followsReturn) {
           if isLinked { keep(start..<offset) }
@@ -105,7 +94,6 @@ nonisolated enum LinkGeometry {
       followsReturn = false
     }
 
-    /// Stretches that touch are one: a link styled in pieces, or two links with nothing between.
     private mutating func keep(_ range: Range<Int>) {
       guard !range.isEmpty else { return }
       if let last = spans.last, last.paragraph == paragraph,
@@ -118,9 +106,6 @@ nonisolated enum LinkGeometry {
     }
   }
 
-  /// The paragraph of each laid-out line, from the lowest and highest character its glyphs draw
-  /// (`nil` for an empty line). Each paragraph is numbered from zero, so a line that does not
-  /// go on from the one above it starts a paragraph.
   static func paragraphs<Index: Comparable>(ofLines lines: [ClosedRange<Index>?]) -> [Int] {
     var paragraphs: [Int] = []
     var above: ClosedRange<Index>?
@@ -132,8 +117,6 @@ nonisolated enum LinkGeometry {
     return paragraphs
   }
 
-  /// The glyphs of one laid-out run that draw a link, as ranges of positions in `characters`:
-  /// the UTF-16 offset each glyph starts at, rising or (right to left) falling.
   static func linkedPositions(in characters: [Int], links: [Range<Int>]) -> [Range<Int>] {
     guard let first = characters.first, let last = characters.last else { return [] }
     let span = min(first, last)...max(first, last)
@@ -153,7 +136,6 @@ nonisolated enum LinkGeometry {
     return found
   }
 
-  /// One line's link rectangles from left to right, with those that touch made one.
   static func joined(_ rects: [CGRect]) -> [CGRect] {
     var joined: [CGRect] = []
     for rect in rects.sorted(by: { $0.minX < $1.minX }) {
@@ -165,26 +147,23 @@ nonisolated enum LinkGeometry {
     }
     return joined
   }
-
 }
 
 #if os(macOS)
   enum FileCitationMenu {
     static func menu(_ copy: @escaping @MainActor () -> Void) -> NSMenu {
-      NativeMenu.makeNSMenu([NativeMenuItem(title: "Copy Path", symbol: "doc.on.doc", perform: copy)])
+      NativeMenu.makeNSMenu([
+        NativeMenuItem(title: "Copy Path", symbol: "doc.on.doc", perform: copy)
+      ])
     }
   }
 
-  /// Reassert the pointing hand after the window updates its cursors until the pointer leaves.
   final class LinkHandTurns {
     private var observer: CFRunLoopObserver?
     private let turnEnded: @MainActor () -> Void
 
-    init(_ turnEnded: @escaping @MainActor () -> Void) {
-      self.turnEnded = turnEnded
-    }
+    init(_ turnEnded: @escaping @MainActor () -> Void) { self.turnEnded = turnEnded }
 
-    /// Whether each turn's end is reported.
     var isWatching = false {
       didSet {
         guard isWatching != oldValue else { return }
@@ -196,39 +175,26 @@ nonisolated enum LinkGeometry {
       let turnEnded = turnEnded
       let observer = CFRunLoopObserverCreateWithHandler(
         nil, CFRunLoopActivity.beforeWaiting.rawValue, true, CFIndex.max
-      ) { _, _ in
-        MainActor.assumeIsolated { turnEnded() }
-      }
+      ) { _, _ in MainActor.assumeIsolated { turnEnded() } }
       CFRunLoopAddObserver(CFRunLoopGetMain(), observer, .commonModes)
       self.observer = observer
     }
 
-    /// Reports a turn's end now, as the run loop does before it sleeps; for tests, whose loop
-    /// never sleeps.
-    func endTurn() {
-      guard isWatching else { return }
-      turnEnded()
-    }
+    func endTurn() { if isWatching { turnEnded() } }
 
     private func stop() {
       if let observer { CFRunLoopObserverInvalidate(observer) }
       observer = nil
     }
 
-    /// Where the pointer rests in `window` as a turn ends, or `nil` when the hand should be left
-    /// alone: a selection drag keeps the text's I-beam, and a window behind another app's sets
-    /// nothing. `location` stands in for the real pointer in tests.
     func restingLocation(in window: NSWindow?, given location: (() -> NSPoint)?) -> NSPoint? {
       guard NSEvent.pressedMouseButtons == 0, let window, window.isKeyWindow else { return nil }
       return location?() ?? window.mouseLocationOutsideOfEventStream
     }
   }
 
-  protocol MacMarkdownLinkOwner: AnyObject {
-    var openURL: ((URL) -> Void)? { get }
-  }
+  protocol MacMarkdownLinkOwner: AnyObject { var openURL: ((URL) -> Void)? { get } }
 
-  /// The selectable label is also the delegate of its shared field editor.
   class MacMarkdownLinkField: NSTextField, NSTextViewDelegate {
     override static var cellClass: AnyClass? {
       get { MacMarkdownLinkFieldCell.self }
@@ -248,14 +214,12 @@ nonisolated enum LinkGeometry {
   private final class MacMarkdownLinkFieldCell: NSTextFieldCell {
     override func accessibilityChildren() -> [Any] {
       guard let field = unsafe controlView as? MacMarkdownLinkField else { return [] }
-      let text = attributedStringValue
-      return MessageTextDocument.links(in: text).map { link in
-        FieldLink(url: link.url, range: link.range, field: field, parent: self)
+      return MessageTextDocument.links(in: attributedStringValue).map {
+        FieldLink(url: $0.url, range: $0.range, field: field, parent: self)
       }
     }
   }
 
-  /// A link in the static text cell opens in the same transcript as a field-editor click.
   private nonisolated final class FieldLink: NSAccessibilityElement {
     private let url: URL
     private let range: NSRange
@@ -306,7 +270,6 @@ nonisolated enum LinkGeometry {
       UIAction(title: "Copy Path", image: UIImage(systemName: "doc.on.doc")) { _ in copy() }
     }
 
-    /// Resolve selections in the same UTF-16 coordinates used to build the native document.
     static func selection(
       _ range: NSRange, in citations: [(range: NSRange, path: String)],
       copy: @escaping @MainActor (String) -> Void, suggestions: [UIMenuElement]

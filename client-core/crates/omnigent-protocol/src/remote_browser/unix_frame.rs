@@ -1,7 +1,7 @@
-//! The runner ⇄ host Unix socket framing (design doc sections 5.2 and 5.7): a `u32`
-//! little-endian payload length, a `u8` kind, then the payload.
+//! The runner ⇄ host Unix socket framing (design doc sections 5.2 and 5.7): a `u32` little-endian payload length, a `u8` kind, then the payload.
 
 use super::header::MAX_FRAME_BYTES;
+use crate::wire_enum::pub_enums;
 
 /// Bytes before every payload.
 pub const PREFIX_LEN: usize = 5;
@@ -12,55 +12,28 @@ const KIND_TEXT: u8 = 1;
 const KIND_BINARY: u8 = 2;
 const KIND_CLOSE: u8 = 3;
 
-/// One socket frame.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum UnixFrame {
-    /// One JSON text message.
-    Text(String),
-    /// One media frame, `RB` header included.
-    Binary(Vec<u8>),
-    /// The last frame in its direction.
-    Close {
-        /// The close code.
-        code: u16,
-        /// The reason.
-        reason: String,
-    },
-}
-
-/// Why socket bytes could not be framed.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum UnixFrameError {
-    /// The length prefix is over the 16 MiB limit (close with 1009).
-    #[error("socket frame of {len} bytes exceeds the 16 MiB limit")]
-    TooLarge {
-        /// The declared length.
-        len: usize,
-    },
-    /// An unknown kind byte.
-    #[error("socket frame kind {kind} is not 1, 2 or 3")]
-    UnknownKind {
-        /// The kind read.
-        kind: u8,
-    },
-    /// A text frame or close reason that is not UTF-8.
-    #[error("socket frame text is not UTF-8")]
-    NotUtf8,
-    /// A close payload without a code, or with an over-long reason.
-    #[error("socket close payload of {len} bytes is malformed")]
-    BadClose {
-        /// The payload length.
-        len: usize,
-    },
+pub_enums! {
+    /// One socket frame.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub enum UnixFrame {
+        Text(String) => "One JSON text message.",
+        Binary(Vec<u8>) => "One media frame, `RB` header included.",
+        Close { code: u16 => "The close code.", reason: String => "The reason." } => "The last frame in its direction.",
+    }
+    /// Why socket bytes could not be framed.
+    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+    pub enum UnixFrameError {
+        #[error("socket frame of {len} bytes exceeds the 16 MiB limit")] TooLarge { len: usize => "The declared length." } => "The length prefix is over the 16 MiB limit (close with 1009).",
+        #[error("socket frame kind {kind} is not 1, 2 or 3")] UnknownKind { kind: u8 => "The kind read." } => "An unknown kind byte.",
+        #[error("socket frame text is not UTF-8")] NotUtf8 => "A text frame or close reason that is not UTF-8.",
+        #[error("socket close payload of {len} bytes is malformed")] BadClose { len: usize => "The payload length." } => "A close payload without a code, or with an over-long reason.",
+    }
 }
 
 impl UnixFrame {
     /// The frame's bytes.
-    ///
     /// # Errors
-    ///
-    /// [`UnixFrameError::TooLarge`] or [`UnixFrameError::BadClose`] for a frame the peer would
-    /// reject.
+    /// [`UnixFrameError::TooLarge`] or [`UnixFrameError::BadClose`] for a frame the peer would reject.
     pub fn encode(&self) -> Result<Vec<u8>, UnixFrameError> {
         let (kind, payload): (u8, Vec<u8>) = match self {
             Self::Text(text) => (KIND_TEXT, text.as_bytes().to_vec()),
@@ -129,9 +102,7 @@ impl UnixFrameDecoder {
     }
 
     /// Appends `bytes` and returns every frame they complete, in order.
-    ///
     /// # Errors
-    ///
     /// [`UnixFrameError`] for a frame the protocol forbids; the connection must then close.
     pub fn push(&mut self, bytes: &[u8]) -> Result<Vec<UnixFrame>, UnixFrameError> {
         self.buffer.extend_from_slice(bytes);

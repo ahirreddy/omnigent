@@ -182,7 +182,7 @@ final class ComposerSubagentListView: NativeLayoutView {
   #endif
 }
 
-final class SubagentRowView: NativeLayoutView {
+final class SubagentRowView: ComposerInteractiveRow {
   struct Metrics: Equatable {
     let name: NativeFont
     let status: NativeFont
@@ -193,21 +193,28 @@ final class SubagentRowView: NativeLayoutView {
       status = environment.font(.caption1)
       tool = .monospaced(size: status.pointSize)
     }
+
+    func firstLine(busy: Bool) -> CGFloat {
+      ComposerPlatform.subagentFirstLine(name: name, status: status, busy: busy)
+    }
+
+    func height(for child: SubagentChild) -> CGFloat {
+      ComposerPlatform.subagentHeight(
+        hasSubtitle: child.composerSubtitle != nil, busy: child.composerShowsProgress,
+        firstLine: firstLine(busy: child.composerShowsProgress), tool: tool)
+    }
   }
 
-  #if os(macOS)
-    let button = MacPressButton()
-  #endif
-  fileprivate let icon = NativeIcon(symbol: SubagentRows.symbol)
-  fileprivate let name = NativeLabel("", lines: 1)
-  fileprivate let subtitle = NativeLabel("", secondary: true, lines: 1)
-  fileprivate let status = NativeLabel("", lines: 1)
-  fileprivate let dot = NativeView(frame: .zero)
-  fileprivate let spinner = NativeSpinner(size: .mini, spinning: false)
-  fileprivate var metrics = Metrics(NativeViewContext())
-  fileprivate var childID = ""
-  fileprivate var rtl = false
-  fileprivate var enabled = true
+  private let icon = NativeIcon(symbol: SubagentRows.symbol)
+  private let name = NativeLabel("", lines: 1)
+  private let subtitle = NativeLabel("", secondary: true, lines: 1)
+  private let status = NativeLabel("", lines: 1)
+  private let dot = NativeView(frame: .zero)
+  private let spinner = NativeSpinner(size: .mini, spinning: false)
+  private var metrics = Metrics(NativeViewContext())
+  private var childID = ""
+  private var rtl = false
+  private var enabled = true
   var choose: (@MainActor (String) -> Void)?
 
   override init(frame: CGRect) {
@@ -217,7 +224,12 @@ final class SubagentRowView: NativeLayoutView {
       view.configureAccessibility(isElement: false)
       addSubview(view)
     }
-    configurePlatformRow()
+    installRowButton(restrictAccessibilityChildren: true)
+    onRowActivate = { [weak self] in
+      guard let self, enabled, !childID.isEmpty, let choose else { return false }
+      choose(childID)
+      return true
+    }
   }
 
   func show(
@@ -248,9 +260,10 @@ final class SubagentRowView: NativeLayoutView {
     spinner.isSpinning = busy && !environment.accessibilityReduceMotion
     spinner.setIndicatorTint(tint)
     setOpacity(enabled ? 1 : 0.5)
-    applyPlatformRow(
-      child, changed: changed, enabled: enabled, selected: selected,
-      help: enabled ? "Opens the sub-agent" : nil)
+    applyRowAccessibility(
+      id: child.composerAccessibilityID, label: child.composerAccessibilityLabel,
+      help: enabled ? "Opens the sub-agent" : nil, toolTip: child.name, enabled: enabled,
+      selected: selected, cancelPress: changed, highlightSelectedBackground: true)
     requestLayout()
   }
 
@@ -272,111 +285,23 @@ final class SubagentRowView: NativeLayoutView {
       max(0, trailingEdge - leading - markWidth - Theme.Spacing.extraSmall))
     let statusStart = trailingEdge - statusWidth
     let markStart = statusStart - Theme.Spacing.extraSmall - markWidth
-    arrangePlatformRow(
-      in: rect, edge: edge, leading: leading, trailingEdge: trailingEdge,
-      statusSize: statusSize, statusStart: statusStart, statusWidth: statusWidth,
-      markStart: markStart, markWidth: markWidth, placed: placed)
-  }
-
-  #if os(iOS)
-    override func accessibilityActivate() -> Bool {
-      guard enabled, !childID.isEmpty, let choose else { return false }
-      choose(childID)
-      return true
-    }
-  #endif
-}
-
-#if os(macOS)
-  typealias MacSubagentRow = SubagentRowView
-
-  extension SubagentRowView.Metrics {
-    func firstLine(busy: Bool) -> CGFloat { 15 }
-    func height(for child: SubagentChild) -> CGFloat { child.composerSubtitle == nil ? 31 : 46 }
-  }
-
-  extension SubagentRowView {
-    fileprivate func configurePlatformRow() {
-      button.isBordered = false
-      button.title = ""
-      button.target = self
-      button.action = #selector(activate)
-      addSubview(button)
-      setAccessibilityChildren([button])
-    }
-
-    fileprivate func applyPlatformRow(
-      _ child: SubagentChild, changed: Bool, enabled: Bool, selected: Bool, help: String?
-    ) {
-      if changed { button.cancelPress() }
-      button.isEnabled = enabled
-      button.setToolTip(child.name)
-      button.configureAccessibility(
-        id: child.composerAccessibilityID, label: child.composerAccessibilityLabel, help: help)
-    }
-
-    fileprivate func arrangePlatformRow(
-      in rect: CGRect, edge: CGFloat, leading: CGFloat, trailingEdge: CGFloat,
-      statusSize: CGSize, statusStart: CGFloat, statusWidth: CGFloat,
-      markStart: CGFloat, markWidth: CGFloat,
-      placed: (CGFloat, CGFloat, CGFloat, CGFloat) -> CGRect
-    ) {
+    let nameWidth = max(0, markStart - Theme.Spacing.small - leading)
+    #if os(macOS)
       icon.place(in: placed(edge, 8, 20, 15))
-      name.place(in: placed(leading, 8, max(0, markStart - Theme.Spacing.small - leading), 16))
+      name.place(in: placed(leading, 8, nameWidth, 16))
       subtitle.place(in: placed(leading, 25, max(0, trailingEdge - leading), 13))
       status.place(in: placed(statusStart, 9, statusWidth, 14))
       let markFrame = placed(markStart, 8 + (15 - markWidth) / 2, markWidth, markWidth)
       dot.place(in: markFrame)
       spinner.place(in: markFrame)
-      button.place(in: rect.insetBy(dx: Theme.Spacing.small, dy: 0))
-    }
-
-    @objc private func activate() { choose?(childID) }
-  }
-#else
-  extension SubagentRowView.Metrics {
-    func firstLine(busy: Bool) -> CGFloat {
-      ceil(max(name.lineHeight, status.lineHeight)) + (busy ? 9.5 : 0)
-    }
-
-    func height(for child: SubagentChild) -> CGFloat {
-      let subtitle =
-        child.composerSubtitle == nil ? 0 : Theme.Spacing.tiny + round(tool.lineHeight)
-      return firstLine(busy: child.composerShowsProgress) + subtitle + 2 * Theme.Spacing.small
-    }
-  }
-
-  extension SubagentRowView {
-    fileprivate func configurePlatformRow() { isAccessibilityElement = true }
-
-    fileprivate func applyPlatformRow(
-      _ child: SubagentChild, changed: Bool, enabled: Bool, selected: Bool, help: String?
-    ) {
-      setSurface(background: selected ? .tertiarySystemFill : .clear)
-      setToolTip(child.name)
-      configureAccessibility(
-        id: child.composerAccessibilityID, label: child.composerAccessibilityLabel, help: help,
-        role: .button, selected: selected)
-      if enabled {
-        accessibilityTraits.remove(.notEnabled)
-      } else {
-        accessibilityTraits.insert(.notEnabled)
-      }
-    }
-
-    fileprivate func arrangePlatformRow(
-      in rect: CGRect, edge: CGFloat, leading: CGFloat, trailingEdge: CGFloat,
-      statusSize: CGSize, statusStart: CGFloat, statusWidth: CGFloat,
-      markStart: CGFloat, markWidth: CGFloat,
-      placed: (CGFloat, CGFloat, CGFloat, CGFloat) -> CGRect
-    ) {
+      placeRowButton(in: rect.insetBy(dx: Theme.Spacing.small, dy: 0))
+    #else
       let line = metrics.firstLine(busy: dot.isHidden)
       let nameHeight = ceil(metrics.name.lineHeight)
       let nameTop = Theme.Spacing.small + line - nameHeight
       let statusY = nameTop + metrics.name.ascender - metrics.status.ascender
       let markY = statusY + statusSize.height / 2
-      name.place(
-        in: placed(leading, nameTop, max(0, markStart - Theme.Spacing.small - leading), nameHeight))
+      name.place(in: placed(leading, nameTop, nameWidth, nameHeight))
       icon.place(in: placed(edge, Theme.Spacing.small, 20, nameHeight))
       subtitle.place(
         in: placed(
@@ -386,6 +311,10 @@ final class SubagentRowView: NativeLayoutView {
       let markFrame = placed(markStart, markY - markWidth / 2, markWidth, markWidth)
       dot.place(in: markFrame)
       spinner.place(in: markFrame)
-    }
+    #endif
   }
+}
+
+#if os(macOS)
+  typealias MacSubagentRow = SubagentRowView
 #endif

@@ -57,7 +57,7 @@ public struct NestPickerActions {
   }
 }
 
-/// Moves a session into another nest, combining matching local nests with server search results.
+/// Moves a session into another nest, combining local nests with server search results.
 public struct NestPickerSheet {
   private let session: SessionSummary
   private let local: [SessionSummary]
@@ -85,9 +85,9 @@ public struct NestPickerSheet {
   ) -> [SessionSummary] {
     let text = query.trimmingCharacters(in: .whitespaces)
     let matching = local.filter { text.isEmpty || label($0).localizedCaseInsensitiveContains(text) }
-    let found = results.query == text ? results.found : []
     return SidebarFamilies.nestDestinations(
-      for: session, among: matching + found, isShared: isShared)
+      for: session, among: matching + (results.query == text ? results.found : []),
+      isShared: isShared)
   }
 
   static func label(_ row: SessionSummary) -> String {
@@ -95,9 +95,9 @@ public struct NestPickerSheet {
   }
 
   var entries: [NestPickerEntry] {
-    let destinations = Self.destinations(
-      for: session, local: local, results: results, query: query, isShared: isShared)
-    var entries = destinations.map(NestPickerEntry.destination)
+    var entries = Self.destinations(
+      for: session, local: local, results: results, query: query, isShared: isShared
+    ).map(NestPickerEntry.destination)
     if results.isSearching {
       entries.append(.searching)
     } else if entries.isEmpty, results.query == query.trimmingCharacters(in: .whitespaces) {
@@ -122,14 +122,13 @@ public struct NestPickerSheet {
       query
     } update: { [weak pane] _ in
       guard let pane else { return }
-      let search = SearchField(
-        "Search nests", text: $query, identifier: "nest-search",
-        isFocused: pane.focus,
-        escape: {
-          actions.dismiss()
-          return true
-        })
-      pane.search.mount(search, in: context)
+      pane.search.mount(
+        SearchField(
+          "Search nests", text: $query, identifier: "nest-search", isFocused: pane.focus,
+          escape: {
+            actions.dismiss()
+            return true
+          }), in: context)
       pane.list.show(entries, actions: actions, in: context)
     }
   }
@@ -152,9 +151,9 @@ private final class NestPickerPane: NativeLayoutView {
     super.init(frame: .zero)
     addSubview(content)
     configureAccessibility(id: "nest-picker", label: "Move to nest", role: .group)
-    let title = contentLabel("Move to Nest", font: context.font(.headline))
-    let footer = NativeStack(.horizontal)
-    assembleLayout(title: title, footer: footer)
+    assembleLayout(
+      title: contentLabel("Move to Nest", font: context.font(.headline)),
+      footer: NativeStack(.horizontal))
   }
 
   func update(_ actions: NestPickerActions, in context: NativeViewContext) {
@@ -172,11 +171,7 @@ private final class NestPickerPane: NativeLayoutView {
 }
 
 enum NestPickerEntry: Identifiable {
-  nonisolated enum ID: Hashable, Sendable {
-    case family(String)
-    case searching, empty, page
-  }
-
+  nonisolated enum ID: Hashable, Sendable { case family(String), searching, empty, page }
   case destination(SessionSummary)
   case searching, empty
   case page(retry: Bool)
@@ -215,9 +210,6 @@ enum NestPickerEntry: Identifiable {
   }
 }
 
-// MARK: - NestPickerListView
-
-/// Cross-platform nest destination picker list backed by ``NativeListView``.
 final class NestPickerListView: NativeSlot {
   let list: NativeListView<Int, NestPickerEntry.ID>
   private var entriesByID: [NestPickerEntry.ID: NestPickerEntry] = [:]
@@ -263,7 +255,6 @@ final class NestPickerListView: NativeSlot {
   }
 }
 
-/// Cross-platform row view for ``NestPickerListView`` across macOS and iOS.
 private final class NestPickerRowView: NativeLayoutView {
   fileprivate let icon = NativeIcon(symbol: "square.on.square")
   private let spinner = NativeSpinner(size: .small, spinning: false)
@@ -279,30 +270,27 @@ private final class NestPickerRowView: NativeLayoutView {
     platform.install(in: self)
   }
 
-  func show(
-    _ entry: NestPickerEntry, in context: NativeViewContext,
-    activate: @escaping () -> Bool
-  ) {
+  func show(_ entry: NestPickerEntry, in context: NativeViewContext, activate: @escaping () -> Bool)
+  {
     onActivate = entry.isAction ? activate : nil
     let isDestination = if case .destination = entry { true } else { false }
     isSearching = entry.id == .searching
-    let isPage = entry.id == .page
     let font = context.font(.body)
     title.font = font
     title.value = entry.title
     spinner.isHidden = !isSearching
     spinner.isSpinning = isSearching
     platform.show(
-      entry, in: self, isDestination: isDestination, isPage: isPage, font: font,
+      entry, in: self, isDestination: isDestination, isPage: entry.id == .page, font: font,
       context: context, activate: activate)
     invalidateMeasurement()
   }
 
   override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
-    let minHeight: CGFloat = Theme.Control.target
-    let textHeight = ceil(title.intrinsicContentSize.height)
-    return CGSize(
-      width: limit.width ?? 300, height: max(minHeight, textHeight + Theme.Spacing.medium))
+    CGSize(
+      width: limit.width ?? 300,
+      height: max(
+        Theme.Control.target, ceil(title.intrinsicContentSize.height) + Theme.Spacing.medium))
   }
 
   override func arrange(in rect: CGRect) {
@@ -319,8 +307,8 @@ private final class NestPickerRowView: NativeLayoutView {
       let width = max(16, ceil(size.width))
       let height = max(16, ceil(size.height))
       icon.place(
-        x: rtl ? area.maxX - width : area.minX, y: area.midY - height / 2,
-        width: width, height: height)
+        x: rtl ? area.maxX - width : area.minX, y: area.midY - height / 2, width: width,
+        height: height)
       leading = width + Theme.Spacing.small
     }
     let textArea = ContentInsets(leading: leading).inset(area, rtl: rtl)
@@ -333,7 +321,6 @@ private final class NestPickerRowView: NativeLayoutView {
 #if os(macOS)
   extension NestPickerPane {
     fileprivate static let initialFocus = true
-
     fileprivate func assembleLayout(title: NativeView, footer: NativeStack) {
       content.append(title)
       footer.append(leave)
@@ -347,13 +334,11 @@ private final class NestPickerRowView: NativeLayoutView {
 
   private final class NestPickerRowPlatform {
     private let button = ContentAction("", in: .init()) {}
-
     func install(in row: NestPickerRowView) {
       button.alignment = .natural
       button.cell?.lineBreakMode = .byTruncatingTail
       row.addSubview(button)
     }
-
     func show(
       _ entry: NestPickerEntry, in row: NestPickerRowView, isDestination: Bool, isPage: Bool,
       font: NSFont, context: NativeViewContext, activate: @escaping () -> Bool
@@ -365,8 +350,7 @@ private final class NestPickerRowView: NativeLayoutView {
       button.isEnabled = context.isEnabled && entry.isAction
       button.title = entry.title
       button.font = font
-      button.identify(entry.accessibilityID)
-      button.configureAccessibility(label: entry.title)
+      button.configureAccessibility(id: entry.accessibilityID, label: entry.title)
       button.image =
         isDestination
         ? NSImage(systemSymbolName: "square.on.square", accessibilityDescription: nil) : nil
@@ -374,7 +358,6 @@ private final class NestPickerRowView: NativeLayoutView {
       button.contentTintColor = isDestination ? .labelColor : context.controlAccent
       button.invoke = { _ = activate() }
     }
-
     func layoutArea(in rect: CGRect) -> CGRect {
       let area = rect.insetBy(dx: 6, dy: 0)
       button.place(in: area)
@@ -384,12 +367,10 @@ private final class NestPickerRowView: NativeLayoutView {
 
   extension NestPickerListView {
     fileprivate static var initialRowHeight: NativeListRowHeight<NestPickerEntry.ID> { .fixed(28) }
-
     fileprivate func configurePlatform() {
       list.scrollView?.borderType = .bezelBorder
       list.allowsInnerControlFocus = true
     }
-
     fileprivate func updatePlatformRowHeight(in context: NativeViewContext) {
       let height = max(28, context.font(.body).boundingRectForFont.height + 6)
       if currentRowHeight != height {
@@ -401,7 +382,6 @@ private final class NestPickerRowView: NativeLayoutView {
 #else
   extension NestPickerPane {
     fileprivate static let initialFocus = false
-
     fileprivate func assembleLayout(title: NativeView, footer: NativeStack) {
       let header = NativeStack(.horizontal)
       header.append(cancel)
@@ -424,7 +404,6 @@ private final class NestPickerRowView: NativeLayoutView {
       row.title.configureAccessibility(isElement: false)
       row.accessibilityActivateBlock = { [weak row] in row?.onActivate?() ?? false }
     }
-
     func show(
       _ entry: NestPickerEntry, in row: NestPickerRowView, isDestination: Bool, isPage: Bool,
       font: UIFont, context: NativeViewContext, activate: @escaping () -> Bool
@@ -433,11 +412,10 @@ private final class NestPickerRowView: NativeLayoutView {
       row.icon.show(symbol: "square.on.square", pointSize: font.pointSize)
       row.title.isHidden = false
       row.title.textColor = isPage ? .tintColor : (entry.isAction ? .label : .secondaryLabel)
-      row.identify(entry.accessibilityID)
       row.configureAccessibility(
-        label: entry.title, role: entry.isAction ? .button : .staticText, isElement: true)
+        id: entry.accessibilityID, label: entry.title,
+        role: entry.isAction ? .button : .staticText, isElement: true)
     }
-
     func layoutArea(in rect: CGRect) -> CGRect { rect.insetBy(dx: Theme.Spacing.large, dy: 0) }
   }
 
@@ -445,7 +423,6 @@ private final class NestPickerRowView: NativeLayoutView {
     fileprivate static var initialRowHeight: NativeListRowHeight<NestPickerEntry.ID> {
       .automatic(estimated: 44)
     }
-
     fileprivate func configurePlatform() {
       list.tableView.accessibilityIdentifier = "nest-picker-list"
       list.tableView.selectionFollowsFocus = false
@@ -453,7 +430,6 @@ private final class NestPickerRowView: NativeLayoutView {
       list.canSelect = { [weak self] id in self?.entriesByID[id]?.isAction == true }
       list.onActivate = { [weak self] id, _ in _ = self?.activate(id) }
     }
-
     fileprivate func updatePlatformRowHeight(in context: NativeViewContext) {}
   }
 #endif

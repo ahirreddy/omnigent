@@ -34,13 +34,12 @@ nonisolated public struct CanvasPullRequest: Hashable, Sendable {
     -> String
   {
     guard let status = pullRequest.status else { return title }
-    var state = status.lowercased()
-    if let checked = pullRequest.checkedAt,
-      now.timeIntervalSince(checked) >= SessionRowTooltip.pullRequestFreshness
-    {
-      state += ", as of \(RelativeTime.short(checked, now: now)) ago"
-    }
-    return "\(title) (\(state))"
+    let age =
+      pullRequest.checkedAt.flatMap {
+        now.timeIntervalSince($0) >= SessionRowTooltip.pullRequestFreshness
+          ? ", as of \(RelativeTime.short($0, now: now)) ago" : nil
+      } ?? ""
+    return "\(title) (\(status.lowercased())\(age))"
   }
 }
 /// One session card positioned on a Canvas board.
@@ -52,25 +51,18 @@ nonisolated public struct CanvasCard: Hashable, Sendable, Identifiable {
     case unread
     case failed
     case idle
+    private static let labels: [Self: String] = [
+      .needsYou: "Needs response", .running: "Running", .unread: "New messages", .failed: "Failed",
+      .idle: "Idle",
+    ]
+    private static let fromAttention: [SessionAttentionState: Self] = [
+      .needsYou: .needsYou, .failed: .failed, .working: .running, .unread: .unread, .idle: .idle,
+    ]
     /// Display label shown under the title.
-    public var label: String {
-      switch self {
-      case .needsYou: "Needs response"
-      case .running: "Running"
-      case .unread: "New messages"
-      case .failed: "Failed"
-      case .idle: "Idle"
-      }
-    }
+    public var label: String { Self.labels[self] ?? "Idle" }
     /// Maps a sidebar attention state to a card badge state.
     public init(_ attention: SessionAttentionState) {
-      switch attention {
-      case .needsYou: self = .needsYou
-      case .failed: self = .failed
-      case .working: self = .running
-      case .unread: self = .unread
-      case .idle: self = .idle
-      }
+      self = Self.fromAttention[attention] ?? .idle
     }
   }
   /// Session id.
@@ -144,8 +136,6 @@ public struct CanvasActions {
   /// Creates Canvas actions.
   public init(open: (@MainActor (String) -> Void)? = nil) { self.open = open }
 }
-
-// MARK: - PaletteState
 /// Destination or command offered by the command palette.
 nonisolated public enum PaletteTarget: Hashable, Sendable {
   case focusedCommand(String)
@@ -292,8 +282,6 @@ public struct PaletteActions {
     recent: (@MainActor (Int) async -> PaletteSearchResults?)? = nil
   ) { (self.perform, self.search, self.recent) = (perform, search, recent) }
 }
-
-// MARK: - ExtensionPageState
 /// Sidebar navigation entry contributed by an extension.
 nonisolated public struct SidebarExtensionEntry: Hashable, Sendable, Identifiable {
   /// Entry id.
@@ -310,14 +298,13 @@ nonisolated public struct SidebarExtensionEntry: Hashable, Sendable, Identifiabl
     systemImage = Self.systemImage(forIcon: icon)
     destination = .extensionPage(extensionID: extensionID, route: route)
   }
+  private static let iconSymbols = [
+    "dashboard": "rectangle.3.group", "panels-top-left": "sidebar.left",
+    "search": "magnifyingglass",
+  ]
   /// Maps web extension icon names to SF Symbols.
   public static func systemImage(forIcon icon: String?) -> String {
-    switch icon {
-    case "dashboard": "rectangle.3.group"
-    case "panels-top-left": "sidebar.left"
-    case "search": "magnifyingglass"
-    default: "puzzlepiece.extension"
-    }
+    icon.flatMap { iconSymbols[$0] } ?? "puzzlepiece.extension"
   }
 }
 /// Lifecycle state of a mounted extension page.

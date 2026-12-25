@@ -1,30 +1,4 @@
 //! Session workspace files: browsing, content, search and changes.
-//!
-//! Everything a files panel needs from the server, sans-IO:
-//!
-//! - [`path`]: [`WorkspacePath`], a normalized environment-relative path that cannot leave the
-//!   root. Every path sent or received goes through it.
-//! - [`request`]: [`WorkspaceRequest`], a validated request for one route, built into an
-//!   `HttpRequest` and decoded from the `HttpResponse` with the workspace status policy.
-//! - [`model`], [`content`] and [`search`]: the decoded records: directory pages with cursors,
-//!   file content with binary, image, PDF, video and syntax detection ([`media`]), path search,
-//!   content search with UTF-16 and UTF-8 match ranges, changed files, environments and session
-//!   files.
-//! - [`data_table`]: the table preview of `.csv` and `.tsv` files, with column types and sort
-//!   ranks.
-//! - [`download`]: a file's raw bytes, whole or one byte range, without the read cap.
-//! - [`diff`]: a unified-diff model computed from the server's before/after text (pure Rust
-//!   Myers) or parsed from a patch, with hunks, stats and side-by-side rows.
-//! - [`error`]: [`WorkspaceError`], which keeps the server's reason for every failure.
-//!
-//! [`ClientCore`](crate::ClientCore) sends these through the host transport; see
-//! `ClientCore::workspace` and the typed wrappers (`list_workspace_directory`,
-//! `read_workspace_file`, `save_workspace_file`, `search_workspace_paths`, `search_workspace_content`,
-//! `workspace_changes`, `workspace_file_diff`, `workspace_environments`, `session_files`).
-//!
-//! The ground truth is the server: `omnigent/server/routes/sessions/routes_resources.py` and the
-//! runner's `omnigent/runner/resource_routes.py`, `environment_filesystem.py` and
-//! `content_search.py`. Recorded responses are in `client-core/fixtures/workspace/`.
 
 mod chat_image;
 mod client;

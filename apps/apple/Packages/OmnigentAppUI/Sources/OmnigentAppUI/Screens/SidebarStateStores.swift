@@ -13,8 +13,6 @@ import OmnigentUIComponents
   import UIKit
 #endif
 
-// MARK: - Defaults JSON
-
 enum DefaultsJSON {
   static func load<Value: Decodable>(
     forKey key: String, from defaults: UserDefaults, fallback: @autoclosure () -> Value
@@ -27,7 +25,6 @@ enum DefaultsJSON {
       return fallback()
     }
   }
-
   static func save<Value>(
     _ value: Value, forKey key: String, to defaults: UserDefaults, label: String,
     encode: (Value) throws -> Data
@@ -42,8 +39,6 @@ enum DefaultsJSON {
   }
 }
 
-// MARK: - Saved Views
-
 @Observable
 final class SidebarSavedViewStore {
   static let shared = SidebarSavedViewStore()
@@ -51,9 +46,7 @@ final class SidebarSavedViewStore {
   private var revision = 0
   @ObservationIgnored private var loaded: [String: [SidebarSavedView]] = [:]
   @ObservationIgnored private var choices: [String: SidebarSessionFilters] = [:]
-
   init(defaults: UserDefaults = .standard) { self.defaults = defaults }
-
   func views(_ account: String) -> [SidebarSavedView] {
     _ = revision
     if let saved = loaded[account] { return saved }
@@ -61,18 +54,14 @@ final class SidebarSavedViewStore {
     loaded[account] = saved
     return saved
   }
-
   func filters(_ account: String) -> SidebarSessionFilters {
     _ = revision
     if let current = choices[account] { return current }
-    let current =
-      defaults.data(forKey: filterKey(account)).flatMap {
-        try? JSONDecoder().decode(SidebarSessionFilters.self, from: $0)
-      } ?? SidebarSessionFilters()
+    let current = DefaultsJSON.load(
+      forKey: filterKey(account), from: defaults, fallback: SidebarSessionFilters())
     choices[account] = current
     return current
   }
-
   func choose(_ filters: SidebarSessionFilters, in account: String) {
     guard self.filters(account) != filters, let data = try? JSONEncoder().encode(filters) else {
       return
@@ -81,7 +70,6 @@ final class SidebarSavedViewStore {
     choices[account] = filters
     revision += 1
   }
-
   func problem(_ name: String, in account: String) -> String? {
     let name = name.trimmedText
     guard !name.isEmpty else { return "Enter a name for this view." }
@@ -93,7 +81,6 @@ final class SidebarSavedViewStore {
     return views(account).contains { $0.name.caseInsensitiveCompare(name) == .orderedSame }
       ? "A view with that name already exists." : nil
   }
-
   @discardableResult
   func save(_ view: SidebarSavedView, in account: String, at index: Int? = nil) -> Bool {
     guard problem(view.name, in: account) == nil, var records = try? records(account) else {
@@ -106,7 +93,6 @@ final class SidebarSavedViewStore {
     write(records, in: account)
     return true
   }
-
   func delete(_ id: String, in account: String) -> Int? {
     guard var records = try? records(account),
       let index = records.firstIndex(where: { decode($0)?.id == id })
@@ -115,20 +101,16 @@ final class SidebarSavedViewStore {
     write(records, in: account)
     return index
   }
-
   private func decode(_ data: Data) -> SidebarSavedView? {
     try? JSONDecoder().decode(SidebarSavedView.self, from: data)
   }
-
   private func key(_ account: String) -> String { "OmnigentSidebarSavedViews.\(account)" }
   private func filterKey(_ account: String) -> String { "OmnigentSidebarFilters.\(account)" }
-
   private func records(_ account: String) throws -> [Data] {
     guard let raw = defaults.object(forKey: key(account)) else { return [] }
     guard let rows = raw as? [Data] else { throw CocoaError(.coderReadCorrupt) }
     return rows
   }
-
   private func write(_ records: [Data], in account: String) {
     defaults.set(records, forKey: key(account))
     loaded[account] = records.compactMap(decode)
@@ -149,25 +131,20 @@ extension ConnectedServerView {
     }
     return UndoBanner(id: removed.view.id, kind: .deletedView(removed.view.name))
   }
-
   var savedViewAccount: String? {
     connection.pages?.offered?.sidebarSavedViews == true
       ? connection.connectedServer?.accountId : nil
   }
-
   var savedFilters: SidebarSessionFilters {
     savedViewAccount.map(sidebarModel.savedViews.filters) ?? SidebarSessionFilters()
   }
-
   func applySidebarFilters(to state: inout SidebarViewState) {
     guard let account = savedViewAccount else { return }
     let store = sidebarModel.savedViews
-    state.savedViews = store.views(account)
-    state.savedFilters = store.filters(account)
+    (state.savedViews, state.savedFilters) = (store.views(account), store.filters(account))
     guard state.savedFilters != SidebarSessionFilters() else { return }
     state.list.sessions = state.savedFilters.matching(state, keeping: session.tabs.currentSessionID)
   }
-
   var savedViewActions: SidebarSavedViewActions? {
     guard let account = savedViewAccount else { return nil }
     let (model, store) = (sidebarModel, sidebarModel.savedViews)
@@ -175,8 +152,7 @@ extension ConnectedServerView {
       choose: { if savedViewAccount == account { store.choose($0, in: account) } },
       save: {
         guard savedViewAccount == account else { return }
-        model.savedViewName = ""
-        model.namingViewFor = account
+        (model.savedViewName, model.namingViewFor) = ("", account)
       },
       apply: { id in
         guard savedViewAccount == account,
@@ -194,21 +170,17 @@ extension ConnectedServerView {
         model.deletedView = DeletedSidebarView(account: account, view: view, index: index)
       })
   }
-
   var groupSortAccount: String? { connection.connectedServer?.accountId }
-
   func withGroupSortActions(_ actions: SidebarActions) -> SidebarActions {
     var actions = actions
     actions.setGroupSort = { setGroupSort($0, $1) }
     actions.reorderGroup = { reorderGroup($0, $1) }
     return actions
   }
-
   func setGroupSort(_ group: SessionGroup, _ sort: SessionGroupSort) {
     let shown = SidebarNavigationOrder.groupIDs(group, in: sidebarState)
     sidebarModel.groupSorts.update(groupSortAccount) { $0.choose(sort, for: group, shown: shown) }
   }
-
   func reorderGroup(_ group: SessionGroup, _ ids: [String]) {
     sidebarModel.groupSorts.update(groupSortAccount) { $0.reorder(group, shown: ids) }
     guard group == .pinned else { return }
@@ -217,16 +189,13 @@ extension ConnectedServerView {
       "Could Not Reorder the Pinned Sessions", operation: { await list.setPinOrder(ids) },
       retry: { reorderGroup(group, ids) })
   }
-
   var groupSortPruning: GroupSortPruning {
     let list = connection.sessionList
     return GroupSortPruning(store: sidebarModel.groupSorts, account: groupSortAccount) {
       (sidebarState, !list.searchText.isEmpty)
     }
   }
-
   var disclosureAccount: String? { connection.sessionListAccountID ?? connection.shownServerURL }
-
   var collapsedFamilies: Set<String> {
     get { sidebarModel.families[disclosureAccount] }
     nonmutating set { sidebarModel.families[disclosureAccount] = newValue }
@@ -236,7 +205,6 @@ extension ConnectedServerView {
 struct SidebarSavedViewPrompt: PageContent {
   let model: SidebarModel
   let account: String
-
   func makeView(in context: NativeViewContext) -> NativeView {
     let form = NamePromptForm(
       placeholder: "View name", text: model.binding(\.savedViewName),
@@ -245,7 +213,6 @@ struct SidebarSavedViewPrompt: PageContent {
     update(form, in: context)
     return form
   }
-
   func update(_ view: NativeView, in context: NativeViewContext) {
     guard let form = view as? NamePromptForm else { return }
     let problem = model.savedViews.problem(model.savedViewName, in: account)
@@ -254,7 +221,6 @@ struct SidebarSavedViewPrompt: PageContent {
       model.savedViewName.isEmpty
       ? nil : problem.map { contentLabel($0, font: context.font(.caption1), color: .secondaryText) }
   }
-
   fileprivate func save() {
     guard model.namingViewFor == account else { return }
     let settings = SidebarSavedView(
@@ -264,9 +230,8 @@ struct SidebarSavedViewPrompt: PageContent {
 }
 
 final class NamePromptForm: NativeSlot {
-  let message = NativeSlot(frame: .zero)
+  let message = NativeSlot(content: nil)
   let save: ContentAction
-
   init(
     placeholder: String, text: NativeValue<String>, fieldID: String, saveID: String? = nil,
     buttonSpacing: CGFloat = 8, cancel: @escaping @MainActor () -> Void,
@@ -291,15 +256,11 @@ final class NamePromptForm: NativeSlot {
   }
 }
 
-// MARK: - Display & Group Sort Defaults
-
 enum SidebarDisplayDefaults {
   static let key = "omnigent:sidebar-view"
-
   static func load(_ defaults: UserDefaults = .standard) -> SessionDisplayOptions {
     DefaultsJSON.load(forKey: key, from: defaults, fallback: SessionDisplayOptions())
   }
-
   static func save(
     _ options: SessionDisplayOptions, _ defaults: UserDefaults = .standard,
     encode: (SessionDisplayOptions) throws -> Data = { try JSONEncoder().encode($0) }
@@ -319,12 +280,10 @@ extension SessionDisplayOptions {
 
 enum SidebarGroupSortDefaults {
   static func key(account: String) -> String { "omnigent:sidebar-group-sorts:\(account)" }
-
   static func load(account: String, _ defaults: UserDefaults = .standard) -> SessionGroupSorts {
     DefaultsJSON.load(
       forKey: key(account: account), from: defaults, fallback: SessionGroupSorts())
   }
-
   static func save(
     _ sorts: SessionGroupSorts, account: String, _ defaults: UserDefaults = .standard,
     encode: (SessionGroupSorts) throws -> Data = { try JSONEncoder().encode($0) }
@@ -344,9 +303,7 @@ final class SidebarGroupSortStore {
   private var revision = 0
   @ObservationIgnored private var loaded: [String: SessionGroupSorts] = [:]
   @ObservationIgnored private let defaults: UserDefaults
-
   init(defaults: UserDefaults = .standard) { self.defaults = defaults }
-
   func sorts(for account: String?) -> SessionGroupSorts {
     _ = revision
     guard let account else { return SessionGroupSorts() }
@@ -355,7 +312,6 @@ final class SidebarGroupSortStore {
     loaded[account] = sorts
     return sorts
   }
-
   func update(_ account: String?, _ change: (inout SessionGroupSorts) -> Void) {
     guard let account else { return }
     var sorts = sorts(for: account)
@@ -371,7 +327,6 @@ struct GroupSortPruning {
   let store: SidebarGroupSortStore
   let account: String?
   let shown: () -> (state: SidebarViewState, isSearching: Bool)
-
   func observe(_ changes: NativeObservation) {
     changes.bind {
       let shown = shown()
@@ -384,13 +339,10 @@ struct GroupSortPruning {
   }
 }
 
-// MARK: - Undo
-
 struct SidebarUndo: Identifiable {
   enum Change {
     case pin(String, Bool)
     case archive([String], Bool)
-
     func failureTitle(refused: Int) -> String {
       let sessions = refused == 1 ? "the Session" : "\(refused) Sessions"
       return switch self {
@@ -400,7 +352,6 @@ struct SidebarUndo: Identifiable {
       case .archive(_, false): "Could Not Unarchive \(sessions)"
       }
     }
-
     func limited(to sessionIDs: [String]) -> Self {
       switch self {
       case .pin: self
@@ -408,14 +359,11 @@ struct SidebarUndo: Identifiable {
       }
     }
   }
-
   static let worktreeGrace: TimeInterval = 5
-
   let id = UUID().uuidString
   let change: Change
   var removesWorktrees = false
   var createdAt: Date = .now
-
   var banner: UndoBanner? {
     switch change {
     case .pin(_, let pinned): UndoBanner(id: id, kind: pinned ? .pinned : .unpinned)
@@ -428,7 +376,6 @@ struct SidebarUndo: Identifiable {
     case .archive(_, false): nil
     }
   }
-
   func lostWorktreeWarning(now: Date) -> String? {
     guard removesWorktrees, now.timeIntervalSince(createdAt) >= Self.worktreeGrace else {
       return nil
@@ -436,7 +383,6 @@ struct SidebarUndo: Identifiable {
     return "Restored, but its worktree was already removed. The branch is kept: start a new "
       + "session in that branch's worktree to keep working on it."
   }
-
   var inverse: Change {
     switch change {
     case .pin(let id, let pinned): .pin(id, !pinned)
@@ -445,12 +391,9 @@ struct SidebarUndo: Identifiable {
   }
 }
 
-// MARK: - Session Shortcuts & Family Disclosures
-
 struct SidebarSessionShortcuts {
   static let keys = (0..<10).map { AppShortcuts.sidebarSession($0) }
   let open: @MainActor (Int) -> Void
-
   func perform(_ shortcut: AppShortcut) -> Bool {
     guard let index = Self.keys.firstIndex(of: shortcut) else { return false }
     open(index)
@@ -463,7 +406,6 @@ struct SidebarSessionShortcuts {
     var numbered: SidebarSessionShortcuts?
     var step: ((Int) -> Bool)?
     var resign: (() -> Void)?
-
     override func viewDidMoveToWindow() {
       super.viewDidMoveToWindow()
       let notifications = NotificationCenter.default
@@ -476,9 +418,7 @@ struct SidebarSessionShortcuts {
         cancelSwitch()
       }
     }
-
     @objc private func cancelSwitch() { resign?() }
-
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
       let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
       let input = event.charactersIgnoringModifiers
@@ -502,9 +442,7 @@ final class SidebarFamilyDisclosures {
   @ObservationIgnored private let defaults: UserDefaults
   @ObservationIgnored private var loaded: [String: Set<String>] = [:]
   private var revision = 0
-
   init(defaults: UserDefaults = .standard) { self.defaults = defaults }
-
   subscript(account: String?) -> Set<String> {
     get {
       _ = revision
@@ -522,6 +460,5 @@ final class SidebarFamilyDisclosures {
       revision += 1
     }
   }
-
   private func key(_ account: String) -> String { "omnigent:sidebar-collapsed-families:\(account)" }
 }

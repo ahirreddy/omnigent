@@ -1,11 +1,4 @@
 //! The Agents panel's spawn tree (web `SubagentsPanel`, `useChildSessions`).
-//!
-//! The top-level session and its sub-agents from `GET /v1/sessions/{id}/child_sessions`, down
-//! to [`AGENT_TREE_DEPTH`] levels, each with where it stands.
-//!
-//! The tree always starts at the root, so a sub-agent's chat shows the whole tree with itself
-//! in it. The root is the snapshot's `root_conversation_id`, or the parent chain's top on a
-//! server that predates it.
 
 use std::collections::HashSet;
 
@@ -13,8 +6,8 @@ use omnigent_protocol::items::ItemData;
 use omnigent_protocol::sessions::{SessionSnapshot, SessionStatus};
 use serde_json::{Map, Value};
 
-use super::json::{as_object, opt_array, opt_object, opt_str, opt_u64};
-use super::requests::validate_identifier;
+use super::json::{as_object, opt_object, opt_str, opt_str_non_empty, opt_u64, req_array};
+use super::requests::{malformed, validate_identifier};
 use super::session_tools::is_side_chat;
 use super::{ClientCore, SessionError, lock};
 use crate::config::session::{canonical_harness, harness_label};
@@ -22,13 +15,9 @@ use crate::http::HttpTransport;
 
 /// Levels of sub-agents below the root that are read and shown.
 pub const AGENT_TREE_DEPTH: u32 = 3;
-/// Parent hops followed when the server reports no `root_conversation_id`.
 const MAX_PARENT_HOPS: usize = 8;
-/// `child_sessions` lists read at most per tree.
 const MAX_LISTS: usize = 64;
-/// Newest items read for the root's latest message.
 const PREVIEW_ITEMS: u32 = 20;
-/// Characters of the root's latest message, like the server's child preview.
 const PREVIEW_CHARS: usize = 150;
 pub(crate) const WRAPPER_LABEL: &str = "omnigent.wrapper";
 const NATIVE_SUBAGENT_WRAPPERS: [&str; 4] = [
@@ -37,7 +26,6 @@ const NATIVE_SUBAGENT_WRAPPERS: [&str; 4] = [
     "antigravity-native-ui-subagent",
     "claude-code-native-ui-subagent",
 ];
-/// Wrappers whose children carry their functional role in a label, and that label.
 const ROLE_LABELS: [(&str, &str); 2] = [
     (
         "codex-native-ui-subagent",
@@ -48,13 +36,11 @@ const ROLE_LABELS: [(&str, &str); 2] = [
         "omnigent.antigravity_native.agent_role",
     ),
 ];
-/// Error codes that mean the runner went away rather than the task failing.
 const RUNNER_DISCONNECT_CODES: [&str; 3] = [
     "runner_disconnected",
     "runner_failed_to_start",
     "runner_process_crash",
 ];
-/// Title prefix of an agent the user added under a session (`ui:<agent>:<name>`).
 const USER_ADDED_PREFIX: &str = "ui:";
 
 /// Where an agent stands (web `AgentActivity`).
@@ -215,8 +201,7 @@ impl ChildSessionRow {
         self.labels.get(key).and_then(Value::as_str)
     }
 
-    /// Where the child stands (web `childStatus`). A pending request outranks `busy`: the
-    /// child is mid-turn but blocked on the user.
+    /// Where the child stands (web `childStatus`).
     #[must_use]
     pub fn status(&self) -> AgentStatus {
         use AgentActivity as A;
@@ -248,8 +233,7 @@ impl ChildSessionRow {
         }
     }
 
-    /// The row's name (web `childPrimaryLabel`): a native sub-agent's type, else its task, its
-    /// instance name or its title's name part.
+    /// The row's name (web `childPrimaryLabel`): a native sub-agent's type, else its task, its instance name or its title's name part.
     #[must_use]
     pub fn display_name(&self) -> String {
         child_display_name(
@@ -281,7 +265,6 @@ impl ChildSessionRow {
     }
 }
 
-/// Primary label shared by the Agents index and live child sections.
 pub(crate) fn child_display_name<'a>(
     id: &'a str,
     title: Option<&'a str>,
@@ -309,7 +292,6 @@ pub(crate) fn child_display_name<'a>(
         .unwrap_or(id)
 }
 
-/// Native wrappers give the child an agent type in place of its harness.
 fn wrapper_harness(wrapper: &str) -> Option<&str> {
     let full = wrapper.strip_suffix("-subagent").unwrap_or(wrapper);
     let harness = full.strip_suffix("-ui")?;
@@ -366,19 +348,17 @@ impl AgentTree {
 /// Decodes a `child_sessions` response.
 ///
 /// # Errors
-///
 /// A description when the body is not a list of child sessions.
 pub fn decode_child_sessions(value: &Value) -> Result<Vec<ChildSessionRow>, String> {
-    let object = as_object(value, "child sessions response")?;
-    let rows = opt_array(object, "data")?.ok_or("`data` is missing")?;
-    rows.iter().map(decode_child).collect()
+    req_array(as_object(value, "child sessions response")?, "data")?
+        .iter()
+        .map(decode_child)
+        .collect()
 }
 
 fn decode_child(value: &Value) -> Result<ChildSessionRow, String> {
     let row = as_object(value, "child session")?;
-    let id = opt_str(row, "id")?
-        .filter(|id| !id.is_empty())
-        .ok_or("`id` is missing")?;
+    let id = opt_str_non_empty(row, "id")?.ok_or("`id` is missing")?;
     let last_task_error = opt_object(row, "last_task_error")?.and_then(|error| {
         let text = |key: &str| error.get(key).and_then(Value::as_str).unwrap_or_default();
         let (code, message) = (text("code"), text("message"));
@@ -393,9 +373,9 @@ fn decode_child(value: &Value) -> Result<ChildSessionRow, String> {
         current_task_status: opt_str(row, "current_task_status")?,
         last_task_error,
         busy: row.get("busy").and_then(Value::as_bool).unwrap_or_default(),
-        last_message_preview: opt_str(row, "last_message_preview")?.filter(|s| !s.is_empty()),
+        last_message_preview: opt_str_non_empty(row, "last_message_preview")?,
         pending_elicitations_count: opt_u64(row, "pending_elicitations_count")?.unwrap_or_default(),
-        routed_model: opt_str(row, "routed_model")?.filter(|s| !s.is_empty()),
+        routed_model: opt_str_non_empty(row, "routed_model")?,
         id,
     })
 }
@@ -460,97 +440,78 @@ impl<T: HttpTransport> ClientCore<T> {
     /// The spawn tree `session_id` belongs to, from its root.
     ///
     /// # Errors
-    ///
-    /// [`SessionError::InvalidIdentifier`] before any request; the read errors;
-    /// [`SessionError::MalformedResponse`] for an unreadable child list.
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
+    /// [`SessionError::InvalidIdentifier`] before any request; the read errors; [`SessionError::MalformedResponse`] for an unreadable child list.
     pub async fn agent_tree(&self, session_id: &str) -> Result<AgentTree, SessionError> {
-        let result = self.read_agent_tree(session_id).await;
-        self.dispatch();
-        result
-    }
-
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
-    async fn read_agent_tree(&self, session_id: &str) -> Result<AgentTree, SessionError> {
-        let root = self.root_snapshot(session_id).await?;
-        let mut seen = HashSet::from([root.id.clone()]);
-        let mut top = self.child_sessions(&root.id, &mut seen).await?;
-        let mut nodes = vec![AgentNode {
-            session_id: root.id.clone(),
-            parent_id: None,
-            depth: 0,
-            name: root_name(&root),
-            harness: root
-                .labels
-                .value()
-                .and_then(|labels| labels.get(WRAPPER_LABEL))
-                .and_then(|wrapper| wrapper_harness(wrapper))
-                .map(str::to_owned)
-                .or_else(|| root.harness.value().map(|id| canonical_harness(Some(id)))),
-            role: AgentRole::Generic,
-            status: root_status(&root),
-            preview: self.latest_message(&root.id).await?,
-            routed_model: None,
-            child_count: u32::try_from(top.len()).unwrap_or(u32::MAX),
-            is_side_chat: false,
-        }];
-        let mut lists = 1;
-        // Depth first: `levels` holds the unvisited rows of each open level, reversed.
-        top.reverse();
-        let mut levels = vec![top];
-        let mut parents = vec![root.id.clone()];
-        while let Some(level) = levels.last_mut() {
-            let Some(child) = level.pop() else {
-                levels.pop();
-                parents.pop();
-                continue;
-            };
-            let depth = u32::try_from(levels.len()).unwrap_or(u32::MAX);
-            let mut grandchildren = Vec::new();
-            if depth < AGENT_TREE_DEPTH && lists < MAX_LISTS {
-                grandchildren = self.child_sessions(&child.id, &mut seen).await?;
-                lists += 1;
+        dispatched!(self, {
+            let root = self.root_snapshot(session_id).await?;
+            let mut seen = HashSet::from([root.id.clone()]);
+            let mut top = self.child_sessions(&root.id, &mut seen).await?;
+            let mut nodes = vec![AgentNode {
+                session_id: root.id.clone(),
+                parent_id: None,
+                depth: 0,
+                name: root_name(&root),
+                harness: root
+                    .labels
+                    .value()
+                    .and_then(|labels| labels.get(WRAPPER_LABEL))
+                    .and_then(|wrapper| wrapper_harness(wrapper))
+                    .map(str::to_owned)
+                    .or_else(|| root.harness.value().map(|id| canonical_harness(Some(id)))),
+                role: AgentRole::Generic,
+                status: root_status(&root),
+                preview: self.latest_message(&root.id).await?,
+                routed_model: None,
+                child_count: u32::try_from(top.len()).unwrap_or(u32::MAX),
+                is_side_chat: false,
+            }];
+            let mut lists = 1;
+            // Depth first: `levels` holds the unvisited rows of each open level, reversed.
+            top.reverse();
+            let mut levels = vec![top];
+            let mut parents = vec![root.id.clone()];
+            while let Some(level) = levels.last_mut() {
+                let Some(child) = level.pop() else {
+                    levels.pop();
+                    parents.pop();
+                    continue;
+                };
+                let depth = u32::try_from(levels.len()).unwrap_or(u32::MAX);
+                let mut grandchildren = Vec::new();
+                if depth < AGENT_TREE_DEPTH && lists < MAX_LISTS {
+                    grandchildren = self.child_sessions(&child.id, &mut seen).await?;
+                    lists += 1;
+                }
+                nodes.push(AgentNode {
+                    parent_id: parents.last().cloned(),
+                    depth,
+                    name: child.display_name(),
+                    role: child.role(),
+                    harness: child
+                        .label(WRAPPER_LABEL)
+                        .and_then(wrapper_harness)
+                        .or_else(|| (child.tool.as_deref() == Some("pi")).then_some("pi-native"))
+                        .map(str::to_owned),
+                    status: child.status(),
+                    preview: child.last_message_preview.clone(),
+                    routed_model: child.routed_model.clone(),
+                    child_count: u32::try_from(grandchildren.len()).unwrap_or(u32::MAX),
+                    is_side_chat: child.is_side_chat(),
+                    session_id: child.id.clone(),
+                });
+                if !grandchildren.is_empty() {
+                    grandchildren.reverse();
+                    levels.push(grandchildren);
+                    parents.push(child.id);
+                }
             }
-            nodes.push(AgentNode {
-                parent_id: parents.last().cloned(),
-                depth,
-                name: child.display_name(),
-                role: child.role(),
-                harness: child
-                    .label(WRAPPER_LABEL)
-                    .and_then(wrapper_harness)
-                    .or_else(|| (child.tool.as_deref() == Some("pi")).then_some("pi-native"))
-                    .map(str::to_owned),
-                status: child.status(),
-                preview: child.last_message_preview.clone(),
-                routed_model: child.routed_model.clone(),
-                child_count: u32::try_from(grandchildren.len()).unwrap_or(u32::MAX),
-                is_side_chat: child.is_side_chat(),
-                session_id: child.id.clone(),
-            });
-            if !grandchildren.is_empty() {
-                grandchildren.reverse();
-                levels.push(grandchildren);
-                parents.push(child.id);
-            }
-        }
-        Ok(AgentTree {
-            root_id: root.id,
-            nodes,
+            Ok(AgentTree {
+                root_id: root.id,
+                nodes,
+            })
         })
     }
 
-    /// The snapshot of the tree's top-level session.
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     async fn root_snapshot(&self, session_id: &str) -> Result<SessionSnapshot, SessionError> {
         let mut snapshot = self.fetch_snapshot(session_id).await?.0.snapshot;
         if let Some(root) = snapshot
@@ -578,10 +539,6 @@ impl<T: HttpTransport> ClientCore<T> {
         Ok(snapshot)
     }
 
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     async fn child_sessions(
         &self,
         session_id: &str,
@@ -590,10 +547,7 @@ impl<T: HttpTransport> ClientCore<T> {
         validate_identifier(session_id)?;
         let path = format!("/v1/sessions/{session_id}/child_sessions");
         let value = self.get_json(&path, &[]).await?;
-        let mut rows =
-            decode_child_sessions(&value).map_err(|detail| SessionError::MalformedResponse {
-                detail: format!("{path}: {detail}"),
-            })?;
+        let mut rows = decode_child_sessions(&value).map_err(malformed(&path))?;
         // Children run on this session's runner: their requests are keyed by its host.
         // Only the first edge to a session belongs in the tree and its routing table.
         rows.retain(|row| seen.insert(row.id.clone()));
@@ -605,11 +559,6 @@ impl<T: HttpTransport> ClientCore<T> {
         Ok(rows)
     }
 
-    /// The session's latest visible message, one line.
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     async fn latest_message(&self, session_id: &str) -> Result<Option<String>, SessionError> {
         let page = self.history_page(session_id, None, PREVIEW_ITEMS).await?;
         Ok(page.items.iter().rev().find_map(|item| match &item.data {

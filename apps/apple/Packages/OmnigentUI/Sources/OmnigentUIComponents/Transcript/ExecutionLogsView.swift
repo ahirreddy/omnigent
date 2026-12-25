@@ -1,3 +1,4 @@
+import CoreGraphics
 public import Foundation
 public import OmnigentPlatform
 
@@ -7,7 +8,7 @@ public import OmnigentPlatform
   public import UIKit
 #endif
 
-/// One stored item, as raw JSON.
+/// One raw item in a session's execution log.
 nonisolated public struct ExecutionLogItem: Hashable, Sendable {
   /// Its id, when it has one.
   public var id: String?
@@ -19,12 +20,11 @@ nonisolated public struct ExecutionLogItem: Hashable, Sendable {
   /// Creates an execution log item.
   public init(id: String?, compact: String, pretty: String) {
     self.id = id
-    self.compact = compact
-    self.pretty = pretty
+    (self.compact, self.pretty) = (compact, pretty)
   }
 }
 
-/// A page of items, oldest first.
+/// A page of execution log items with its continuation cursor.
 nonisolated public struct ExecutionLogPage: Hashable, Sendable {
   /// The items.
   public var items: [ExecutionLogItem]
@@ -33,8 +33,7 @@ nonisolated public struct ExecutionLogPage: Hashable, Sendable {
 
   /// Creates a page of execution log items.
   public init(items: [ExecutionLogItem], next: String?) {
-    self.items = items
-    self.next = next
+    (self.items, self.next) = (items, next)
   }
 }
 
@@ -63,8 +62,7 @@ public struct ExecutionLogSource {
   public var read: @MainActor (String, String?) async -> Result<ExecutionLogPage, LogReadFailure>
   /// The session's agent is working, so the items are read again every few seconds.
   public var isRunning: @MainActor () -> Bool
-  /// Reads the events a session's live stream delivered after an index; `nil` offers only the
-  /// stored items.
+  /// Reads live stream events after an index, or `nil` to offer only stored items.
   public var stream: (@MainActor (String, UInt64?) -> [ExecutionStreamEvent])?
 
   /// Creates an execution log source.
@@ -74,14 +72,12 @@ public struct ExecutionLogSource {
     isRunning: @escaping @MainActor () -> Bool,
     stream: (@MainActor (String, UInt64?) -> [ExecutionStreamEvent])? = nil
   ) {
-    self.sessions = sessions
-    self.read = read
-    self.isRunning = isRunning
+    (self.sessions, self.read, self.isRunning) = (sessions, read, isRunning)
     self.stream = stream
   }
 }
 
-/// Why items could not be read.
+/// Failure returned when reading session logs or cost metadata.
 nonisolated public struct LogReadFailure: Error, Hashable, Sendable {
   /// What to show.
   public var message: String
@@ -90,18 +86,14 @@ nonisolated public struct LogReadFailure: Error, Hashable, Sendable {
   public init(message: String) { self.message = message }
 }
 
-/// A session's execution logs (the web's `ExecutionLogsPanel`): every stored item as raw JSON,
-/// numbered from the oldest, one line each until opened, for the session or one of its
-/// sub-agents. While the agent works the items are read again every three seconds. The SSE view
-/// shows the live stream's events instead.
+/// Session execution logs panel displaying stored raw JSON items and optional live SSE events.
 public struct ExecutionLogsView {
   private let source: ExecutionLogSource
   private let close: @MainActor () -> Void
 
   /// Creates the viewer with its log source and dismissal action.
   public init(source: ExecutionLogSource, close: @escaping @MainActor () -> Void) {
-    self.source = source
-    self.close = close
+    (self.source, self.close) = (source, close)
   }
 
   /// Builds the session selector, mode switch and log rows.
@@ -167,32 +159,25 @@ private final class LogPageReader {
   private var pages = 0
   private var loading = false
   private var pageRead: Task<Void, Never>?
-
   init(source: ExecutionLogSource, sessionID: String) {
-    self.source = source
-    self.sessionID = sessionID
+    (self.source, self.sessionID) = (source, sessionID)
   }
-
   func follow() async {
     guard let context = table?.context else { return }
     table?.empty = LoadingCaptionView(title: "Loading…")
     defer { pageRead?.cancel() }
     while !Task.isCancelled {
-      if !loading {
-        await read(in: context, append: false)
-      }
+      if !loading { await read(in: context, append: false) }
       repeat {
         do { try await Task.sleep(for: .seconds(3)) } catch { return }
       } while !source.isRunning()
     }
   }
-
   func loadMore() {
     guard let context = table?.context, !loading, cursor != nil else { return }
     pageRead?.cancel()
     pageRead = Task { [weak self] in await self?.read(in: context, append: true) }
   }
-
   private func read(in context: NativeViewContext, append: Bool) async {
     guard !Task.isCancelled, !loading else { return }
     loading = true
@@ -231,9 +216,6 @@ private final class LogPageReader {
   }
 }
 
-// MARK: - ExecutionLogList
-
-/// Both streams and stored items use reusable cells. Only open rows measure their JSON.
 final class ExecutionLogList: NativeSlot {
   struct Entry {
     let number: UInt64
@@ -241,7 +223,6 @@ final class ExecutionLogList: NativeSlot {
     let compact: String
     let pretty: String
   }
-
   let context: NativeViewContext
   private let stream: Bool
   private let message = NativeSlot(frame: .zero)
@@ -273,8 +254,7 @@ final class ExecutionLogList: NativeSlot {
   #endif
 
   init(stream: Bool, in context: NativeViewContext) {
-    self.stream = stream
-    self.context = context
+    (self.stream, self.context) = (stream, context)
     list = NativeListView(style: .plain, scrolls: true, rowHeight: .fixed(Self.collapsedHeight))
     super.init(frame: .zero)
     list.selectionMode = .none
@@ -303,17 +283,13 @@ final class ExecutionLogList: NativeSlot {
     columnView.append(list, share: 1)
     content = columnView
   }
-
-  @available(*, unavailable)
   required init?(coder: NSCoder) { nil }
-
   func follow(_ read: @escaping @MainActor () async -> Void) {
     attachmentDidChange = { [weak self] mounted in
       self?.watcher?.cancel()
       self?.watcher = mounted ? Task { await read() } : nil
     }
   }
-
   func showFailure(_ failure: String, retry: @escaping @MainActor () -> Void) {
     hasFailure = true
     let line = NativeStack(.horizontal, spacing: 8, insets: .init(10), alignment: .center)
@@ -325,13 +301,11 @@ final class ExecutionLogList: NativeSlot {
     message.content = line
     if entries.isEmpty { list.emptyView = nil }
   }
-
   func clearFailure() {
     hasFailure = false
     message.content = nil
     list.emptyView = storedEmpty
   }
-
   func replace(_ rows: [Entry]) {
     entries = rows
     entriesByNumber = Dictionary(
@@ -344,7 +318,6 @@ final class ExecutionLogList: NativeSlot {
       Task { [weak self] in self?.list.scrollToBottom() }
     }
   }
-
   private func height(for number: UInt64, width: CGFloat) -> CGFloat {
     guard opened.contains(number) else { return Self.collapsedHeight }
     if let cached = heights[number] { return cached }
@@ -353,7 +326,6 @@ final class ExecutionLogList: NativeSlot {
     heights[number] = measured
     return measured
   }
-
   private func cell(for number: UInt64) -> NativeView? {
     guard let entry = entriesByNumber[number] else { return nil }
     let expanded = opened.contains(entry.number)
@@ -378,7 +350,6 @@ final class ExecutionLogList: NativeSlot {
     }
     return column
   }
-
   private func toggle(_ number: UInt64) {
     guard entriesByNumber[number] != nil else { return }
     if !opened.insert(number).inserted { opened.remove(number) }
@@ -390,9 +361,7 @@ final class ExecutionLogList: NativeSlot {
   }
 }
 
-// MARK: - ExecutionStreamLogView
-
-/// One event from a session's stream, as it arrived.
+/// Live execution stream entry emitted for a session.
 nonisolated public struct ExecutionStreamEvent: Hashable, Sendable, Identifiable {
   /// Its place in the session's log, from 0.
   public var index: UInt64
@@ -408,18 +377,14 @@ nonisolated public struct ExecutionStreamEvent: Hashable, Sendable, Identifiable
 
   /// Creates a stream log event.
   public init(index: UInt64, receivedAt: Date, compact: String, pretty: String) {
-    self.index = index
-    self.receivedAt = receivedAt
-    self.compact = compact
+    (self.index, self.receivedAt, self.compact) = (index, receivedAt, compact)
     self.pretty = pretty
   }
 }
 
-/// What the execution logs show: the stored items, or the live stream's events.
 enum ExecutionLogMode: Hashable, CaseIterable {
   case items
   case stream
-
   var title: String {
     switch self {
     case .items: "Items"
@@ -428,14 +393,10 @@ enum ExecutionLogMode: Hashable, CaseIterable {
   }
 }
 
-/// The live stream's events for one session (the web's SSE view of its execution logs panel):
-/// numbered from the first kept, with the time each arrived, one line each until opened. New
-/// events are read every second and the list follows the newest.
 struct ExecutionStreamLogView {
   let sessionID: String
   let read: @MainActor (String, UInt64?) -> [ExecutionStreamEvent]
   static let limit = 500
-
   func makeView(in context: NativeViewContext) -> NativeView {
     let table = ExecutionLogList(stream: true, in: context)
     table.identify("execution-logs-stream")
@@ -460,7 +421,6 @@ struct ExecutionStreamLogView {
     }
     return table
   }
-
   static func merged(_ shown: [ExecutionStreamEvent], _ newer: [ExecutionStreamEvent])
     -> [ExecutionStreamEvent]
   {
@@ -468,10 +428,7 @@ struct ExecutionStreamLogView {
     let restarted = shown.last.map { first.index <= $0.index } ?? false
     return Array(((restarted ? [] : shown) + newer).suffix(limit))
   }
-
-  /// "14:03:27.512", in the reader's time zone.
   static func time(_ date: Date) -> String { timeFormatter.string(from: date) }
-
   private static let timeFormatter: DateFormatter = {
     let formatter = DateFormatter()
     formatter.locale = Locale(identifier: "en_US_POSIX")

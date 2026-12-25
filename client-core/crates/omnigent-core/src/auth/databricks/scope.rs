@@ -1,5 +1,4 @@
-//! Credential scopes: which saved grant a workspace URL uses. Port of `DatabricksCredentialScope`
-//! in `web/ios/Omnigent/DatabricksCredentialStore.swift`.
+//! Credential scopes: which saved grant a workspace URL uses.
 
 use url::Url;
 
@@ -10,14 +9,9 @@ use crate::auth::SecureStoreKey;
 use crate::auth::mode::ServerAuthentication;
 
 /// One saved grant: the normalized workspace origin, the optional `o=` id, and the client id.
-///
-/// Paths, host case and an explicit `:443` never create separate scopes; different `o=` values on
-/// one host always do.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct CredentialScope {
-    /// `https://<lowercase host>` with no port, path or trailing slash.
     workspace_origin: String,
-    /// The same origin as a URL (path `/`).
     origin_url: Url,
     client_id: String,
     workspace_id: Option<String>,
@@ -25,12 +19,8 @@ pub struct CredentialScope {
 
 impl CredentialScope {
     /// The scope for `workspace_url` under `configuration`.
-    ///
     /// # Errors
-    ///
-    /// [`DatabricksError::InvalidWorkspace`] unless the URL is `https` on a Databricks workspace
-    /// host with no userinfo and no port other than 443, and carries at most one `o=` whose value
-    /// is a non-empty ASCII decimal string.
+    /// [`DatabricksError::InvalidWorkspace`] unless the URL is `https` on a Databricks workspace host with no userinfo and no port other than 443, and carries at most one `o=` whose value is a non-empty ASCII decimal string.
     pub fn new(
         workspace_url: &Url,
         configuration: &OAuthConfiguration,
@@ -91,9 +81,7 @@ impl CredentialScope {
         self.workspace_id.as_deref()
     }
 
-    /// The Keychain account string. The origin is length-prefixed so no component can collide
-    /// with the separator. Scopes without `o=` keep the original (pre-`o=`) format byte for byte so
-    /// existing grants stay readable.
+    /// The Keychain account string.
     #[must_use]
     pub fn account(&self) -> String {
         let base = format!(
@@ -115,7 +103,6 @@ impl CredentialScope {
     }
 }
 
-/// The single `o=` value of `url`, if any.
 fn workspace_id(url: &Url) -> Result<Option<String>, DatabricksError> {
     let Some(raw) = url.query() else {
         return Ok(None);
@@ -128,7 +115,6 @@ fn workspace_id(url: &Url) -> Result<Option<String>, DatabricksError> {
     }
 }
 
-/// A non-empty string of ASCII digits. Workspace ids are never parsed as numbers.
 pub(super) fn is_decimal_id(value: &str) -> bool {
     !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit())
 }

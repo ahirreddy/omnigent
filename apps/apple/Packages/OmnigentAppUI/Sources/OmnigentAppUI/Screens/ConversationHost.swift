@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import Observation
 import OmnigentCoreFFI
@@ -7,15 +8,9 @@ import OmnigentTerminalStores
 import OmnigentTerminalUI
 import OmnigentUIComponents
 
-#if os(macOS)
-  import AppKit
-#else
-  import UIKit
-#endif
-
-final class ConversationHost: NativeLayoutView {
+final class ConversationHost: NativeSlot {
   private(set) var input: ConversationContainer
-  private let body = NativeSlot(frame: .zero)
+  private let body = NativeSlot(content: nil)
   private let display = NativeObservation()
   private let terminal = NativeObservation()
   private let running = NativeObservation()
@@ -40,18 +35,21 @@ final class ConversationHost: NativeLayoutView {
   #if DEBUG
     private var hooks: PerfConversationHooks?
   #endif
-
   init(_ input: ConversationContainer, in context: NativeViewContext) {
     self.input = input
     preferences = ComposerPreferencesReader(
       preferences: input.local.composerPreferences, defaults: context.settingsDefaults)
     super.init(frame: .zero)
-    addSubview(body)
     #if DEBUG
-      addSubview(
+      let root = NativeStack()
+      root.append(
         PerformanceHooks(PerfConversationHooks.names) { [weak self] name in
           self?.hooks?.perform(name)
-        })
+        }, fixed: 0)
+      root.append(body, share: 1)
+      content = root
+    #else
+      content = body
     #endif
     attachmentDidChange = { [weak self] visible in
       guard let self, attached != visible else { return }
@@ -70,21 +68,13 @@ final class ConversationHost: NativeLayoutView {
     }
     apply(input, in: context)
   }
-
   deinit { settings?.cancel() }
-
-  override func arrange(in rect: CGRect) { body.place(in: rect) }
-  override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
-    body.preferredSize(in: limit)
-  }
-
   func apply(_ next: ConversationContainer, in context: NativeViewContext) {
     input = next.keepingState(of: input)
     input.context = context
     input.context.presentationAnchor = self
     if attached { refresh() }
   }
-
   private func refresh() {
     let (chat, context) = (input, input.context)
     if context.isTabContentHidden {
@@ -103,22 +93,15 @@ final class ConversationHost: NativeLayoutView {
       sharing.update(ObjectIdentifier(share)) { _ in await share.load() }
     }
     taskList.update(chat.tasks.map(ObjectIdentifier.init)) { _ in await chat.tasks?.load() }
-    if let workspace = chat.workspace {
-      composer.searchMentions = ConversationContainer.mentionSearch(workspace)
-    } else {
-      composer.searchMentions = nil
-    }
+    composer.searchMentions = chat.workspace.map(ConversationContainer.mentionSearch)
     SessionToolsAdapter.watchForks(store, routes: chat.toolRoutes)
     tasks.update(chat, in: context)
     submission.bind {
       store.isRunning
     } update: { [weak self] running in
-      if running {
-        self?.modes.update(
-          { _ in await composer.watchRunningSubmissionModes() }, attached: true, in: context)
-      } else {
-        self?.modes.update(nil, attached: false, in: context)
-      }
+      var work: (@MainActor (Bool) async -> Void)?
+      if running { work = { _ in await composer.watchRunningSubmissionModes() } }
+      self?.modes.update(work, attached: running, in: context)
     }
     terminal.bind {
       chat.terminals?.terminals.harness
@@ -128,7 +111,6 @@ final class ConversationHost: NativeLayoutView {
     links.update(panel: chat.panel, conversation: store)
     observeDisplay(chat, in: updatePresentation(chat, in: context))
   }
-
   private func observeDisplay(_ chat: ConversationContainer, in values: NativeViewContext) {
     display.start {
       let state = chat.state
@@ -137,15 +119,13 @@ final class ConversationHost: NativeLayoutView {
       local.taskMarkerLinks = chat.taskMarkerLinks
       local.openDecisionBrowser = chat.decisionBrowserAction
       return (chat.screen(state), local, state.terminalAvailable, chat.composerWatch)
-    } deliver: { [weak self] result in
+    } deliver: { [weak self] screen, local, available, watchComposer in
       guard let self else { return }
-      let (screen, local, available, watchComposer) = result
       queue.update(chat, terminalAvailable: available, in: local)
       watch.update(watchComposer, attached: true, in: local)
       body.mount(screen, in: local)
     }
   }
-
   private func updatePresentation(_ chat: ConversationContainer, in context: NativeViewContext)
     -> NativeViewContext
   {
@@ -154,9 +134,7 @@ final class ConversationHost: NativeLayoutView {
       list.messages.append($0)
     }
     var values = context
-    #if os(macOS)
-      values.workspaceComposerOwner = store
-    #endif
+    values.setWorkspaceComposerOwner(store)
     media.update(
       &values, workspace: chat.workspace, viewer: chat.linkedWorkspace,
       conversation: store, report: report)
@@ -179,7 +157,6 @@ final class ConversationHost: NativeLayoutView {
     #endif
     return values
   }
-
   private func observeSession() {
     let (store, composer) = (input.conversation, input.conversation.composer)
     var initial = true
@@ -204,7 +181,6 @@ final class ConversationHost: NativeLayoutView {
       }
     }
   }
-
   private func stop() {
     guard active else { return }
     active = false
@@ -225,8 +201,6 @@ final class ConversationHost: NativeLayoutView {
   }
 }
 
-// MARK: - Harness Terminal
-
 struct ConversationHarnessTerminal: PageContent {
   let surface: TerminalSurfaceController?
   let harness: String?
@@ -235,19 +209,15 @@ struct ConversationHarnessTerminal: PageContent {
   var split: TerminalSplitPanes?
   var attachShell: @MainActor (String) -> TerminalSurfaceController? = { _ in nil }
   var report: @MainActor (String) -> Void = { _ in }
-
   var opener: TerminalLinkOpener?
-
   func makeView(in context: NativeViewContext) -> NativeView {
     let host = HarnessTerminalHost(frame: .zero)
     update(host, in: context)
     return host
   }
-
   func update(_ view: NativeView, in context: NativeViewContext) {
     (view as? HarnessTerminalHost)?.apply(self, in: context)
   }
-
   fileprivate var closePrompt: ShellClosePrompt {
     ShellClosePrompt(
       pending: NativeValue(get: { split?.closingShell }, set: { split?.closingShell = $0 }),
@@ -257,7 +227,6 @@ struct ConversationHarnessTerminal: PageContent {
         return [ShellCloseTarget(store: terminals, terminalID: id, name: name)]
       }, close: closeShell)
   }
-
   private func closeShell(_ id: String) {
     guard let store = terminals?.terminals else { return }
     split?.closingShell = nil
@@ -280,7 +249,6 @@ private final class HarnessTerminalHost: NativeSlot {
   private var focusTask: Task<Void, Never>?
   private var input: ConversationHarnessTerminal?
   private var context = NativeViewContext()
-
   override init(frame: CGRect) {
     super.init(frame: frame)
     attachmentDidChange = { [weak self] attached in
@@ -295,10 +263,8 @@ private final class HarnessTerminalHost: NativeSlot {
       }
     }
   }
-
   func apply(_ input: ConversationHarnessTerminal, in context: NativeViewContext) {
-    self.input = input
-    self.context = context
+    (self.input, self.context) = (input, context)
     let split = input.split
     changes.start {
       (split?.state, input.terminals?.terminals.rows.map(\.terminal.id), split?.closingShell)
@@ -321,8 +287,7 @@ private final class HarnessTerminalHost: NativeSlot {
       }
       let selected = snapshot.0?.focused ?? .agent
       let layout = TerminalSplitView(
-        state: snapshot.0,
-        resize: { split?.resize(at: $0, to: $1) },
+        state: snapshot.0, resize: { split?.resize(at: $0, to: $1) },
         updatePane: { view, key, values in
           (view as? HarnessPane)?.update(key, input: input, selected: selected, in: values)
         },
@@ -341,22 +306,19 @@ private final class HarnessTerminalHost: NativeSlot {
       focusedPane = selected
     }
   }
-
   private func showPlaceholder(_ input: ConversationHarnessTerminal, in context: NativeViewContext)
   {
-    splitView = nil
-    focusedPane = nil
+    (splitView, focusedPane) = (nil, nil)
     let body = NativeStack()
     body.append(TerminalPlaceholderView(harness: input.harness).makeView(in: context), share: 1)
     if let error = input.error {
       body.append(
         contentCaption(
           String(describing: error), symbol: "exclamationmark.triangle",
-          in: context, color: .systemRed))
+          in: context, color: .errorRed))
     }
     content = body
   }
-
   private func focus(_ key: TerminalPaneKey) {
     focusTask?.cancel()
     focusTask = Task { [weak self] in
@@ -373,16 +335,15 @@ private final class HarnessTerminalHost: NativeSlot {
 private final class HarnessPane: NativeSlot {
   private let focus = NativeObservation()
   private weak var controller: TerminalSurfaceController?
-
   func update(
     _ key: TerminalPaneKey, input: ConversationHarnessTerminal,
     selected: TerminalPaneKey, in context: NativeViewContext
   ) {
-    let next: TerminalSurfaceController?
-    switch key {
-    case .agent: next = input.surface
-    case .shell(let id): next = controller ?? input.attachShell(id)
-    }
+    let next: TerminalSurfaceController? =
+      switch key {
+      case .agent: input.surface
+      case .shell(let id): controller ?? input.attachShell(id)
+      }
     if next !== controller || content == nil {
       controller = next
       focus.cancel()
@@ -409,12 +370,9 @@ private final class HarnessPane: NativeSlot {
   }
 }
 
-// MARK: - Claude Terminal Queue
-
 struct ClaudeTerminalQueue: Equatable {
   let ids: [String]
   let canSubmit: Bool
-
   init(screen: String, pending: [HarnessQueueItem]) {
     var faint = false
     let rendered = screen.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
@@ -425,8 +383,7 @@ struct ClaudeTerminalQueue: Equatable {
       lines[top].elementsEqual(lines[bottom]),
       let hint = Self.actionHintStart(in: lines[..<top.lowerBound])
     else {
-      ids = []
-      canSubmit = false
+      (ids, canSubmit) = ([], false)
       return
     }
     let editor = top.upperBound..<bottom.lowerBound
@@ -446,11 +403,9 @@ struct ClaudeTerminalQueue: Equatable {
     ids = Array(matches.reversed())
     canSubmit = empty && !ids.isEmpty && ids == pending.map(\.id)
   }
-
   private struct ScreenLine {
     var text = ""
     var regular = ""
-
     init(_ line: Substring, faint: inout Bool) {
       var start = line.startIndex
       for control in line.matches(
@@ -471,7 +426,6 @@ struct ClaudeTerminalQueue: Equatable {
       text = text.trimmingCharacters(in: .whitespaces)
     }
   }
-
   private static func isPlaceholder(_ prompt: [String], in rows: ArraySlice<ScreenLine>) -> Bool {
     let placeholder = "❯ Press up to edit queued messages"
     let line = prompt.first?.split(whereSeparator: \.isWhitespace).joined(separator: " ") ?? ""
@@ -483,7 +437,6 @@ struct ClaudeTerminalQueue: Equatable {
     let regular = rows.map(\.regular).joined().filter { !$0.isWhitespace }
     return ["", "❯", "P", "❯P"].contains(regular)
   }
-
   private static func actionHintStart(in lines: ArraySlice<String>) -> Int? {
     let hint = "ctrl+x ctrl+s to send now"
     guard let latestPrompt = lines.lastIndex(where: { $0.hasPrefix("❯") }) else { return nil }
@@ -493,12 +446,8 @@ struct ClaudeTerminalQueue: Equatable {
       return displayEnd(of: hint, in: lines[index...].prefix { !$0.isEmpty }) != nil
     }
   }
-
   private static func displays<Lines: Collection>(_ text: String, over lines: Lines) -> Bool
-  where Lines.Element == String {
-    displayEnd(of: text, in: lines) == lines.endIndex
-  }
-
+  where Lines.Element == String { displayEnd(of: text, in: lines) == lines.endIndex }
   private static func displayEnd<Lines: Collection>(
     of text: String, in lines: Lines
   ) -> Lines.Index? where Lines.Element == String {
@@ -513,11 +462,8 @@ struct ClaudeTerminalQueue: Equatable {
     }
     return nil
   }
-
   private static func lastRule(in lines: ArraySlice<String>) -> Range<Int>? {
-    func isSegment(_ line: String) -> Bool {
-      !line.isEmpty && line.allSatisfy { $0 == "─" }
-    }
+    func isSegment(_ line: String) -> Bool { !line.isEmpty && line.allSatisfy { $0 == "─" } }
     guard let last = lines.lastIndex(where: isSegment) else { return nil }
     var first = last
     while first > lines.startIndex && isSegment(lines[first - 1]) { first -= 1 }
@@ -536,14 +482,12 @@ final class NativeQueueReader {
   private let watch = VisibleActivity()
   private let changes = NativeObservation()
   private var active: Read?
-
   private struct Read: Equatable {
     let owner: ObjectIdentifier
     let running: Bool
     let waiting: Bool
     let reconnections: Int
   }
-
   func update(_ chat: ConversationContainer, terminalAvailable: Bool, in context: NativeViewContext)
   {
     changes.bind { () -> Read? in
@@ -573,7 +517,6 @@ final class NativeQueueReader {
         }, attached: true, in: context)
     }
   }
-
   func stop() {
     changes.cancel()
     active = nil
@@ -599,7 +542,6 @@ extension ConversationContainer {
       await composer.refreshNativeQueue()
     }
   }
-
   func pendingSubmission(for rowID: String) -> PendingSubmission? {
     let composer = conversation.composer
     guard isSessionOwner, !ComposerAdapter.isReadOnly(conversation),
@@ -620,7 +562,6 @@ extension ConversationContainer {
       composerActions.extras.startHarnessQueue?(action)
     }
   }
-
   private func submissionBlocker(
     _ queue: HarnessQueue, input: HarnessQueueItem, action: String?
   ) -> String? {
@@ -634,7 +575,6 @@ extension ConversationContainer {
     return queue.scope == "pending"
       ? terminalBlocker(queue) : "Waiting for the agent to allow Submit now"
   }
-
   private func terminalBlocker(_ queue: HarnessQueue) -> String? {
     guard usesClaudeTerminal else { return "This host doesn’t offer Submit now" }
     let presentation = local.legacyQueue
@@ -646,7 +586,6 @@ extension ConversationContainer {
     return presentation.visible?.ids == queue.items.map(\.id)
       ? "Waiting for an empty terminal prompt" : "Waiting for Claude to confirm the queue"
   }
-
   private func terminalSubmission(_ presentation: ClaudeQueuePresentation) -> String? {
     let composer = conversation.composer
     guard isSessionOwner, ComposerAdapter.availability(conversation).reason == nil,
@@ -657,7 +596,6 @@ extension ConversationContainer {
     else { return nil }
     return visible.ids.first
   }
-
   func nativeQueueActions(_ extras: ComposerExtraActions, _ presentation: ClaudeQueuePresentation)
     -> ComposerExtraActions
   {
@@ -677,23 +615,20 @@ extension ConversationContainer {
     }
     return actions
   }
-
   private var usesClaudeTerminal: Bool {
     let settings = conversation.header?.settings
     let config = conversation.composer.configuration
     return [settings?.harness, settings?.wrapper, config?.harness, config?.wrapper].contains(
       "claude-native")
   }
-
   func legacyClaudeQueue() -> ClaudeTerminalQueue? {
     guard let queue = conversation.composer.nativeQueue, queue.scope == "pending",
       !queue.items.isEmpty, usesClaudeTerminal,
-      let surface = harnessSurface, case .attached = surface.connection?.state
+      let surface = harnessSurface, case .attached = surface.connection?.state,
+      let screen = surface.styledScreenTailForQueue()
     else { return nil }
-    guard let screen = surface.styledScreenTailForQueue() else { return nil }
     return ClaudeTerminalQueue(screen: screen, pending: queue.items)
   }
-
   func applyTerminalQueue(
     _ presentation: ClaudeQueuePresentation, to state: inout ComposerViewState
   ) {
@@ -703,8 +638,7 @@ extension ConversationContainer {
     let action = state.isReadOnly ? nil : terminalSubmission(presentation)
     state.harnessQueue = state.harnessQueue.map { row in
       HarnessQueuedPrompt(
-        id: row.id, text: row.text,
-        action: action == row.id ? row.id : nil,
+        id: row.id, text: row.text, action: action == row.id ? row.id : nil,
         isQueued: row.isQueued || queue.ids.contains(row.id))
     }
   }

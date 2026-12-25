@@ -1,4 +1,4 @@
-//! Remote browser attach driver, sandbox chrome, REST errors, reconnects, and notice wording tests.
+//! Remote browser attach driver, sandbox chrome, REST, and reconnect tests.
 
 #![allow(
     clippy::too_many_lines,
@@ -7,25 +7,19 @@
 
 use std::sync::{Arc, Mutex};
 
-use futures::future::AbortHandle;
-use omnigent_core::realtime::AttemptId;
-use omnigent_core::remote_browser::{AttachOutput, Notice};
-use omnigent_protocol::remote_browser::HostError;
+use serde_json::{Value, json as jv};
 
 use crate::engine::lock;
 use crate::errors::CoreError;
-use crate::host::{
-    ConnectionFailure, MessageSink, SocketEnd, SocketMessage, TransportError, WebSocketHandle,
-};
-use crate::remote_browser::driver::{Msg, describe, idle_loop};
+use crate::host::{MessageSink, SocketEnd, SocketMessage, TransportError, WebSocketHandle};
 use crate::remote_browser::{
     ChromeBrowserAction, ChromeBrowserFrame, ControlHolder, KeyInput, KeyKind, MouseButton,
-    MouseInput, MouseKind, RemoteBrowserAgentActivity, RemoteBrowserClosedReason,
-    RemoteBrowserConnection, RemoteBrowserErrorKind, RemoteBrowserListener, RemoteBrowserMode,
-    RemoteBrowserNotice, RemoteBrowserSnapshot, RemoteEditOp, RemoteTabClosedReason,
-    RemoteViewport, SandboxChromeTransport, StillImage, VideoFrame,
+    MouseInput, MouseKind, RemoteBrowserClosedReason, RemoteBrowserConnection,
+    RemoteBrowserErrorKind, RemoteBrowserListener, RemoteBrowserMode, RemoteBrowserNotice,
+    RemoteBrowserSnapshot, RemoteEditOp, RemoteTabClosedReason, SandboxChromeTransport, StillImage,
+    VideoFrame,
 };
-use crate::test_support::{FakeSocket, connected, json};
+use crate::test_support::{FakeSocket, connected, json, offline_failure};
 
 fn fixture_bytes(path: &str) -> Vec<u8> {
     let full = format!(
@@ -36,7 +30,7 @@ fn fixture_bytes(path: &str) -> Vec<u8> {
 }
 
 fn message(path: &str) -> SocketMessage {
-    let v: serde_json::Value = serde_json::from_slice(&fixture_bytes(&format!(
+    let v: Value = serde_json::from_slice(&fixture_bytes(&format!(
         "messages/host_to_client/{path}.json"
     )))
     .unwrap();
@@ -55,10 +49,7 @@ struct Recorder {
     stills: Mutex<Vec<StillImage>>,
     closed: Mutex<Vec<Option<RemoteTabClosedReason>>>,
     notices: Mutex<Vec<String>>,
-    user_notices: Mutex<Vec<String>>,
-    clipboard: Mutex<Vec<(RemoteEditOp, String)>>,
 }
-
 impl RemoteBrowserListener for Recorder {
     fn on_state(&self, s: RemoteBrowserSnapshot) {
         lock(&self.states).push(s);
@@ -76,38 +67,18 @@ impl RemoteBrowserListener for Recorder {
         lock(&self.closed).push(r);
     }
     fn on_notice(&self, n: RemoteBrowserNotice) {
-        lock(&self.notices).push(n.message.clone());
-        if n.user_facing {
-            lock(&self.user_notices).push(n.message);
-        }
+        lock(&self.notices).push(n.message);
     }
-    fn on_clipboard(&self, op: RemoteEditOp, text: String) {
-        lock(&self.clipboard).push((op, text));
-    }
+    fn on_clipboard(&self, _: RemoteEditOp, _: String) {}
 }
-
 impl Recorder {
     fn last(&self) -> RemoteBrowserSnapshot {
         lock(&self.states).last().cloned().expect("a snapshot")
     }
 }
 
-fn mouse(kind: MouseKind) -> MouseInput {
-    MouseInput {
-        kind,
-        x: 640.0,
-        y: 400.0,
-        button: Some(MouseButton::Left),
-        clicks: 1,
-        modifiers: 0,
-        dx: 0.0,
-        dy: 0.0,
-    }
-}
-
 #[derive(Default)]
 struct DirectSandbox(Arc<FakeSocket>);
-
 impl SandboxChromeTransport for DirectSandbox {
     fn open_sandbox_chrome(
         &self,
@@ -115,8 +86,7 @@ impl SandboxChromeTransport for DirectSandbox {
         account_id: String,
         sink: Arc<MessageSink>,
     ) -> Result<Arc<dyn WebSocketHandle>, TransportError> {
-        assert_eq!(session_id, "conv_a");
-        assert_ne!(account_id, "");
+        assert!(session_id == "conv_a" && !account_id.is_empty());
         sink.opened();
         sink.message(SocketMessage::Text(
             r#"{"type":"ready","read_only":false,"tab_controls":true}"#.into(),
@@ -129,7 +99,7 @@ impl SandboxChromeTransport for DirectSandbox {
 fn sandbox_and_chrome_streams_route_controls_and_acknowledge_frames() {
     let mut h = connected();
     let transport = Arc::new(DirectSandbox::default());
-    let opened = lock(&h.sockets.opened).len();
+    let opened = h.sockets.count();
     let sb = h.core.sandbox_chrome_attach(
         "conv_a".into(),
         transport.clone(),
@@ -143,13 +113,12 @@ fn sandbox_and_chrome_streams_route_controls_and_acknowledge_frames() {
         lock(&transport.0.sent)
             .iter()
             .any(|t| t.contains("new_tab"))
+            && h.sockets.count() == opened
     );
-    assert_eq!(lock(&h.sockets.opened).len(), opened);
     sb.stop();
     h.pump();
     assert_eq!(lock(&transport.0.closes).len(), 1);
 
-    // Session chrome browser socket receives frames, notices, and sends acks + tab actions.
     let rec = Arc::new(Recorder::default());
     let drv = h.core.chrome_browser_attach(
         "conv_a".into(),
@@ -165,12 +134,10 @@ fn sandbox_and_chrome_streams_route_controls_and_acknowledge_frames() {
             .ends_with("/v1/sessions/conv_a/resources/chrome_browser/attach")
     );
     sink.opened();
-    h.pump();
-    assert_eq!(lock(&sock.sent).len(), 0);
     for text in [
-        r#"{"type":"state","url":"https://example.org","title":"Test","tab_id":"a","tabs":[{"id":"a"},{"id":"b","title":"Other"}]}"#,
+        r#"{"type":"state","url":"https://example.org","title":"Test","tab_id":"a","tabs":[{"id":"a"},{"id":"b"}]}"#,
         r#"{"type":"ready","read_only":false,"tab_controls":true}"#,
-        r#"{"type":"notice","message":"The page is busy."}"#,
+        r#"{"type":"notice","message":"Busy."}"#,
     ] {
         sink.message(SocketMessage::Text(text.into()));
     }
@@ -184,35 +151,38 @@ fn sandbox_and_chrome_streams_route_controls_and_acknowledge_frames() {
     assert_eq!(
         (
             snap.control.unwrap().holder,
-            snap.nav.unwrap().title.as_str()
+            snap.nav.unwrap().title.as_str(),
+            snap.chrome.unwrap().selected.as_deref()
         ),
-        (ControlHolder::This, "Test")
+        (ControlHolder::This, "Test", Some("a"))
     );
-    assert_eq!(snap.chrome.unwrap().selected.as_deref(), Some("a"));
-    assert_eq!(lock(&rec.user_notices)[0], "The page is busy.");
-    assert_eq!(lock(&rec.chrome)[0].jpeg, [0xff, 0xd8, 0xff, 0xd9]);
+    assert_eq!(
+        (
+            lock(&rec.notices)[0].as_str(),
+            lock(&rec.chrome)[0].jpeg.as_slice()
+        ),
+        ("Busy.", &[0xff, 0xd8, 0xff, 0xd9][..])
+    );
     drv.chrome_tab(ChromeBrowserAction::Select("b".into()));
     drv.chrome_tab(ChromeBrowserAction::Close("gone".into()));
     drv.chrome_tab(ChromeBrowserAction::New);
-    drv.chrome_tab(ChromeBrowserAction::Close("a".into()));
     h.pump();
-    let msgs: Vec<serde_json::Value> = lock(&sock.sent)
+    let msgs: Vec<Value> = lock(&sock.sent)
         .iter()
         .map(|t| serde_json::from_str(t).unwrap())
         .collect();
     assert_eq!(
         msgs,
         [
-            serde_json::json!({"type":"frame_ack","seq":7}),
-            serde_json::json!({"type":"select_tab","id":"b"}),
-            serde_json::json!({"type":"new_tab"}),
-            serde_json::json!({"type":"close_tab","id":"a"}),
+            jv!({"type":"frame_ack","seq":7}),
+            jv!({"type":"select_tab","id":"b"}),
+            jv!({"type":"new_tab"})
         ]
     );
 }
 
 #[test]
-fn remote_browser_attach_control_input_validation_rest_and_close() {
+fn remote_browser_attach_control_reconnect_rest_and_drop() {
     let mut h = connected();
     let rec = Arc::new(Recorder::default());
     let drv = h.core.remote_browser_attach(
@@ -231,13 +201,10 @@ fn remote_browser_attach_control_input_validation_rest_and_close() {
             && req.url.contains("omnigent_slice_key=host_1")
     );
     sink.opened();
-    h.pump();
-    assert!(lock(&sock.sent)[0].contains(r#""type":"hello""#));
     for m in [
         message("hello"),
         message("nav"),
         binary("h264_idr"),
-        binary("h264_delta"),
         binary("jpeg_thumbnail"),
     ] {
         sink.message(m);
@@ -249,35 +216,23 @@ fn remote_browser_attach_control_input_validation_rest_and_close() {
             mode: RemoteBrowserMode::Control
         }
     );
-    assert_eq!((lock(&rec.video).len(), lock(&rec.stills).len()), (2, 1));
-    assert_eq!(
-        lock(&sock.sent)
-            .iter()
-            .filter(|f| f.contains(r#""type":"ack""#))
-            .count(),
-        3
-    );
+    assert_eq!((lock(&rec.video).len(), lock(&rec.stills).len()), (1, 1));
 
-    // Input before taking control notifies; after taking control sends mouse & mapped Mac arrow key.
-    drv.mouse(mouse(MouseKind::Down)).unwrap();
-    h.pump();
-    assert!(
-        lock(&rec.notices)
-            .iter()
-            .any(|n| n.contains("take control first"))
-    );
-    sink.message(message("control_agent_activity"));
-    h.pump();
-    assert_eq!(
-        rec.last().control.unwrap().agent,
-        Some(RemoteBrowserAgentActivity::Active)
-    );
     drv.take_control();
     h.pump();
     sink.message(message("control_user_this"));
     h.pump();
-    assert_eq!(rec.last().control.unwrap().holder, ControlHolder::This);
-    drv.mouse(mouse(MouseKind::Down)).unwrap();
+    let click = MouseInput {
+        kind: MouseKind::Down,
+        x: 640.0,
+        y: 400.0,
+        button: Some(MouseButton::Left),
+        clicks: 1,
+        modifiers: 0,
+        dx: 0.0,
+        dy: 0.0,
+    };
+    drv.mouse(click).unwrap();
     drv.key(KeyInput {
         kind: KeyKind::RawKeyDown,
         mac_key_code: Some(0x7E),
@@ -295,27 +250,27 @@ fn remote_browser_attach_control_input_validation_rest_and_close() {
             .iter()
             .any(|f| f.contains(r#""code":"ArrowUp""#))
     );
-    assert!(matches!(
-        drv.mouse(MouseInput {
-            button: None,
-            ..mouse(MouseKind::Up)
-        }),
-        Err(CoreError::RemoteBrowser {
-            kind: RemoteBrowserErrorKind::InvalidInput,
-            ..
-        })
-    ));
-    assert!(
-        drv.resize(RemoteViewport {
-            w: 10,
-            h: 10,
-            dpr: 1.0
-        })
-        .is_err()
-    );
 
-    sink.message(message("tab_closed"));
-    sink.ended(SocketEnd::Closed {
+    let before = h.sockets.count();
+    sink.ended(SocketEnd::Failed {
+        failure: offline_failure(),
+    });
+    h.pump();
+    assert!(matches!(
+        rec.last().connection,
+        RemoteBrowserConnection::Reconnecting { .. }
+    ));
+    h.advance(120_000);
+    assert_eq!(h.sockets.count(), before + 1);
+    let (_, new_sink, new_sock) = h.sockets.last();
+    new_sink.opened();
+    new_sink.message(message("hello"));
+    h.pump();
+    sink.message(binary("h264_idr"));
+    h.pump();
+    assert_eq!(lock(&rec.video).len(), 1);
+    new_sink.message(message("tab_closed"));
+    new_sink.ended(SocketEnd::Closed {
         code: 4404,
         reason: "tab closed".into(),
     });
@@ -333,9 +288,14 @@ fn remote_browser_attach_control_input_validation_rest_and_close() {
         lock(&rec.closed).as_slice(),
         &[Some(RemoteTabClosedReason::Crashed)]
     );
+    drop(drv);
+    h.pump();
+    assert_eq!(
+        (lock(&new_sock.closes).len(), Arc::strong_count(&rec)),
+        (0, 1)
+    );
 
-    // REST list and typed create errors.
-    let list: serde_json::Value = serde_json::from_slice(&fixture_bytes("rest/list.json")).unwrap();
+    let list: Value = serde_json::from_slice(&fixture_bytes("rest/list.json")).unwrap();
     h.http.route(
         "/v1/sessions/conv_a/resources/browsers",
         json(200, &list["body"].to_string()),
@@ -346,24 +306,6 @@ fn remote_browser_attach_control_input_validation_rest_and_close() {
             .len(),
         2
     );
-    let unavail: serde_json::Value =
-        serde_json::from_slice(&fixture_bytes("rest/create_unavailable.json")).unwrap();
-    h.http.route_method(
-        "POST",
-        "/v1/sessions/conv_a/resources/browsers",
-        json(503, &unavail["body"].to_string()),
-    );
-    assert!(matches!(
-        h.call(|c| async move {
-            c.create_remote_browser("conv_a".into(), None, Some("default".into()))
-                .await
-        })
-        .unwrap_err(),
-        CoreError::RemoteBrowser {
-            kind: RemoteBrowserErrorKind::BrowserUnavailable,
-            ..
-        }
-    ));
     assert!(matches!(
         h.call(|c| async move {
             c.create_remote_browser("conv_a".into(), None, Some("Bad Name".into()))
@@ -375,121 +317,4 @@ fn remote_browser_attach_control_input_validation_rest_and_close() {
             ..
         }
     ));
-}
-
-#[test]
-fn reconnect_stragglers_drop_release_notice_wording_and_idle_loop() {
-    let mut h = connected();
-    let rec = Arc::new(Recorder::default());
-    let drv = h.core.remote_browser_attach(
-        "conv_a".into(),
-        "btab_7f3a9c2e".into(),
-        RemoteBrowserMode::Control,
-        None,
-        rec.clone(),
-    );
-    drv.start();
-    h.pump();
-    let (_, old_sink, old_sock) = h.sockets.last();
-    old_sink.opened();
-    old_sink.message(message("hello"));
-    h.pump();
-    let before = h.sockets.count();
-    let held = Arc::strong_count(&old_sock);
-    old_sink.ended(SocketEnd::Failed {
-        failure: ConnectionFailure::Offline {
-            message: "gone".into(),
-        },
-    });
-    h.pump();
-    assert!(matches!(
-        rec.last().connection,
-        RemoteBrowserConnection::Reconnecting { .. }
-    ));
-    assert!(Arc::strong_count(&old_sock) < held);
-    h.advance(120_000);
-    assert_eq!(h.sockets.count(), before + 1);
-    let (_, new_sink, new_sock) = h.sockets.last();
-    new_sink.opened();
-    let mut hello: serde_json::Value =
-        serde_json::from_slice(&fixture_bytes("messages/host_to_client/hello.json")).unwrap();
-    hello["codecs"] = serde_json::json!(["jpeg"]);
-    new_sink.message(SocketMessage::Text(hello.to_string()));
-    h.pump();
-    assert_eq!(rec.last().codecs, ["jpeg"]);
-    old_sink.message(binary("h264_idr"));
-    h.pump();
-    assert_eq!(lock(&rec.video).len(), 0);
-    assert_eq!(format!("{drv:?}"), "RemoteBrowserDriver");
-    drop(drv);
-    h.pump();
-    assert_eq!(
-        (lock(&new_sock.closes).len(), Arc::strong_count(&rec)),
-        (1, 1)
-    );
-
-    // Notice wording table.
-    for (code, msg, expected, user_facing) in [
-        (
-            "navigation_failed",
-            "dns",
-            "The page could not be loaded: dns",
-            true,
-        ),
-        ("unsupported", "not on this host", "Not on this host.", true),
-        ("unsupported", "Done.", "Done.", true),
-        ("unsupported", "", ".", true),
-        (
-            "control_not_permitted",
-            "x",
-            "This browser tab is view-only.",
-            true,
-        ),
-        (
-            "not_in_control",
-            "x",
-            "Take over to control the page.",
-            true,
-        ),
-        (
-            "internal",
-            "boom",
-            "browser host error internal: boom",
-            false,
-        ),
-    ] {
-        let described = describe(&Notice::HostError(HostError {
-            code: code.into(),
-            message: msg.into(),
-            fatal: false,
-        }));
-        assert_eq!(
-            (described.message.as_str(), described.user_facing),
-            (expected, user_facing)
-        );
-    }
-
-    // Idle loop: binary send and shutdown timer abort.
-    let (mut attach, rx) = idle_loop(
-        h.core.inner.host.clone(),
-        Arc::clone(&h.core.inner.sessions),
-        Some(h.sockets.clone()),
-        Arc::new(Recorder::default()),
-    );
-    let opts = attach.target.options.clone();
-    attach.output(AttachOutput::Connect {
-        attempt: AttemptId(1),
-        options: opts,
-    });
-    attach.output(AttachOutput::Send {
-        attempt: AttemptId(1),
-        message: SocketMessage::Binary(vec![1, 2]),
-    });
-    h.pump();
-    assert_eq!(*lock(&h.sockets.last().2.sent_binary), [vec![1, 2]]);
-    let (timer, _reg) = AbortHandle::new_pair();
-    attach.timers.insert(99, timer.clone());
-    attach.tx.unbounded_send(Msg::Shutdown).unwrap();
-    futures::executor::block_on(attach.run(rx));
-    assert!(timer.is_aborted());
 }

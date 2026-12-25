@@ -12,23 +12,16 @@ public import UserNotifications
 public final class SupervisionConnections {
   /// The app's registry.
   public static let shared = SupervisionConnections()
-
-  private struct Entry {
-    weak var connection: ConnectionStore?
-  }
-
+  private struct Entry { weak var connection: ConnectionStore? }
   private var entries: [String: Entry] = [:]
-
   /// Creates an empty registry.
   public init() {}
-
   /// Records that `connection` is signed in to its server.
   public func register(_ connection: ConnectionStore) {
     guard let server = connection.supervisedServerURL else { return }
     entries = entries.filter { $0.value.connection != nil && $0.value.connection !== connection }
     entries[Self.key(server)] = Entry(connection: connection)
   }
-
   /// The signed-in connection to `serverURL`, if a window or scene has one.
   public func connection(for serverURL: String) -> ConnectionStore? {
     guard let connection = entries[Self.key(serverURL)]?.connection,
@@ -36,26 +29,21 @@ public final class SupervisionConnections {
     else { return nil }
     return connection
   }
-
   /// The servers with a signed-in connection, for the pairing code.
   public var serverURLs: [String] {
     entries.values.compactMap { $0.connection?.supervisedServerURL }.sorted()
   }
-
   /// The signed-in connections, one per server, by server URL; for Settings' server picker.
   public var connections: [ConnectionStore] {
     entries.keys.sorted().compactMap { connection(for: $0) }
   }
-
-  /// ``connections``, registering `scene` first when it is signed in but its scene hasn't
-  /// registered it yet.
+  /// ``connections``, registering `scene` first if it is signed in and not yet registered.
   public func connections(including scene: ConnectionStore?) -> [ConnectionStore] {
     if let scene, let server = scene.supervisedServerURL, connection(for: server) == nil {
       register(scene)
     }
     return connections
   }
-
   static func key(_ serverURL: String) -> String { normalizedServerURL(serverURL) }
 }
 
@@ -71,7 +59,6 @@ public enum SupervisionNotificationCategories {
           hiddenPreviewsBodyPlaceholder: "Omnigent request", options: [])
       })
   }
-
   static func action(for action: SupervisionAction, in category: SupervisionCategory)
     -> UNNotificationAction
   {
@@ -95,8 +82,6 @@ public enum SupervisionNotificationCategories {
   }
 }
 
-// MARK: - Mac Shared Workspace
-
 #if os(macOS)
   extension SupervisionConnections {
     /// Shares the selected window's live account until it disconnects or changes.
@@ -116,8 +101,7 @@ public enum SupervisionNotificationCategories {
       }
       let chrome = MacSandboxChrome.installed(core: core)
       return MacPhoneRelay.Workspace(
-        available: available,
-        sandbox: chrome.map { ($0, account.accountId) },
+        available: available, sandbox: chrome.map { ($0, account.accountId) },
         authorize: { kind, request in
           guard available() else { throw CoreError.InvalidState(message: "Mac sharing ended.") }
           let coreKind: PairedRequestKind =

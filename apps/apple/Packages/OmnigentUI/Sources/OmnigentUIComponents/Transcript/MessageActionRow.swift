@@ -1,5 +1,5 @@
-import OmnigentCoreFFI
 import Foundation
+import OmnigentCoreFFI
 import OmnigentPlatform
 
 #if os(macOS)
@@ -9,7 +9,6 @@ import OmnigentPlatform
 #endif
 
 extension NativeViewContext {
-  /// Controls outside a message host are visible by default.
   var messageActionsRevealed: Bool {
     get { self[MessageActionsRevealedOption.self] }
     set { self[MessageActionsRevealedOption.self] = newValue }
@@ -20,30 +19,18 @@ extension NativeViewContext {
   }
 }
 
-/// One action on a message, shared by the action row, the context menu and VoiceOver.
 struct MessageActionItem: Identifiable {
-  /// Which action.
   enum Kind: String {
     case copy, edit, fork, link, reply, askSideChat
   }
-
   let kind: Kind
-  /// The button and VoiceOver title.
   let title: String
-  /// The context-menu title.
   let menuTitle: String
   let systemImage: String
-  /// The row button's accessibility identifier.
   let identifier: String
-  /// Why the action does not apply; it then shows disabled with this as its tooltip and subtitle.
   var unavailableReason: String?
   let perform: @MainActor () -> Void
-
   var id: Kind { kind }
-
-  /// Copy (when the message has text), Edit and resend (the viewer's own sent message, when the
-  /// composer can take it), Fork from here (a settled assistant message with a response, when
-  /// the host can fork) and Copy link (when the host has links), in row order.
   static func items(
     for row: Row, actions: ConversationActions, copy: CopyAction = CopyAction(presenter: nil)
   ) -> [Self] {
@@ -62,7 +49,6 @@ struct MessageActionItem: Identifiable {
           kind: .edit, title: "Edit and resend", menuTitle: "Edit and Resend",
           systemImage: "pencil", identifier: "message-edit-\(row.id)", perform: { edit(row) }))
     }
-    // A session that can't be forked keeps the action, disabled with the reason (as the web).
     let reason = actions.forkFrom == nil ? actions.forkUnavailableReason : nil
     if actions.forkFrom != nil || reason != nil, isForkPoint(row) {
       let fork = actions.forkFrom
@@ -81,9 +67,6 @@ struct MessageActionItem: Identifiable {
     }
     return items
   }
-
-  /// Reply and Ask in side chat with the whole message quoted: touch has no selection popup,
-  /// so the message's context menu offers them (the web's selection popup actions).
   static func quoteItems(for row: Row, actions: ConversationActions) -> [Self] {
     let text = row.text.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !text.isEmpty, !row.isStreaming else { return [] }
@@ -103,39 +86,30 @@ struct MessageActionItem: Identifiable {
     }
     return items
   }
-
-  /// A message Edit and resend can copy, as on the web: one the server has (not a message still
-  /// being sent), with text, written by the viewer or by no one in particular.
   static func isEditable(_ row: Row, viewerID: String?) -> Bool {
     row.role == .user && row.startupDelivery == nil && !row.isEphemeral && !row.isStreaming
       && row.activity == nil
       && !row.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
       && (row.author == nil || row.author == viewerID)
   }
-
-  /// A conversation can be forked after a settled assistant message that belongs to a response.
   static func isForkPoint(_ row: Row) -> Bool {
     row.role == .assistant && !row.isStreaming && !row.isEphemeral && row.responseId != nil
   }
 }
 
-/// Message actions and timestamp. The host controls visibility without moving the text.
 struct MessageActionRow {
   static let awaitingTitle: LocalizedStringResource =
     "The agent will read this after its current step"
-
   static func awaitingCaption(locale: Locale, reason: String?) -> String {
     var resource = awaitingTitle
     resource.locale = locale
     let caption = String(localized: resource)
     return reason.map { "\(caption) · \($0)" } ?? caption
   }
-
   let row: Row
   let actions: ConversationActions
   var timestamp: Date?
   var focus: NativeValue<Bool>
-
   func makeView(in context: NativeViewContext) -> NativeView {
     let area = NativeStack(.vertical, spacing: Theme.Spacing.tiny, alignment: .end)
     let items = MessageActionItem.items(
@@ -144,7 +118,6 @@ struct MessageActionRow {
     if sent != nil { area.append(pendingNote(in: context)) }
     return appendControls(to: area, items: items, sent: sent, in: context)
   }
-
   private func pendingNote(in context: NativeViewContext) -> NativeView {
     let submission = actions.pendingSubmission?(row.id)
     let note = contentLabel(
@@ -181,14 +154,11 @@ final class MessageActionsHost: ContentMenuHost {
       row: row, pinned: pinned, showsOnTouch: showsOnTouch, in: &local)
     content = build(local, focus)
   }
-
-  @available(*, unavailable)
   required init?(coder: NSCoder) { nil }
 
   #if os(macOS)
     private let visibility = MessageActionVisibility()
     private var hover: NSTrackingArea?
-
     private func configureVisibility(
       row: Row, pinned: Bool, showsOnTouch: Bool, in local: inout NativeViewContext
     ) -> NativeValue<Bool> {
@@ -202,7 +172,6 @@ final class MessageActionsHost: ContentMenuHost {
           visibility?.refresh()
         })
     }
-
     override func updateTrackingAreas() {
       super.updateTrackingAreas()
       guard hover == nil else { return }
@@ -244,7 +213,6 @@ final class MessageActionsHost: ContentMenuHost {
 struct MessageContextMenu {
   let row: Row
   let actions: ConversationActions
-
   func entries(in context: NativeViewContext, anchor: NativeView) -> [TabMenuEntry] {
     let copy = context.copyWithConfirmation
     var result = leadingEntries(in: context)
@@ -262,8 +230,7 @@ struct MessageContextMenu {
     result.append(
       .action(
         .init(
-          title: "Share", symbol: "square.and.arrow.up", enabled: !row.text.isEmpty,
-          run: share)))
+          title: "Share", symbol: "square.and.arrow.up", enabled: !row.text.isEmpty, run: share)))
     result.append(.divider)
     result.append(
       .action(
@@ -301,7 +268,6 @@ struct MessageContextMenu {
     fileprivate static func configurePendingButton(_ button: ContentAction) {
       TranscriptAwaitingPrompt.configure(button)
     }
-
     fileprivate func appendControls(
       to area: NativeStack, items: [MessageActionItem], sent: Date?, in context: NativeViewContext
     ) -> NativeView {
@@ -334,7 +300,6 @@ struct MessageContextMenu {
 #else
   extension MessageActionRow {
     fileprivate static func configurePendingButton(_ button: ContentAction) {}
-
     fileprivate func appendControls(
       to area: NativeStack, items: [MessageActionItem], sent: Date?, in context: NativeViewContext
     ) -> NativeView {

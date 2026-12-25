@@ -6,6 +6,7 @@ public import OmnigentPlatform
   public import AppKit
 #else
   public import UIKit
+  import UniformTypeIdentifiers
 #endif
 
 typealias WorkspaceLabel = NativeLabel
@@ -16,17 +17,121 @@ typealias WorkspaceSegments = NativeSegments
 typealias WorkspaceMenuButton = NativeMenuButton
 typealias WorkspaceCommand = NativeMenuItem
 typealias WorkspaceControlRow = NativeWrapRow
+typealias WorkspaceRule = NativeRule
+typealias WorkspaceSymbol = NativeIcon
 
 #if os(macOS)
+  typealias NativePanGesture = NSPanGestureRecognizer
+
   nonisolated func platformValue<Value>(
     mac: @autoclosure () -> Value, touch: @autoclosure () -> Value
   ) -> Value { mac() }
-
   func currentCGContext() -> CGContext? { NSGraphicsContext.current?.cgContext }
+  func configureSingleDrag(_ pan: NativePanGesture) { pan.delaysPrimaryMouseButtonEvents = true }
 
-  extension NativeColor {
-    static var findHighlight: NativeColor { .findHighlightColor }
+  class WorkspaceInteractiveRow: NativeLayoutView {
+    func performAccessibilityActivate() -> Bool { false }
+    override func accessibilityPerformPress() -> Bool { performAccessibilityActivate() }
   }
+
+  class AdjustableSliderSurface: WorkspaceSurface {
+    func adjustSlider(by delta: CGFloat) {}
+    func configureSliderAccessibility() {
+      setAccessibilityElement(true)
+      setAccessibilityRole(.slider)
+    }
+    func updateSliderAccessibilityValue(_ value: CGFloat) { setAccessibilityValue(value) }
+    override func resetCursorRects() { addCursorRect(bounds, cursor: .resizeLeftRight) }
+    override func accessibilityPerformIncrement() -> Bool {
+      adjustSlider(by: 16)
+      return true
+    }
+    override func accessibilityPerformDecrement() -> Bool {
+      adjustSlider(by: -16)
+      return true
+    }
+  }
+
+  final class CommentDraft: WorkspaceSurface {
+    var changed: (() -> Void)?
+    var send: (() -> Void)? { didSet { field.submitted = send } }
+    var cancel: (() -> Void)? { didSet { field.escaped = cancel } }
+    var trimmed: String { value.trimmingCharacters(in: .whitespacesAndNewlines) }
+    var value: String {
+      get { field.value }
+      set {
+        guard newValue != field.value else { return }
+        field.value = newValue
+        edited()
+      }
+    }
+    private let minimumLines: CGFloat
+    private let field: WorkspaceInput
+
+    init(_ placeholder: String, id: String, lines: CGFloat) {
+      (minimumLines, field) = (lines, WorkspaceInput(placeholder, id: id))
+      super.init(frame: .zero)
+      addSubview(field)
+      field.font = WorkspaceTextStyle.body.font
+      field.textField.maximumNumberOfLines = 8
+      field.textField.cell?.usesSingleLineMode = false
+      field.textField.cell?.wraps = true
+      field.textField.cell?.isScrollable = false
+      field.changed = { [weak self] _ in self?.edited() }
+    }
+    @available(*, unavailable) required init?(coder: NSCoder) { nil }
+    func focus() {
+      field.focus()
+      (field.textField.currentEditor() as? NSTextView)?.selectedRange = NSRange(
+        location: value.utf16.count, length: 0)
+    }
+    override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
+      let width = max(1, limit.width ?? bounds.width)
+      let line = ceil(WorkspaceTextStyle.body.font.boundingRectForFont.height)
+      return CGSize(
+        width: width,
+        height: min(
+          line * 8 + 12,
+          max(field.contentSizeThatFits(width: width).height, line * minimumLines + 12)))
+    }
+    private func edited() {
+      changed?()
+      invalidateMeasurement()
+    }
+  }
+
+  private final class FilteredClickRecognizer: NSClickGestureRecognizer,
+    NSGestureRecognizerDelegate
+  {
+    private weak var owner: NSView?
+    let shouldBegin: @MainActor (CGPoint) -> Bool
+    let onTap: @MainActor (CGPoint) -> Void
+    init(
+      owner: NSView, shouldBegin: @escaping @MainActor (CGPoint) -> Bool,
+      onTap: @escaping @MainActor (CGPoint) -> Void
+    ) {
+      (self.owner, self.shouldBegin, self.onTap) = (owner, shouldBegin, onTap)
+      super.init(target: nil, action: nil)
+      (target, action, delegate) = (self, #selector(fired), self)
+    }
+    @available(*, unavailable) required init?(coder: NSCoder) { nil }
+    @objc private func fired() { if let owner { onTap(location(in: owner)) } }
+    func gestureRecognizer(
+      _ gestureRecognizer: NSGestureRecognizer, shouldAttemptToRecognizeWith event: NSEvent
+    ) -> Bool { owner.map { shouldBegin($0.convert(event.locationInWindow, from: nil)) } ?? false }
+  }
+
+  extension OmnigentPlatform.Pasteboard {
+    static func copyMarkdown(text: String, html: String?) {
+      let item = NSPasteboardItem()
+      item.setString(text, forType: .string)
+      if let html { item.setString(html, forType: .html) }
+      NSPasteboard.general.clearContents()
+      NSPasteboard.general.writeObjects([item])
+    }
+  }
+
+  extension NativeColor { static var findHighlight: NativeColor { .findHighlightColor } }
 
   extension NativeView {
     var isCompactSizeClass: Bool { false }
@@ -37,13 +142,47 @@ typealias WorkspaceControlRow = NativeWrapRow
     func applyTouchSurfaceFill() {}
     func configureRedrawLayer() {}
     func currentAccessibilityLabel() -> String { accessibilityLabel() ?? "" }
+    func applyDirection(_ context: NativeViewContext) {
+      applyLayoutDirection(context.layoutDirection)
+    }
     func setMobileAccessibilityActions(_ actions: @escaping @MainActor () -> [WorkspaceCommand]) {}
+    func setMacAccessibilityActions(_ actions: [(String, @MainActor () -> Bool)]) {
+      setAccessibilityCustomActions(
+        actions.map { NSAccessibilityCustomAction(name: $0, handler: $1) })
+    }
+    func addFilteredTap(
+      shouldBegin: @escaping @MainActor (CGPoint) -> Bool,
+      onTap: @escaping @MainActor (CGPoint) -> Void
+    ) {
+      addGestureRecognizer(
+        FilteredClickRecognizer(owner: self, shouldBegin: shouldBegin, onTap: onTap))
+    }
     func addDoubleTap(target: AnyObject, action: Selector) {
       let tap = NSClickGestureRecognizer(target: target, action: action)
       tap.numberOfClicksRequired = 2
       tap.delaysPrimaryMouseButtonEvents = false
       addGestureRecognizer(tap)
     }
+    func scaledCaptionRowHeight(_ base: CGFloat) -> CGFloat { 30 }
+    func changedFileRowHeights(minimum: CGFloat) -> (base: CGFloat, nested: CGFloat) { (26, 34) }
+    func styleSearchControls(
+      matchCase: NativeButton, regex: NativeButton, filters: NativeButton, fields: [NativeTextField]
+    ) {
+      for button in [matchCase, regex, filters] {
+        button.setButtonType(.toggle)
+        button.controlSize = .small
+      }
+      matchCase.font = .systemFont(ofSize: 11, weight: .semibold)
+      regex.font = .monospaced(size: 11, weight: .semibold)
+      for field in fields { field.font = .systemFont(ofSize: 12) }
+    }
+  }
+
+  extension NativeListView {
+    func disableTouchEstimates(sectionHeaderHeight: CGFloat? = nil) {}
+    func refreshVisibleTouchHeaders<Header: NativeView>(
+      as _: Header.Type, _ update: (Header, Int) -> Void
+    ) {}
   }
 
   extension NativeFont {
@@ -55,8 +194,10 @@ typealias WorkspaceControlRow = NativeWrapRow
   }
 
   extension NativeLabel {
+    convenience init(
+      _ value: String = "", style: WorkspaceTextStyle, secondary: Bool = false, lines: Int = 0
+    ) { self.init(value, font: style.font, secondary: secondary, lines: lines) }
     func setSelectable(_ enabled: Bool = true) { isSelectable = enabled }
-    func enableDynamicType(_ enabled: Bool) {}
   }
 
   extension NativeSelectableText {
@@ -77,7 +218,6 @@ typealias WorkspaceControlRow = NativeWrapRow
 
   extension NativeButton {
     func makeTransparent() { isTransparent = true }
-    func setSmallControlSize() { controlSize = .small }
     func setBorderless(small: Bool = false, toggle: Bool = false) {
       isBordered = false
       if small { controlSize = .small }
@@ -100,7 +240,6 @@ typealias WorkspaceControlRow = NativeWrapRow
     func setMacImageLeading(_ leading: Bool) {
       imagePosition = leading ? .imageLeading : .imageOnly
     }
-    func setMacHelp(_ help: String) { setHelp(help) }
     func setMacKey(_ key: String, command: Bool = false, shift: Bool = false) {
       keyEquivalent = key
       var mask: NSEvent.ModifierFlags = []
@@ -133,10 +272,6 @@ typealias WorkspaceControlRow = NativeWrapRow
     }
   }
 
-  extension NativeImage {
-    func drawImage(in rect: CGRect) { draw(in: rect) }
-  }
-
   extension WorkspaceTextStyle {
     var font: NativeFont {
       switch self {
@@ -150,15 +285,109 @@ typealias WorkspaceControlRow = NativeWrapRow
     }
   }
 #else
+  typealias NativePanGesture = UIPanGestureRecognizer
+
   nonisolated func platformValue<Value>(
     mac: @autoclosure () -> Value, touch: @autoclosure () -> Value
   ) -> Value { touch() }
-
   func currentCGContext() -> CGContext? { UIGraphicsGetCurrentContext() }
+  func configureSingleDrag(_ pan: NativePanGesture) { pan.maximumNumberOfTouches = 1 }
 
-  extension NativeColor {
-    static var findHighlight: NativeColor { .systemYellow }
+  class WorkspaceInteractiveRow: NativeLayoutView {
+    func performAccessibilityActivate() -> Bool { false }
+    override func accessibilityActivate() -> Bool { performAccessibilityActivate() }
   }
+
+  class AdjustableSliderSurface: WorkspaceSurface {
+    func adjustSlider(by delta: CGFloat) {}
+    func configureSliderAccessibility() {
+      isAccessibilityElement = true
+      accessibilityTraits = .adjustable
+    }
+    func updateSliderAccessibilityValue(_ value: CGFloat) { accessibilityValue = "\(Int(value))" }
+    override func accessibilityIncrement() { adjustSlider(by: 16) }
+    override func accessibilityDecrement() { adjustSlider(by: -16) }
+  }
+
+  final class CommentDraft: WorkspaceSurface, UITextViewDelegate {
+    var changed: (() -> Void)?
+    var send: (() -> Void)?
+    var cancel: (() -> Void)?
+    var trimmed: String { value.trimmingCharacters(in: .whitespacesAndNewlines) }
+    var value: String {
+      get { field.text }
+      set {
+        guard newValue != field.text else { return }
+        field.text = newValue
+        edited()
+      }
+    }
+    private let minimumLines: CGFloat
+    private let field = UITextView()
+    private let prompt: WorkspaceLabel
+
+    init(_ placeholder: String, id: String, lines: CGFloat) {
+      (minimumLines, prompt) = (
+        lines, WorkspaceLabel(placeholder, style: .small, secondary: true, lines: 1)
+      )
+      super.init(frame: .zero)
+      field.font = .preferredFont(forTextStyle: .body)
+      field.adjustsFontForContentSizeCategory = true
+      field.identify(id, label: placeholder)
+      field.delegate = self
+      field.setSurface(background: .secondarySystemFill, cornerRadius: 8)
+      prompt.isUserInteractionEnabled = false
+      addSubviews([field, prompt])
+    }
+    @available(*, unavailable) required init?(coder: NSCoder) { nil }
+    func focus() { _ = field.becomeFirstResponder() }
+    override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
+      let width = max(1, limit.width ?? bounds.width)
+      let line = ceil(field.font?.lineHeight ?? 20)
+      let fit = field.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height
+      return CGSize(width: width, height: min(line * 8 + 12, max(fit, line * minimumLines + 12)))
+    }
+    override func placeContents() {
+      field.place(in: bounds)
+      prompt.place(x: 6, y: 8, width: bounds.width - 12, height: prompt.intrinsicContentSize.height)
+    }
+    func textViewDidChange(_ textView: UITextView) { edited() }
+    private func edited() {
+      prompt.isHidden = !field.text.isEmpty
+      changed?()
+      invalidateMeasurement()
+    }
+  }
+
+  private final class FilteredTapRecognizer: UITapGestureRecognizer {
+    private weak var owner: UIView?
+    let shouldBegin: @MainActor (CGPoint) -> Bool
+    let onTap: @MainActor (CGPoint) -> Void
+    init(
+      owner: UIView, shouldBegin: @escaping @MainActor (CGPoint) -> Bool,
+      onTap: @escaping @MainActor (CGPoint) -> Void
+    ) {
+      (self.owner, self.shouldBegin, self.onTap) = (owner, shouldBegin, onTap)
+      super.init(target: nil, action: nil)
+      cancelsTouchesInView = false
+      addTarget(self, action: #selector(fired))
+    }
+    @objc private func fired() {
+      guard let owner else { return }
+      let point = location(in: owner)
+      if shouldBegin(point) { onTap(point) }
+    }
+  }
+
+  extension OmnigentPlatform.Pasteboard {
+    static func copyMarkdown(text: String, html: String?) {
+      var item: [String: Any] = [UTType.utf8PlainText.identifier: Data(text.utf8)]
+      if let html { item[UTType.html.identifier] = Data(html.utf8) }
+      UIPasteboard.general.items = [item]
+    }
+  }
+
+  extension NativeColor { static var findHighlight: NativeColor { .systemYellow } }
 
   extension NativeView {
     var isCompactSizeClass: Bool { traitCollection.horizontalSizeClass == .compact }
@@ -169,6 +398,14 @@ typealias WorkspaceControlRow = NativeWrapRow
       contentMode = .redraw
     }
     func currentAccessibilityLabel() -> String { accessibilityLabel ?? "" }
+    func applyDirection(_ context: NativeViewContext) {
+      let direction: UISemanticContentAttribute =
+        context.isRightToLeft ? .forceRightToLeft : .forceLeftToRight
+      if semanticContentAttribute != direction {
+        semanticContentAttribute = direction
+        requestLayout()
+      }
+    }
     func setMobileAccessibilityActions(_ actions: @escaping @MainActor () -> [WorkspaceCommand]) {
       accessibilityCustomActionsBlock = {
         actions().map { command in
@@ -179,12 +416,64 @@ typealias WorkspaceControlRow = NativeWrapRow
         }
       }
     }
+    func setMacAccessibilityActions(_ actions: [(String, @MainActor () -> Bool)]) {}
+    func addFilteredTap(
+      shouldBegin: @escaping @MainActor (CGPoint) -> Bool,
+      onTap: @escaping @MainActor (CGPoint) -> Void
+    ) {
+      addGestureRecognizer(
+        FilteredTapRecognizer(owner: self, shouldBegin: shouldBegin, onTap: onTap))
+    }
     func addDoubleTap(target: AnyObject, action: Selector) {
       let tap = UITapGestureRecognizer(target: target, action: action)
       tap.numberOfTapsRequired = 2
       tap.cancelsTouchesInView = false
       isUserInteractionEnabled = true
       addGestureRecognizer(tap)
+    }
+    func scaledCaptionRowHeight(_ base: CGFloat) -> CGFloat {
+      ceil(
+        UIFontMetrics(forTextStyle: .caption1).scaledValue(
+          for: base, compatibleWith: traitCollection))
+    }
+    func changedFileRowHeights(minimum: CGFloat) -> (base: CGFloat, nested: CGFloat) {
+      let nameHeight = UIFont.preferredFont(
+        forTextStyle: .caption1, compatibleWith: traitCollection
+      ).lineHeight
+      let smallHeight = UIFontMetrics(forTextStyle: .caption2)
+        .scaledFont(for: .systemFont(ofSize: 10), compatibleWith: traitCollection).lineHeight
+      let badgeHeight = max(16, ceil(smallHeight) + 3)
+      let scale = max(1, traitCollection.displayScale)
+      func height(_ textHeight: CGFloat) -> CGFloat {
+        max(minimum, ceil((max(badgeHeight, textHeight) + 34) * scale) / scale)
+      }
+      return (height(nameHeight), height(nameHeight + smallHeight))
+    }
+    func styleSearchControls(
+      matchCase: NativeButton, regex: NativeButton, filters: NativeButton, fields: [NativeTextField]
+    ) {}
+  }
+
+  extension NativeListView {
+    func disableTouchEstimates(sectionHeaderHeight: CGFloat? = nil) {
+      tableView.estimatedRowHeight = 0
+      if let sectionHeaderHeight {
+        tableView.sectionHeaderHeight = sectionHeaderHeight
+        tableView.estimatedSectionHeaderHeight = 0
+        tableView.sectionFooterHeight = 0
+        tableView.estimatedSectionFooterHeight = 0
+      }
+    }
+    func refreshVisibleTouchHeaders<Header: NativeView>(
+      as _: Header.Type, _ update: (Header, Int) -> Void
+    ) {
+      for section in Set((tableView.indexPathsForVisibleRows ?? []).map(\.section)) {
+        if let host = tableView.headerView(forSection: section),
+          let header = host.contentView.subviews.first(where: { $0 is Header }) as? Header
+        {
+          update(header, section)
+        }
+      }
     }
   }
 
@@ -196,18 +485,20 @@ typealias WorkspaceControlRow = NativeWrapRow
       UIFontMetrics(forTextStyle: .caption2).scaledFont(for: base)
     }
     func italicVariant() -> NativeFont {
-      guard
-        let italic = fontDescriptor.withSymbolicTraits([
-          fontDescriptor.symbolicTraits, .traitItalic,
-        ])
-      else { return self }
-      return UIFont(descriptor: italic, size: pointSize)
+      fontDescriptor.withSymbolicTraits([fontDescriptor.symbolicTraits, .traitItalic]).map {
+        UIFont(descriptor: $0, size: pointSize)
+      } ?? self
     }
   }
 
   extension NativeLabel {
+    convenience init(
+      _ value: String = "", style: WorkspaceTextStyle, secondary: Bool = false, lines: Int = 0
+    ) {
+      self.init(value, font: style.font, secondary: secondary, lines: lines)
+      adjustsFontForContentSizeCategory = style != .code
+    }
     func setSelectable(_ enabled: Bool = true) {}
-    func enableDynamicType(_ enabled: Bool) { adjustsFontForContentSizeCategory = enabled }
   }
 
   extension NativeSelectableText {
@@ -217,28 +508,23 @@ typealias WorkspaceControlRow = NativeWrapRow
     }
   }
 
-  extension NativeSegments {
-    func setSegmentSymbols(_ symbols: [String]) {}
-  }
+  extension NativeSegments { func setSegmentSymbols(_ symbols: [String]) {} }
 
   extension NativeButton {
     func makeTransparent() {}
-    func setSmallControlSize() {}
     func setBorderless(small: Bool = false, toggle: Bool = false) {}
     func setAccentLinkStyle() {}
     func setMacCaptionFont() {}
     func styleBreadcrumb() {
       configuration?.contentInsets = .zero
-      configuration?.titleTextAttributesTransformer =
-        UIConfigurationTextAttributesTransformer { input in
-          var attributes = input
-          attributes.font = .preferredFont(forTextStyle: .caption1)
-          return attributes
-        }
+      configuration?.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer {
+        var attributes = $0
+        attributes.font = .preferredFont(forTextStyle: .caption1)
+        return attributes
+      }
     }
     func styleDisclosure() { isAccessibilityElement = false }
     func setMacImageLeading(_ leading: Bool) {}
-    func setMacHelp(_ help: String) {}
     func setMacKey(_ key: String, command: Bool = false, shift: Bool = false) {}
     func styleLeadingText(rtl: Bool = false, wraps: Bool = false, truncateMiddle: Bool = false) {
       contentHorizontalAlignment = .leading
@@ -253,10 +539,6 @@ typealias WorkspaceControlRow = NativeWrapRow
       if go { textField.returnKeyType = .go }
     }
     func dismissKeyboard() { textField.resignFirstResponder() }
-  }
-
-  extension NativeImage {
-    func drawImage(in rect: CGRect) { draw(in: rect) }
   }
 
   extension NativeScrollPane {
@@ -279,17 +561,65 @@ typealias WorkspaceControlRow = NativeWrapRow
 #endif
 
 enum WorkspaceTextStyle {
-  case title, heading, body, small, caption, code
+  case title
+  case heading
+  case body
+  case small
+  case caption
+  case code
+}
+
+extension NativeView {
+  func addSubviews(_ views: [NativeView]) { for child in views { addSubview(child) } }
+
+  func installChild<Child: NativeView>(_ slot: inout Child?, _ next: Child?) {
+    guard slot !== next else { return }
+    slot?.removeFromSuperview()
+    slot = next
+    if let next { addSubview(next) }
+  }
+}
+
+extension NativeListView {
+  func syncSelection(_ target: RowID?, moved: Bool) {
+    setSelection(target.map { [$0] } ?? [])
+    if moved, let target { reveal(target, position: .nearest) }
+  }
+}
+
+extension NativeLayoutView {
+  func placeLeading(
+    _ child: NativeView, leading: CGFloat, top: CGFloat, width: CGFloat, height: CGFloat,
+    in rect: CGRect
+  ) {
+    let clamped = max(0, width)
+    child.place(
+      x: isLayoutRightToLeft ? rect.width - leading - clamped : leading, y: floor(top),
+      width: clamped, height: height)
+  }
+
+  func placeCentered(
+    _ child: NativeView, leading: CGFloat, width: CGFloat, height: CGFloat, in rect: CGRect
+  ) {
+    placeLeading(
+      child, leading: leading, top: (rect.height - height) / 2, width: width, height: height,
+      in: rect)
+  }
+}
+
+extension RandomAccessCollection where Index == Int, Element: Comparable {
+  func edgeIndex(for value: Element) -> Int {
+    var lower = 0
+    var upper = count
+    while lower < upper {
+      let middle = lower + (upper - lower) / 2
+      if self[middle] <= value { lower = middle + 1 } else { upper = middle }
+    }
+    return Swift.max(0, lower - 1)
+  }
 }
 
 extension NativeLabel {
-  convenience init(
-    _ value: String = "", style: WorkspaceTextStyle, secondary: Bool = false, lines: Int = 0
-  ) {
-    self.init(value, font: style.font, secondary: secondary, lines: lines)
-    enableDynamicType(style != .code)
-  }
-
   convenience init(inline: AttributedString) { self.init(attributed: inline, selectable: true) }
 }
 
@@ -298,20 +628,11 @@ extension NativeButton {
     get { onPress }
     set { onPress = newValue }
   }
-
   func rename(_ label: String) {
     setTitle(label)
     setHelp(label)
   }
-
   func toggle(_ selected: Bool) { setSelected(selected) }
-}
-
-extension NativeTextField {
-  var navigate: ((Bool) -> Bool)? {
-    get { navigateTab }
-    set { navigateTab = newValue }
-  }
 }
 
 extension NativeSegments {
@@ -328,69 +649,32 @@ extension NativeMenuButton {
   }
 }
 
-extension NativeMenuItem {
-  var enabled: Bool { isEnabled }
-  var selected: Bool { isSelected }
-
-  init(
-    title: String, symbol: String? = nil, identifier: String? = nil, enabled: Bool,
-    selected: Bool = false, help: String? = nil, group: String? = nil,
-    perform: @escaping @MainActor () -> Void
-  ) {
-    self.init(
-      title: title, symbol: symbol, identifier: identifier, isEnabled: enabled,
-      isSelected: selected, help: help, group: group, perform: perform)
-  }
-
-  init(
-    title: String, symbol: String? = nil, identifier: String? = nil, selected: Bool,
-    help: String? = nil, group: String? = nil, perform: @escaping @MainActor () -> Void
-  ) {
-    self.init(
-      title: title, symbol: symbol, identifier: identifier, isEnabled: true, isSelected: selected,
-      help: help, group: group, perform: perform)
-  }
-}
-
 extension NativeWrapRow {
-  var gap: CGFloat {
-    get { spacing }
-    set { spacing = newValue }
-  }
-
   var trailing: Bool {
     get { alignsTrailing }
     set { alignsTrailing = newValue }
   }
-
   func show(_ controls: [NativeView]) { setViews(controls) }
 }
 
-/// Colors and metrics for the workspace views, matching the web UI's diff and file panels.
+/// Colors and metrics for workspace diff and file views.
 public enum WorkspaceTheme {
-  /// The monospaced body font, sized by Settings › Appearance › Code typography.
+  /// Monospaced body font sized by code typography preferences.
   public static var code: NativeFont { CodeTypography.shared.nativeFont(size: 12) }
-  /// The line-number gutter font.
+  /// Line-number gutter font.
   public static var gutter: NativeFont { CodeTypography.shared.nativeFont(size: 11) }
   /// Row height for one code line.
   public static var lineHeight: CGFloat { (17 * CodeTypography.shared.scale).rounded() }
-
   static var animates = !UserDefaults.standard.bool(forKey: "OmnigentDisableAnimations")
 
   /// Background of added lines.
   public static func addedBackground(_ scheme: InterfaceScheme) -> NativeColor {
-    scheme == .dark
-      ? rgb(red: 0.16, green: 0.33, blue: 0.20).withAlphaComponent(0.55)
-      : rgb(red: 0.86, green: 0.97, blue: 0.88)
+    scheme == .dark ? rgb(0.16, 0.33, 0.20, 0.55) : rgb(0.86, 0.97, 0.88)
   }
-
   /// Background of removed lines.
   public static func removedBackground(_ scheme: InterfaceScheme) -> NativeColor {
-    scheme == .dark
-      ? rgb(red: 0.42, green: 0.16, blue: 0.18).withAlphaComponent(0.55)
-      : rgb(red: 1.0, green: 0.90, blue: 0.90)
+    scheme == .dark ? rgb(0.42, 0.16, 0.18, 0.55) : rgb(1.0, 0.90, 0.90)
   }
-
   static func lineBackground(_ kind: DiffLineKind?, _ scheme: InterfaceScheme) -> NativeColor {
     switch kind {
     case .added: addedBackground(scheme)
@@ -399,8 +683,7 @@ public enum WorkspaceTheme {
     case nil: NativeColor.secondaryLabel.withAlphaComponent(0.06)
     }
   }
-
-  /// The stronger tint marking the changed span of a paired line.
+  /// Stronger tint marking the changed span of a paired line.
   public static func spanBackground(_ kind: DiffLineKind, _ scheme: InterfaceScheme) -> NativeColor
   {
     switch kind {
@@ -409,20 +692,16 @@ public enum WorkspaceTheme {
     case .context: .clear
     }
   }
-
   /// Background of hunk headers.
   public static func hunkBackground(_ scheme: InterfaceScheme) -> NativeColor {
-    scheme == .dark
-      ? rgb(red: 0.17, green: 0.20, blue: 0.30) : rgb(red: 0.93, green: 0.95, blue: 1.0)
+    scheme == .dark ? rgb(0.17, 0.20, 0.30) : rgb(0.93, 0.95, 1.0)
   }
-
   /// Gutter background.
   public static func gutterBackground(_ scheme: InterfaceScheme) -> NativeColor {
     scheme == .dark
       ? NativeColor.white.withAlphaComponent(0.03) : NativeColor.black.withAlphaComponent(0.025)
   }
-
-  /// The badge color for each changed file.
+  /// Badge color for each changed file status.
   public static func statusColor(_ status: ChangeStatus) -> NativeColor {
     switch status {
     case .created: .systemGreen
@@ -431,32 +710,25 @@ public enum WorkspaceTheme {
     case .unknown: .secondaryLabel
     }
   }
-
-  /// The highlight of a search match.
+  /// Highlight color of a search match.
   public static func matchBackground(_ scheme: InterfaceScheme) -> NativeColor {
     NativeColor.systemYellow.withAlphaComponent(scheme == .dark ? 0.35 : 0.45)
   }
-
-  /// The color of a syntax token.
+  /// Color for a syntax token.
   public static func tokenColor(_ token: SyntaxToken, _ scheme: InterfaceScheme) -> NativeColor {
-    let (dark, light): (NativeColor, NativeColor) =
+    let pair: (NativeColor, NativeColor) =
       switch token {
-      case .keyword:
-        (rgb(red: 0.99, green: 0.47, blue: 0.66), rgb(red: 0.61, green: 0.14, blue: 0.58))
-      case .string:
-        (rgb(red: 0.99, green: 0.55, blue: 0.40), rgb(red: 0.77, green: 0.10, blue: 0.09))
-      case .comment:
-        (rgb(red: 0.50, green: 0.55, blue: 0.60), rgb(red: 0.36, green: 0.42, blue: 0.47))
-      case .number:
-        (rgb(red: 0.82, green: 0.75, blue: 0.47), rgb(red: 0.11, green: 0.00, blue: 0.81))
-      case .type: (rgb(red: 0.36, green: 0.85, blue: 1.0), rgb(red: 0.04, green: 0.31, blue: 0.47))
+      case .keyword: (rgb(0.99, 0.47, 0.66), rgb(0.61, 0.14, 0.58))
+      case .string: (rgb(0.99, 0.55, 0.40), rgb(0.77, 0.10, 0.09))
+      case .comment: (rgb(0.50, 0.55, 0.60), rgb(0.36, 0.42, 0.47))
+      case .number: (rgb(0.82, 0.75, 0.47), rgb(0.11, 0.00, 0.81))
+      case .type: (rgb(0.36, 0.85, 1.0), rgb(0.04, 0.31, 0.47))
       }
-    return scheme == .dark ? dark : light
+    return scheme == .dark ? pair.0 : pair.1
   }
-
-  private static func rgb(red: CGFloat, green: CGFloat, blue: CGFloat) -> NativeColor {
-    NativeColor(red: red, green: green, blue: blue, alpha: 1)
-  }
+  private static func rgb(
+    _ red: CGFloat, _ green: CGFloat, _ blue: CGFloat, _ alpha: CGFloat = 1
+  ) -> NativeColor { NativeColor(red: red, green: green, blue: blue, alpha: alpha) }
 }
 
 extension WorkspaceFailure {
@@ -478,41 +750,12 @@ extension WorkspaceFailure {
 
 struct PathMenu {
   typealias Command = WorkspaceCommand
-
+  static var fileManagerName: String { platformValue(mac: "Finder", touch: "Files") }
   let path: String
   let source: any WorkspaceDataSource
   let actions: WorkspaceActions
   var isFile = true
   var leadingCommands: [Command] = []
-
-  static var fileManagerName: String { platformValue(mac: "Finder", touch: "Files") }
-
-  init(
-    path: String, source: any WorkspaceDataSource, actions: WorkspaceActions, isFile: Bool = true,
-    leadingCommands: [Command] = []
-  ) {
-    self.path = path
-    self.source = source
-    self.actions = actions
-    self.isFile = isFile
-    self.leadingCommands = leadingCommands
-  }
-
-  init(
-    entry: WorkspaceEntry, model: FileTreeModel, source: any WorkspaceDataSource,
-    actions: WorkspaceActions
-  ) {
-    let root = Command(title: String(localized: "Show Folder as Tree Root"), symbol: "folder") {
-      Task { await model.showFolder(entry.path) }
-    }
-    self.init(
-      path: entry.path, source: source, actions: actions,
-      isFile: !entry.kind.isDirectory, leadingCommands: entry.kind.isDirectory ? [root] : [])
-  }
-
-  init(file: ChangedFile, source: any WorkspaceDataSource, actions: WorkspaceActions) {
-    self.init(path: file.path, source: source, actions: actions, isFile: file.status != .deleted)
-  }
 
   var commandGroups: [[Command]] {
     var file: [Command] = []
@@ -537,13 +780,13 @@ struct PathMenu {
     var location = [Command(title: String(localized: "Copy Path")) { Pasteboard.copy(path) }]
     if let absolute = source.absoluteLocation(of: path) {
       location.append(
-        Command(title: String(localized: "Copy Absolute Path")) { Pasteboard.copy(absolute) }
-      )
+        Command(title: String(localized: "Copy Absolute Path")) { Pasteboard.copy(absolute) })
       if let reveal = actions.reveal {
         location.append(
           Command(title: String(localized: "Reveal in \(Self.fileManagerName)")) {
             reveal(absolute)
-          })
+          }
+        )
       }
       if let open = actions.openExternally {
         location.append(Command(title: String(localized: "Open in Editor")) { open(absolute) })
@@ -557,22 +800,39 @@ struct PathMenu {
   }
 
   var menuItems: [NativeMenuItem] {
-    var items: [NativeMenuItem] = []
-    for (groupIndex, group) in commandGroups.enumerated() {
-      for (itemIndex, var command) in group.enumerated() {
-        if groupIndex > 0 && itemIndex == 0 { command.separatorBefore = true }
-        items.append(command)
+    commandGroups.enumerated().flatMap { groupIndex, group in
+      group.enumerated().map { itemIndex, command in
+        var item = command
+        if groupIndex > 0 && itemIndex == 0 { item.separatorBefore = true }
+        return item
       }
     }
-    return items
   }
 
   var listActions: [NativeListAction] {
-    menuItems.map { item in
+    menuItems.map {
       NativeListAction(
-        title: item.title, symbol: item.symbol, identifier: item.identifier,
-        isDestructive: item.isDestructive, isEnabled: item.isEnabled,
-        separatorBefore: item.separatorBefore, perform: item.perform)
+        title: $0.title, symbol: $0.symbol, identifier: $0.identifier,
+        isDestructive: $0.isDestructive,
+        isEnabled: $0.isEnabled, separatorBefore: $0.separatorBefore, perform: $0.perform)
     }
+  }
+}
+
+extension PathMenu {
+  init(
+    entry: WorkspaceEntry, model: FileTreeModel, source: any WorkspaceDataSource,
+    actions: WorkspaceActions
+  ) {
+    let root = Command(title: String(localized: "Show Folder as Tree Root"), symbol: "folder") {
+      Task { await model.showFolder(entry.path) }
+    }
+    self.init(
+      path: entry.path, source: source, actions: actions, isFile: !entry.kind.isDirectory,
+      leadingCommands: entry.kind.isDirectory ? [root] : [])
+  }
+
+  init(file: ChangedFile, source: any WorkspaceDataSource, actions: WorkspaceActions) {
+    self.init(path: file.path, source: source, actions: actions, isFile: file.status != .deleted)
   }
 }

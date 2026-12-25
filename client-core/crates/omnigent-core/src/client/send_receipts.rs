@@ -1,5 +1,3 @@
-//! Exact receipts for a message whose HTTP acknowledgement was lost.
-
 use omnigent_protocol::events::InputConsumed;
 use omnigent_protocol::field::Field;
 use omnigent_protocol::items::{ConversationItem, ItemData, MessageRole, TerminalCommandKind};
@@ -134,7 +132,6 @@ impl SendReceipt {
 }
 
 impl State {
-    /// Enables later history reconciliation and reports whether a read can settle it now.
     pub(super) fn request_send_history(&mut self, key: &DraftKey) -> bool {
         let same_scope = self.scope_id().as_ref() == Some(&key.scope);
         self.send_receipts.get_mut(key).is_some_and(|receipt| {

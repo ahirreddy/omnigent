@@ -6,7 +6,6 @@
 
   nonisolated enum MacActivityDisclosureKind: Hashable {
     case terminal, reasoning, details, error, sideQuestion
-
     init?(_ row: Row) {
       switch row.activity?.kind {
       case .terminal: self = .terminal
@@ -20,7 +19,6 @@
       default: return nil
       }
     }
-
     @MainActor func make(
       keeping prior: NSView? = nil, style: TranscriptTableTextStyle,
       disclosures: TranscriptDisclosures
@@ -46,13 +44,11 @@
       else { return nil }
       return row
     }
-
     func disclosureKind(style: TranscriptTableTextStyle) -> MacActivityDisclosureKind? {
       guard let row = activityRow, let kind = MacActivityDisclosureKind(row) else { return nil }
       return kind == .reasoning && !style.usesNativeTableGrid ? nil : kind
     }
   }
-
   @MainActor
   protocol MacActivityDisclosure: NSView {
     var height: CGFloat { get }
@@ -62,20 +58,19 @@
 
   extension MacWorkedReasoning: MacActivityDisclosure {}
 
-  /// Standalone activities use the same content and disclosure keys as their steps inside Worked.
-  final class MacActivityDisclosureCell: NSView, TranscriptTableFlashCell {
+  final class MacActivityDisclosureCell: TranscriptNativeCellView, TranscriptTableFlashCell {
     let style: TranscriptTableTextStyle
     let content: any MacActivityDisclosure
     let kind: TranscriptTableCellKind?
     private(set) var shown: TranscriptTableShown?
-    var idealSizeChanged: ((any TranscriptTableCell) -> Void)?
-    var idealHeight: CGFloat { content.height + Theme.Spacing.row }
+    override var idealHeight: CGFloat {
+      get { content.height + Theme.Spacing.row }
+      set {}
+    }
     var flashView: NSView?
     var flashingRowID: String?
     var flashFading: Task<Void, Never>?
     var flashFrame: CGRect { content.frame }
-    override var isFlipped: Bool { true }
-
     init(
       _ type: MacActivityDisclosureKind, style: TranscriptTableTextStyle,
       folds: TranscriptTableFolds
@@ -89,13 +84,10 @@
         guard let self else { return }
         self.content.frame.size.height = self.content.height
         self.flashView?.frame = self.flashFrame
-        self.idealSizeChanged?(self)
+        self.notifyRowSizeChanged()
       }
     }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
-
+    required init?(coder: NSCoder) { nil }
     func show(_ row: TranscriptTableRow, version: Int, width: CGFloat) {
       guard let activity = row.activityRow else { return }
       shown = TranscriptTableShown(id: row.id, version: version, width: width)
@@ -106,35 +98,24 @@
       flashView?.frame = flashFrame
       showFlash(style.environment.values?.transcriptFocus?.flashedRowID)
     }
-
-    func settle() {}
   }
 
-  final class MacRecordedActivityNote: NSView {
-    private let note = NSTextField(wrappingLabelWithString: "")
-    private let icon = NSImageView()
-    override var isFlipped: Bool { true }
-
+  final class MacRecordedActivityNote: TranscriptFlippedView {
+    private let note = NativeLabel("", secondary: true)
+    private let icon = NativeIcon(symbol: "info.circle", tintColor: .secondaryLabel)
     override init(frame: CGRect) {
       super.init(frame: frame)
-      icon.image = NSImage(systemSymbolName: "info.circle", accessibilityDescription: nil)
-      icon.contentTintColor = .secondaryLabelColor
-      icon.setAccessibilityElement(false)
-      note.textColor = .secondaryLabelColor
       addSubview(icon)
       addSubview(note)
     }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
-
+    required init?(coder: NSCoder) { nil }
     func show(_ text: String, font: NSFont.TextStyle, width: CGFloat, values: NativeViewContext)
       -> CGFloat
     {
       let rtl = values.layoutDirection == .rightToLeft
-      note.stringValue = text
+      note.value = text
       note.font = values.font(font)
-      note.alignment = rtl ? .right : .left
+      note.align(rtl ? .right : .left)
       let side = min(width / 3, note.font?.pointSize ?? 0)
       let available = max(0, width - side - Theme.Spacing.extraSmall)
       icon.frame = CGRect(x: rtl ? width - side : 0, y: 0, width: side, height: side)
@@ -145,8 +126,6 @@
     }
   }
 
-  // MARK: - MacActivityMarkerCell
-
   extension TranscriptTableRow {
     var activityMarker: Row? {
       guard case .segment(let entry) = content, case .item(let item) = entry.segment,
@@ -156,15 +135,14 @@
     }
   }
 
-  /// A task or subagent event in the transcript, including events inside a Worked fold.
-  final class MacActivityMarkerCell: NSView, TranscriptTableFlashCell {
+  final class MacActivityMarkerCell: TranscriptNativeCellView, TranscriptTableFlashCell {
     let style: TranscriptTableTextStyle
     private let grouped: Bool
     private let leading = NativeRule(.horizontal)
     private let trailing = NativeRule(.horizontal)
-    private let icon = NSImageView()
-    private let caption = NSTextField(wrappingLabelWithString: "")
-    private let subject = NSTextField(wrappingLabelWithString: "")
+    private let icon = NativeIcon(tintColor: .secondaryLabel)
+    private let caption = NativeLabel("")
+    private let subject = NativeLabel("")
     private let link = TranscriptLinkButton()
     private var row: Row?
     private var destination = Destination.plain
@@ -173,70 +151,60 @@
     private var serial = -1
     private(set) var shown: TranscriptTableShown?
     var kind: TranscriptTableCellKind? { .activityMarker }
-    var idealSizeChanged: ((any TranscriptTableCell) -> Void)?
-    var idealHeight: CGFloat { flashFrame.height + (grouped ? 0 : Theme.Spacing.row) }
+    override var idealHeight: CGFloat {
+      get { flashFrame.height + (grouped ? 0 : Theme.Spacing.row) }
+      set {}
+    }
     var flashView: NSView?
     var flashingRowID: String?
     var flashFading: Task<Void, Never>?
     private(set) var flashFrame = CGRect.zero
-    override var isFlipped: Bool { true }
-
     init(style: TranscriptTableTextStyle, grouped: Bool = false) {
-      self.style = style
-      self.grouped = grouped
+      (self.style, self.grouped) = (style, grouped)
       super.init(frame: .zero)
-      setAccessibilityElement(true)
+      configureAccessibility(isElement: true)
       for label in [caption, subject] {
         label.isSelectable = false
-        label.alignment = .center
+        label.align(.center)
       }
-      icon.contentTintColor = .secondaryLabelColor
       icon.imageScaling = .scaleProportionallyDown
       for view in [leading, trailing, icon, caption, subject] as [NSView] {
-        view.setAccessibilityElement(false)
+        view.configureAccessibility(isElement: false)
         addSubview(view)
       }
       link.title = ""
       link.isBordered = false
-      link.target = self
-      link.action = #selector(open)
-      link.setAccessibilityElement(true)
+      link.setPrimaryAction(target: self, action: #selector(open))
+      link.configureAccessibility(isElement: true)
       link.cell?.setAccessibilityElement(false)
       addSubview(link)
     }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
-
+    required init?(coder: NSCoder) { nil }
     func show(_ row: TranscriptTableRow, version: Int, width: CGFloat) {
       let next = TranscriptTableShown(id: row.id, version: version, width: width)
       guard let marker = row.activityMarker else { return }
       let changed = shown?.id != next.id || shown?.version != version
       if changed {
         link.cancelPress()
-        self.row = marker
-        observing = false
+        (self.row, observing) = (marker, false)
       }
       let resized = shown?.width != width
       shown = next
       refresh(changed: changed, resized: resized)
       if !grouped { showFlash(style.environment.values?.transcriptFocus?.flashedRowID) }
     }
-
-    func settle() {}
-
-    override func viewDidMoveToWindow() {
-      super.viewDidMoveToWindow()
+    override func attachmentChanged() {
       observing = false
       observation += 1
-      if unsafe window != nil { refresh() }
+      if isAttachedToWindow { refresh() }
     }
 
     private enum Destination: Equatable {
-      case plain, dropped, plan
+      case plain
+      case dropped
+      case plan
       case task(String)
       case child(String)
-
       static func current(_ activity: Activity, in values: NativeViewContext) -> Self {
         if activity.kind == .taskMarker {
           guard let listed = values.taskMarkerLinks?.listed(), listed.isShown else { return .plain }
@@ -251,14 +219,12 @@
         return .child(session)
       }
     }
-
-    // The inspector can drop a task without changing the transcript row or its content version.
     private func currentDestination(_ activity: Activity) -> Destination {
       func read() -> Destination {
         guard let values = style.environment.values else { return .plain }
         return .current(activity, in: values)
       }
-      guard !observing, unsafe window != nil else { return read() }
+      guard !observing, isAttachedToWindow else { return read() }
       observing = true
       observation += 1
       let token = observation
@@ -271,12 +237,11 @@
             self.observing = false
             let previous = self.idealHeight
             self.refresh()
-            if self.idealHeight != previous { self.idealSizeChanged?(self) }
+            if self.idealHeight != previous { self.notifyRowSizeChanged() }
           }
         }
       }
     }
-
     private func refresh(changed: Bool = false, resized: Bool = false) {
       guard let row, let activity = row.activity, let values = style.environment.values else {
         return
@@ -292,7 +257,6 @@
       }
       place(values)
     }
-
     private func render(_ activity: Activity, row: Row, values: NativeViewContext) {
       let font = values.font(.callout)
       let tint = TranscriptMarker.waitsForReader(activity) ? Theme.brandAccent : Theme.secondary
@@ -306,36 +270,34 @@
             string: " " + activity.summary,
             attributes: [.font: font, .foregroundColor: primary]))
       }
-      caption.attributedStringValue = text
+      caption.attributedText = text
       caption.isHidden = destination == .plan
       subject.font = font
-      subject.stringValue = destination == .plan ? activity.title : activity.summary
+      subject.value = destination == .plan ? activity.title : activity.summary
       subject.isHidden = destination == .plain
-      subject.toolTip = destination == .dropped ? TranscriptMarker.droppedNote(activity) : nil
+      let droppedTip = destination == .dropped ? TranscriptMarker.droppedNote(activity) : nil
+      subject.setToolTip(droppedTip)
       let linked = destination != .plain && destination != .dropped
       subject.textColor = linked ? Theme.link.resolve(in: values) : primary
-      icon.image = NSImage(
-        systemSymbolName: activity.kind.systemImage, accessibilityDescription: nil)?
-        .withSymbolConfiguration(.init(pointSize: font.pointSize, weight: .regular))
+      icon.showSymbol(activity.kind.systemImage, pointSize: font.pointSize)
       let prefix = activity.kind == .taskMarker ? "task-marker" : "subagent-marker"
-      setAccessibilityIdentifier("\(prefix)-\(row.id)")
-      setAccessibilityRole(linked ? .group : .staticText)
-      setAccessibilityLabel(row.text)
-      setAccessibilityHelp(subject.toolTip)
+      configureAccessibility(
+        id: "\(prefix)-\(row.id)", label: row.text, role: linked ? .group : .staticText)
+      setAccessibilityHelpOptional(droppedTip)
       link.isHidden = !linked
       link.isEnabled = linked && values.isEnabled
-      link.setAccessibilityIdentifier(linked ? "\(prefix)-open-\(row.id)" : nil)
-      link.setAccessibilityLabel(linked ? subject.stringValue : nil)
-      link.toolTip =
+      link.identify(linked ? "\(prefix)-open-\(row.id)" : nil)
+      link.setAccessibilityLabelOptional(linked ? subject.value : nil)
+      let linkTip: String? =
         switch destination {
         case .plan: String(localized: "Show the tasks", locale: values.locale)
         case .task: String(localized: "Show \(activity.summary) in Tasks", locale: values.locale)
         case .child: String(localized: "Open \(activity.summary)", locale: values.locale)
         case .dropped, .plain: nil
         }
-      link.setAccessibilityHelp(link.toolTip)
+      link.setToolTip(linkTip)
+      link.setAccessibilityHelpOptional(linkTip)
     }
-
     @objc private func open() {
       guard link.isEnabled, let activity = row?.activity, let values = style.environment.values,
         values.isEnabled, destination == .current(activity, in: values)
@@ -344,22 +306,17 @@
       case .plan: values.taskMarkerLinks?.open(nil)
       case .task(let id): values.taskMarkerLinks?.open(id)
       case .child(let id):
-        let actions = values.conversationActions
-        (actions.openChild ?? actions.openSession)?(id)
+        (values.conversationActions.openChild ?? values.conversationActions.openSession)?(id)
       case .plain, .dropped: break
       }
     }
-  }
-
-  extension MacActivityMarkerCell {
     private func place(_ values: NativeViewContext) {
       guard let shown else { return }
       let column = style.toolCardMetrics(width: shown.width, grouped: grouped)
       let width = column.columnWidth
       let gap = min(Theme.Spacing.small, width / 10)
       let margin = min(Theme.Spacing.medium, width / 10) + gap
-      let iconWidth = min(icon.image?.size.width ?? 0, width / 6)
-      // Keep AppKit's text insets in both frames. The rules only take leftover space.
+      let iconWidth = min(icon.symbolSize.width, width / 6)
       let available = max(0, width - iconWidth - gap)
       let titleWidth = caption.isHidden ? 0 : caption.contentSizeThatFits().width
       let nameWidth = subject.isHidden ? 0 : subject.contentSizeThatFits().width
@@ -369,11 +326,12 @@
       let firstHeight = caption.isHidden ? 0 : RoutingText.height(caption, width: first)
       let secondHeight = subject.isHidden ? 0 : RoutingText.height(subject, width: second)
       let top = Theme.Spacing.extraSmall + Theme.Spacing.tiny
-      let height = ceil(max(icon.image?.size.height ?? 0, firstHeight, secondHeight) + 2 * top)
+      let height = ceil(max(icon.symbolSize.height, firstHeight, secondHeight) + 2 * top)
       let content = iconWidth + gap + textWidth
       let start = column.columnX + (width - content) / 2
+      let rtl = values.layoutDirection == .rightToLeft
       func frame(_ offset: CGFloat, _ span: CGFloat, _ length: CGFloat) -> CGRect {
-        let position = values.layoutDirection == .rightToLeft ? content - offset - span : offset
+        let position = rtl ? content - offset - span : offset
         return CGRect(
           x: start + position, y: floor((height - length) / 2), width: span, height: length)
       }
@@ -392,41 +350,26 @@
     }
   }
 
-  // MARK: - MacAnsweredDecisionCell
-
-  /// A settled question or plan in the ordinary chat transcript.
-  final class MacAnsweredDecisionCell: NSView, TranscriptTableFlashCell {
+  final class MacAnsweredDecisionCell: TranscriptNativeCellView, TranscriptTableFlashCell {
     let style: TranscriptTableTextStyle
     private let folds: TranscriptTableFolds
-    private let card = FlippedView()
+    private let card = TranscriptFlippedView()
     private var header: NativeStack?
     private var details: [MacAnsweredDecisionDetail] = []
     private var serial = -1
     private(set) var shown: TranscriptTableShown?
-    private(set) var idealHeight: CGFloat = 0
     var kind: TranscriptTableCellKind? { .native(.activity) }
-    var idealSizeChanged: ((any TranscriptTableCell) -> Void)?
     var flashView: NSView?
     var flashingRowID: String?
     var flashFading: Task<Void, Never>?
     var flashFrame: CGRect { card.frame }
-    override var isFlipped: Bool { true }
-
     init(style: TranscriptTableTextStyle, folds: TranscriptTableFolds) {
-      self.style = style
-      self.folds = folds
+      (self.style, self.folds) = (style, folds)
       super.init(frame: .zero)
       addSubview(card)
-      card.wantsLayer = true
-      card.layer?.cornerRadius = Theme.Radius.medium
-      card.layer?.cornerCurve = .continuous
-      card.setAccessibilityElement(true)
-      card.setAccessibilityRole(.group)
+      card.configureAccessibility(role: .group, isElement: true)
     }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
-
+    required init?(coder: NSCoder) { nil }
     func show(_ row: TranscriptTableRow, version: Int, width: CGFloat) {
       guard let entry = row.answeredDecision, let activity = entry.activity,
         let values = style.environment.values
@@ -439,11 +382,9 @@
         header?.removeFromSuperview()
         let line = AnsweredDecisionRow(row: entry, activity: activity).makeHeader(in: values)
         header = line
-        card.addSubview(line, positioned: .below, relativeTo: nil)
-        card.layer?.backgroundColor = ThemeColor.surface.resolve(in: values).cgColor
-        card.layer?.borderColor = ThemeColor.border.resolve(in: values).cgColor
-        card.layer?.borderWidth = values.colorSchemeContrast == .increased ? 1.5 : 0.5
-        card.setAccessibilityIdentifier("answered-decision-\(entry.id)")
+        card.insertAtBack(line)
+        card.applyCardSurface(in: values)
+        card.identify("answered-decision-\(entry.id)")
         while details.count > activity.details.count { details.removeLast().removeFromSuperview() }
         for (index, detail) in activity.details.enumerated() {
           if index == details.count {
@@ -460,13 +401,11 @@
       place()
       showFlash(values.transcriptFocus?.flashedRowID)
     }
-
     private func detailChanged() {
       let old = idealHeight
       place()
-      if old != idealHeight { idealSizeChanged?(self) }
+      if old != idealHeight { notifyRowSizeChanged() }
     }
-
     private func place() {
       guard let shown, let header else { return }
       let metrics = style.metrics(width: shown.width)
@@ -486,9 +425,6 @@
         x: metrics.columnX, y: 0, width: metrics.columnWidth, height: ceil(bottom + inset))
       idealHeight = card.frame.height + Theme.Spacing.row
     }
-
-    func settle() {}
-    private final class FlippedView: NSView { override var isFlipped: Bool { true } }
   }
 
   extension TranscriptTableRow {
@@ -500,10 +436,7 @@
     }
   }
 
-  // MARK: - MacAnsweredDecisionDetail
-
-  /// Literal answers use selectable AppKit fields. Only an opened plan or tagged answer needs rich content.
-  final class MacAnsweredDecisionDetail: NSView {
+  final class MacAnsweredDecisionDetail: TranscriptFlippedView {
     private let environment: TranscriptTableEnvironment
     private let folds: TranscriptTableFolds
     private let label = RoutingText.paragraph()
@@ -517,35 +450,24 @@
     private var isOpen: Bool { folds.isExpanded(disclosureKey, isLive: false) }
     private var disclosureKey: String { "answered-plan-\(rowID)" }
     var sizeChanged: (() -> Void)?
-    override var isFlipped: Bool { true }
-
     init(environment: TranscriptTableEnvironment, folds: TranscriptTableFolds) {
-      self.environment = environment
-      self.folds = folds
+      (self.environment, self.folds) = (environment, folds)
       super.init(frame: .zero)
       addSubview(label)
       addSubview(value)
       label.font = .preferredFont(forTextStyle: .caption1)
       value.font = .preferredFont(forTextStyle: .callout)
-      value.textColor = .labelColor
+      value.textColor = .primaryLabel
     }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
-
+    required init?(coder: NSCoder) { nil }
     func show(_ detail: DetailSection, rowID: String, reusing: Bool, restyle: Bool) {
       guard self.detail != detail || self.rowID != rowID || !reusing || restyle else { return }
       if self.rowID != rowID || self.detail?.id != detail.id {
         label.abortEditing()
         value.abortEditing()
       }
-      if !reusing || self.detail != detail {
-        rich?.removeFromSuperview()
-        rich = nil
-      }
-      presentedWidth = nil
-      self.rowID = rowID
-      self.detail = detail
+      if !reusing || self.detail != detail { detachView(&rich) }
+      (presentedWidth, self.rowID, self.detail) = (nil, rowID, detail)
       let plan = detail.id == "plan"
       tagged =
         detail.id.hasPrefix("question-")
@@ -554,24 +476,19 @@
           return false
         }
       if plan {
-        let button = disclosure ?? makeDisclosure()
-        disclosure = button
+        let button = mount(&disclosure) { makeDisclosure() }
         button.title = detail.title
         button.isEnabled = environment.values?.isEnabled ?? true
-        button.setAccessibilityLabel(detail.title)
-        button.setAccessibilityIdentifier(disclosureKey)
+        button.configureAccessibility(id: disclosureKey, label: detail.title)
         updateDisclosure()
-        if unsafe button.superview == nil { addSubview(button) }
       } else {
-        disclosure?.removeFromSuperview()
-        disclosure = nil
+        detachView(&disclosure)
       }
       label.isHidden = plan
       value.isHidden = plan || tagged
       if !plan, label.stringValue != detail.title { label.stringValue = detail.title }
       if !value.isHidden, value.stringValue != detail.text { value.stringValue = detail.text }
     }
-
     private func makeDisclosure() -> MacPressButton {
       let button = MacPressButton(frame: .zero)
       button.cell = MacPressButton.AccessibleCell(textCell: "")
@@ -580,31 +497,22 @@
       button.alignment = .left
       button.font = NSFont.preferredFont(forTextStyle: .body)
       button.setAccessibilityRole(.disclosureTriangle)
-      button.target = self
-      button.action = #selector(toggle)
+      button.setPrimaryAction(target: self, action: #selector(toggle))
       return button
     }
-
     private func updateDisclosure() {
       guard let button = disclosure else { return }
-      button.image = NSImage(
-        systemSymbolName: isOpen ? "chevron.down" : "chevron.right", accessibilityDescription: nil)?
-        .withSymbolConfiguration(.init(pointSize: 10, weight: .semibold))
-      button.setAccessibilityExpanded(isOpen)
-      button.cell?.setAccessibilityExpanded(isOpen)
+      button.image = NativeImage.symbol(
+        isOpen ? "chevron.down" : "chevron.right", pointSize: 10, weight: .semibold)
+      button.setAccessibilityExpandedState(isOpen)
     }
-
     @objc private func toggle() {
       folds.setExpanded(!isOpen, for: disclosureKey)
       updateDisclosure()
       presentedWidth = nil
-      if !isOpen {
-        rich?.removeFromSuperview()
-        rich = nil
-      }
+      if !isOpen { detachView(&rich) }
       sizeChanged?()
     }
-
     func fit(width: CGFloat) -> CGFloat {
       guard let detail else { return 0 }
       if let disclosure {
@@ -627,19 +535,14 @@
       value.place(in: CGRect(x: 0, y: top, width: width, height: answerHeight))
       return top + answerHeight
     }
-
     private func richBottom(_ detail: DetailSection, leading: CGFloat, top: CGFloat, width: CGFloat)
       -> CGFloat
     {
       let root = RichDetail(detail: detail, width: width, environment: environment)
-      let piece: TranscriptTablePieceView<RichDetail>
-      if let rich {
-        piece = rich
-      } else {
-        piece = TranscriptTablePieceView(rootView: root)
-        rich = piece
-        addSubview(piece)
-        piece.sizeChanged = { [weak self] in self?.sizeChanged?() }
+      let piece = mount(&rich) {
+        let view = TranscriptTablePieceView(rootView: root)
+        view.sizeChanged = { [weak self] in self?.sizeChanged?() }
+        return view
       }
       if presentedWidth != width { piece.present(root) }
       presentedWidth = width

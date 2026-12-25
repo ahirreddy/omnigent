@@ -2,6 +2,7 @@
 //! session families, fixture sweeps, and recorded snapshots.
 
 use super::*;
+use crate::Field;
 use crate::page::PageCursorError;
 use crate::test_support::{all_fixtures, fixture, fixture_lines, parse_json, response};
 

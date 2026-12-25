@@ -23,11 +23,8 @@
       disclosure.addAction(
         UIAction { [weak self] _ in self?.source?.toggle() }, for: .primaryActionTriggered)
       line.alignment = .center
-      line.addArrangedSubview(disclosure)
       activity.isHidden = true
-      line.addArrangedSubview(activity)
-      line.addArrangedSubview(UIView())
-      line.addArrangedSubview(actions)
+      for view in [disclosure, activity, UIView(), actions] { line.addArrangedSubview(view) }
       pinToContentView(line, leading: inset, trailing: inset)
       disclosure.heightAnchor.constraint(greaterThanOrEqualToConstant: Theme.Control.target)
         .isActive = true
@@ -94,27 +91,26 @@
         ofSize: environment.font(.caption1).pointSize,
         weight: environment.legibilityWeight == .bold ? .semibold : .medium)
       let control = next.disclosure
-      var configuration = UIButton.Configuration.plain()
-      configuration.contentInsets = .zero
-      configuration.imagePadding = Theme.Spacing.extraSmall
-      configuration.image = UIImage(
+      var config = UIButton.Configuration.plain()
+      config.contentInsets = .zero
+      config.imagePadding = Theme.Spacing.extraSmall
+      config.image = UIImage(
         systemName: control.symbol, withConfiguration: UIImage.SymbolConfiguration(font: font))
-      configuration.title = next.title
-      configuration.titleLineBreakMode = .byTruncatingTail
-      configuration.titleTextAttributesTransformer = .init { attributes in
-        var attributes = attributes
-        attributes.font = font
-        return attributes
+      config.title = next.title
+      config.titleLineBreakMode = .byTruncatingTail
+      config.titleTextAttributesTransformer = .init {
+        var attrs = $0
+        attrs.font = font
+        return attrs
       }
-      disclosure.configuration = configuration
+      disclosure.configuration = config
       disclosure.semanticContentAttribute = line.semanticContentAttribute
-      disclosure.accessibilityIdentifier = control.id
-      disclosure.accessibilityLabel = next.title
+      disclosure.configureAccessibility(
+        id: control.id, label: next.title,
+        value: next.expanded
+          ? String(localized: "Expanded", locale: environment.locale)
+          : String(localized: "Collapsed", locale: environment.locale))
       disclosure.accessibilityTraits = [.button, .header]
-      disclosure.accessibilityValue =
-        next.expanded
-        ? String(localized: "Expanded", locale: environment.locale)
-        : String(localized: "Collapsed", locale: environment.locale)
       disclosure.toolTip = control.title
     }
 
@@ -145,7 +141,9 @@
 
     func dropInteraction(
       _ interaction: UIDropInteraction, sessionDidUpdate session: any UIDropSession
-    ) -> UIDropProposal {
+    )
+      -> UIDropProposal
+    {
       target(canDrop)
       return UIDropProposal(operation: canDrop ? .copy : .cancel)
     }
@@ -160,8 +158,7 @@
       target(false)
       guard canDrop, let title = source?.title else { return }
       _ = session.loadObjects(ofClass: String.self) { [weak self, account] objects in
-        guard let self, let payload = objects.first else { return }
-        accept(payload, title: title, account: account)
+        if let payload = objects.first { self?.accept(payload, title: title, account: account) }
       }
     }
 
@@ -173,9 +170,6 @@
     }
   }
 
-  // MARK: - MobileSidebarHeadingActions
-
-  /// Trailing actions for a table heading or the phone's project navigation bar.
   final class MobileSidebarHeadingActions: UIStackView {
     private var controls: [UIButton] = []
     private lazy var overflow = makeButton()
@@ -216,13 +210,14 @@
         insertArrangedSubview(button, at: arrangedSubviews.count - 1)
         controls.append(button)
       }
-      for (button, control) in zip(controls, buttons) {
-        configure(button, control)
-      }
+      for (button, control) in zip(controls, buttons) { configure(button, control) }
       if controls.count > 1 {
-        let label = String(localized: "\(title) actions", locale: environment.locale)
         configure(
-          overflow, .init(id: "sidebar-more-\(title)", title: label, symbol: "ellipsis"))
+          overflow,
+          .init(
+            id: SidebarHeadingSource.overflowID(for: title),
+            title: SidebarHeadingSource.overflowTitle(for: title, locale: environment.locale),
+            symbol: "ellipsis"))
       }
     }
 
@@ -231,8 +226,8 @@
     @discardableResult
     func fit(in room: CGFloat) -> CGFloat {
       guard !isHidden else { return 0 }
-      let capacity = max(1, Int(floor(room / Theme.Control.target)))
-      inlineCount = controls.count <= capacity ? controls.count : capacity - 1
+      inlineCount = SidebarHeadingSource.inlineCount(
+        total: controls.count, room: room, slotWidth: Theme.Control.target)
       for (index, control) in controls.enumerated() where control.isHidden != (index >= inlineCount)
       {
         control.isHidden = index >= inlineCount
@@ -240,7 +235,8 @@
       if overflow.isHidden != (inlineCount == controls.count) {
         overflow.isHidden = inlineCount == controls.count
       }
-      return min(idealWidth, CGFloat(capacity) * Theme.Control.target)
+      return min(
+        idealWidth, CGFloat(max(1, Int(floor(room / Theme.Control.target)))) * Theme.Control.target)
     }
 
     private func makeButton(index: Int? = nil) -> UIButton {
@@ -267,16 +263,13 @@
       if button.accessibilityIdentifier != control.id {
         button.setImage(UIImage(systemName: control.symbol), for: .normal)
       }
-      button.accessibilityLabel = localized
-      button.accessibilityIdentifier = control.id
-      button.accessibilityHint = control.hint
+      button.configureAccessibility(id: control.id, label: localized, help: control.hint)
       button.toolTip = localized
       button.isEnabled = environment.isEnabled
       button.showsMenuAsPrimaryAction = menu
       if menu, button.menu == nil {
         button.menu = UIMenu.deferred { [weak self, weak button] in
-          guard let id = button?.accessibilityIdentifier else { return [] }
-          return self?.menuItems(for: id) ?? []
+          button?.accessibilityIdentifier.flatMap { self?.menuItems(for: $0) } ?? []
         }
       } else if !menu {
         button.menu = nil
@@ -294,7 +287,7 @@
       if let control = buttons.first(where: { $0.id == id }) {
         return control.menu?(locale).elements(valid) ?? []
       }
-      guard id == "sidebar-more-\(title)" else { return [] }
+      guard id == SidebarHeadingSource.overflowID(for: title) else { return [] }
       return buttons.dropFirst(inlineCount).map { control in
         let title = String(localized: String.LocalizationValue(control.title), locale: locale)
         let image = UIImage(systemName: control.symbol)
@@ -311,17 +304,12 @@
     }
   }
 
-  // MARK: - MobileSidebarSectionMenu
-
-  /// Collects menu choices cross-platform and resolves them on demand for UIKit.
   final class SidebarHeadingMenu {
     var title = ""
     private var items: [(@escaping () -> Bool) -> UIMenuElement] = []
 
     static func sidebarMenu() -> SidebarHeadingMenu { SidebarHeadingMenu() }
-
     func addSidebarSeparator() {}
-
     func addSidebarHeader(_ heading: String) { title = heading }
 
     func sidebarSubmenu(_ title: String, symbol: String? = nil, enabled: Bool = true)
@@ -346,42 +334,32 @@
         return UIAction(
           title: title, image: symbol.flatMap { UIImage(systemName: $0) },
           attributes: attributes, state: checked ? .on : .off
-        ) { _ in
-          if enabled && valid() { perform() }
-        }
+        ) { _ in if enabled && valid() { perform() } }
       }
     }
 
     func elements(_ valid: @escaping () -> Bool) -> [UIMenuElement] {
       let children = items.map { $0(valid) }
-      guard !title.isEmpty else { return children }
-      return [UIMenu(title: title, options: .displayInline, children: children)]
+      return title.isEmpty
+        ? children : [UIMenu(title: title, options: .displayInline, children: children)]
     }
   }
-
-  // MARK: - MobilePhoneSidebarHeader
 
   struct MobilePhoneSidebarHeader: NativeControlConfiguration {
     let sidebar: SidebarView
     let page: PhoneSidebarSection
     let back: () -> Void
-
     typealias Coordinator = Void
     typealias Control = MobilePhoneSidebarHeaderView
     func makeControl(context: Context) -> MobilePhoneSidebarHeaderView { .init() }
-
     func refresh(_ view: MobilePhoneSidebarHeaderView, context: Context) {
       view.show(self, environment: context.environment)
     }
-
     func measure(
       _ proposal: ControlSizeLimit, control uiView: MobilePhoneSidebarHeaderView, context: Context
-    ) -> CGSize? {
-      uiView.size(width: proposal.width)
-    }
+    ) -> CGSize? { uiView.size(width: proposal.width) }
   }
 
-  /// Keeps the brand and server switcher mounted when navigating into phone directory pages.
   final class MobilePhoneSidebarHeaderView: UIView {
     private let home = SidebarHeaderView()
     private let back = TouchPrimaryActionButton(type: .system)
@@ -416,7 +394,6 @@
     func show(_ next: MobilePhoneSidebarHeader, environment: NativeViewContext) {
       let sidebar = next.sidebar
       let isHome = next.page == .home
-      let rtl = environment.layoutDirection == .rightToLeft
       applyDirection(environment)
       goBack = isHome ? nil : next.back
       dismiss = sidebar.closePhoneSidebar
@@ -435,7 +412,7 @@
         home.show(state: sidebar.state, actions: sidebar.actions, in: environment)
       } else {
         title.font = environment.font(.headline)
-        title.align(rtl ? .right : .left)
+        title.align(environment.layoutDirection == .rightToLeft ? .right : .left)
         title.value =
           next.page == .projects
           ? String(localized: "Projects", locale: environment.locale)
@@ -495,15 +472,12 @@
     }
   }
 
-  // MARK: - MobileSidebarSearchBar
-
   struct MobileSidebarSearchBar: NativeControlConfiguration {
     let text: String
     let relay: SearchTextRelay
-
     func makeCoordinator() -> Coordinator { Coordinator(relay) }
-
     typealias Control = UISearchBar
+
     func makeControl(context: Context) -> UISearchBar {
       let bar = UISearchBar()
       bar.searchBarStyle = .minimal
@@ -542,33 +516,24 @@
 
     final class Coordinator: NSObject, UISearchBarDelegate {
       private let relay: SearchTextRelay
-
       init(_ relay: SearchTextRelay) { self.relay = relay }
 
       func searchBar(_ searchBar: UISearchBar, textDidChange searchText: String) {
         if relay.latest.wrappedValue != searchText { relay.latest.wrappedValue = searchText }
       }
-
       func searchBarTextDidBeginEditing(_ searchBar: UISearchBar) {
         searchBar.setShowsCancelButton(true, animated: true)
       }
-
       func searchBarTextDidEndEditing(_ searchBar: UISearchBar) {
         searchBar.setShowsCancelButton(false, animated: true)
       }
-
       func searchBarSearchButtonClicked(_ searchBar: UISearchBar) {
         let field = searchBar.searchTextField
-        if field.markedTextRange != nil {
-          field.unmarkText()
-        } else {
-          field.resignFirstResponder()
-        }
+        if field.markedTextRange != nil { field.unmarkText() } else { field.resignFirstResponder() }
       }
-
       func searchBarCancelButtonClicked(_ searchBar: UISearchBar) {
         searchBar.text = ""
-        self.searchBar(searchBar, textDidChange: "")
+        searchBar(searchBar, textDidChange: "")
         searchBar.searchTextField.resignFirstResponder()
       }
     }

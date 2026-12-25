@@ -1,8 +1,4 @@
 //! Message content blocks (`MessageData.content`, pending inputs).
-//!
-//! Private reasoning blocks and hidden context are reduced to their type at decode time, and
-//! embedded attachment bytes are never kept, so nothing private can reach a view or a log through
-//! these models.
 
 use serde::ser::SerializeMap;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -10,86 +6,53 @@ use serde_json::{Map, Value};
 
 use crate::display;
 use crate::error::DecodeError;
-use crate::wire_enum::wire_enum;
+use crate::wire_enum::{pub_enums, wire_enum, wire_struct};
 
 wire_enum! {
     /// The block type of a [`ContentPart::Text`].
     pub enum TextPartKind {
-        /// `input_text` (user input).
-        InputText = "input_text",
-        /// `output_text` (assistant output).
-        OutputText = "output_text",
-        /// `text` (generic; also a bare string `content`).
-        Text = "text",
-        /// `refusal`: the model declined; the text is in the `refusal` key.
-        Refusal = "refusal",
+        InputText = "input_text" => "`input_text` (user input).",
+        OutputText = "output_text" => "`output_text` (assistant output).",
+        Text = "text" => "`text` (generic; also a bare string `content`).",
+        Refusal = "refusal" => "`refusal`: the model declined; the text is in the `refusal` key.",
     }
 }
 
-/// What an attachment block holds.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum AttachmentKind {
-    /// An image.
-    Image,
-    /// Any other file.
-    File,
-    /// Audio.
-    Audio,
-    /// Video.
-    Video,
+pub_enums! {
+    /// What an attachment block holds.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum AttachmentKind {
+        Image => "An image.",
+        File => "Any other file.",
+        Audio => "Audio.",
+        Video => "Video.",
+    }
+    /// One content block of a message.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub enum ContentPart {
+        Text { kind: TextPartKind => "The block type.", text: String => "The text." } => "Visible text, including refusals.",
+        Attachment(AttachmentPart) => "An image, file, audio or video reference.",
+        Private { part_type: String => "The block type, for example `thinking`." } => "Private reasoning or hidden context. Only the block type is kept; it is never displayed.",
+        Unknown {
+            part_type: String => "The block type.",
+            detail: String => "The block's sanitised, bounded display text (see [`display::safe_display_text`]).",
+        } => "A block type this client does not know.",
+    }
 }
 
-/// One content block of a message.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ContentPart {
-    /// Visible text, including refusals.
-    Text {
-        /// The block type.
-        kind: TextPartKind,
-        /// The text.
-        text: String,
-    },
-    /// An image, file, audio or video reference.
-    Attachment(AttachmentPart),
-    /// Private reasoning or hidden context. Only the block type is kept; it is never displayed.
-    Private {
-        /// The block type, for example `thinking`.
-        part_type: String,
-    },
-    /// A block type this client does not know.
-    Unknown {
-        /// The block type.
-        part_type: String,
-        /// The block's sanitised, bounded display text (see [`display::safe_display_text`]).
-        detail: String,
-    },
-}
-
-/// A display-only descriptor of an attached file. Embedded bytes are dropped at decode; views must
-/// not fetch arbitrary references automatically.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AttachmentPart {
-    /// The block type as sent, for example `input_image`.
-    #[serde(rename = "type")]
-    pub part_type: String,
-    /// What the block holds.
-    pub kind: AttachmentKind,
-    /// The session file id, when the block references an uploaded file.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub file_id: Option<String>,
-    /// A non-embedded URL reference (never a `data:` URL).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub url: Option<String>,
-    /// The file name, when sent.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub filename: Option<String>,
-    /// The media type, when sent.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub mime_type: Option<String>,
-    /// The block carried its bytes inline (they were dropped).
-    #[serde(default, skip_serializing_if = "crate::field::is_false")]
-    pub embedded: bool,
+wire_struct! {
+    /// A display-only descriptor of an attached file.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct AttachmentPart {
+        #[doc = "The block type as sent, for example `input_image`."] #[serde(rename = "type")] part_type: String,
+        req kind: AttachmentKind => "What the block holds.",
+        opt file_id: String => "The session file id, when the block references an uploaded file.",
+        opt url: String => "A non-embedded URL reference (never a `data:` URL).",
+        opt filename: String => "The file name, when sent.",
+        opt mime_type: String => "The media type, when sent.",
+        #[doc = "The block carried its bytes inline (they were dropped)."] #[serde(default, skip_serializing_if = "crate::field::is_false")] embedded: bool,
+    }
 }
 
 impl AttachmentPart {
@@ -118,9 +81,7 @@ const ATTACHMENT_TYPES: &[&str] = &[
 
 impl ContentPart {
     /// Decodes one block.
-    ///
     /// # Errors
-    ///
     /// The block is not an object, has no string `type`, or is a text block without its text.
     pub fn from_value(value: Value) -> Result<Self, DecodeError> {
         let Value::Object(fields) = value else {
@@ -271,8 +232,6 @@ impl<'de> Deserialize<'de> for ContentPart {
     }
 }
 
-/// Decodes `content`: a list of blocks, or (older payloads) a bare string, which becomes one
-/// `text` block. Anything else is an error.
 pub(crate) fn content_parts<'de, D: Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Vec<ContentPart>, D::Error> {

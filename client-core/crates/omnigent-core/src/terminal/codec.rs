@@ -1,40 +1,16 @@
 //! The attach WebSocket wire format.
-//!
-//! Ground truth: `omnigent/server/routes/terminal_attach.py` and
-//! `omnigent/terminals/control_bridge.py`.
-//!
-//! - **Client → server**
-//!   - binary frames: raw input bytes (keystrokes, paste, mouse reports), forwarded to tmux
-//!     byte-exact with `send-keys -H`. Dropped by the server on a read-only attach.
-//!   - text frames: JSON control messages. Only `{"type":"resize","cols":N,"rows":M}` exists.
-//!     The server ignores unknown shapes, so there is no client keepalive frame.
-//! - **Server → client**
-//!   - binary frames: raw pane output. The first one after attach is the `capture-pane -e -p`
-//!     seed of the current screen; later ones are live `%output`, coalesced to at most 64 KiB
-//!     (2 KiB just after input).
-//!   - text frames: JSON control messages:
-//!     - `{"type":"tmux-replies","queries":[...]}`, sent first, listing the terminal queries tmux
-//!       answers itself (`omnigent/terminals/query_replies.py` identifiers such as `da1`, `dsr:6`,
-//!       `decrqm:?*`);
-//!     - `{"type":"clipboard-write","encoding":"base64","data":"..."}` after a tmux copy-mode
-//!       selection.
-//!   - Any other text frame decodes to [`ServerFrame::Unknown`] and is surfaced, never dropped.
-//!
-//! The server sends no heartbeat on this socket. Liveness is the transport's job (TCP and the
-//! platform WebSocket's own ping), and a silent terminal is normal.
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use serde_json::{Map, Value};
 
+use crate::macros::pub_enums;
 use crate::realtime::SocketMessage;
 
-/// Largest clipboard payload accepted, in decoded bytes. Mirrors
-/// `TERMINAL_CLIPBOARD_MAX_BYTES` in `web/src/components/blocks/TerminalSession.ts`.
+/// Largest clipboard payload accepted, in decoded bytes.
 pub const MAX_CLIPBOARD_BYTES: usize = 1024 * 1024;
 
-/// Largest grid dimension sent in a resize. tmux accepts up to 10,000, but nothing real is
-/// wider than this and a bogus layout value should not reach the server.
+/// Largest grid dimension sent in a resize.
 pub const MAX_GRID_DIMENSION: u16 = 2_000;
 
 /// A grid size in character cells.
@@ -81,60 +57,34 @@ impl ClientFrame {
     }
 }
 
-/// Why a server text frame could not be decoded.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum FrameError {
-    /// Not JSON.
-    #[error("terminal control frame is not JSON: {message}")]
-    NotJson {
-        /// The decoder's message.
-        message: String,
-    },
-    /// Not an object with a string `type`.
-    #[error("terminal control frame is not an object with a string type")]
-    MissingType,
-    /// A known frame with a bad payload.
-    #[error("{frame_type} frame is invalid: {message}")]
-    Invalid {
-        /// The frame type.
-        frame_type: &'static str,
-        /// What is wrong.
-        message: String,
-    },
-}
-
-/// One decoded server → client frame.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ServerFrame {
-    /// Pane output bytes, not necessarily valid UTF-8 or split on character boundaries.
-    Output(Vec<u8>),
-    /// The queries tmux answers itself. A renderer that also answers them would reply twice.
-    TmuxReplies {
-        /// Query identifiers, for example `da1` or `dsr:6`.
-        queries: Vec<String>,
-    },
-    /// tmux copied a selection: write these bytes (UTF-8 text) to the local clipboard, subject
-    /// to the user's consent and recent input on this attach.
-    ClipboardWrite {
-        /// The decoded clipboard bytes.
-        data: Vec<u8>,
-    },
-    /// A control frame this client does not know.
-    Unknown {
-        /// Its `type`.
-        frame_type: String,
-        /// The whole frame.
-        raw: Map<String, Value>,
-    },
+pub_enums! {
+    /// Why a server text frame could not be decoded.
+    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+    pub enum FrameError {
+        #[error("terminal control frame is not JSON: {message}")] NotJson { message: String => "The decoder's message." } => "Not JSON.",
+        #[error("terminal control frame is not an object with a string type")] MissingType => "Not an object with a string `type`.",
+        #[error("{frame_type} frame is invalid: {message}")] Invalid {
+            frame_type: &'static str => "The frame type.",
+            message: String => "What is wrong.",
+        } => "A known frame with a bad payload.",
+    }
+    /// One decoded server → client frame.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub enum ServerFrame {
+        Output(Vec<u8>) => "Pane output bytes, not necessarily valid UTF-8 or split on character boundaries.",
+        TmuxReplies { queries: Vec<String> => "Query identifiers, for example `da1` or `dsr:6`." } => "The queries tmux answers itself. A renderer that also answers them would reply twice.",
+        ClipboardWrite { data: Vec<u8> => "The decoded clipboard bytes." } => "tmux copied a selection: write these bytes (UTF-8 text) to the local clipboard, subject to the user's consent and recent input on this attach.",
+        Unknown {
+            frame_type: String => "Its `type`.",
+            raw: Map<String, Value> => "The whole frame.",
+        } => "A control frame this client does not know.",
+    }
 }
 
 impl ServerFrame {
     /// Decodes one WebSocket message.
-    ///
     /// # Errors
-    ///
-    /// [`FrameError`] for a text frame that is not a JSON object with a string `type`, or a known
-    /// control frame with an invalid payload. Binary frames always decode.
+    /// [`FrameError`] for a text frame that is not a JSON object with a string `type`, or a known control frame with an invalid payload.
     pub fn decode(message: SocketMessage) -> Result<Self, FrameError> {
         match message {
             SocketMessage::Binary(bytes) => Ok(Self::Output(bytes)),

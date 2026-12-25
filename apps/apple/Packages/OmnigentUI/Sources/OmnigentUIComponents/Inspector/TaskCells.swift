@@ -13,8 +13,7 @@ import OmnigentPlatform
 
 // MARK: - TaskHeaderCell
 
-/// Plan header with title, relative update time, run/graph/save controls, summary, and progress strip.
-final class TaskHeaderCell: NativeLayoutView {
+final class TaskHeaderCell: InspectorAutoRow {
   private let name = NativeLabel(lines: 2)
   private let updated = NativeLabel()
   private let summary = NativeLabel()
@@ -32,40 +31,33 @@ final class TaskHeaderCell: NativeLayoutView {
   private var locale: Locale?
   private var rightToLeft = false
   private var measuredWidth: CGFloat?
-  private var measuredHeightValue: CGFloat = 1
-  #if os(macOS)
-    private lazy var measuredHeight = heightAnchor.constraint(equalToConstant: 1)
-  #endif
+  override var defaultRowHeight: CGFloat { 1 }
 
   override init(frame: CGRect) {
     super.init(frame: frame)
-    #if os(macOS)
-      measuredHeight.isActive = true
-      name.cell?.truncatesLastVisibleLine = true
-    #else
-      accessibilityContainerType = .semanticGroup
-    #endif
+    name.truncatesLastLine()
+    configureSemanticGroup()
     name.isHeading = true
-    name.identify("tasks-plan-name")
-    summary.identify("tasks-summary")
-    updated.identify("tasks-plan-updated")
-    stopping.identify("tasks-plan-stopping")
+    for (view, id) in [
+      (name, "tasks-plan-name"), (summary, "tasks-summary"), (updated, "tasks-plan-updated"),
+      (stopping, "tasks-plan-stopping"), (actions, "tasks-plan-menu"),
+    ] as [(NativeView, String)] { view.identify(id) }
     spinner.configureAccessibility(isElement: false)
+    progress.configureAccessibility(id: "tasks-progress", role: .group, isElement: true)
     run.onPress = { [weak self] in
-      guard let self, self.run.isEnabled, let header = self.header else { return }
-      self.source?.performRun(header.run)
+      if let self, self.run.isEnabled, let header = self.header {
+        self.source?.performRun(header.run)
+      }
     }
     graph.onPress = { [weak self] in
-      guard let self, self.graph.isEnabled, self.header?.showsGraph == true else { return }
-      self.source?.openGraph()
+      if let self, self.graph.isEnabled, self.header?.showsGraph == true {
+        self.source?.openGraph()
+      }
     }
-    actions.identify("tasks-plan-menu")
-    progress.configureAccessibility(id: "tasks-progress", role: .group, isElement: true)
     addSubview(summary)
     clock.changed = { [weak self] text in
       guard let self else { return }
-      self.updated.value = text ?? ""
-      self.measuredWidth = nil
+      (self.updated.value, self.measuredWidth) = (text ?? "", nil)
       self.invalidateMeasurement()
       if self.bounds.width > 1 { self.measure(width: self.bounds.width) }
     }
@@ -75,19 +67,17 @@ final class TaskHeaderCell: NativeLayoutView {
   func show(_ source: InspectorTaskList, environment: NativeViewContext, width: CGFloat = 0) {
     self.source = source
     progress.show(source.progress, environment: environment)
-    let next = source.header
-    let style = InspectorTaskAppearance(environment, expanded: false, flashed: false)
-    let rtl = environment.layoutDirection == .rightToLeft
+    let (next, style, rtl) = (
+      source.header, InspectorTaskAppearance(environment, expanded: false, flashed: false),
+      environment.layoutDirection == .rightToLeft
+    )
     if header != next || style != headerAppearance || rtl != rightToLeft
-      || locale != environment.locale
-      || actions.isEnabled != environment.isEnabled
+      || locale != environment.locale || actions.isEnabled != environment.isEnabled
       || progress.isHidden != progress.buttons.isEmpty
     {
-      header = next
-      headerAppearance = style
-      locale = environment.locale
-      rightToLeft = rtl
-      measuredWidth = nil
+      (header, headerAppearance, locale, rightToLeft, measuredWidth) = (
+        next, style, environment.locale, rtl, nil
+      )
       configure(next, environment: environment)
       updateActivity()
     }
@@ -95,21 +85,17 @@ final class TaskHeaderCell: NativeLayoutView {
   }
 
   private func configure(_ next: TaskHeaderPresentation, environment: NativeViewContext) {
-    name.font = environment.font(.headline)
-    name.textColor = ThemeColor.primary.resolve(in: environment)
-    name.value = next.planName ?? ""
+    (name.font, name.textColor, name.value) = (
+      environment.font(.headline), ThemeColor.primary.resolve(in: environment), next.planName ?? ""
+    )
     summary.attributedText = next.summary(in: environment)
-    for label in [updated, stopping] {
-      label.font = environment.font(.caption1)
-      label.textColor = Theme.secondary.resolve(in: environment)
-    }
-    for field in [name, updated, stopping, summary] {
-      field.align(rightToLeft ? .right : .left)
-    }
+    let (caption, muted) = (environment.font(.caption1), Theme.secondary.resolve(in: environment))
+    for label in [updated, stopping] { (label.font, label.textColor) = (caption, muted) }
+    for field in [name, updated, stopping, summary] { field.align(rightToLeft ? .right : .left) }
     configureActions(next, locale: environment.locale)
-    run.isEnabled = environment.isEnabled
-    graph.isEnabled = environment.isEnabled
-    actions.isEnabled = environment.isEnabled
+    for control in [run, graph, actions] as [NativeControl] {
+      control.isEnabled = environment.isEnabled
+    }
     let controls: [(NativeView, Bool)] = [
       (name, next.planName != nil), (updated, next.updatedAt != nil),
       (spinner, next.run == .stopping), (stopping, next.run == .stopping),
@@ -120,44 +106,30 @@ final class TaskHeaderCell: NativeLayoutView {
       view.isHidden = !present
       display(view, when: present)
     }
-    let accessible = controls.compactMap { $1 && $0 !== spinner ? $0 : nil }
-    #if os(macOS)
-      setAccessibilityChildren(accessible)
-    #else
-      accessibilityElements = accessible
-    #endif
+    setAccessibleElements(controls.compactMap { $1 && $0 !== spinner ? $0 : nil })
     invalidateMeasurement()
   }
 
   private func configureActions(_ next: TaskHeaderPresentation, locale: Locale) {
-    if next.run == .stop {
-      let title = String(localized: "Stop", locale: locale)
-      let help = String(localized: "Stop the plan", locale: locale)
-      run.setSymbol("stop.fill")
-      run.setTitle(title)
-      run.setHelp(help)
-      run.configureAccessibility(id: "tasks-plan-stop", label: title, help: help)
-    } else if next.run == .resume {
-      let title = String(localized: "Continue", locale: locale)
-      let help = String(localized: "Continue the plan", locale: locale)
-      run.setSymbol("play.fill")
-      run.setTitle(title)
-      run.setHelp(help)
-      run.configureAccessibility(id: "tasks-plan-continue", label: title, help: help)
+    if next.run == .stop || next.run == .resume {
+      let isStop = next.run == .stop
+      run.configureIcon(
+        id: isStop ? "tasks-plan-stop" : "tasks-plan-continue",
+        title: String(localized: isStop ? "Stop" : "Continue", locale: locale),
+        symbol: isStop ? "stop.fill" : "play.fill",
+        help: String(localized: isStop ? "Stop the plan" : "Continue the plan", locale: locale))
     }
     stopping.value = String(localized: "Stopping\u{2026}", locale: locale)
     stopping.setToolTip(String(localized: "Stopping the plan", locale: locale))
     let graphTitle = String(localized: "View the plan on the graph", locale: locale)
-    graph.setTitle(graphTitle)
-    graph.setHelp(graphTitle)
-    graph.configureAccessibility(id: "tasks-plan-graph", label: graphTitle, help: graphTitle)
-
+    graph.configureIcon(id: "tasks-plan-graph", title: graphTitle, help: graphTitle)
     let menuLabel = String(localized: "Plan actions", locale: locale)
     actions.show(menuLabel, symbol: "ellipsis", iconOnly: true)
     actions.identify("tasks-plan-menu", label: menuLabel)
-    let saveTitle = String(localized: "Save as workflow\u{2026}", locale: locale)
-    let reason = next.saveDisabledReason
-    let plan = next.planName
+    let (saveTitle, reason, plan) = (
+      String(localized: "Save as workflow\u{2026}", locale: locale), next.saveDisabledReason,
+      next.planName
+    )
     actions.items = { [weak self] in
       [
         NativeMenuItem(
@@ -171,9 +143,7 @@ final class TaskHeaderCell: NativeLayoutView {
         }
       ]
     }
-    #if os(macOS)
-      if let menu = actions.menu { actions.menuNeedsUpdate(menu) }
-    #endif
+    actions.refreshMenu()
   }
 
   #if os(macOS)
@@ -181,42 +151,31 @@ final class TaskHeaderCell: NativeLayoutView {
       super.viewDidHide()
       updateActivity()
     }
-
     override func viewDidUnhide() {
       super.viewDidUnhide()
       updateActivity()
     }
+    private var isViewVisible: Bool { isAttachedToWindow && !isHiddenOrHasHiddenAncestor }
+  #else
+    private var isViewVisible: Bool { isAttachedToWindow && !isHidden }
   #endif
 
   private func updateActivity() {
-    #if os(macOS)
-      let visible = isAttachedToWindow && !isHiddenOrHasHiddenAncestor
-    #else
-      let visible = isAttachedToWindow && !isHidden
-    #endif
+    let visible = isViewVisible
     clock.update(header?.updatedAt, visible: visible)
     spinner.isSpinning = visible && header?.run == .stopping
   }
 
-  override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
-    let width = limit.width ?? bounds.width
-    guard width > 1 else { return CGSize(width: width, height: measuredHeightValue) }
-    return CGSize(width: width, height: layoutPass(width: width, placing: false))
+  override func rowHeight(for width: CGFloat) -> CGFloat {
+    layoutPass(width: width, placing: false)
   }
-
-  override func arrange(in rect: CGRect) {
-    guard rect.width > 1 else { return }
-    _ = layoutPass(width: rect.width, placing: true)
+  override func layoutRow(in rect: CGRect) -> CGFloat {
+    layoutPass(width: rect.width, placing: true)
   }
-
-  func measure(width: CGFloat) {
+  override func measure(width: CGFloat) {
     guard width > 1, measuredWidth != width else { return }
     measuredWidth = width
-    let height = layoutPass(width: width, placing: true)
-    measuredHeightValue = height
-    #if os(macOS)
-      if measuredHeight.constant != height { measuredHeight.constant = height }
-    #endif
+    setMeasuredHeight(layoutPass(width: width, placing: true))
   }
 
   private func layoutPass(width: CGFloat, placing: Bool) -> CGFloat {
@@ -224,16 +183,18 @@ final class TaskHeaderCell: NativeLayoutView {
     let available = max(1, width - 2 * inset)
     var top = Theme.Spacing.medium
     if !name.isHidden || !updated.isHidden {
-      top = placeHeading(top: top, inset: inset, width: available, placing: placing)
+      top =
+        placeHeading(top: top, inset: inset, width: available, placing: placing)
         + Theme.Spacing.small
     }
-    let summaryHeight = summary.height(for: available)
-    if placing { summary.place(x: inset, y: top, width: available, height: summaryHeight) }
-    top += summaryHeight
+    let summaryH = summary.height(for: available)
+    if placing { summary.place(x: inset, y: top, width: available, height: summaryH) }
+    top += summaryH
     if !progress.isHidden {
-      let barTop = top + Theme.Spacing.small
-      if placing { progress.place(x: inset, y: barTop, width: available, height: 14) }
-      top = barTop + 14
+      if placing {
+        progress.place(x: inset, y: top + Theme.Spacing.small, width: available, height: 14)
+      }
+      top += Theme.Spacing.small + 14
     }
     return ceil(top + Theme.Spacing.large)
   }
@@ -244,61 +205,51 @@ final class TaskHeaderCell: NativeLayoutView {
     var top = startTop
     let gap = Theme.Spacing.extraSmall
     let buttons = ([run, graph, actions] as [NativeView]).filter { !$0.isHidden }
-    let slots = buttons.count + (stopping.isHidden ? 0 : 2)
-    #if os(macOS)
-      let target: CGFloat = 24
-    #else
-      let target: CGFloat = Theme.Control.target
-    #endif
-    let side = min(target, width / CGFloat(max(1, slots)))
+    let side = min(
+      platformValue(mac: 24, ios: Theme.Control.target),
+      width / CGFloat(max(1, buttons.count + (stopping.isHidden ? 0 : 2))))
     var trailing = width - side * CGFloat(buttons.count)
     func frame(_ offset: CGFloat, _ span: CGFloat, _ height: CGFloat) -> CGRect {
-      CGRect(
-        x: inset + (rightToLeft ? width - offset - span : offset),
-        y: top + max(0, floor((side - height) / 2)),
-        width: span, height: height)
+      directedFrame(
+        CGRect(
+          x: offset, y: top + max(0, floor((side - height) / 2)), width: span, height: height),
+        in: width, inset: inset, rtl: rightToLeft)
     }
-    let statusWidth = stopping.isHidden ? 0 : stopping.lineWidth + 16
-    let dateWidth = updated.isHidden ? 0 : updated.lineWidth + gap
-    let free = trailing - statusWidth - dateWidth
-    let stackName = !name.isHidden && free < min(100, name.lineWidth) + gap
-    let stackDate = !updated.isHidden && free < 0
+    let statusW = stopping.isHidden ? 0 : stopping.lineWidth + 16
+    let dateW = updated.isHidden ? 0 : updated.lineWidth + gap
+    let free = trailing - statusW - dateW
+    let (stackName, stackDate) = (
+      !name.isHidden && free < min(100, name.lineWidth) + gap, !updated.isHidden && free < 0
+    )
     for (label, stacked) in [(name, stackName), (updated, stackDate)] where stacked {
       let height = label.height(for: width)
       if placing { label.place(x: inset, y: top, width: width, height: height) }
       top += height + gap
     }
     var bottom = top - gap
-    for (index, button) in buttons.enumerated() {
-      let rect = frame(trailing + side * CGFloat(index), side, side)
-      if placing { button.place(in: rect) }
+    func put(_ view: NativeView, _ offset: CGFloat, _ span: CGFloat, _ height: CGFloat) {
+      let rect = frame(offset, span, height)
+      if placing { view.place(in: rect) }
       bottom = max(bottom, rect.maxY)
+    }
+    for (index, button) in buttons.enumerated() {
+      put(button, trailing + side * CGFloat(index), side, side)
     }
     if !stopping.isHidden {
-      let span = min(statusWidth, trailing)
+      let span = min(statusW, trailing)
       trailing -= span
-      let iconWidth = min(16, span / 2)
-      let spinnerRect = frame(trailing, min(12, iconWidth), 12)
-      let labelWidth = max(1, span - iconWidth)
-      let stopRect = frame(trailing + iconWidth, labelWidth, stopping.height(for: labelWidth))
-      if placing {
-        spinner.place(in: spinnerRect)
-        stopping.place(in: stopRect)
-      }
-      bottom = max(bottom, stopRect.maxY)
+      let (iconW, labelW) = (min(16, span / 2), max(1, span - min(16, span / 2)))
+      if placing { spinner.place(in: frame(trailing, min(12, iconW), 12)) }
+      put(stopping, trailing + iconW, labelW, stopping.height(for: labelW))
     }
     if !updated.isHidden && !stackDate {
-      trailing -= dateWidth
-      let span = max(1, dateWidth - gap)
-      let rect = frame(trailing, span, updated.height(for: span))
-      if placing { updated.place(in: rect) }
-      bottom = max(bottom, rect.maxY)
+      trailing -= dateW
+      let span = max(1, dateW - gap)
+      put(updated, trailing, span, updated.height(for: span))
     }
     if !name.isHidden && !stackName {
       let span = max(1, trailing - gap)
-      let rect = frame(0, span, name.height(for: span))
-      if placing { name.place(in: rect) }
-      bottom = max(bottom, rect.maxY)
+      put(name, 0, span, name.height(for: span))
     }
     return bottom
   }
@@ -306,8 +257,7 @@ final class TaskHeaderCell: NativeLayoutView {
 
 // MARK: - TaskRowCell
 
-/// Single task row with status glyph/spinner, live elapsed clock, chat jump button, history toggle, and menu.
-final class TaskRowCell: NativeLayoutView {
+final class TaskRowCell: InspectorAutoRow {
   private let card = NativeView(frame: .zero)
   private let glyph = NativeIcon()
   private let number = NativeLabel(lines: 1)
@@ -325,14 +275,12 @@ final class TaskRowCell: NativeLayoutView {
   private var lastDetailRefresh: Date?
   private var timestampWidth: CGFloat = 0
   private var measuredWidth: CGFloat?
-  private var measuredHeightValue: CGFloat = 26
-  #if os(macOS)
-    private lazy var minHeight = heightAnchor.constraint(greaterThanOrEqualToConstant: 26)
-  #endif
   var open: (String) -> Void = { _ in }
   var toggle: (String) -> Void = { _ in }
   var perform: (String, TaskMenuAction) -> Void = { _, _ in }
 
+  override var defaultRowHeight: CGFloat { 26 }
+  override var usesMinimumHeight: Bool { true }
   var cadence: TaskRowClock.Cadence? {
     if runningSince != nil { return .elapsed }
     if case .started = row?.detail { return .relative }
@@ -341,29 +289,20 @@ final class TaskRowCell: NativeLayoutView {
 
   override init(frame: CGRect) {
     super.init(frame: frame)
-    #if os(macOS)
-      detail.cell?.truncatesLastVisibleLine = true
-      minHeight.isActive = true
-    #else
-      card.isUserInteractionEnabled = false
-      for label in [title, detail, timestamp] { label.isUserInteractionEnabled = false }
-    #endif
+    detail.truncatesLastLine()
+    for view in [card, title, detail, timestamp] as [NativeView] {
+      view.setInteractionEnabled(false)
+    }
+    for view in [card, glyph, number, busy] as [NativeView] {
+      view.configureAccessibility(isElement: false)
+    }
     number.align(.center)
     number.font = .monospacedDigit(size: 11, weight: .medium)
     timestamp.align(.natural)
-    showChat.configure(target: self, action: #selector(openChat))
+    showChat.configurePlainPress(target: self, action: #selector(openChat))
     showChat.spokenText = { [weak self] in self?.spokenSummary }
-    history.onPress = { [weak self] in
-      if let id = self?.row?.id { self?.toggle(id) }
-    }
-    for decorative in [card, glyph, number, busy] {
-      decorative.configureAccessibility(isElement: false)
-    }
-    for child in [card, glyph, number, busy, title, detail, timestamp, showChat, actions, history]
-      as [NativeView]
-    {
-      addSubview(child)
-    }
+    history.onPress = { [weak self] in if let id = self?.row?.id { self?.toggle(id) } }
+    addSubviews([card, glyph, number, busy, title, detail, timestamp, showChat, actions, history])
     configureAccessibility(role: .group, isElement: true)
     attachmentDidChange = { [weak self] _ in self?.updateClockSubscription() }
   }
@@ -373,25 +312,21 @@ final class TaskRowCell: NativeLayoutView {
   }
 
   func show(
-    _ row: TaskRowState, expanded: Bool, flashed: Bool, hasMarker: Bool? = nil,
+    _ row: TaskRowState, expanded: Bool, flashed: Bool, hasMarker: Bool,
     environment: NativeViewContext, width: CGFloat = 0
   ) {
-    let nextMarker = hasMarker ?? (row.markerRowID != nil)
     let nextAppearance = InspectorTaskAppearance(environment, expanded: expanded, flashed: flashed)
-    guard self.row != row || rowAppearance != nextAppearance || showsMarker != nextMarker else {
+    guard self.row != row || rowAppearance != nextAppearance || showsMarker != hasMarker else {
       if width > 1 { measure(width: width) }
       return
     }
-    rowAppearance = nextAppearance
-    self.row = row
-    showsMarker = nextMarker
-    measuredWidth = nil
+    (rowAppearance, self.row, showsMarker, measuredWidth) = (nextAppearance, row, hasMarker, nil)
     card.setSurface(
       background: row.tint(flashed: flashed).resolve(in: environment),
       cornerRadius: Theme.Radius.small)
     configureGlyph(row, environment: environment)
     configureText(row, environment: environment, now: .now)
-    configureControls(row, expanded: expanded, hasMarker: nextMarker)
+    configureControls(row, expanded: expanded, hasMarker: hasMarker)
     configureAccessibility(id: "tasks-row-\(row.id)", value: row.stateLabel)
     updateClockSubscription()
     if width > 1 { measure(width: width) }
@@ -402,28 +337,26 @@ final class TaskRowCell: NativeLayoutView {
     let info = row.glyph
     let color = info.tint.resolve(in: environment)
     glyph.show(symbol: info.symbol, tintColor: color)
-    glyph.isHidden = info.symbol == nil
-    number.isHidden = info.symbol != nil || row.state == .running
+    (glyph.isHidden, number.isHidden) = (
+      info.symbol == nil, info.symbol != nil || row.state == .running
+    )
     if !number.isHidden {
-      number.value = "\(row.number)"
-      number.textColor = color
+      (number.value, number.textColor) = ("\(row.number)", color)
       number.setSurface(border: color, borderWidth: 1, cornerRadius: 9)
     }
-    busy.isSpinning = row.state == .running
-    busy.isHidden = !busy.isSpinning
+    (busy.isSpinning, busy.isHidden) = (row.state == .running, row.state != .running)
   }
 
   private func configureText(_ row: TaskRowState, environment: NativeViewContext, now: Date) {
-    let calloutSize = environment.font(.callout).pointSize
+    let (caption, secondary) = (
+      environment.font(.caption1), Theme.secondary.resolve(in: environment)
+    )
     title.value = row.name
-    title.font = .systemFont(ofSize: calloutSize, weight: row.emphasized ? .medium : .regular)
+    title.font = .systemFont(
+      ofSize: environment.font(.callout).pointSize, weight: row.emphasized ? .medium : .regular)
     title.textColor = (row.state == .waiting ? Theme.secondary : ThemeColor.primary).resolve(
       in: environment)
-    let caption = environment.font(.caption1)
-    let secondary = Theme.secondary.resolve(in: environment)
-    detail.font = caption
-    detail.textColor = secondary
-    detail.isHidden = row.detail == nil
+    (detail.font, detail.textColor, detail.isHidden) = (caption, secondary, row.detail == nil)
     if let words = row.detail?.words(at: now) {
       let text = NSMutableAttributedString()
       if let lead = words.lead {
@@ -441,7 +374,7 @@ final class TaskRowCell: NativeLayoutView {
       if detail.attributedText != text { detail.attributedText = text }
     }
     lastDetailRefresh = now
-    timestamp.font = .monospacedDigit(size: caption.pointSize, weight: .regular)
+    timestamp.font = .monospacedDigit(size: caption.pointSize)
     timestamp.textColor =
       row.state == .running ? ThemeColor.controlTint.resolve(in: environment) : secondary
     runningSince = row.endedDate == nil ? row.runningSince : nil
@@ -469,29 +402,24 @@ final class TaskRowCell: NativeLayoutView {
     showChat.setToolTip("Show in the chat")
     showChat.configureAccessibility(
       id: "tasks-row-show-\(row.id)", label: spokenSummary, help: "Show in the chat")
-    for field in [title, detail, timestamp] {
-      field.configureAccessibility(isElement: !hasMarker)
-    }
+    for field in [title, detail, timestamp] { field.configureAccessibility(isElement: !hasMarker) }
     history.isHidden = row.isNative
-    history.setSymbol(expanded ? "chevron.down" : "chevron.forward")
-    let historyLabel = "\(expanded ? "Hide" : "Show") \(row.name) history"
-    history.setTitle(historyLabel)
-    history.configureAccessibility(id: "tasks-row-history-\(row.id)", label: historyLabel)
+    history.configureIcon(
+      id: "tasks-row-history-\(row.id)", title: "\(expanded ? "Hide" : "Show") \(row.name) history",
+      symbol: expanded ? "chevron.down" : "chevron.forward")
     actions.isHidden = row.menuItem == nil
     let menuLabel = "Actions for \(row.name)"
     actions.show(menuLabel, symbol: "ellipsis", iconOnly: true)
     actions.identify("tasks-row-menu-\(row.id)", label: menuLabel)
     if let item = row.menuItem {
-      let expectedID = row.id
-      let expectedKind = item.kind
+      let (expectedID, expectedKind) = (row.id, item.kind)
       actions.items = { [weak self] in
         [
           NativeMenuItem(
             title: item.title, symbol: TaskStyle.symbol(expectedKind),
             identifier: "tasks-row-\(expectedKind.rawValue)-\(expectedID)"
           ) { [weak self] in
-            guard let self, self.row?.id == expectedID,
-              self.row?.menuItem?.kind == expectedKind
+            guard let self, self.row?.id == expectedID, self.row?.menuItem?.kind == expectedKind
             else { return }
             self.perform(expectedID, expectedKind)
           }
@@ -500,13 +428,9 @@ final class TaskRowCell: NativeLayoutView {
     } else {
       actions.items = { [] }
     }
-    #if os(macOS)
-      if let menu = actions.menu { actions.menuNeedsUpdate(menu) }
-    #endif
-    #if os(iOS)
-      let primary: [NativeView] = hasMarker ? [showChat] : [title, detail, timestamp]
-      accessibilityElements = (primary + [actions, history]).filter { !$0.isHidden }
-    #endif
+    actions.refreshMenu()
+    let primary: [NativeView] = hasMarker ? [showChat] : [title, detail, timestamp]
+    setAccessibleElements((primary + [actions, history]).filter { !$0.isHidden })
   }
 
   func refreshClock(at now: Date) {
@@ -514,9 +438,8 @@ final class TaskRowCell: NativeLayoutView {
       let value = TaskTimes.duration(now.timeIntervalSince(runningSince))
       if timestamp.value != value {
         timestamp.value = value
-        let width = timestamp.lineWidth
-        if width > timestampWidth {
-          timestampWidth = width
+        if timestamp.lineWidth > timestampWidth {
+          timestampWidth = timestamp.lineWidth
           invalidateMeasurement()
         }
       }
@@ -536,111 +459,62 @@ final class TaskRowCell: NativeLayoutView {
   }
 
   private var outerInset: CGFloat { Theme.Spacing.medium + Theme.Spacing.extraSmall }
-  private var buttonWidth: CGFloat {
-    #if os(macOS)
-      24
-    #else
-      36
-    #endif
-  }
+  private var buttonWidth: CGFloat { platformValue(mac: 24, ios: 36) }
   private var controlsWidth: CGFloat {
     (actions.isHidden ? 0 : buttonWidth) + (history.isHidden ? 0 : buttonWidth)
   }
 
-  private func textColumnWidth(for width: CGFloat) -> CGFloat {
-    max(1, width - 2 * outerInset - 18 - Theme.Spacing.medium - controlsWidth)
+  private func layoutPass(width: CGFloat, rect: CGRect?) -> CGFloat {
+    guard width > 2 * outerInset else { return defaultRowHeight }
+    let columnW = max(1, width - 2 * outerInset - 18 - Theme.Spacing.medium - controlsWidth)
+    let timeW = min(timestampWidth, max(0, columnW * 0.45))
+    let labelW = max(1, columnW - timeW - (timeW > 0 ? Theme.Spacing.medium : 0))
+    let (titleH, detailH, timeH) = (
+      title.height(for: labelW), detail.isHidden ? 0 : detail.height(for: labelW),
+      timestamp.isHidden ? 0 : timestamp.height(for: max(1, timeW))
+    )
+    let total = max(
+      titleH + (detail.isHidden ? 0 : 1 + detailH), timestamp.isHidden ? 0 : 2 + timeH)
+    let rowH = ceil(max(buttonWidth > 24 ? 36 : 20, total) + 2 * Theme.Spacing.extraSmall)
+    if let rect {
+      let (rtl, top) = (isLayoutRightToLeft, Theme.Spacing.extraSmall)
+      func put(
+        _ view: NativeView, _ left: CGFloat, _ topY: CGFloat, _ span: CGFloat, _ height: CGFloat
+      ) {
+        view.placeDirected(
+          CGRect(x: left, y: topY, width: span, height: height), in: rect.width, rtl: rtl)
+      }
+      card.place(in: rect.insetBy(dx: Theme.Spacing.medium, dy: 0))
+      let iconFrame = directedFrame(
+        CGRect(x: outerInset, y: top + 2, width: 18, height: 18), in: rect.width, rtl: rtl)
+      for icon in [glyph, number, busy] as [NativeView] { icon.place(in: iconFrame) }
+      let textStart = outerInset + 18 + Theme.Spacing.medium
+      put(title, textStart, top, labelW, titleH)
+      put(detail, textStart, top + titleH + 1, labelW, detailH)
+      put(timestamp, textStart + columnW - timeW, top + 2, timeW, timeH)
+      put(showChat, outerInset, 0, max(1, rect.width - 2 * outerInset - controlsWidth), rect.height)
+      var trailing = rect.width - outerInset
+      let buttonH: CGFloat = buttonWidth > 24 ? 36 : 22
+      for button in [history, actions] as [NativeView] where !button.isHidden {
+        trailing -= buttonWidth
+        put(button, trailing, top, buttonWidth, buttonH)
+      }
+    }
+    return rowH
   }
 
-  private func textMetrics(for columnWidth: CGFloat) -> (
-    labelWidth: CGFloat, timeWidth: CGFloat, titleH: CGFloat, detailH: CGFloat, timeH: CGFloat,
-    totalH: CGFloat
-  ) {
-    let timeW = min(timestampWidth, max(0, columnWidth * 0.45))
-    let labelW = max(1, columnWidth - timeW - (timeW > 0 ? Theme.Spacing.medium : 0))
-    let titleH = title.height(for: labelW)
-    let detailH = detail.isHidden ? 0 : detail.height(for: labelW)
-    let timeH = timestamp.isHidden ? 0 : timestamp.height(for: max(1, timeW))
-    let total = max(titleH + (detail.isHidden ? 0 : 1 + detailH), timestamp.isHidden ? 0 : 2 + timeH)
-    return (labelW, timeW, titleH, detailH, timeH, total)
-  }
-
-  override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
-    let width = limit.width ?? bounds.width
-    guard width > 2 * outerInset else { return CGSize(width: width, height: measuredHeightValue) }
-    let metrics = textMetrics(for: textColumnWidth(for: width))
-    let minContent: CGFloat = buttonWidth > 24 ? 36 : 20
-    let height = ceil(max(minContent, metrics.totalH) + 2 * Theme.Spacing.extraSmall)
-    return CGSize(width: width, height: height)
-  }
-
-  func measure(width: CGFloat) {
+  override func rowHeight(for width: CGFloat) -> CGFloat { layoutPass(width: width, rect: nil) }
+  override func layoutRow(in rect: CGRect) -> CGFloat { layoutPass(width: rect.width, rect: rect) }
+  override func measure(width: CGFloat) {
     guard width > 2 * outerInset, measuredWidth != width else { return }
     measuredWidth = width
-    let height = preferredSize(in: .init(width: width)).height
-    measuredHeightValue = height
-    #if os(macOS)
-      if minHeight.constant != height { minHeight.constant = height }
-    #endif
+    setMeasuredHeight(layoutPass(width: width, rect: nil))
   }
-
-  override func arrange(in rect: CGRect) {
-    guard rect.width > 2 * outerInset else { return }
-    let rtl = isLayoutRightToLeft
-    func frame(_ offset: CGFloat, _ span: CGFloat, _ height: CGFloat, top: CGFloat) -> CGRect {
-      CGRect(x: rtl ? rect.width - offset - span : offset, y: top, width: span, height: height)
-    }
-    card.place(in: rect.insetBy(dx: Theme.Spacing.medium, dy: 0))
-    let top = Theme.Spacing.extraSmall
-    let iconFrame = frame(outerInset, 18, 18, top: top + 2)
-    glyph.place(in: iconFrame)
-    number.place(in: iconFrame)
-    busy.place(in: iconFrame)
-    let textStart = outerInset + 18 + Theme.Spacing.medium
-    let columnW = textColumnWidth(for: rect.width)
-    let metrics = textMetrics(for: columnW)
-    title.place(in: frame(textStart, metrics.labelWidth, metrics.titleH, top: top))
-    detail.place(
-      in: frame(textStart, metrics.labelWidth, metrics.detailH, top: top + metrics.titleH + 1))
-    timestamp.place(
-      in: frame(textStart + columnW - metrics.timeWidth, metrics.timeWidth, metrics.timeH, top: top + 2))
-    showChat.place(
-      in: frame(outerInset, max(1, rect.width - 2 * outerInset - controlsWidth), rect.height, top: 0))
-    var trailing = rect.width - outerInset
-    let buttonHeight: CGFloat = buttonWidth > 24 ? 36 : 22
-    for button in [history, actions] as [NativeView] where !button.isHidden {
-      trailing -= buttonWidth
-      button.place(in: frame(trailing, buttonWidth, buttonHeight, top: top))
-    }
-  }
-
   @objc private func openChat() { if let id = row?.id { open(id) } }
 }
 
 private final class TaskMarkerButton: ContentButton {
   var spokenText: (() -> String?)?
-
-  override init(frame: CGRect) {
-    super.init(frame: frame)
-    #if os(macOS)
-      title = ""
-      isBordered = false
-    #else
-      backgroundColor = .clear
-    #endif
-  }
-
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
-
-  func configure(target: AnyObject, action: Selector) {
-    #if os(macOS)
-      self.target = target
-      self.action = action
-    #else
-      addTarget(target, action: action, for: .primaryActionTriggered)
-    #endif
-  }
-
   #if os(macOS)
     override func accessibilityLabel() -> String? { spokenText?() }
   #else
@@ -651,15 +525,13 @@ private final class TaskMarkerButton: ContentButton {
   #endif
 }
 
-// MARK: - TaskRowClock
+// MARK: - TaskRowClock & TaskProgressStrip
 
-/// Visible task rows share one timer across macOS and iOS.
-final class TaskRowClock: NSObject {
+final class TaskRowClock {
   enum Cadence: TimeInterval {
     case elapsed = 1
     case relative = 30
   }
-
   static let shared = TaskRowClock()
   private let elapsed = NSHashTable<TaskRowCell>.weakObjects()
   private let relative = NSHashTable<TaskRowCell>.weakObjects()
@@ -678,18 +550,11 @@ final class TaskRowClock: NSObject {
       elapsed.anyObject != nil ? .elapsed : (relative.anyObject != nil ? .relative : nil)
     guard next != cadence else { return }
     timer?.invalidate()
-    timer = nil
-    cadence = next
-    guard let next else { return }
-    let timer = Timer(
-      timeInterval: next.rawValue, target: self, selector: #selector(tick),
-      userInfo: nil, repeats: true)
-    timer.tolerance = next.rawValue * 0.1
-    RunLoop.main.add(timer, forMode: .common)
-    self.timer = timer
+    (timer, cadence) = (nil, next)
+    if let next { timer = makeMainTimer(interval: next.rawValue) { [weak self] in self?.tick() } }
   }
 
-  @objc private func tick() {
+  private func tick() {
     let now = Date.now
     for group in [elapsed, relative] {
       for row in group.allObjects where row.isAttachedToWindow && !row.isHidden {
@@ -700,19 +565,6 @@ final class TaskRowClock: NSObject {
       }
     }
     schedule()
-  }
-}
-
-// MARK: - TaskProgressStrip
-
-struct TaskProgressStripControl: NativeControlConfiguration {
-  let source: TaskProgressStrip
-
-  typealias Coordinator = Void
-  typealias Control = TaskProgressView
-  func makeControl(context: Context) -> TaskProgressView { TaskProgressView() }
-  func refresh(_ view: TaskProgressView, context: Context) {
-    view.show(source, environment: context.environment)
   }
 }
 
@@ -744,19 +596,14 @@ final class TaskProgressView: NativeLayoutView {
         return button
       }
       for button in available.values { button.removeFromSuperview() }
-      #if os(macOS)
-        setAccessibilityChildren(buttons)
-      #else
-        accessibilityElements = buttons
-      #endif
+      setAccessibleElements(buttons)
       requestLayout()
     }
     var colors: [TaskState: NativeColor] = [:]
     for (index, segment) in segments.enumerated() {
       let color = colors[segment.state] ?? TaskStyle.segment(segment.state).resolve(in: environment)
       colors[segment.state] = color
-      let button = buttons[index]
-      button.show(
+      buttons[index].show(
         segment, prefix: next.prefix, count: segments.count, color: color,
         enabled: environment.isEnabled)
     }
@@ -771,7 +618,9 @@ final class TaskProgressView: NativeLayoutView {
 
   fileprivate func open(_ id: String) { source?.open(id) }
   fileprivate var canPerform: Bool { source?.perform != nil }
-  fileprivate func perform(_ action: TaskMenuAction, for id: String) { source?.perform?(id, action) }
+  fileprivate func perform(_ action: TaskMenuAction, for id: String) {
+    source?.perform?(id, action)
+  }
 }
 
 final class TaskProgressButton: ContentButton {
@@ -783,14 +632,7 @@ final class TaskProgressButton: ContentButton {
 
   override init(frame: CGRect) {
     super.init(frame: frame)
-    #if os(macOS)
-      title = ""
-      isBordered = false
-      target = self
-      action = #selector(openSegment)
-    #else
-      addTarget(self, action: #selector(openSegment), for: .primaryActionTriggered)
-    #endif
+    configurePlainPress(target: self, action: #selector(openSegment))
     configureAccessibility(role: .button)
   }
 
@@ -800,23 +642,17 @@ final class TaskProgressButton: ContentButton {
   func show(
     _ segment: TaskProgressSegment, prefix: String, count: Int, color: NativeColor, enabled: Bool
   ) {
-    let changed = self.segment != segment || self.prefix != prefix || self.count != count
-    let enabledChanged = isEnabled != enabled
+    let (changed, enabledChanged) = (
+      self.segment != segment || self.prefix != prefix || self.count != count, isEnabled != enabled
+    )
     if enabledChanged { isEnabled = enabled }
     if changed {
-      self.segment = segment
-      self.prefix = prefix
-      self.count = count
-      let identifier = "\(prefix)-\(segment.id)"
+      (self.segment, self.prefix, self.count) = (segment, prefix, count)
       let help = segment.help(count: count)
-      configureAccessibility(id: identifier, label: segment.label, help: help)
+      configureAccessibility(id: "\(prefix)-\(segment.id)", label: segment.label, help: help)
       setToolTip(help)
     }
-    #if os(iOS)
-      if changed || enabledChanged {
-        menu = actionMenuItem().map { NativeMenu.makeUIMenu([$0]) }
-      }
-    #endif
+    if changed || enabledChanged { syncPlatformMenu() }
     if self.color != color {
       self.color = color
       setNeedsRedraw()
@@ -827,8 +663,7 @@ final class TaskProgressButton: ContentButton {
     guard isEnabled, strip?.canPerform == true, let segment, let action = segment.action else {
       return nil
     }
-    let expectedID = "\(prefix)-\(segment.id)"
-    let expectedAction = action
+    let (expectedID, expectedAction) = ("\(prefix)-\(segment.id)", action)
     return NativeMenuItem(
       title: action.title, symbol: TaskStyle.symbol(action.kind), identifier: action.kind.rawValue
     ) { [weak self] in
@@ -841,8 +676,8 @@ final class TaskProgressButton: ContentButton {
   }
 
   #if os(macOS)
+    private func syncPlatformMenu() {}
     override var acceptsFirstResponder: Bool { isEnabled }
-
     override func keyDown(with event: NSEvent) {
       if isEnabled, event.modifierFlags.isDisjoint(with: [.command, .option, .control, .shift]),
         event.keyCode == 49 || event.keyCode == 36 || event.keyCode == 76
@@ -852,63 +687,43 @@ final class TaskProgressButton: ContentButton {
       }
       super.keyDown(with: event)
     }
-
     override func menu(for event: NSEvent) -> NSMenu? {
       actionMenuItem().map { NativeMenu.makeNSMenu([$0]) }
     }
   #else
+    private func syncPlatformMenu() { menu = actionMenuItem().map { NativeMenu.makeUIMenu([$0]) } }
     override var isHighlighted: Bool { didSet { setNeedsDisplay() } }
   #endif
 
   override func draw(_ dirtyRect: CGRect) {
-    #if os(macOS)
-      guard let context = NSGraphicsContext.current?.cgContext else { return }
-    #else
-      guard let context = UIGraphicsGetCurrentContext() else { return }
-    #endif
+    guard let context = currentDrawingContext() else { return }
     let rect = CGRect(x: 0, y: (bounds.height - 6) / 2, width: bounds.width, height: 6)
-    let radius = min(3, rect.width / 2)
-    let path = unsafe CGPath(roundedRect: rect, cornerWidth: radius, cornerHeight: 3, transform: nil)
-    context.addPath(path)
-    context.setFillColor(color.cgColor)
-    context.fillPath()
+    context.fillRoundedRect(rect, radius: 3, color: color.cgColor)
     if isHighlighted {
-      context.addPath(path)
-      context.setFillColor(NativeColor.primaryLabel.withAlphaComponent(0.12).cgColor)
-      context.fillPath()
+      context.fillRoundedRect(
+        rect, radius: 3, color: NativeColor.primaryLabel.withAlphaComponent(0.12).cgColor)
     }
   }
 
-  @objc private func openSegment() {
-    if let segment { strip?.open(segment.id) }
-  }
+  @objc private func openSegment() { if let segment { strip?.open(segment.id) } }
 }
 
 // MARK: - TaskHistoryDocument
 
-/// Draws a task's status-transition timeline over `CGContext` on both macOS and iOS.
 final class TaskHistoryDocument: NativeLayoutView {
   let content = TaskHistoryEventLayout()
   private var rtl = false
-  #if os(iOS)
-    private var accessible = BoundedCache<Int, TaskHistoryEventElement>(limit: 64)
-  #endif
 
   override init(frame: CGRect) {
     super.init(frame: frame)
-    #if os(iOS)
-      isOpaque = false
-      contentMode = .redraw
-    #endif
+    makeTransparentDrawing(redraw: true)
+    configureSemanticGroup()
   }
 
   func show(_ entries: [TaskHistoryLine], environment: NativeViewContext) {
     let direction = environment.layoutDirection == .rightToLeft
     guard content.update(entries, environment: environment) || rtl != direction else { return }
     rtl = direction
-    #if os(macOS)
-      configureAccessibility(role: .group, isElement: true)
-    #endif
     invalidateMeasurement()
     setNeedsRedraw()
   }
@@ -917,18 +732,19 @@ final class TaskHistoryDocument: NativeLayoutView {
     content.geometry(width: width)
   }
 
+  fileprivate func spokenLine(at index: Int) -> String {
+    let line = content.lines[index]
+    return (line.entry.restarted ? content.restart.string + ", " : "") + line.text.string + ", "
+      + line.time.string
+  }
+
   override func draw(_ dirtyRect: CGRect) {
-    #if os(macOS)
-      guard let context = NSGraphicsContext.current?.cgContext else { return }
-    #else
-      guard let context = UIGraphicsGetCurrentContext() else { return }
-    #endif
-    let geometry = layoutLines(width: bounds.width)
-    let separatorSize = content.restart.size()
-    let gap = Theme.Spacing.small
+    guard let context = currentDrawingContext() else { return }
+    let (geometry, separatorSize, gap) = (
+      layoutLines(width: bounds.width), content.restart.size(), Theme.Spacing.small
+    )
     for index in geometry.firstVisible(at: dirtyRect.minY)..<content.lines.count {
-      let line = content.lines[index]
-      let frame = geometry.frames[index]
+      let (line, frame) = (content.lines[index], geometry.frames[index])
       if line.entry.restarted {
         let separator = CGRect(
           x: 0, y: frame.minY - gap - ceil(separatorSize.height),
@@ -960,13 +776,11 @@ final class TaskHistoryDocument: NativeLayoutView {
 
   #if os(macOS)
     override func accessibilityChildren() -> [Any] {
-      let geometry = layoutLines(width: bounds.width)
-      return zip(content.lines, geometry.frames).map { line, frame in
+      layoutLines(width: bounds.width).frames.enumerated().map { index, frame in
         let item = NSAccessibilityElement()
         item.setAccessibilityRole(.staticText)
         item.setAccessibilityParent(self)
-        let text = (line.entry.restarted ? content.restart.string + ", " : "") + line.text.string
-        item.setAccessibilityLabel(text + ", " + line.time.string)
+        item.setAccessibilityLabel(spokenLine(at: index))
         item.setAccessibilityFrameInParentSpace(
           CGRect(
             x: frame.minX, y: bounds.height - frame.maxY, width: frame.width, height: frame.height))
@@ -974,62 +788,47 @@ final class TaskHistoryDocument: NativeLayoutView {
       }
     }
   #else
-    override func accessibilityElementCount() -> Int { content.lines.count }
+    private final class EventElement: UIAccessibilityElement {
+      private weak var document: TaskHistoryDocument?
+      private let originalIndex: Int
+      let id: String
+      init(index: Int, id: String, document: TaskHistoryDocument) {
+        (originalIndex, self.id, self.document) = (index, id, document)
+        super.init(accessibilityContainer: document)
+        (isAccessibilityElement, accessibilityTraits) = (true, .staticText)
+      }
+      var indexInDocument: Int? {
+        guard let lines = document?.content.lines else { return nil }
+        if lines.indices.contains(originalIndex), lines[originalIndex].entry.id == id {
+          return originalIndex
+        }
+        return lines.firstIndex { $0.entry.id == id }
+      }
+      override var accessibilityLabel: String? {
+        get { indexInDocument.flatMap { document?.spokenLine(at: $0) } }
+        set { super.accessibilityLabel = newValue }
+      }
+      override var accessibilityFrameInContainerSpace: CGRect {
+        get {
+          guard let document, let index = indexInDocument else { return .zero }
+          return document.content.geometry(width: document.bounds.width).frames[index]
+        }
+        set { super.accessibilityFrameInContainerSpace = newValue }
+      }
+    }
 
+    private var accessible = BoundedCache<Int, EventElement>(limit: 64)
+    override func accessibilityElementCount() -> Int { content.lines.count }
     override func accessibilityElement(at index: Int) -> Any? {
       guard content.lines.indices.contains(index) else { return nil }
       let id = content.lines[index].entry.id
       if let element = accessible.cached(index), element.id == id { return element }
-      let element = TaskHistoryEventElement(index: index, id: id, document: self)
+      let element = EventElement(index: index, id: id, document: self)
       accessible.store(element, for: index)
       return element
     }
-
     override func index(ofAccessibilityElement element: Any) -> Int {
-      (element as? TaskHistoryEventElement)?.indexInDocument ?? NSNotFound
+      (element as? EventElement)?.indexInDocument ?? NSNotFound
     }
   #endif
 }
-
-#if os(iOS)
-  final class TaskHistoryEventElement: UIAccessibilityElement {
-    private weak var document: TaskHistoryDocument?
-    private let originalIndex: Int
-    let id: String
-
-    init(index: Int, id: String, document: TaskHistoryDocument) {
-      originalIndex = index
-      self.id = id
-      self.document = document
-      super.init(accessibilityContainer: document)
-      isAccessibilityElement = true
-      accessibilityTraits = .staticText
-    }
-
-    var indexInDocument: Int? {
-      guard let lines = document?.content.lines else { return nil }
-      if lines.indices.contains(originalIndex), lines[originalIndex].entry.id == id {
-        return originalIndex
-      }
-      return lines.firstIndex { $0.entry.id == id }
-    }
-
-    override var accessibilityLabel: String? {
-      get {
-        guard let content = document?.content, let index = indexInDocument else { return nil }
-        let line = content.lines[index]
-        return (line.entry.restarted ? content.restart.string + ", " : "") + line.text.string + ", "
-          + line.time.string
-      }
-      set { super.accessibilityLabel = newValue }
-    }
-
-    override var accessibilityFrameInContainerSpace: CGRect {
-      get {
-        guard let document, let index = indexInDocument else { return .zero }
-        return document.content.geometry(width: document.bounds.width).frames[index]
-      }
-      set { super.accessibilityFrameInContainerSpace = newValue }
-    }
-  }
-#endif

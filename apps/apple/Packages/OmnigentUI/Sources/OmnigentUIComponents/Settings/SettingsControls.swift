@@ -8,136 +8,206 @@ import OmnigentPlatform
   import UIKit
 #endif
 
+nonisolated extension String {
+  var trimmed: String { trimmingCharacters(in: .whitespacesAndNewlines) }
+  var trimmedSpaces: String { trimmingCharacters(in: .whitespaces) }
+}
+extension Set {
+  mutating func toggle(_ member: Element) {
+    if contains(member) { remove(member) } else { insert(member) }
+  }
+}
+extension NativeValue {
+  init(_ get: @escaping @MainActor () -> Value, _ set: @escaping @MainActor (Value) -> Void) {
+    self.init(get: get, set: set)
+  }
+  static func readOnly(_ get: @escaping @MainActor () -> Value) -> Self { Self(get, { _ in }) }
+}
+extension ObservedContent {
+  convenience init<Value: Equatable>(
+    _ read: @escaping @MainActor () -> Value, _ render: @escaping @MainActor (Value) -> NativeView?
+  ) { self.init(reading: read, render: render) }
+}
+extension SettingsContent {
+  func hostForm(_ build: (NativeValue<Self>) -> NativeView) -> NativeView {
+    ContentFormHost(self, build: build)
+  }
+  func refreshForm(_ view: NativeView) { (view as? ContentFormHost<Self>)?.input.value = self }
+}
+
+func vStack(_ spacing: CGFloat = 8, insets: ContentInsets = .zero, _ views: [NativeView])
+  -> NativeStack
+{ NativeStack(spacing: spacing, insets: insets, views: views) }
+func hStack(_ spacing: CGFloat = 8, _ views: [NativeView]) -> NativeStack {
+  NativeStack(.horizontal, spacing: spacing, views: views)
+}
+func settingsRow(
+  leading: NativeView? = nil, _ middle: NativeView, trailing: [NativeView] = [],
+  spacing: CGFloat = 8, alignment: NativeStack.Alignment = .center
+) -> NativeStack {
+  let row = NativeStack(.horizontal, spacing: spacing, alignment: alignment)
+  if let leading { row.append(leading) }
+  row.append(middle, share: 1)
+  for item in trailing { row.append(item) }
+  return row
+}
+func settingsForm(
+  in ctx: NativeViewContext, spacing: CGFloat = Theme.Spacing.extraLarge,
+  _ build: @MainActor (SettingsColumn) -> [NativeView]
+) -> SettingsColumn {
+  let form = SettingsColumn(in: ctx)
+  form.stack.spacing = spacing
+  for view in build(form) { form.stack.append(view) }
+  form.apply(ctx)
+  return form
+}
+
+#if os(macOS)
+  extension ContentAction {
+    func applyPrimarySubmit(in ctx: NativeViewContext) {
+      (isBordered, bezelStyle, keyEquivalent) = (true, .rounded, "\r")
+    }
+    func applyCancelKey() { keyEquivalent = "\u{1B}" }
+    func applyCodeStyle(_ font: NativeFont) {
+      (isBordered, bezelStyle, self.font) = (true, .rounded, font)
+    }
+  }
+  extension NativeView {
+    func matchesAnchor(_ anchor: String) -> Bool { accessibilityIdentifier() == anchor }
+  }
+#else
+  extension ContentAction {
+    func applyPrimarySubmit(in ctx: NativeViewContext) {
+      configuration?.baseForegroundColor = .white
+      configuration?.background.backgroundColor = ctx.controlAccent
+    }
+    func applyCancelKey() {}
+    func applyCodeStyle(_ codeFont: NativeFont) {
+      configuration?.titleTextAttributesTransformer = .init {
+        var copy = $0
+        copy.font = codeFont
+        return copy
+      }
+    }
+  }
+  extension NativeView {
+    func matchesAnchor(_ anchor: String) -> Bool { accessibilityIdentifier == anchor }
+  }
+#endif
+
 final class SettingsColumn: NativeSlot {
   let stack = NativeStack(spacing: Theme.Spacing.extraLarge)
   private let observation = NativeObservation()
   private let defaults = SettingsDefaultsMonitor()
-  private var context: NativeViewContext
+  private var ctx: NativeViewContext
   private var updates: [(NativeViewContext) -> Void] = []
-
-  init(in context: NativeViewContext) {
-    self.context = context
+  init(in ctx: NativeViewContext) {
+    self.ctx = ctx
     super.init(frame: .zero)
     content = stack
   }
-
   func onUpdate(_ update: @escaping (NativeViewContext) -> Void) { updates.append(update) }
-
-  func apply(_ context: NativeViewContext) {
-    self.context = context
-    defaults.watch(context.settingsDefaults) { [weak self] in self?.refresh() }
+  func apply(_ ctx: NativeViewContext) {
+    self.ctx = ctx
+    defaults.watch(ctx.settingsDefaults) { [weak self] in self?.refresh() }
     refresh()
   }
-
   private func refresh() {
     observation.observe { [weak self] in
       guard let self else { return }
-      for update in updates { update(context) }
+      for update in updates { update(ctx) }
       stack.invalidateMeasurement()
     }
   }
-
   func toggle(
-    _ label: LocalizedStringResource, detail: LocalizedStringResource = "",
-    identifier: String, isOn: NativeValue<Bool>
+    _ label: LocalizedStringResource, detail: LocalizedStringResource = "", identifier: String,
+    isOn: NativeValue<Bool>
   ) -> NativeView {
     let row = SettingsSwitchRow(title: label, detail: detail, identifier: identifier, isOn: isOn)
-    let view = row.makeView(in: context)
-    onUpdate { rowContext in view.apply(row, in: rowContext) }
+    let view = row.makeView(in: ctx)
+    onUpdate { view.apply(row, in: $0) }
     return view
   }
-
   func choice<Value: Equatable>(
     _ label: String, detail: String? = nil, identifier: String, selection: NativeValue<Value>,
     segmented: Bool = false, showsLabel: Bool = true, choices: [Value], title: (Value) -> String
   ) -> NativeView {
     let titles = choices.map(title)
+    func index() -> Int? { choices.firstIndex(of: selection.value) }
     let control: NativeView
     if segmented {
-      let segments = NativeSegments(label: label, id: identifier)
-      segments.explain(detail)
-      segments.show(titles, selected: choices.firstIndex(of: selection.value) ?? -1)
-      segments.onSelect = { index in
-        if choices.indices.contains(index) { selection.value = choices[index] }
+      let seg = NativeSegments(label: label, id: identifier)
+      seg.show(titles, selected: index() ?? -1)
+      seg.onSelect = { if choices.indices.contains($0) { selection.value = choices[$0] } }
+      onUpdate {
+        seg.isEnabled = $0.isEnabled
+        if let idx = index() { seg.show(titles, selected: idx) }
       }
-      onUpdate { context in
-        segments.isEnabled = context.isEnabled
-        if let index = choices.firstIndex(of: selection.value) {
-          segments.show(titles, selected: index)
-        }
-      }
-      control = segments
+      control = seg
     } else {
-      let items = titles.enumerated().map { index, name in
-        NativeMenuItem(title: name, identifier: String(index))
-      }
+      let items = titles.enumerated().map { NativeMenuItem(title: $1, identifier: String($0)) }
       let picker = NativeChoicePicker(
-        items: items, selectedID: choices.firstIndex(of: selection.value).map(String.init),
-        label: label, id: identifier
-      ) { chosen in
-        if let index = Int(chosen), choices.indices.contains(index) {
-          selection.value = choices[index]
-        }
-      }
-      picker.explain(detail)
-      onUpdate { context in
-        picker.isEnabled = context.isEnabled
-        if let index = choices.firstIndex(of: selection.value) { picker.selectedID = String(index) }
+        items: items, selectedID: index().map(String.init), label: label, id: identifier
+      ) { if let idx = Int($0), choices.indices.contains(idx) { selection.value = choices[idx] } }
+      onUpdate {
+        picker.isEnabled = $0.isEnabled
+        if let idx = index() { picker.selectedID = String(idx) }
       }
       control = picker
     }
-    return showsLabel
-      ? ContentPair(context.settingsCaption(label, detail: detail), control) : control
+    control.explain(detail)
+    return showsLabel ? ContentPair(ctx.caption(label, detail: detail), control) : control
   }
-
+  func pick(
+    _ label: String, detail: String? = nil, id: String, selection: NativeValue<String>,
+    options: [SettingChoice]
+  ) -> NativeView {
+    choice(label, detail: detail, identifier: id, selection: selection, choices: options.map(\.id))
+    { chosen in options.first { $0.id == chosen }?.title ?? chosen }
+  }
+  func pickOptional(
+    _ label: String, id: String, selection: NativeValue<String?>, options: [SettingChoice],
+    noneTitle: String? = nil
+  ) -> NativeView {
+    let ids = (noneTitle == nil ? [] : [String?.none]) + options.map { Optional($0.id) }
+    return choice(label, identifier: id, selection: selection, choices: ids) { chosen in
+      options.first { $0.id == chosen }?.title ?? (noneTitle ?? "")
+    }
+  }
   func pointSize(
-    _ label: String, identifier: String, value: NativeValue<Double>,
-    range: ClosedRange<Double>, showsLabel: Bool = true
+    _ label: String, identifier: String, value: NativeValue<Double>, range: ClosedRange<Double>,
+    showsLabel: Bool = true
   ) -> NativeView {
     let readout = NativeLabel(
-      "\(Int(value.value)) pt", font: .monospacedDigit(size: context.font(.body).pointSize),
-      lines: 1)
+      "\(Int(value.value)) pt", font: .monospacedDigit(size: ctx.font(.body).pointSize), lines: 1)
     let stepper = NativeStepper(
       value: value.value, range: range, step: 1, label: label, id: identifier
-    ) { [weak readout] next in
-      value.value = next
-      readout?.value = "\(Int(next)) pt"
+    ) { [weak readout] in
+      value.value = $0
+      readout?.value = "\(Int($0)) pt"
     }
-    onUpdate { [weak readout] context in
-      stepper.isEnabled = context.isEnabled
-      stepper.value = value.value
+    onUpdate { [weak readout] in
+      (stepper.isEnabled, stepper.value) = ($0.isEnabled, value.value)
       readout?.value = "\(Int(value.value)) pt"
     }
-    let size = NativeStack(.horizontal, spacing: 6, views: [readout, stepper])
-    return showsLabel ? ContentPair(context.settingsCaption(label), size) : size
+    let size = hStack(6, [readout, stepper])
+    return showsLabel ? ContentPair(ctx.caption(label), size) : size
   }
 }
-
-extension NativeViewContext {
-  func settingsCaption(_ title: String, detail: String? = nil) -> NativeView {
-    let label = contentLabel(title, font: font(.body))
-    guard let detail else { return label }
-    return NativeStack(spacing: 2, views: [label, formDetail(detail)])
-  }
-}
-
-// MARK: - SettingsGroup
 
 func settingsGroup(
-  _ title: String? = nil, footer: String? = nil, in context: NativeViewContext,
-  rows: [NativeView]
+  _ title: String? = nil, footer: String? = nil, in ctx: NativeViewContext, rows: [NativeView]
 ) -> NativeStack {
-  let group = NativeStack(spacing: Theme.Spacing.small)
-  if let title, !title.isEmpty { group.append(context.formHeading(title)) }
   let controls = NativeStack(spacing: 10, insets: ContentInsets(10))
-  controls.backdrop = ThemeBackdrop(.card(), in: context, radius: Theme.Radius.medium)
-  for (index, row) in rows.enumerated() {
-    if index != 0 { controls.append(contentDivider(), fixed: 1) }
+  controls.backdrop = ThemeBackdrop(.card(), in: ctx, radius: Theme.Radius.medium)
+  for (idx, row) in rows.enumerated() {
+    if idx != 0 { controls.append(contentDivider(), fixed: 1) }
     controls.append(row)
   }
-  group.append(controls)
-  if let footer, !footer.isEmpty { group.append(context.formDetail(footer)) }
-  return group
+  var views: [NativeView] = title.flatMap(\.nilIfEmpty).map { [ctx.formHeading($0)] } ?? []
+  views.append(controls)
+  if let footer = footer?.nilIfEmpty { views.append(ctx.formDetail(footer)) }
+  return vStack(Theme.Spacing.small, views)
 }
 
 /// Reacts to settings written in other windows without replacing focused controls.
@@ -145,10 +215,8 @@ public final class SettingsDefaultsMonitor: NSObject {
   private var store: UserDefaults?
   private var observation: NativeDefaultsObservation?
   private var action: (() -> Void)?
-
   /// Creates an idle defaults monitor.
   public override init() { super.init() }
-
   /// Refreshes a settings reader when the observed store changes.
   public func watch(_ defaults: UserDefaults, action: @escaping () -> Void) {
     self.action = action
@@ -160,32 +228,25 @@ public final class SettingsDefaultsMonitor: NSObject {
 
 extension UserDefaults {
   func setting(_ key: String, default fallback: Bool) -> NativeValue<Bool> {
-    NativeValue(
-      get: { self.object(forKey: key) as? Bool ?? fallback },
-      set: { self.set($0, forKey: key) })
+    NativeValue({ self.object(forKey: key) as? Bool ?? fallback }, { self.set($0, forKey: key) })
   }
-
   func setting<Value: RawRepresentable & Sendable>(_ key: String, default fallback: Value)
     -> NativeValue<Value>
   where Value.RawValue == String {
     NativeValue(
-      get: { self.string(forKey: key).flatMap(Value.init(rawValue:)) ?? fallback },
-      set: { self.set($0.rawValue, forKey: key) })
+      { self.string(forKey: key).flatMap(Value.init(rawValue:)) ?? fallback },
+      { self.set($0.rawValue, forKey: key) })
   }
 }
-
-// MARK: - SettingsPane
 
 protocol SettingsPane: SettingsContent {
   static func controls(_ input: NativeValue<Self>, in context: NativeViewContext) -> NativeView
   func refresh(_ view: NativeView) -> Bool
 }
-
 extension SettingsPane {
   func makeView(in context: NativeViewContext) -> NativeView {
     ContentFormHost(self) { Self.controls($0, in: context) }
   }
-
   func refresh(_ view: NativeView) -> Bool {
     guard let form = view as? ContentFormHost<Self> else { return false }
     form.input.value = self
@@ -198,114 +259,147 @@ final class SettingsSubmit: NativeSlot {
   private let enabled = NativeObservation()
   private let isValid: @MainActor () -> Bool
   private let action: () -> Void
-
   init(
-    _ title: String, identifier: String? = nil, primary: Bool = false,
-    in context: NativeViewContext, enabled: @escaping @MainActor () -> Bool,
-    action: @escaping () -> Void
+    _ title: String, id: String? = nil, primary: Bool = false, in ctx: NativeViewContext,
+    enabled: @escaping @MainActor () -> Bool, action: @escaping () -> Void
   ) {
-    isValid = { context.isEnabled && enabled() }
-    self.action = action
-    button = ContentAction(title, in: context) {}
+    (isValid, self.action, button) = (
+      { ctx.isEnabled && enabled() }, action, ContentAction(title, in: ctx) {}
+    )
     super.init(frame: .zero)
-    button.invoke = { [weak self] in self?.submit() }
-    button.identify(identifier)
-    if primary {
-      #if os(macOS)
-        button.isBordered = true
-        button.bezelStyle = .rounded
-        button.keyEquivalent = "\r"
-      #else
-        button.configuration?.baseForegroundColor = .white
-        button.configuration?.background.backgroundColor = context.controlAccent
-      #endif
-    }
-    content = button
+    (button.invoke, content) = ({ [weak self] in self?.submit() }, button)
+    button.identify(id)
+    if primary { button.applyPrimarySubmit(in: ctx) }
     self.enabled.bind(isValid, update: { [weak button] in button?.isEnabled = $0 })
   }
-
-  func submit() {
-    if isValid() { action() }
-  }
+  func submit() { if isValid() { action() } }
 }
 
 extension NativeViewContext {
-  func settingsError(_ text: String) -> NativeView {
+  func group(footer: String? = nil, empty: String? = nil, _ rows: [NativeView]) -> NativeStack {
+    group(nil, footer: footer, empty: empty, rows)
+  }
+  func group(
+    _ title: String?, footer: String? = nil, empty: String? = nil, _ rows: [NativeView]
+  ) -> NativeStack {
+    let items = rows.isEmpty ? (empty.map { [formDetail($0)] } ?? []) : rows
+    return settingsGroup(title, footer: footer, in: self, rows: items)
+  }
+  func caption(_ title: String, detail: String? = nil) -> NativeView {
+    let label = contentLabel(title, font: font(.body))
+    return detail.map { vStack(2, [label, formDetail($0)]) } ?? label
+  }
+  func errorView(_ text: String) -> NativeView {
     contentCaption(
       text, symbol: "exclamationmark.triangle.fill", in: self, color: .systemRed, selectable: true)
   }
-
-  func settingsActions(_ buttons: [NativeView], leading: NativeView? = nil) -> NativeView {
-    let bar = NativeStack(.horizontal, spacing: 10, alignment: .center)
-    bar.append(leading ?? NativeSlot(frame: .zero), share: 1)
-    for button in buttons { bar.append(button) }
-    return bar
+  func noticeView(_ text: String) -> NativeView {
+    contentCaption(text, symbol: "checkmark.circle.fill", in: self, color: .systemGreen)
   }
-
-  func settingsCancel(_ title: String = "Cancel", action: (@MainActor () -> Void)? = nil)
+  func warningView(_ text: String, filled: Bool = false) -> NativeView {
+    contentCaption(
+      text, symbol: filled ? "exclamationmark.triangle.fill" : "exclamationmark.triangle", in: self,
+      color: .systemOrange)
+  }
+  func bar(_ buttons: [NativeView], leading: NativeView? = nil) -> NativeView {
+    settingsRow(leading ?? NativeSlot(frame: .zero), trailing: buttons, spacing: 10)
+  }
+  func cancelButton(_ title: String = "Cancel", action: (@MainActor () -> Void)? = nil)
     -> ContentAction
   {
     let cancel = ContentAction(title, in: self, action: action ?? dismiss)
-    #if os(macOS)
-      cancel.keyEquivalent = "\u{1B}"
-    #endif
+    cancel.applyCancelKey()
     return cancel
   }
-
-  func settingsProgress(_ active: NativeValue<Bool>) -> NativeView {
-    ObservedContent(
-      reading: { active.value }, render: { $0 ? NativeSpinner(size: .small) : nil })
+  func backButton(_ title: String, id: String? = nil, action: @escaping @MainActor () -> Void)
+    -> ContentAction
+  { actionButton(title, symbol: "chevron.backward", id: id, action: action) }
+  func actionButton(
+    _ title: String, symbol: String? = nil, iconOnly: Bool = false, id: String? = nil,
+    enabled: Bool = true, tint: NativeColor? = nil, help: String? = nil,
+    action: @escaping @MainActor () -> Void
+  ) -> ContentAction {
+    let btn = ContentAction(title, symbol: symbol, iconOnly: iconOnly, in: self, action: action)
+    if let id { btn.identify(id) }
+    btn.isEnabled = isEnabled && enabled
+    if let tint { btn.setTintColor(tint) }
+    if let help { btn.explain(help) }
+    return btn
   }
-
-  func settingsField(
+  func submitButton(
+    _ title: String, id: String? = nil, primary: Bool = false,
+    enabled: @escaping @MainActor () -> Bool = { true }, action: @escaping () -> Void
+  ) -> SettingsSubmit {
+    SettingsSubmit(title, id: id, primary: primary, in: self, enabled: enabled, action: action)
+  }
+  func switchRow(
+    _ title: LocalizedStringResource, detail: LocalizedStringResource = "", id: String,
+    isOn: NativeValue<Bool>, enabled: Bool = true
+  ) -> SettingsSwitchView {
+    SettingsSwitchRow(title: title, detail: detail, identifier: id, isOn: isOn)
+      .makeView(in: setting(\.isEnabled, isEnabled && enabled))
+  }
+  func listLink(
+    _ title: String, symbol: String, detail: String? = nil, id: String, iconSize: CGFloat? = nil,
+    action: @escaping @MainActor () -> Void
+  ) -> PressableContent {
+    let icon = contentIcon(symbol, color: iconSize == nil ? .secondaryText : .primaryText)
+    let lead: NativeView = iconSize.map { SizedContent(icon, width: $0) } ?? icon
+    let line = settingsRow(
+      leading: lead, caption(title, detail: detail?.nilIfEmpty),
+      trailing: [contentIcon("chevron.forward", size: 13)], spacing: iconSize == nil ? 8 : 10)
+    let btn = PressableContent(line, label: title, in: self, action: action)
+    btn.button.identify(id)
+    return btn
+  }
+  func scrollPage(_ views: [NativeView], spacing: CGFloat = 16, inset: CGFloat = 16)
+    -> NativeScrollPane
+  { NativeScrollPane(content: vStack(spacing, insets: ContentInsets(inset), views)) }
+  func sheetLayout(
+    heading: NativeView, id: String? = nil, spacing: CGFloat = 12,
+    body: NativeView, footer: NativeView
+  ) -> NativeStack {
+    let page = NativeStack(spacing: spacing, insets: ContentInsets(16))
+    if let id { page.identify(id) }
+    page.append(heading)
+    page.append(NativeScrollPane(content: body), share: 1)
+    page.append(footer)
+    return page
+  }
+  func spinner(_ active: NativeValue<Bool>) -> NativeView {
+    ObservedContent({ active.value }, { $0 ? NativeSpinner(size: .small) : nil })
+  }
+  func fieldRow(
     _ title: String, placeholder: String? = nil, text: NativeValue<String>,
-    secure: Bool = false, identifier: String? = nil
+    secure: Bool = false, id: String? = nil
   ) -> NativeView {
     let field = ContentField(placeholder ?? title, text: text, secure: secure, in: self)
-    field.field.configureAccessibility(id: identifier, label: title)
+    field.field.configureAccessibility(id: id, label: title)
     field.setEditable(isEnabled)
     let line = NativeStack(.horizontal, spacing: 8, alignment: .center)
-    line.append(settingsCaption(title), share: 1)
+    line.append(caption(title), share: 1)
     line.append(field, share: 2)
     return line
   }
-
-  func settingsChoice<Value: Equatable>(
-    _ label: String, detail: String? = nil, identifier: String, selection: NativeValue<Value>,
+  func choiceRow<Value: Equatable>(
+    _ label: String, detail: String? = nil, id: String, selection: NativeValue<Value>,
     segmented: Bool = false, showsLabel: Bool = true, choices: [Value], title: (Value) -> String
   ) -> NativeView {
-    let column = SettingsColumn(in: self)
-    column.stack.append(
-      column.choice(
-        label, detail: detail, identifier: identifier, selection: selection, segmented: segmented,
-        showsLabel: showsLabel, choices: choices, title: title))
-    column.apply(self)
-    return column
-  }
-
-  func settingsMenu(_ title: String, items: @escaping @MainActor () -> [NativeMenuItem])
-    -> NativeView
-  {
-    let button = NativeMenuButton()
-    #if os(macOS)
-      button.show(title, symbol: "")
-    #else
-      button.show(title, symbol: "chevron.down")
-    #endif
-    button.items = items
-    button.isEnabled = isEnabled
-    return button
+    settingsForm(in: self) {
+      [
+        $0.choice(
+          label, detail: detail, identifier: id, selection: selection, segmented: segmented,
+          showsLabel: showsLabel, choices: choices, title: title)
+      ]
+    }
   }
 }
-
-// MARK: - SettingsSwitchRow
 
 struct SettingsSwitchRow {
   let title: LocalizedStringResource
   let detail: LocalizedStringResource
   let identifier: String
   @NativeValue var isOn: Bool
-
   func makeView(in context: NativeViewContext = .init()) -> SettingsSwitchView {
     let view = SettingsSwitchView(frame: .zero)
     view.apply(self, in: context)
@@ -319,89 +413,61 @@ final class SettingsSwitchView: NativeLayoutView {
   private var text = NSAttributedString(string: "")
   private var style: TextStyle?
   private var measurement: (width: CGFloat, height: CGFloat)?
-  #if os(macOS)
-    private var reveal: AppKitSettingsRow?
-    private var highlight: NSColor?
-    @objc var drawnText: String { text.string }
-  #endif
-
+  private var reveal: NativeSettingsRowReveal?
+  private var highlight: NativeColor?
+  @objc var drawnText: String { text.string }
   private struct TextStyle: Equatable {
     let title: String
     let detail: String
     let bodyFont: NativeFont
     let detailFont: NativeFont
     let rtl: Bool
-
-    init(_ row: SettingsSwitchRow, in environment: NativeViewContext) {
-      var titleResource = row.title
-      var detailResource = row.detail
-      titleResource.locale = environment.locale
-      detailResource.locale = environment.locale
-      title = String(localized: titleResource)
-      detail = String(localized: detailResource)
-      let weight: NativeFontWeight? = environment.legibilityWeight == .bold ? .semibold : nil
-      bodyFont = environment.font(.body, weight: weight)
-      detailFont = environment.font(.subheadline, weight: weight)
-      rtl = environment.isRightToLeft
+    init(_ row: SettingsSwitchRow, in env: NativeViewContext) {
+      var (titleRes, detailRes) = (row.title, row.detail)
+      (titleRes.locale, detailRes.locale) = (env.locale, env.locale)
+      let weight: NativeFontWeight? = env.legibilityWeight == .bold ? .semibold : nil
+      (title, detail, bodyFont, detailFont, rtl) = (
+        String(localized: titleRes), String(localized: detailRes),
+        env.font(.body, weight: weight), env.font(.subheadline, weight: weight), env.isRightToLeft
+      )
     }
   }
 
   override init(frame: CGRect) {
     super.init(frame: frame)
     addSubview(toggle)
-    toggle.onChange = { [weak self] isOn in self?.row?.isOn = isOn }
-    #if os(macOS)
-      setAccessibilityChildren([toggle])
-    #else
-      isOpaque = false
-      contentMode = .redraw
-      accessibilityElements = [toggle]
-    #endif
+    toggle.onChange = { [weak self] in self?.row?.isOn = $0 }
+    makeTransparentDrawing(redraw: true)
+    setAccessibleElements([toggle])
   }
-
   override func preferredSize(in limit: ControlSizeLimit) -> CGSize { size(at: limit.width) }
 
-  func apply(_ row: SettingsSwitchRow, in environment: NativeViewContext) {
+  func apply(_ row: SettingsSwitchRow, in env: NativeViewContext) {
     if self.row?.identifier != row.identifier {
       toggle.identify(row.identifier)
-      #if os(macOS)
-        reveal = AppKitSettingsRow(row.identifier, row: self, control: toggle)
-      #endif
+      reveal = NativeSettingsRowReveal(row.identifier, row: self, control: toggle)
     }
-    self.row = row
-    toggle.isEnabled = environment.isEnabled
+    (self.row, toggle.isEnabled) = (row, env.isEnabled)
     if toggle.isOn != row.isOn { toggle.isOn = row.isOn }
-    #if os(macOS)
-      let fill = reveal?.update(in: environment)
-      if highlight != fill {
-        highlight = fill
-        setNeedsRedraw()
-      }
-    #endif
-    updateText(TextStyle(row, in: environment))
-  }
-
-  private func updateText(_ next: TextStyle) {
+    let fill = reveal?.update(in: env)
+    if highlight != fill {
+      highlight = fill
+      setNeedsRedraw()
+    }
+    let next = TextStyle(row, in: env)
     guard style != next else { return }
     style = next
-    let paragraph = NSMutableParagraphStyle()
-    paragraph.alignment = next.rtl ? .right : .left
-    paragraph.lineBreakMode = .byWordWrapping
-    let label = NSMutableAttributedString(
-      string: next.detail.isEmpty ? next.title : next.title + "\n",
-      attributes: [
-        .font: next.bodyFont, .foregroundColor: NativeColor.primaryText,
-        .paragraphStyle: paragraph,
-      ])
-    label.append(
+    let para = NSMutableParagraphStyle()
+    (para.alignment, para.lineBreakMode) = (next.rtl ? .right : .left, .byWordWrapping)
+    func part(_ str: String, _ font: NativeFont, _ color: NativeColor) -> NSAttributedString {
       NSAttributedString(
-        string: next.detail,
-        attributes: [
-          .font: next.detailFont, .foregroundColor: NativeColor.secondaryText,
-          .paragraphStyle: paragraph,
-        ]))
-    text = label
-    measurement = nil
+        string: str, attributes: [.font: font, .foregroundColor: color, .paragraphStyle: para])
+    }
+    let label = NSMutableAttributedString(
+      attributedString: part(
+        next.detail.isEmpty ? next.title : next.title + "\n", next.bodyFont, .primaryText))
+    label.append(part(next.detail, next.detailFont, .secondaryText))
+    (text, measurement) = (label, nil)
     invalidateIntrinsicContentSize()
     toggle.configureAccessibility(label: next.title, help: next.detail)
     setNeedsRedraw()
@@ -410,7 +476,6 @@ final class SettingsSwitchView: NativeLayoutView {
 
   private var switchSize: CGSize { toggle.contentSizeThatFits() }
   private var switchSpace: CGFloat { switchSize.width + 12 }
-
   private func textHeight(at width: CGFloat) -> CGFloat {
     if let measurement, measurement.width == width { return measurement.height }
     let limit = CGSize(width: max(1, width - switchSpace), height: .greatestFiniteMagnitude)
@@ -421,24 +486,18 @@ final class SettingsSwitchView: NativeLayoutView {
     measurement = (width, height)
     return height
   }
-
   func size(at proposal: CGFloat?) -> CGSize {
     let width =
-      proposal.flatMap { $0.isFinite ? max(0, $0) : nil }
-      ?? ceil(text.size().width) + switchSpace
-    #if os(macOS)
-      let minimum = switchSize.height
-    #else
-      let minimum = max(44, switchSize.height)
-    #endif
-    return CGSize(width: width, height: max(minimum, textHeight(at: width)))
+      proposal.flatMap { $0.isFinite ? max(0, $0) : nil } ?? ceil(text.size().width) + switchSpace
+    return CGSize(
+      width: width,
+      height: max(max(platformValue(mac: 0, ios: 44), switchSize.height), textHeight(at: width)))
   }
-
   override func arrange(in rect: CGRect) {
     let size = switchSize
-    let originX = style?.rtl == true ? 0 : max(0, rect.width - size.width)
     toggle.place(
-      x: originX, y: floor((rect.height - size.height) / 2), width: size.width, height: size.height)
+      x: style?.rtl == true ? 0 : max(0, rect.width - size.width),
+      y: floor((rect.height - size.height) / 2), width: size.width, height: size.height)
   }
 
   #if os(macOS)
@@ -446,7 +505,6 @@ final class SettingsSwitchView: NativeLayoutView {
       super.viewDidMoveToWindow()
       reveal?.revealIfMounted()
     }
-
     override func mouseUp(with event: NSEvent) {
       if toggle.isEnabled && bounds.contains(convert(event.locationInWindow, from: nil)) {
         toggle.performClick(nil)
@@ -463,12 +521,13 @@ final class SettingsSwitchView: NativeLayoutView {
   #endif
 
   override func draw(_ rect: CGRect) {
-    #if os(macOS)
-      if let highlight {
-        highlight.setFill()
-        NSBezierPath(roundedRect: bounds, xRadius: 6, yRadius: 6).fill()
-      }
-    #endif
+    if let highlight, bounds.width > 0, bounds.height > 0, let ctx = currentDrawingContext() {
+      let radius = min(6, bounds.width / 2, bounds.height / 2)
+      ctx.setFillColor(highlight.cgColor)
+      ctx.addPath(
+        unsafe CGPath(roundedRect: bounds, cornerWidth: radius, cornerHeight: radius, transform: nil))
+      ctx.fillPath()
+    }
     let height = textHeight(at: bounds.width)
     let frame = CGRect(
       x: style?.rtl == true ? switchSpace : 0, y: floor((bounds.height - height) / 2),
@@ -477,27 +536,13 @@ final class SettingsSwitchView: NativeLayoutView {
   }
 }
 
-// MARK: - CopyCommandButton
-
 struct CopyCommandButton: SettingsContent {
   let command: String
-
-  func makeView(in context: NativeViewContext = .init()) -> NativeView {
-    let button = contentCopy(command, label: command, showsLabel: true, in: context)
+  func makeView(in ctx: NativeViewContext = .init()) -> NativeView {
+    let button = contentCopy(command, label: command, showsLabel: true, in: ctx)
     button.identify("harness-setup-command")
     button.explain("Copy command")
-    let font = Theme.codeFont
-    #if os(macOS)
-      button.isBordered = true
-      button.bezelStyle = .rounded
-      button.font = font
-    #else
-      button.configuration?.titleTextAttributesTransformer = .init { attributes in
-        var transformed = attributes
-        transformed.font = font
-        return transformed
-      }
-    #endif
+    button.applyCodeStyle(Theme.codeFont)
     let copy = button.invoke
     button.invoke = { [weak button] in
       copy()

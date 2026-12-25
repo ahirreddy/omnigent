@@ -9,7 +9,6 @@ public import OmnigentPlatform
 /// Downloads for all profiles or one tab's profile, including the save preferences.
 public final class BrowserDownloadsController: NativeViewController {
   private let list: BrowserDownloadsView
-
   /// Pass a profile identifier to restrict the list to that profile.
   public init(
     center: BrowserDownloadCenter, settings: BrowserDownloadSettings,
@@ -20,11 +19,8 @@ public final class BrowserDownloadsController: NativeViewController {
     super.init(nibName: nil, bundle: nil)
     preferredContentSize = CGSize(width: 380, height: 320)
   }
-
   @available(*, unavailable)
   required init?(coder: NSCoder) { nil }
-
-  /// Displays the native download list and settings.
   public override func loadView() { view = list }
 }
 
@@ -37,30 +33,25 @@ final class BrowserDownloadsButton: NativeLayoutView {
   var profileIdentifier: String? {
     didSet { if profileIdentifier != oldValue { observe() } }
   }
-
   init(presenter: BrowserPromptPresenter, profileIdentifier: String? = nil) {
-    self.presenter = presenter
-    self.profileIdentifier = profileIdentifier
+    (self.presenter, self.profileIdentifier) = (presenter, profileIdentifier)
     super.init(frame: .zero)
     addSubview(action)
     action.onPress = { [weak self] in self?.showDownloads() }
     observe()
-    attachmentDidChange = { [weak self] mounted in
-      if !mounted { self?.popover.close(animated: false) }
-    }
+    attachmentDidChange = { [weak self] in if !$0 { self?.popover.close(animated: false) } }
   }
-
   private func observe() {
     let center = presenter.downloadCenter
     observation.bind { [profileIdentifier] in
-      let items = profileIdentifier.map(center.items(profileIdentifier:)) ?? center.items
-      return items.contains { !$0.state.isFinal }
+      (profileIdentifier.map(center.items(profileIdentifier:)) ?? center.items).contains {
+        !$0.state.isFinal
+      }
     } update: { [weak self] active in
       self?.action.update(
         title: "Downloads", symbol: active ? "arrow.down.circle.fill" : "arrow.down.circle")
     }
   }
-
   private func showDownloads() {
     if popover.isPresented {
       popover.close()
@@ -79,28 +70,25 @@ final class BrowserDownloadsView: NativeLayoutView {
   private let content = NativeStack(.vertical, spacing: 10)
   private let items = NativeObservation()
   private let selection = NativeObservation()
-
   init(
     center: BrowserDownloadCenter, settings: BrowserDownloadSettings,
     profileIdentifier: String? = nil
   ) {
     super.init(frame: CGRect(x: 0, y: 0, width: 380, height: 320))
     identify("browser.downloadsList")
-    applySystemBackground()
+    applyTouchBackground(.system)
     let empty = NativeLabel.browser("No Downloads", style: .headline)
     empty.align(.center)
     list.emptyView = NativeStack.centered([empty])
-    let footer = NativeStack(
-      .vertical, insets: ContentInsets(top: 0, leading: 10, bottom: 10, trailing: 10),
-      views: [preferences])
     content.append(list, share: 1)
-    content.append(footer)
+    content.append(
+      NativeStack(
+        .vertical, insets: ContentInsets(top: 0, leading: 10, bottom: 10, trailing: 10),
+        views: [preferences]))
     addSubview(content)
     items.observe { [weak self] in
       let downloads = profileIdentifier.map(center.items(profileIdentifier:)) ?? center.items
-      self?.list.show(downloads, make: { BrowserDownloadRow() }) { row, download in
-        row.show(download)
-      }
+      self?.list.show(downloads, make: { BrowserDownloadRow() }) { $0.show($1) }
     }
     selection.observe { [weak self] in
       guard let self else { return }
@@ -108,7 +96,6 @@ final class BrowserDownloadsView: NativeLayoutView {
       requestLayout()
     }
   }
-
   override func arrange(in rect: CGRect) { content.place(in: safeContentRect(in: rect)) }
 }
 
@@ -117,12 +104,12 @@ final class BrowserDownloadRow: NativeLayoutView {
   private let status = NativeLabel.browser(secondary: true, style: .caption1)
   private let issue = NativeLabel.browser(style: .caption1)
   private let action = NativeButton.plain("Cancel", symbol: "xmark.circle")
+  private let busy = NativeSpinner(size: .small, spinning: false)
+  private let progress = BrowserProgressBar(frame: .zero)
   private let row = NativeStack(
-    .horizontal, spacing: 8, insets: ContentInsets(horizontal: 10, vertical: 4), alignment: .center)
+    .horizontal, spacing: 8, insets: ContentInsets(horizontal: 10, vertical: 4))
   private let observation = NativeObservation()
   private var download: BrowserDownload?
-  private let progress = BrowserProgressBar(frame: .zero)
-
   init(download: BrowserDownload? = nil) {
     super.init(frame: .zero)
     issue.textColor = .systemRed
@@ -134,68 +121,43 @@ final class BrowserDownloadRow: NativeLayoutView {
     details.append(status)
     details.append(issue)
     row.append(details, share: 1)
-    appendPlatformAccessory()
+    if browserValue(mac: false, touch: true) { row.append(busy) }
     row.append(action, fixed: 44)
     addSubview(row)
     if let download { show(download) }
   }
-
   func show(_ download: BrowserDownload) {
-    if self.download === download { return }
+    guard self.download !== download else { return }
     self.download = download
     name.value = download.destination.lastPathComponent
     issue.isHidden = true
     observation.observe { [weak self] in self?.update(download) }
   }
-
   private func perform() {
     guard let download else { return }
-    if revealComplete(download) { return }
+    if download.state == .complete && revealFileInFinder(download.destination) { return }
     guard !download.state.isFinal else { return }
-    do {
-      try download.cancel()
-    } catch {
+    do { try download.cancel() } catch {
       issue.value = error.localizedDescription
       issue.isHidden = false
       requestLayout()
     }
   }
-
   private func update(_ download: BrowserDownload) {
     let fraction = download.fractionCompleted
     let indeterminate = fraction == nil && !download.state.isFinal
-    action.isHidden = download.state.isFinal
+    let canReveal = browserValue(mac: true, touch: false) && download.state == .complete
     status.value = Self.statusText(download)
-    action.update(title: "Cancel", symbol: "xmark.circle")
+    action.isHidden = download.state.isFinal && !canReveal
+    action.update(
+      title: canReveal ? "Show in Finder" : "Cancel",
+      symbol: canReveal ? "magnifyingglass" : "xmark.circle")
     progress.update(
       visible: browserValue(mac: indeterminate || fraction != nil, touch: fraction != nil),
       value: fraction ?? 0, indeterminate: indeterminate)
-    updatePlatformState(download, indeterminate: indeterminate)
+    busy.isSpinning = indeterminate
     requestLayout()
   }
-
-  #if os(macOS)
-    private func appendPlatformAccessory() {}
-    private func revealComplete(_ download: BrowserDownload) -> Bool {
-      guard download.state == .complete else { return false }
-      NSWorkspace.shared.activateFileViewerSelecting([download.destination])
-      return true
-    }
-    private func updatePlatformState(_ download: BrowserDownload, indeterminate: Bool) {
-      if download.state == .complete {
-        action.isHidden = false
-        action.update(title: "Show in Finder", symbol: "magnifyingglass")
-      }
-    }
-  #else
-    private let busy = NativeSpinner(size: .small, spinning: false)
-    private func appendPlatformAccessory() { row.append(busy) }
-    private func revealComplete(_ download: BrowserDownload) -> Bool { false }
-    private func updatePlatformState(_ download: BrowserDownload, indeterminate: Bool) {
-      busy.isSpinning = indeterminate
-    }
-  #endif
-
   static func statusText(_ download: BrowserDownload) -> String {
     let received = ByteCountFormatter.string(
       fromByteCount: download.receivedBytes, countStyle: .file)

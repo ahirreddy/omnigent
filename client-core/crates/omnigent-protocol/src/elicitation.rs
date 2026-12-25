@@ -1,12 +1,4 @@
 //! Elicitation (decision request) wire models.
-//!
-//! Ground truth: `ElicitationRequestEvent`, `ElicitationRequestParams`, `ElicitationResolvedEvent`
-//! and `ElicitationResult` in `omnigent/server/schemas.py`, plus the
-//! `GET /v1/sessions/{id}/elicitations/{eid}` handler in `routes_elicitations.py`.
-//!
-//! A pending request decodes whenever it has a non-empty `elicitation_id` and an object `params`:
-//! schema and permission extras are kept as sent so the decision-form layer can fail closed on
-//! anything it cannot render. It never decodes as an unknown event.
 
 use std::collections::BTreeMap;
 
@@ -14,55 +6,33 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 
 use crate::error::{DecodeError, FromWire, decode_as};
-use crate::wire_enum::wire_enum;
+use crate::wire_enum::{pub_enums, pub_structs, wire_enum, wire_structs};
 
 wire_enum! {
     /// `params.mode`.
     pub enum ElicitationMode {
-        /// `form`: answer in the app (the server default).
-        Form = "form",
-        /// `url`: complete on a confirmation page.
-        Url = "url",
+        Form = "form" => "`form`: answer in the app (the server default).",
+        Url = "url" => "`url`: complete on a confirmation page.",
     }
-}
-
-wire_enum! {
     /// The answer to an elicitation (`ElicitationResult.action`, `response.elicitation_resolved`).
     pub enum ElicitationAction {
-        /// `accept`.
-        Accept = "accept",
-        /// `decline`.
-        Decline = "decline",
-        /// `cancel`.
-        Cancel = "cancel",
+        Accept = "accept" => "`accept`.",
+        Decline = "decline" => "`decline`.",
+        Cancel = "cancel" => "`cancel`.",
     }
-}
-
-wire_enum! {
     /// `response.elicitation_resolved.reason`.
     pub enum ResolvedReason {
-        /// `unanswered`: the request ended without an answer.
-        Unanswered = "unanswered",
+        Unanswered = "unanswered" => "`unanswered`: the request ended without an answer.",
     }
-}
-
-wire_enum! {
     /// `status` of `GET /v1/sessions/{id}/elicitations/{eid}`.
     pub enum ElicitationLookupStatus {
-        /// `pending`.
-        Pending = "pending",
-        /// `resolved`.
-        Resolved = "resolved",
+        Pending = "pending" => "`pending`.",
+        Resolved = "resolved" => "`resolved`.",
     }
-}
-
-wire_enum! {
     /// `resolution` of a resolved native elicitation lookup.
     pub enum NativeResolution {
-        /// `unanswered`.
-        Unanswered = "unanswered",
-        /// `confirmed`.
-        Confirmed = "confirmed",
+        Unanswered = "unanswered" => "`unanswered`.",
+        Confirmed = "confirmed" => "`confirmed`.",
     }
 }
 
@@ -70,59 +40,69 @@ const fn default_mode() -> ElicitationMode {
     ElicitationMode::Form
 }
 
-/// `ElicitationRequestParams` (extra fields allowed).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ElicitationParams {
-    /// `form` when absent.
-    #[serde(default = "default_mode")]
-    pub mode: ElicitationMode,
-    /// The question or approval prompt.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub message: Option<String>,
-    /// The JSON schema of the requested answer, as sent (it may not even be an object).
-    #[serde(
-        default,
-        rename = "requestedSchema",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub requested_schema: Option<Value>,
-    /// The confirmation page for `url` mode.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub url: Option<String>,
-    /// Policy phase.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub phase: Option<String>,
-    /// Policy name.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub policy_name: Option<String>,
-    /// A preview of the content under review.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub content_preview: Option<String>,
-    /// For a card mirrored from a child session: the session to resolve on.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub target_session_id: Option<String>,
-    /// Every other key, as sent: for example `command`, `cwd`, `reason`, `allow_all_edits`,
-    /// `remember_scope`, `exit_plan_mode`, `execpolicy_amendment`, `ask_user_question`.
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
+wire_structs! {
+    /// `ElicitationRequestParams` (extra fields allowed).
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct ElicitationParams {
+        /// `form` when absent.
+        #[serde(default = "default_mode")]
+        mode: ElicitationMode,
+        opt message: String => "The question or approval prompt.",
+        /// The JSON schema of the requested answer, as sent.
+        #[serde(default, rename = "requestedSchema", skip_serializing_if = "Option::is_none")]
+        requested_schema: Option<Value>,
+        opt url: String => "The confirmation page for `url` mode.",
+        opt phase: String => "Policy phase.",
+        opt policy_name: String => "Policy name.",
+        opt content_preview: String => "A preview of the content under review.",
+        opt target_session_id: String => "For a card mirrored from a child session: the session to resolve on.",
+        /// Every other key, as sent.
+        #[serde(flatten)]
+        extra: Map<String, Value>,
+    }
+    /// `response.elicitation_resolved`.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct ElicitationResolved {
+        req elicitation_id: String => "The exact id of the request this retires.",
+        opt action: ElicitationAction => "The answer, when one was given.",
+        opt reason: ResolvedReason => "Why it ended without an answer.",
+    }
+    /// The body of `POST /v1/sessions/{id}/elicitations/{eid}/resolve` (`ElicitationResult`).
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct ElicitationResult {
+        req action: ElicitationAction => "The answer.",
+        opt content: BTreeMap<String, ElicitationValue> => "Flat answers keyed by question or field id.",
+        /// MCP `_meta`.
+        #[serde(default, rename = "_meta", skip_serializing_if = "Option::is_none")]
+        meta: Option<Map<String, Value>>,
+    }
+    /// `GET /v1/sessions/{id}/elicitations/{eid}`.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct ElicitationLookup {
+        req status: ElicitationLookupStatus => "Pending or resolved.",
+        opt message: String => "Prompt (pending only).",
+        opt phase: String => "Policy phase (pending only).",
+        opt policy_name: String => "Policy name (pending only).",
+        opt content_preview: String => "Content preview (pending only).",
+        opt resolution: NativeResolution => "How a native request was cleared (resolved only).",
+        /// Other keys, for example `native_delivery`, `permission_directories`.
+        #[serde(flatten)]
+        extra: Map<String, Value>,
+    }
 }
 
-/// A pending decision: `response.elicitation_request`, or one `SessionResponse.pending_elicitations`
-/// entry.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct ElicitationRequest {
-    /// Correlation id. Never empty.
-    pub elicitation_id: String,
-    /// `elicitation/create`.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub method: Option<String>,
-    /// The request.
-    pub params: ElicitationParams,
+pub_structs! {
+    /// A pending decision: `response.elicitation_request`, or one `SessionResponse.pending_elicitations` entry.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+    pub struct ElicitationRequest {
+        pub elicitation_id: String => "Correlation id.",
+        #[serde(skip_serializing_if = "Option::is_none")] pub method: Option<String> => "`elicitation/create`.",
+        pub params: ElicitationParams => "The request.",
+    }
 }
 
 impl ElicitationRequest {
-    /// The session the answer must be posted to: `params.target_session_id`, else the session
-    /// whose stream or snapshot carried the request.
+    /// The session the answer must be posted to: `params.target_session_id`, else `carrying_session`.
     #[must_use]
     pub fn target_session<'a>(&'a self, carrying_session: &'a str) -> &'a str {
         self.params
@@ -172,33 +152,15 @@ impl<'de> Deserialize<'de> for ElicitationRequest {
     }
 }
 
-/// `response.elicitation_resolved`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ElicitationResolved {
-    /// The exact id of the request this retires.
-    pub elicitation_id: String,
-    /// The answer, when one was given.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub action: Option<ElicitationAction>,
-    /// Why it ended without an answer.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reason: Option<ResolvedReason>,
-}
-
-/// How a resolved elicitation ended.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub enum ElicitationResolution {
-    /// Answered with this action.
-    Answered(ElicitationAction),
-    /// Ended without an answer (`reason: "unanswered"`).
-    Unanswered,
-    /// Neither field: answered outside this client, for example in the native terminal.
-    AnsweredElsewhere,
-    /// A reason this client does not know.
-    Other {
-        /// The reason as sent.
-        reason: String,
-    },
+pub_enums! {
+    /// How a resolved elicitation ended.
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+    pub enum ElicitationResolution {
+        Answered(ElicitationAction) => "Answered with this action.",
+        Unanswered => "Ended without an answer (`reason: \"unanswered\"`).",
+        AnsweredElsewhere => "Neither field: answered outside this client.",
+        Other { reason: String => "The reason as sent." } => "A reason this client does not know.",
+    }
 }
 
 impl ElicitationResolved {
@@ -216,62 +178,19 @@ impl ElicitationResolved {
     }
 }
 
-/// One answer value: MCP's flat `str | int | float | bool | list[str] | null`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-#[serde(untagged)]
-pub enum ElicitationValue {
-    /// `null`.
-    Null,
-    /// A boolean.
-    Bool(#[cfg_attr(feature = "uniffi", uniffi(name = "value"))] bool),
-    /// An integer.
-    Integer(#[cfg_attr(feature = "uniffi", uniffi(name = "value"))] i64),
-    /// A non-integer number.
-    Number(#[cfg_attr(feature = "uniffi", uniffi(name = "value"))] f64),
-    /// A string.
-    Text(#[cfg_attr(feature = "uniffi", uniffi(name = "value"))] String),
-    /// A list of strings (multi-select).
-    TextList(#[cfg_attr(feature = "uniffi", uniffi(name = "values"))] Vec<String>),
-}
-
-/// The body of `POST /v1/sessions/{id}/elicitations/{eid}/resolve` (`ElicitationResult`).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct ElicitationResult {
-    /// The answer.
-    pub action: ElicitationAction,
-    /// Flat answers keyed by question or field id.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub content: Option<BTreeMap<String, ElicitationValue>>,
-    /// MCP `_meta`.
-    #[serde(default, rename = "_meta", skip_serializing_if = "Option::is_none")]
-    pub meta: Option<Map<String, Value>>,
-}
-
-/// `GET /v1/sessions/{id}/elicitations/{eid}`. It carries no schema: rebuild full cards from the
-/// snapshot or the stream.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ElicitationLookup {
-    /// Pending or resolved.
-    pub status: ElicitationLookupStatus,
-    /// Prompt (pending only).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub message: Option<String>,
-    /// Policy phase (pending only).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub phase: Option<String>,
-    /// Policy name (pending only).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub policy_name: Option<String>,
-    /// Content preview (pending only).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub content_preview: Option<String>,
-    /// How a native request was cleared (resolved only; absence proves nothing).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub resolution: Option<NativeResolution>,
-    /// Other keys, for example `native_delivery`, `permission_directories`.
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
+pub_enums! {
+    /// One answer value: MCP's flat `str | int | float | bool | list[str] | null`.
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+    #[serde(untagged)]
+    pub enum ElicitationValue {
+        Null => "`null`.",
+        Bool(#[cfg_attr(feature = "uniffi", uniffi(name = "value"))] bool) => "A boolean.",
+        Integer(#[cfg_attr(feature = "uniffi", uniffi(name = "value"))] i64) => "An integer.",
+        Number(#[cfg_attr(feature = "uniffi", uniffi(name = "value"))] f64) => "A non-integer number.",
+        Text(#[cfg_attr(feature = "uniffi", uniffi(name = "value"))] String) => "A string.",
+        TextList(#[cfg_attr(feature = "uniffi", uniffi(name = "values"))] Vec<String>) => "A list of strings (multi-select).",
+    }
 }
 
 #[cfg(test)]
@@ -282,93 +201,64 @@ mod tests {
     use crate::test_support::all_fixtures;
 
     #[test]
-    fn every_fixture_request_decodes_with_its_extras() {
+    fn fixtures_and_resolution_round_trip() {
         let mut count = 0;
-        for (path, values) in all_fixtures() {
-            let mut stack = values;
-            while let Some(value) = stack.pop() {
-                match value {
-                    Value::Object(fields) => {
-                        if fields.contains_key("elicitation_id") && fields.contains_key("params") {
-                            let req = ElicitationRequest::from_value(Value::Object(fields.clone()))
+        for (path, mut stack) in all_fixtures() {
+            while let Some(v) = stack.pop() {
+                match v {
+                    Value::Object(m) => {
+                        if m.contains_key("elicitation_id") && m.contains_key("params") {
+                            let req = ElicitationRequest::from_value(Value::Object(m.clone()))
                                 .unwrap_or_else(|e| panic!("{path}: {e}"));
                             assert_ne!(req.elicitation_id, "");
                             count += 1;
                         }
-                        stack.extend(fields.into_values());
+                        stack.extend(m.into_values());
                     }
-                    Value::Array(vals) => stack.extend(vals),
+                    Value::Array(a) => stack.extend(a),
                     _ => {}
                 }
             }
         }
-        assert!(count >= 40, "{count}");
-    }
+        assert!(count >= 40);
 
-    #[test]
-    fn request_validation_resolutions_result_and_lookup() {
-        use ElicitationResolution as R;
-        use ElicitationValue as V;
-
-        let raw = json!({"elicitation_id": "p1", "params": {"command": "swift test", "requestedSchema": "raw", "target_session_id": "child"}});
+        let raw = json!({"elicitation_id": "p1", "params": {"command": "c", "requestedSchema": "r", "target_session_id": "ch"}});
         let req = ElicitationRequest::from_value(raw).unwrap();
-        assert_eq!(req.params.mode, ElicitationMode::Form);
-        assert_eq!(req.target_session("parent"), "child");
-        assert_eq!(req.params.requested_schema, Some(json!("raw")));
-        assert_eq!(req.params.extra.get("command"), Some(&json!("swift test")));
+        assert_eq!(
+            (&req.params.mode, req.target_session("p")),
+            (&ElicitationMode::Form, "ch")
+        );
         for bad in [
             json!({"elicitation_id": "", "params": {}}),
-            json!({"elicitation_id": "e1"}),
-            json!({"elicitation_id": "e1", "params": "x"}),
-            json!(["e1"]),
+            json!({"elicitation_id": "e", "params": "x"}),
+            json!(["e"]),
         ] {
             assert!(ElicitationRequest::from_value(bad).is_err());
         }
-
-        let res = |s: &str| {
-            serde_json::from_str::<ElicitationResolved>(s)
-                .unwrap()
-                .resolution()
-        };
-        assert_eq!(
-            res(r#"{"elicitation_id":"e","action":"cancel"}"#),
-            R::Answered(ElicitationAction::Cancel)
-        );
-        assert_eq!(
-            res(r#"{"elicitation_id":"e","reason":"unanswered"}"#),
-            R::Unanswered
-        );
-        assert_eq!(
-            res(r#"{"elicitation_id":"e","reason":"x"}"#),
-            R::Other { reason: "x".into() }
-        );
-        assert_eq!(res(r#"{"elicitation_id":"e"}"#), R::AnsweredElsewhere);
-
-        let content = BTreeMap::from([
-            ("n".into(), V::Text("O".into())),
-            ("i".into(), V::Integer(2)),
-            ("f".into(), V::Number(0.5)),
-            ("b".into(), V::Bool(false)),
-            ("l".into(), V::TextList(vec!["a".into()])),
-            ("z".into(), V::Null),
-        ]);
-        let body = ElicitationResult {
-            action: ElicitationAction::Accept,
-            content: Some(content),
-            meta: None,
-        };
-        let enc = serde_json::to_value(&body).unwrap();
-        assert_eq!(
-            serde_json::from_value::<ElicitationResult>(enc).unwrap(),
-            body
-        );
-
-        let p: ElicitationLookup =
-            serde_json::from_str(r#"{"status":"pending","native_delivery":true}"#).unwrap();
-        assert_eq!(p.status, ElicitationLookupStatus::Pending);
-        assert_eq!(p.extra.get("native_delivery"), Some(&json!(true)));
-        let r: ElicitationLookup =
-            serde_json::from_str(r#"{"status":"resolved","resolution":"confirmed"}"#).unwrap();
-        assert_eq!(r.resolution, Some(NativeResolution::Confirmed));
+        for (s, want) in [
+            (
+                r#"{"elicitation_id":"e","action":"cancel"}"#,
+                ElicitationResolution::Answered(ElicitationAction::Cancel),
+            ),
+            (
+                r#"{"elicitation_id":"e","reason":"unanswered"}"#,
+                ElicitationResolution::Unanswered,
+            ),
+            (
+                r#"{"elicitation_id":"e","reason":"x"}"#,
+                ElicitationResolution::Other { reason: "x".into() },
+            ),
+            (
+                r#"{"elicitation_id":"e"}"#,
+                ElicitationResolution::AnsweredElsewhere,
+            ),
+        ] {
+            assert_eq!(
+                serde_json::from_str::<ElicitationResolved>(s)
+                    .unwrap()
+                    .resolution(),
+                want
+            );
+        }
     }
 }

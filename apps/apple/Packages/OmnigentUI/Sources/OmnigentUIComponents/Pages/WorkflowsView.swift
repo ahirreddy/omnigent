@@ -1,6 +1,5 @@
 import CoreGraphics
 import Foundation
-import Observation
 import OmnigentCoreFFI
 public import OmnigentPlatform
 
@@ -17,13 +16,12 @@ public struct WorkflowsView {
 
   /// Pairs the workflow list with its available actions.
   public init(state: WorkflowsViewState, actions: WorkflowsActions) {
-    self.state = state
-    self.actions = actions
+    (self.state, self.actions) = (state, actions)
   }
 
   /// Builds the workflows page.
   public func makeView(in context: NativeViewContext = .init()) -> NativeView {
-    let page = WorkflowsPage(frame: .zero)
+    let page = WorkflowsPage()
     update(page, in: context)
     return page
   }
@@ -36,86 +34,112 @@ public struct WorkflowsView {
   }
 
   fileprivate func header(in context: NativeViewContext) -> NativeView {
-    let bar = NativeStack(.horizontal, spacing: Theme.Spacing.large, alignment: .start)
-    let intro = NativeStack(
+    let title = NativeStack.column(
       spacing: Theme.Spacing.extraSmall,
-      views: [
+      [
         context.pageHeading("Workflows"),
-        contentLabel(
-          "Reusable step-by-step routines that agents can run for you.",
-          font: context.font(.callout), color: .secondaryText),
+        context.text(
+          "Reusable step-by-step routines that agents can run for you.", style: .callout,
+          color: .secondaryText),
       ])
-    bar.append(intro, share: 1)
-    if let create = actions.create {
-      let new = ContentAction(
-        "New workflow", symbol: "plus", iconOnly: context.layoutWidth == .compact, in: context
+    let add = actions.create.map { create in
+      context.button(
+        "New workflow", symbol: "plus", iconOnly: context.layoutWidth == .compact,
+        style: .primary, help: "New workflow", id: "workflows-new"
       ) {
         context.presentSheet("New workflow", showsDone: false) { sheet in
           NewWorkflowSheet(create: create, nameTaken: actions.nameTaken, close: sheet.dismiss)
             .makeView(in: sheet)
         }
       }
-      new.explain("New workflow")
-      bar.append(new.pageButton(primary: true).named("workflows-new"))
     }
-    return bar
+    return NativeStack.spread(title, [add], spacing: Theme.Spacing.large, alignment: .start)
   }
 
-  fileprivate func rowActions(_ row: WorkflowRowState) -> WorkflowRowView.Actions {
+  fileprivate func rowCard(_ row: WorkflowRowState, in context: NativeViewContext) -> NativeView {
     let id = row.id
-    var rowActions = WorkflowRowView.Actions()
-    if let open = actions.open { rowActions.open = { open(id) } }
-    if let run = actions.run { rowActions.run = { run(id) } }
-    if let create = actions.createAutomation, state.offersAutomations, !row.isReadOnly {
-      rowActions.createAutomation = { create(id) }
+    let lines = NativeStack.column(
+      spacing: Theme.Spacing.tiny,
+      [
+        context.text(row.name, style: .headline, lines: 1),
+        row.isDraft
+          ? context.formDetail("Draft · No saved plan").named("workflow-draft-\(id)") : nil,
+        row.sharedBy.map { context.formDetail("Shared by \($0)").named("workflow-owner-\(id)") },
+        context.text(row.description, style: .callout, color: .secondaryText, lines: 2),
+      ])
+    let entries = rowMenuEntries(row)
+    let menu = contentMenu("Actions for \(row.name)", symbol: "ellipsis.circle", in: context) {
+      entries
     }
-    if let clone = actions.clone { rowActions.clone = { clone(id) } }
-    if let delete = actions.delete, !row.isReadOnly { rowActions.delete = { delete(id) } }
-    return rowActions
+    menu.explain("Actions")
+    menu.isEnabled = context.isEnabled && !row.isBusy
+    let open = context.pressable(
+      lines, label: "\(row.name), \(row.description)", id: "workflow-\(id)"
+    ) { actions.open?(id) }
+    let card = NativeStack.spread(
+      open, [row.isBusy ? NativeSpinner(size: .small) : nil], spacing: Theme.Spacing.medium,
+      insets: .init(
+        top: Theme.Spacing.medium, leading: Theme.Spacing.large, bottom: Theme.Spacing.medium,
+        trailing: Theme.Spacing.small))
+    card.append(menu.named("workflow-menu-\(id)"), fixed: Theme.Control.target)
+    return PageCard(card, in: context) { _ in row.isBusy ? [] : entries }
+  }
+
+  private func rowMenuEntries(_ row: WorkflowRowState) -> [TabMenuEntry] {
+    let id = row.id
+    var menu: [TabMenuEntry] = [
+      actions.run.map { run in
+        .item("Run", symbol: "play", id: "workflow-run", enabled: !row.isDraft) { run(id) }
+      },
+      state.offersAutomations && !row.isReadOnly
+        ? actions.createAutomation.map { create in
+          .item(
+            "Create automation", symbol: "clock", id: "workflow-create-automation",
+            enabled: !row.isDraft
+          ) { create(id) }
+        } : nil,
+      actions.clone.map { clone in
+        .item("Clone", symbol: "doc.on.doc", id: "workflow-clone", enabled: !state.isCloning) {
+          clone(id)
+        }
+      },
+    ].compactMap(\.self)
+    if let delete = actions.delete, !row.isReadOnly {
+      if !menu.isEmpty { menu.append(.divider) }
+      menu.append(.item("Delete", symbol: "trash", id: "workflow-delete") { delete(id) })
+    }
+    return menu
   }
 }
 
-private final class WorkflowsPage: AdaptivePage {
+private final class WorkflowsPage: ScrollPage {
   var input: WorkflowsView?
-  private let page = PageColumn(spacing: Theme.Spacing.large)
   private let header = NativeSlot(frame: .zero)
   private let searchField = NativeSlot(frame: .zero)
   private let error = NativeSlot(frame: .zero)
   private let yours = WorkflowList(frame: .zero)
   private let shared = WorkflowList(frame: .zero)
-  private var search = ""
+  private let search = NativeValue.local("")
   private var presented: WorkflowDeletePrompt?
 
-  override init(frame: CGRect) {
-    super.init(frame: frame)
-    addSubview(NativeScrollPane(content: page))
-    for part in [header, searchField, error, yours, shared] { page.fields.append(part) }
-    attachmentDidChange = { [weak self] attached in
-      if attached { self?.showConfirmation() }
-    }
+  init() {
+    super.init(spacing: Theme.Spacing.large)
+    page.fields.set([header, searchField, error, yours, shared])
+    attachmentDidChange = { [weak self] attached in if attached { self?.showConfirmation() } }
   }
 
-  override func render() {
+  override func renderContent() {
     guard let input else { return }
     let state = input.state
-    page.applyGutter(in: context)
-    page.fields.backdrop = ThemeBackdrop(.canvas, in: context)
     header.content = input.header(in: context)
-    searchField.isHidden = !state.hasAnyWorkflow && search.isEmpty
-    let binding = NativeValue(
-      get: { [weak self] in self?.search ?? "" },
-      set: { [weak self] next in
-        guard let self, self.search != next else { return }
-        self.search = next
-        self.input?.actions.search?(next)
-      })
+    searchField.isHidden = !state.hasAnyWorkflow && search.value.isEmpty
     searchField.mount(
-      SearchField("Search workflows", text: binding, identifier: "workflows-search"), in: context)
-    error.content = state.actionError.map {
-      AutomationErrorBanner(message: $0, actionTitle: "Dismiss", action: input.actions.dismissError)
-        .makeView(in: context)
-    }
-    error.isHidden = error.content == nil
+      SearchField(
+        "Search workflows",
+        text: search.onChange { [weak self] in self?.input?.actions.search?($0) },
+        identifier: "workflows-search"), in: context)
+    error.display(
+      state.actionError.map { context.dismissibleError($0, dismiss: input.actions.dismissError) })
     yours.show(state.yours, shared: false, source: input, in: context)
     if let list = state.shared {
       shared.show(list, shared: true, source: input, in: context)
@@ -133,28 +157,26 @@ private final class WorkflowsPage: AdaptivePage {
     }
     guard contentIsAttached, presented != prompt else { return }
     let cancel: @MainActor () -> Void = { [weak self] in self?.input?.actions.cancelDelete?() }
-    let shown: Bool
     switch prompt {
     case .checking:
       presented = nil
-      return
     case .ready:
-      shown = context.confirm(
-        prompt.automationsTitle ?? "Delete workflow?",
-        message: prompt.message, accept: "Delete workflow", destructive: true, onCancel: cancel
+      let shown = context.confirm(
+        prompt.automationsTitle ?? "Delete workflow?", message: prompt.message,
+        accept: "Delete workflow", destructive: true, onCancel: cancel
       ) { [weak self] in
-        guard let self, self.input?.state.deletePrompt == prompt else { return }
-        self.input?.actions.confirmDelete?(prompt.id)
+        if let self, self.input?.state.deletePrompt == prompt {
+          self.input?.actions.confirmDelete?(prompt.id)
+        }
       }
+      if shown { presented = prompt }
     case .checkFailed:
-      shown = context.confirm(
-        "Couldn’t check which automations use this workflow.",
-        message: "", accept: "Retry", onCancel: cancel
-      ) { [weak self] in
-        self?.input?.actions.retryDeleteCheck?()
-      }
+      let shown = context.confirm(
+        "Couldn’t check which automations use this workflow.", message: "", accept: "Retry",
+        onCancel: cancel
+      ) { [weak self] in self?.input?.actions.retryDeleteCheck?() }
+      if shown { presented = prompt }
     }
-    if shown { presented = prompt }
   }
 }
 
@@ -164,20 +186,17 @@ private final class WorkflowList: NativeSlot {
   func show(
     _ list: WorkflowListState, shared: Bool, source: WorkflowsView, in context: NativeViewContext
   ) {
-    let body = NativeStack(spacing: Theme.Spacing.small)
     let actions = source.actions
-    let more = shared ? actions.loadMoreShared : actions.loadMore
+    let body = NativeStack.column()
     if let error = list.loadError {
-      let message =
-        shared ? "Couldn’t load the workflows shared with you." : "Couldn’t load workflows."
-      let banner = AutomationErrorBanner(
-        message: message, detail: error, actionTitle: "Retry",
-        action: shared ? actions.retryShared : actions.retry)
+      let msg = shared ? "Couldn’t load the workflows shared with you." : "Couldn’t load workflows."
       body.append(
-        banner.makeView(in: context).named(
-          shared ? "workflows-shared-load-error" : "workflows-load-error"))
+        context.errorBanner(
+          msg, detail: error, actionTitle: "Retry",
+          id: shared ? "workflows-shared-load-error" : "workflows-load-error",
+          action: shared ? actions.retryShared : actions.retry))
     } else if list.isLoading && !shared {
-      body.append(AutomationLoadingRow(title: "Loading workflows…").makeView(in: context))
+      body.append(context.loadingRow("Loading workflows…"))
     } else if shared && list.rows.isEmpty && !list.hasMore {
       isHidden = true
       return
@@ -190,120 +209,32 @@ private final class WorkflowList: NativeSlot {
         rows.identify(shared ? nil : "workflows-list")
         rows.show(
           list.rows, make: { NativeSlot(frame: .zero) },
-          update: { card, model in
-            let config = WorkflowRowView(
-              row: model, actions: source.rowActions(model), isCloning: source.state.isCloning)
-            card.content = config.makeView(in: context)
-          })
+          update: { card, model in card.content = source.rowCard(model, in: context) })
         body.append(rows)
       } else if !shared,
         source.state.shared.map({ $0.rows.isEmpty && !$0.isLoading && !$0.hasMore }) ?? true
       {
-        body.append(emptyState(source.state.hasAnyWorkflow, in: context).named("workflows-empty"))
+        let empty =
+          source.state.hasAnyWorkflow
+          ? inspectorEmpty("No workflows found", symbol: "magnifyingglass", in: context)
+          : inspectorCentered(
+            contentIcon("flowchart", size: 34), context.formHeading("No workflows yet"),
+            context.text(
+              "Create a workflow to get started.", style: .callout, color: .secondaryText))
+        body.append(empty.named("workflows-empty"))
       }
     }
-    if list.hasMore, list.loadError == nil, let more {
-      let title = shared ? "Load more shared workflows" : "Load more workflows"
-      let button = ContentAction(list.isLoadingMore ? "Loading…" : title, in: context, action: more)
-      button.isEnabled = context.isEnabled && !list.isLoadingMore
-      if !shared { button.identify("workflows-more") }
-      body.append(button)
+    if list.hasMore, list.loadError == nil,
+      let more = shared ? actions.loadMoreShared : actions.loadMore
+    {
+      body.append(
+        context.loadMoreButton(
+          shared ? "Load more shared workflows" : "Load more workflows",
+          loading: list.isLoadingMore, id: shared ? nil : "workflows-more", action: more))
     }
-    content = body
-    isHidden = false
-  }
-
-  private func emptyState(_ hasAny: Bool, in context: NativeViewContext) -> NativeView {
-    if hasAny {
-      return inspectorEmpty("No workflows found", symbol: "magnifyingglass", in: context)
-    }
-    return inspectorCentered(
-      contentIcon("flowchart", size: 34), context.formHeading("No workflows yet"),
-      contentLabel(
-        "Create a workflow to get started.", font: context.font(.callout), color: .secondaryText))
+    (content, isHidden) = (body, false)
   }
 }
-
-struct WorkflowRowView {
-  struct Actions {
-    var open: (@MainActor () -> Void)?
-    var run: (@MainActor () -> Void)?
-    var createAutomation: (@MainActor () -> Void)?
-    var clone: (@MainActor () -> Void)?
-    var delete: (@MainActor () -> Void)?
-  }
-
-  let row: WorkflowRowState
-  let actions: Actions
-  var isCloning = false
-
-  func makeView(in context: NativeViewContext) -> NativeView {
-    let lines = NativeStack(spacing: Theme.Spacing.tiny)
-    lines.append(contentLabel(row.name, font: context.font(.headline), lines: 1))
-    if row.isDraft {
-      lines.append(context.formDetail("Draft · No saved plan").named("workflow-draft-\(row.id)"))
-    }
-    if let owner = row.sharedBy {
-      lines.append(context.formDetail("Shared by \(owner)").named("workflow-owner-\(row.id)"))
-    }
-    lines.append(
-      contentLabel(row.description, font: context.font(.callout), color: .secondaryText, lines: 2))
-    let card = NativeStack(
-      .horizontal, spacing: Theme.Spacing.medium,
-      insets: .init(
-        top: Theme.Spacing.medium, leading: Theme.Spacing.large,
-        bottom: Theme.Spacing.medium, trailing: Theme.Spacing.small))
-    let open = PressableContent(
-      lines, label: [row.name, row.description].joined(separator: ", "), in: context
-    ) {
-      actions.open?()
-    }
-    open.button.identify("workflow-\(row.id)")
-    card.append(open, share: 1)
-    if row.isBusy { card.append(NativeSpinner(size: .small)) }
-    let menu = contentMenu("Actions for \(row.name)", symbol: "ellipsis.circle", in: context) {
-      entries
-    }
-    menu.explain("Actions")
-    menu.isEnabled = context.isEnabled && !row.isBusy
-    card.append(menu.named("workflow-menu-\(row.id)"), fixed: Theme.Control.target)
-    return PageCard(card, in: context) { _ in row.isBusy ? [] : entries }
-  }
-
-  var entries: [TabMenuEntry] {
-    var menu: [TabMenuEntry] = []
-    if let run = actions.run {
-      menu.append(
-        .action(
-          .init(
-            title: "Run", symbol: "play", identifier: "workflow-run", enabled: !row.isDraft,
-            run: run)))
-    }
-    if let create = actions.createAutomation {
-      menu.append(
-        .action(
-          .init(
-            title: "Create automation", symbol: "clock", identifier: "workflow-create-automation",
-            enabled: !row.isDraft, run: create)))
-    }
-    if let clone = actions.clone {
-      menu.append(
-        .action(
-          .init(
-            title: "Clone", symbol: "doc.on.doc", identifier: "workflow-clone", enabled: !isCloning,
-            run: clone)))
-    }
-    if let delete = actions.delete {
-      if !menu.isEmpty { menu.append(.divider) }
-      menu.append(
-        .action(.init(title: "Delete", symbol: "trash", identifier: "workflow-delete", run: delete))
-      )
-    }
-    return menu
-  }
-}
-
-// MARK: - WorkflowPlannerPanel
 
 /// The planning chat beside a workflow's page.
 public struct WorkflowPlannerPanel {
@@ -313,16 +244,14 @@ public struct WorkflowPlannerPanel {
   private let close: @MainActor () -> Void
   private let content: NativeView
 
-  /// Configures the planning chat, its expansion binding and session actions.
+  /// Configures the planning chat, its expansion binding, and session actions.
   public init(
     title: String, expanded: NativeValue<Bool>, openSession: (@MainActor () -> Void)?,
     close: @escaping @MainActor () -> Void, content: () -> NativeView
   ) {
-    self.title = title
-    _expanded = expanded
-    self.openSession = openSession
-    self.close = close
-    self.content = content()
+    (self.title, _expanded, self.openSession, self.close, self.content) = (
+      title, expanded, openSession, close, content()
+    )
   }
 
   /// Builds the planner header and chat container.
@@ -332,49 +261,44 @@ public struct WorkflowPlannerPanel {
     return panel
   }
 
-  /// Updates the planner content, header controls and expansion state.
+  /// Updates the planner content, header controls, and expansion state.
   public func update(_ view: NativeView, in context: NativeViewContext) {
     guard let panel = view as? PlannerContent else { return }
-    panel.chat.content = content
-    panel.bar.content = header(in: context)
+    (panel.chat.content, panel.bar.content) = (content, header(in: context))
   }
 
   private func header(in context: NativeViewContext) -> NativeView {
-    let bar = NativeStack(
-      .horizontal, spacing: Theme.Spacing.small,
-      insets: .init(horizontal: Theme.Spacing.large, vertical: Theme.Spacing.medium))
-    bar.append(contentIcon("bubble.left.and.text.bubble.right"))
-    bar.append(context.formHeading(title), share: 1)
-    if let openSession {
-      let button = ContentAction(
-        "Open planning session", symbol: "arrow.up.forward.app", iconOnly: true,
-        in: context, action: openSession)
-      button.explain("Open session")
-      bar.append(button.named("workflow-planner-open-session"))
-    }
-    #if os(macOS)
-      let expansion = $expanded
-      bar.append(
-        ObservedContent(
-          reading: { expansion.value },
-          render: { isExpanded in
-            let button = ContentAction(
-              isExpanded ? "Collapse planning chat" : "Expand planning chat",
-              symbol: isExpanded
-                ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
-              iconOnly: true, in: context
-            ) { expansion.value.toggle() }
-            button.explain(isExpanded ? "Collapse" : "Expand")
-            return button.named("workflow-planner-expand")
-          }))
-    #endif
+    let expansion = $expanded
+    let expand: NativeView? =
+      platformValue(mac: true, ios: false)
+      ? ObservedContent(
+        reading: { expansion.value },
+        render: { open in
+          context.button(
+            open ? "Collapse planning chat" : "Expand planning chat",
+            symbol: open
+              ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
+            iconOnly: true, help: open ? "Collapse" : "Expand", id: "workflow-planner-expand"
+          ) { expansion.value.toggle() }
+        }) : nil
     let done = NativeButton(
       "Close planning chat", symbol: "xmark", role: .cancel, id: "workflow-planner-close",
       iconOnly: true, pressed: close)
     done.isEnabled = context.isEnabled
     done.setHelp("Close")
-    bar.append(done)
-    return bar
+    return NativeStack.iconRow(
+      contentIcon("bubble.left.and.text.bubble.right"), context.formHeading(title),
+      trailing: [
+        openSession.map {
+          context.button(
+            "Open planning session", symbol: "arrow.up.forward.app", iconOnly: true,
+            help: "Open session", id: "workflow-planner-open-session", action: $0)
+        },
+        expand, done,
+      ],
+      spacing: Theme.Spacing.small,
+      insets: .init(horizontal: Theme.Spacing.large, vertical: Theme.Spacing.medium),
+      alignment: .center)
   }
 }
 
@@ -389,14 +313,12 @@ private final class PlannerContent: NativeSlot {
   }
 }
 
-/// The planning chat before it exists.
+/// The planning chat prompt shown before a planning session starts.
 public struct WorkflowPlannerStart {
   private let start: @MainActor () -> Void
 
   /// Specifies how to start a planning session.
-  public init(start: @escaping @MainActor () -> Void) {
-    self.start = start
-  }
+  public init(start: @escaping @MainActor () -> Void) { self.start = start }
 
   /// Builds the prompt shown before a planning session starts.
   public func makeView(in context: NativeViewContext = .init()) -> NativeView {
@@ -407,154 +329,129 @@ public struct WorkflowPlannerStart {
 
   /// Refreshes the prompt and the action that begins planning.
   public func update(_ view: NativeView, in context: NativeViewContext) {
-    let button = ContentAction("Start planning", in: context, action: start).pageButton(
-      primary: true)
     let message = NativeLabel(
       "Describe what the workflow should do. The agent proposes its steps here, and Save plan keeps them.",
       font: context.font(.callout), secondary: true)
     message.align(.center)
     (view as? NativeSlot)?.content = inspectorCentered(
       contentIcon("bubble.left.and.text.bubble.right", size: 36),
-      context.formHeading("Plan with an agent"), message, button.named("workflow-planner-start"))
+      context.formHeading("Plan with an agent"), message,
+      context.button("Start planning", style: .primary, id: "workflow-planner-start", action: start)
+    )
   }
 }
 
-// MARK: - NewWorkflowSheet
-
-/// Drafts save without steps and open with the planning chat.
 struct NewWorkflowSheet {
   static let nameLimit = 80
   static let descriptionLimit = 2_000
-
   let create: (@MainActor (NewWorkflowDraft) async -> String?)?
   let nameTaken: (@MainActor (String) -> Bool)?
   let close: @MainActor () -> Void
 
-  @Observable fileprivate final class Form {
-    var draft = NewWorkflowDraft()
-    var saving = false
-    var error: String?
-  }
-
   func makeView(in context: NativeViewContext = .init()) -> NativeView {
-    let form = Form()
+    let draft = NativeValue.local(NewWorkflowDraft())
+    let saving = NativeValue.local(false)
+    let error = NativeValue<String?>.local(nil)
+    func taken() -> Bool {
+      let name = draft.value.name.trimmed
+      return !name.isEmpty && nameTaken?(name) == true
+    }
+    func canCreate() -> Bool {
+      !draft.value.name.trimmed.isEmpty && !draft.value.description.trimmed.isEmpty
+        && !taken() && !saving.value && create != nil
+    }
     let panel = PageSheet(
       "New workflow", action: "Create draft", identifier: "new-workflow-create",
-      in: context, cancel: close, submit: { submit(form) })
-    panel.identify("new-workflow-sheet")
-    panel.fields.append(
-      contentLabel(
-        "Create a draft, then shape its plan with an agent beside the workflow.",
-        font: context.font(.body), color: .secondaryText))
-    let name = ContentField(
-      "Name this workflow",
-      text: NativeValue(
-        get: { form.draft.name }, set: { form.draft.name = String($0.prefix(Self.nameLimit)) }),
-      in: context)
-    name.field.identify("new-workflow-name")
-    name.focusWhenShown()
-    panel.fields.append(name)
-    panel.fields.append(
-      ObservedContent {
-        guard taken(form) else { return nil }
-        return contentLabel(
-          "You already have a workflow with this name.",
-          font: context.font(.caption1), color: Theme.warning.resolve(in: context)
-        ).named("new-workflow-name-taken")
-      })
-    panel.fields.append(contentLabel("What should it do?", font: context.font(.headline)))
-    let detail = ContentField(
-      "Run the test suite a few times, file an issue for each flaky test, and fix the clear ones",
-      text: NativeValue(
-        get: { form.draft.description },
-        set: { form.draft.description = String($0.prefix(Self.descriptionLimit)) }),
-      lines: 5...10, in: context)
-    detail.identifyEditor("new-workflow-description")
-    panel.fields.append(detail)
-    panel.fields.append(
-      ObservedContent {
-        guard let error = form.error else { return nil }
-        return contentCaption(
-          error, symbol: "exclamationmark.triangle.fill", in: context,
-          color: Theme.failure.resolve(in: context)
-        ).named("new-workflow-error")
-      })
-    panel.validate { .init(enabled: canCreate(form), busy: form.saving) }
-    return panel
-  }
-
-  private func taken(_ form: Form) -> Bool {
-    let name = form.draft.name.trimmingCharacters(in: .whitespacesAndNewlines)
-    return !name.isEmpty && nameTaken?(name) == true
-  }
-
-  private func canCreate(_ form: Form) -> Bool {
-    !form.draft.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-      && !form.draft.description.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-      && !taken(form) && !form.saving && create != nil
-  }
-
-  private func submit(_ form: Form) {
-    guard canCreate(form), let create else { return }
-    form.saving = true
-    form.error = nil
-    let request = form.draft
-    Task {
-      let failure = await create(request)
-      form.saving = false
-      if let failure { form.error = failure } else { close() }
+      in: context, cancel: close
+    ) {
+      guard canCreate(), let create else { return }
+      (saving.value, error.value) = (true, nil)
+      let request = draft.value
+      Task {
+        let failure = await create(request)
+        saving.value = false
+        if let failure { error.value = failure } else { close() }
+      }
     }
+    panel.fields.set([
+      context.text(
+        "Create a draft, then shape its plan with an agent beside the workflow.",
+        color: .secondaryText),
+      context.textField(
+        "Name this workflow", text: draft.name.prefixing(Self.nameLimit), id: "new-workflow-name",
+        focus: true),
+      ObservedContent {
+        taken()
+          ? context.formDetail(
+            "You already have a workflow with this name.", color: Theme.warning.resolve(in: context)
+          ).named("new-workflow-name-taken") : nil
+      },
+      context.text("What should it do?", style: .headline),
+      context.textField(
+        "Run the test suite a few times, file an issue for each flaky test, and fix the clear ones",
+        text: draft.description.prefixing(Self.descriptionLimit), id: "new-workflow-description",
+        lines: 5...10),
+      ObservedContent {
+        error.value.map {
+          contentCaption(
+            $0, symbol: "exclamationmark.triangle.fill", in: context,
+            color: Theme.failure.resolve(in: context)
+          ).named("new-workflow-error")
+        }
+      },
+    ])
+    panel.validate { .init(enabled: canCreate(), busy: saving.value) }
+    return panel.named("new-workflow-sheet")
   }
 }
-
-// MARK: - RunWorkflowSheet
 
 struct RunWorkflowSheet {
   let source: WorkflowRunSource
   let close: @MainActor () -> Void
-
   func makeView(in context: NativeViewContext = .init()) -> NativeView {
     RunWorkflowContent(self, in: context)
   }
 }
 
 private final class RunWorkflowContent: NativeSlot {
-  @Observable fileprivate final class Form {
-    var search = ""
-    var text = ""
-    var reviewPlanFirst = true
-  }
-
   private let source: WorkflowRunSource
   private let close: @MainActor () -> Void
   private let context: NativeViewContext
-  private let form = Form()
+  private let search = NativeValue.local("")
+  private let text = NativeValue.local("")
+  private let reviewPlanFirst = NativeValue.local(true)
   private let observation = NativeObservation()
   private let results = NativeSlot(frame: .zero)
   private var picking = false
   private var picked: WorkflowRowState?
 
   init(_ sheet: RunWorkflowSheet, in context: NativeViewContext) {
-    source = sheet.source
-    close = sheet.close
-    self.context = context
+    (source, close, self.context) = (sheet.source, sheet.close, context)
     super.init(frame: .zero)
     identify("run-workflow-sheet")
-    form.text = source.draft()
+    text.value = source.draft()
     attachmentDidChange = { [weak self] attached in
-      if attached {
-        self?.attachmentDidChange = nil
-        self?.source.refresh()
-      }
+      guard attached else { return }
+      self?.attachmentDidChange = nil
+      self?.source.refresh()
     }
     observation.observe { [weak self] in self?.refreshChoices() }
   }
 
   private func refreshChoices() {
-    let choices = source.choices(form.search)
-    let showsPicker = choices.hasAny || choices.hasMore || !form.search.isEmpty
+    let choices = source.choices(search.value)
+    let showsPicker = choices.hasAny || choices.hasMore || !search.value.isEmpty
     if showsPicker {
-      if !picking { content = picker() }
+      if !picking {
+        let panel = PageSheet(
+          "Run a workflow", action: platformValue(mac: "New workflow", ios: "New"),
+          identifier: "run-workflow-describe", in: context, cancel: close,
+          submit: { [weak self] in self?.choose(nil) })
+        panel.fields.set([
+          context.textField("Search workflows", text: search, id: "run-workflow-search"), results,
+        ])
+        content = panel
+      }
       results.content = rows(choices)
     } else if picking || content == nil {
       content = details()
@@ -562,179 +459,115 @@ private final class RunWorkflowContent: NativeSlot {
     picking = showsPicker
   }
 
-  private func picker() -> NativeView {
-    #if os(macOS)
-      let action = "New workflow"
-    #else
-      let action = "New"
-    #endif
-    let panel = PageSheet(
-      "Run a workflow", action: action, identifier: "run-workflow-describe",
-      in: context, cancel: close, submit: { [weak self] in self?.choose(nil) })
-    let query = ContentField(
-      "Search workflows",
-      text: NativeValue(
-        get: { [form] in form.search }, set: { [form] in form.search = $0 }), in: context)
-    query.field.identify("run-workflow-search")
-    panel.fields.append(query)
-    panel.fields.append(results)
-    return panel
-  }
-
   private func rows(_ choices: RunWorkflowChoices) -> NativeView {
-    let list = NativeStack(spacing: Theme.Spacing.medium)
-    if choices.rows.isEmpty {
-      list.append(
-        contentLabel("No matching workflows", font: context.font(.body), color: .secondaryText))
-    }
-    for row in choices.rows {
-      let line = NativeStack(.horizontal, spacing: Theme.Spacing.small)
-      line.append(contentIcon("flowchart"))
-      let first = row.description.split(separator: "\n").first.map(String.init) ?? ""
-      let about = row.sharedBy.map { "Shared by \($0) · \(first)" } ?? first
-      let name = contentLabel(row.name, font: context.font(.body), lines: 1)
-      let description = contentLabel(
-        about, font: context.font(.caption1), color: .secondaryText, lines: 1)
-      #if os(macOS)
-        line.append(name, share: 1)
-        line.append(description, share: 1)
-      #else
-        line.append(NativeStack(spacing: Theme.Spacing.tiny, views: [name, description]), share: 1)
-      #endif
-      let button = PressableContent(
-        line, label: "\(row.name), \(about)", in: context
-      ) { [weak self] in
-        self?.choose(row)
+    let items: [NativeView?] =
+      choices.rows.isEmpty
+      ? [context.text("No matching workflows", color: .secondaryText)]
+      : choices.rows.map { row in
+        let first = row.description.split(separator: "\n").first.map(String.init) ?? ""
+        let about = row.sharedBy.map { "Shared by \($0) · \(first)" } ?? first
+        let name = context.text(row.name, lines: 1)
+        let desc = context.text(about, style: .caption1, color: .secondaryText, lines: 1)
+        let line = NativeStack.row([contentIcon("flowchart")])
+        if platformValue(mac: true, ios: false) {
+          line.append(name, share: 1)
+          line.append(desc, share: 1)
+        } else {
+          line.append(NativeStack.column(spacing: Theme.Spacing.tiny, [name, desc]), share: 1)
+        }
+        return context.pressable(
+          line, label: "\(row.name), \(about)", id: "run-workflow-pick-\(row.id)"
+        ) { [weak self] in self?.choose(row) }
       }
-      button.button.identify("run-workflow-pick-\(row.id)")
-      list.append(button)
-    }
-    if choices.hasMore, let more = source.loadMore {
-      let button = ContentAction(
-        choices.isLoadingMore ? "Loading…" : "Load more workflows",
-        in: context, action: more)
-      button.isEnabled = !choices.isLoadingMore && context.isEnabled
-      list.append(button)
-    }
-    return list
+    let more =
+      choices.hasMore
+      ? source.loadMore.map {
+        context.loadMoreButton("Load more workflows", loading: choices.isLoadingMore, action: $0)
+      } : nil
+    return NativeStack.column(spacing: Theme.Spacing.medium, items + [more])
   }
 
   private func choose(_ workflow: WorkflowRowState?) {
     observation.cancel()
     picked = workflow
     if workflow != nil {
-      form.text = ""
-    } else if !form.search.trimmingCharacters(in: .whitespaces).isEmpty {
-      form.text = form.search
+      text.value = ""
+    } else if !search.value.trimmingCharacters(in: .whitespaces).isEmpty {
+      text.value = search.value
     }
-    form.reviewPlanFirst = workflow == nil
-    results.content = nil
-    content = details()
+    (reviewPlanFirst.value, results.content, content) = (workflow == nil, nil, details())
   }
 
   private func details() -> NativeView {
-    let title = picked.map { "Run \($0.name)" } ?? "Run a workflow"
     let panel = PageSheet(
-      title, action: "Run workflow", identifier: "run-workflow-run", in: context,
-      cancel: close, submit: { [weak self] in self?.submit() })
-    let about = contentLabel(
+      picked.map { "Run \($0.name)" } ?? "Run a workflow", action: "Run workflow",
+      identifier: "run-workflow-run", in: context, cancel: close,
+      submit: { [weak self] in self?.submit() })
+    let about = context.text(
       picked?.description
         ?? "The agent turns your description into a plan and works through it step by step. Follow along in the Tasks tab.",
-      font: context.font(.body), color: .secondaryText, lines: picked == nil ? 0 : 3)
+      color: .secondaryText, lines: picked == nil ? 0 : 3)
     about.explain(picked?.description)
-    panel.fields.append(about.named("run-workflow-about"))
-    panel.fields.append(
-      contentLabel(picked == nil ? "Description" : "Details", font: context.font(.headline)))
-    let prompt =
-      picked == nil ? "Add retries to the uploader, with tests" : "Anything specific to this run"
-    let editor = ContentField(
-      prompt,
-      text: NativeValue(
-        get: { [form] in form.text }, set: { [form] in form.text = $0 }), lines: 5...10, in: context
-    )
-    editor.identifyEditor("run-workflow-text")
-    panel.fields.append(editor)
-    editor.focusWhenShown()
-    panel.fields.append(
+    panel.fields.set([
+      about.named("run-workflow-about"),
+      context.text(picked == nil ? "Description" : "Details", style: .headline),
+      context.textField(
+        picked == nil ? "Add retries to the uploader, with tests" : "Anything specific to this run",
+        text: text, id: "run-workflow-text", lines: 5...10, focus: true),
       ContentToggle(
-        "Review the plan before work starts",
-        isOn: NativeValue(
-          get: { [form] in form.reviewPlanFirst }, set: { [form] in form.reviewPlanFirst = $0 }),
-        identifier: "run-workflow-review", in: context))
-    panel.fields.append(
-      contentLabel(
-        "The agent shows you its plan and waits for your approval.",
-        font: context.font(.caption1), color: .secondaryText))
-    panel.fields.append(
+        "Review the plan before work starts", isOn: reviewPlanFirst,
+        identifier: "run-workflow-review", in: context),
+      context.formDetail("The agent shows you its plan and waits for your approval."),
       ObservedContent { [source, context] in
-        source.blockedReason().map {
-          contentLabel($0, font: context.font(.caption1), color: .secondaryText)
-        }
-      })
+        source.blockedReason().map { context.formDetail($0) }
+      },
+    ])
     panel.validate { [weak self] in
       guard let self else { return .init(enabled: false) }
-      let blocked = self.source.blockedReason()
+      let blocked = source.blockedReason()
       return .init(
-        enabled: (self.picked != nil || !self.trimmed.isEmpty) && blocked == nil, reason: blocked)
+        enabled: (picked != nil || !text.value.trimmed.isEmpty) && blocked == nil, reason: blocked)
     }
     return panel
   }
 
-  private var trimmed: String { form.text.trimmingCharacters(in: .whitespacesAndNewlines) }
-
   private func submit() {
+    let trimmed = text.value.trimmed
     guard source.blockedReason() == nil, picked != nil || !trimmed.isEmpty else { return }
     source.run(
       RunWorkflowRequest(
-        description: trimmed, reviewPlanFirst: form.reviewPlanFirst, savedWorkflowID: picked?.id))
+        description: trimmed, reviewPlanFirst: reviewPlanFirst.value, savedWorkflowID: picked?.id))
     close()
   }
 }
 
-/// Save the session's plan under a name prefilled from the plan.
 struct SaveWorkflowSheet {
   let source: WorkflowSaveSource
   let close: @MainActor () -> Void
 
-  @Observable fileprivate final class Name {
-    var value = ""
-    var trimmed: String { value.trimmingCharacters(in: .whitespacesAndNewlines) }
-  }
-
   func makeView(in context: NativeViewContext = .init()) -> NativeView {
-    let name = Name()
-    name.value = String(source.initialName.prefix(NewWorkflowSheet.nameLimit))
+    let name = NativeValue.local(String(source.initialName.prefix(NewWorkflowSheet.nameLimit)))
     let panel = PageSheet(
       "Save as workflow", action: "Save workflow", identifier: "save-workflow-save",
       in: context, cancel: close
     ) {
-      guard !name.trimmed.isEmpty, source.blockedReason() == nil else { return }
-      source.save(name.trimmed)
+      guard !name.value.trimmed.isEmpty, source.blockedReason() == nil else { return }
+      source.save(name.value.trimmed)
       close()
     }
-    panel.identify("save-workflow-sheet")
-    panel.fields.append(
-      contentLabel(
+    panel.fields.set([
+      context.text(
         "The agent saves this plan as a workflow you can run again from Run a workflow. It leaves out the details that change from run to run.",
-        font: context.font(.body), color: .secondaryText))
-    let field = ContentField(
-      "Triage flaky tests",
-      text: NativeValue(
-        get: { name.value },
-        set: { name.value = String($0.prefix(NewWorkflowSheet.nameLimit)) }), in: context)
-    field.field.identify("save-workflow-name")
-    field.focusWhenShown()
-    panel.fields.append(field)
-    panel.fields.append(
-      ObservedContent {
-        source.blockedReason().map {
-          contentLabel($0, font: context.font(.caption1), color: .secondaryText)
-        }
-      })
+        color: .secondaryText),
+      context.textField(
+        "Triage flaky tests", text: name.prefixing(NewWorkflowSheet.nameLimit),
+        id: "save-workflow-name", focus: true),
+      ObservedContent { source.blockedReason().map { context.formDetail($0) } },
+    ])
     panel.validate {
       let blocked = source.blockedReason()
-      return .init(enabled: !name.trimmed.isEmpty && blocked == nil, reason: blocked)
+      return .init(enabled: !name.value.trimmed.isEmpty && blocked == nil, reason: blocked)
     }
-    return panel
+    return panel.named("save-workflow-sheet")
   }
 }

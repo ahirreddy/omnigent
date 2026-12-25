@@ -9,7 +9,6 @@ use super::activity::apply_message_parts;
 use super::ops::index_of;
 use super::{ActivityKind, LiveReducer, Row, RowOp, RowRole};
 
-/// Item positions include hidden history, so a hidden neighbor can still locate a visible row.
 struct VisibleHistory<'row, 'item> {
     items: Vec<&'item str>,
     positions: HashMap<&'item str, usize>,
@@ -89,7 +88,6 @@ impl<'row, 'item> VisibleHistory<'row, 'item> {
 }
 
 impl LiveReducer {
-    /// Includes only inputs the server stopped waiting for, in submission order even at a shared boundary.
     pub(crate) fn place_failed_inputs<'a>(
         rows: &mut Vec<Row>,
         inputs: &[FailedInput],

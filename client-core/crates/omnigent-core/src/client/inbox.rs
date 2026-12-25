@@ -1,7 +1,4 @@
 //! The Inbox's preview of an unread session: its latest agent output.
-//!
-//! As the web's `latestOutput` (`web/src/lib/lastAssistantText.ts`), the newest assistant text or
-//! error among the session's last items, cut to a few lines.
 
 use omnigent_protocol::items::{ErrorLevel, ItemData, MessageRole};
 use omnigent_protocol::{ConversationItem, content::ContentPart, content::TextPartKind};
@@ -9,11 +6,8 @@ use omnigent_protocol::{ConversationItem, content::ContentPart, content::TextPar
 use super::{ClientCore, SessionError};
 use crate::http::HttpTransport;
 
-/// Enough trailing items to step past a tool call or two after the final reply.
 const SCAN_ITEMS: u32 = 12;
-/// The preview's character budget.
 const PREVIEW_CHARS: usize = 280;
-/// The preview's line budget.
 const PREVIEW_LINES: usize = 3;
 
 /// A session's latest output.
@@ -28,7 +22,6 @@ pub struct LatestOutput {
     pub full_text: Option<String>,
 }
 
-/// An assistant message's output text, trimmed; `None` for any other item or an empty reply.
 fn reply_text(data: &ItemData) -> Option<String> {
     match data {
         ItemData::Message(message) if message.role == MessageRole::Assistant => {
@@ -97,8 +90,7 @@ pub fn latest_output(items: &[ConversationItem]) -> Option<LatestOutput> {
     })
 }
 
-/// The newest assistant reply among `items` (oldest first), errors and tool calls aside: what a
-/// board card previews (the web's `fetchLastAssistantMessage`).
+/// The newest assistant reply among `items` (oldest first), errors and tool calls aside: what a board card previews (the web's `fetchLastAssistantMessage`).
 #[must_use]
 pub fn last_reply(items: &[ConversationItem]) -> Option<String> {
     items.iter().rev().find_map(|item| reply_text(&item.data))
@@ -108,12 +100,7 @@ impl<T: HttpTransport> ClientCore<T> {
     /// `session_id`'s last agent reply, from its newest items; `None` when they hold none.
     ///
     /// # Errors
-    ///
     /// As [`Self::history_page`].
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     pub async fn last_reply(&self, session_id: &str) -> Result<Option<String>, SessionError> {
         let page = self.history_page(session_id, None, SCAN_ITEMS).await?;
         Ok(last_reply(&page.items))
@@ -122,12 +109,7 @@ impl<T: HttpTransport> ClientCore<T> {
     /// `session_id`'s latest agent output, from its newest items.
     ///
     /// # Errors
-    ///
     /// As [`Self::history_page`].
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     pub async fn latest_output(
         &self,
         session_id: &str,

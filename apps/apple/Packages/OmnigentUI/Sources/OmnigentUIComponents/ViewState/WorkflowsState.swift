@@ -18,10 +18,7 @@ nonisolated public struct WorkflowRowState: Hashable, Sendable, Identifiable, Co
   /// Owner display name when shared with the caller.
   public var sharedBy: String? {
     get { workflow.sharedWithMe ? (workflow.ownerDisplayName ?? "someone else") : nil }
-    set {
-      workflow.sharedWithMe = newValue != nil
-      workflow.ownerDisplayName = newValue
-    }
+    set { (workflow.sharedWithMe, workflow.ownerDisplayName) = (newValue != nil, newValue) }
   }
   /// Whether the caller has read-only access.
   public var isReadOnly: Bool { workflow.sharedWithMe }
@@ -133,8 +130,6 @@ public struct WorkflowsActions {
   /// Creates empty actions.
   public init() {}
 }
-
-// MARK: - WorkflowDetailState
 /// One step of a workflow or run, backed by ``PlanStep``, ``StepNode``, and ``RunStep``.
 nonisolated public struct WorkflowStepState: Hashable, Sendable, Identifiable {
   /// Planned step from the core.
@@ -148,10 +143,7 @@ nonisolated public struct WorkflowStepState: Hashable, Sendable, Identifiable {
   /// Step id.
   public var id: String {
     get { step.id }
-    set {
-      step.id = newValue
-      node.id = newValue
-    }
+    set { (step.id, node.id) = (newValue, newValue) }
   }
   /// 1-based step number.
   public var number: Int { Int(node.number) }
@@ -167,19 +159,14 @@ nonisolated public struct WorkflowStepState: Hashable, Sendable, Identifiable {
   /// Step run-time menu action.
   public var action: TaskMenuItem? {
     get {
-      guard let action = runStep?.action, let title = runStep?.actionTitle else { return nil }
-      return TaskMenuItem(kind: action, title: title)
+      runStep?.action.flatMap { act in
+        runStep?.actionTitle.map { TaskMenuItem(kind: act, title: $0) }
+      }
     }
     set {
-      if let newValue {
-        var current = ensureRunStep()
-        current.action = newValue.kind
-        current.actionTitle = newValue.title
-        runStep = current
-      } else {
-        runStep?.action = nil
-        runStep?.actionTitle = nil
-      }
+      guard var current = newValue == nil ? runStep : ensureRunStep() else { return }
+      (current.action, current.actionTitle) = (newValue?.kind, newValue?.title)
+      runStep = current
     }
   }
   /// 0-based layout row.
@@ -190,7 +177,6 @@ nonisolated public struct WorkflowStepState: Hashable, Sendable, Identifiable {
     (self.step, self.node, self.runStep) = (step, node, runStep)
     self.goalPreview = step.goal.map { markdownPreviewText(markdown: $0) }
   }
-  @discardableResult
   private mutating func ensureRunStep() -> RunStep {
     if let runStep { return runStep }
     let created = RunStep(
@@ -425,8 +411,6 @@ public struct WorkflowDetailActions {
   /// Creates empty actions.
   public init() {}
 }
-
-// MARK: - WorkflowComposerState
 /// Payload sent when running a workflow from the composer or Tasks tab.
 nonisolated public struct RunWorkflowRequest: Hashable, Sendable {
   /// New workflow description or additional details for a saved workflow.

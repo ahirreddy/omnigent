@@ -3,112 +3,6 @@
   import OmnigentCoreFFI
   import OmnigentPlatform
 
-  /// The passive face of a strip tab. The enclosing tab owns clicks, focus, menus and dragging.
-  struct MacTabFace: NativeControlConfiguration, Equatable {
-    let tab: TabItemState
-    let selected: Bool
-    let shown: Bool
-    let showsIcon: Bool
-    let marks: TabFaceMarks
-
-    typealias Coordinator = Void
-    typealias Control = MacTabFaceView
-    func makeControl(context: Context) -> MacTabFaceView { MacTabFaceView(frame: .zero) }
-
-    func refresh(_ view: MacTabFaceView, context: Context) {
-      view.show(self, environment: context.environment)
-    }
-
-    func measure(_ proposal: ControlSizeLimit, control nsView: MacTabFaceView, context: Context)
-      -> CGSize?
-    {
-      CGSize(width: proposal.width ?? Theme.Control.icon, height: TabMetrics.height)
-    }
-  }
-
-  final class MacTabFaceView: NativeLayoutView {
-    private let title = NativeLabel(lines: 1)
-    private let icon = TabFaceIcon(frame: .zero)
-    private var audio: NativeIcon?
-    private let mark = TabStatusMarkView(frame: .zero)
-    private var statusWidth: CGFloat { mark.preferredWidth }
-
-    override init(frame: NSRect) {
-      super.init(frame: frame)
-      clipsToBounds = false
-      title.usesSingleLineMode = true
-      for child in [icon, title, mark] as [NativeView] {
-        addSubview(child)
-        child.setAccessibilityElement(false)
-      }
-    }
-
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
-
-    func show(_ face: MacTabFace, environment: NativeViewContext) {
-      icon.isHidden = !face.showsIcon
-      if face.showsIcon { icon.show(face.tab, selected: face.selected, environment: environment) }
-      title.isHidden = face.tab.isPinned
-      if !face.tab.isPinned {
-        title.value = face.tab.displayTitle
-        let font = NSFont.systemFont(
-          ofSize: NSFont.preferredFont(forTextStyle: .callout).pointSize,
-          weight: face.selected || face.shown ? .medium : .regular)
-        if title.font != font { title.font = font }
-        title.textColor = face.selected ? .labelColor : .secondaryLabelColor
-      }
-      if audio == nil, face.marks.audio {
-        let speaker = NativeIcon(
-          symbol: "speaker.wave.2.fill", pointSize: 10, tintColor: .secondaryLabelColor)
-        addSubview(speaker)
-        audio = speaker
-      }
-      audio?.isHidden = !face.marks.audio
-      mark.show(face.marks.status, environment: environment)
-      requestLayout()
-    }
-
-    override func arrange(in rect: CGRect) {
-      let spacing = Theme.Spacing.small - 2
-      let rtl = isLayoutRightToLeft
-      func slot(_ offset: CGFloat, width: CGFloat, height: CGFloat) -> NSRect {
-        NSRect(
-          x: rtl ? rect.width - offset - width : offset,
-          y: ((rect.height - height) / 2).rounded(),
-          width: width, height: height)
-      }
-      var leading: CGFloat = 0
-      var trailing = rect.width
-      if !icon.isHidden {
-        let size = Theme.Control.icon
-        icon.place(in: slot(0, width: size, height: size))
-        leading += size + spacing
-      }
-      if statusWidth > 0 {
-        trailing -= statusWidth
-        mark.place(in: slot(trailing, width: statusWidth, height: statusWidth))
-      }
-      if let audio, !audio.isHidden {
-        if statusWidth > 0 { trailing -= Theme.Spacing.extraSmall }
-        trailing -= 13
-        audio.place(in: slot(trailing, width: 13, height: 13))
-      }
-      if !title.isHidden {
-        if statusWidth > 0 || audio?.isHidden == false { trailing -= spacing }
-        title.place(
-          in: slot(
-            leading, width: max(0, trailing - leading), height: title.intrinsicContentSize.height))
-      }
-    }
-
-    static func symbol(_ name: String, size: CGFloat, weight: NSFont.Weight = .regular) -> NSImage?
-    {
-      NativeImage.symbol(name, pointSize: size, weight: weight)
-    }
-  }
-
-  // MARK: - MacTabInlineControls
-
   @MainActor
   final class MacTabInlineControls: NSObject {
     private(set) var mode: TabModeSwitchView?
@@ -126,9 +20,7 @@
     private var hoverColor = NSColor.clear
     private weak var strip: MacTabStripGroupView?
 
-    init(strip: MacTabStripGroupView) {
-      self.strip = strip
-    }
+    init(strip: MacTabStripGroupView) { self.strip = strip }
 
     func update(tab: TabItemState, environment: NativeViewContext, in owner: NSView) {
       tabID = tab.id
@@ -171,10 +63,7 @@
     }
 
     @objc private func closeTab() { strip?.actions?.close(tabID) }
-
-    func hitTest(_ point: NSPoint) -> NSView? {
-      close?.hitTest(point) ?? mode?.hitTest(point)
-    }
+    func hitTest(_ point: NSPoint) -> NSView? { close?.hitTest(point) ?? mode?.hitTest(point) }
 
     private func updateAccessibility(on owner: NSView) {
       owner.setAccessibilityChildren(([mode, close] as [NSView?]).compactMap { $0 })
@@ -196,7 +85,7 @@
       imagePosition = .imageOnly
       image = NativeImage.symbol("xmark", pointSize: 10, weight: .bold)
       contentTintColor = .secondaryLabelColor
-      toolTip = TabCloseButton.help
+      setToolTip(TabCloseButton.help)
       setAccessibilityHelp(TabCloseButton.help)
       hoverTracker = onHover { [weak self] inside in self?.setHovered(inside) }
     }
@@ -245,25 +134,20 @@
     }
   }
 
-  // MARK: - TabHoverCard.Card & TitlebarMenuClickView
-
   extension TabHoverCard {
-    /// A pointer preview. Its tab exposes the same information to VoiceOver.
     final class Card: NativeLayoutView {
       private let material = NativeBlurSurface(style: .popover, cornerRadius: 8)
       private let icon = NativeIcon()
       private let labels = MacTabHoverLabels()
       private var symbol: String?
 
-      override func hitTest(_ point: NSPoint) -> NSView? { nil }
       override var acceptsFirstResponder: Bool { false }
 
       init(details: TabHoverDetails) {
         super.init(frame: .zero)
+        hitTestBehavior = .ignoreAll
         material.effectView.layer?.borderWidth = 1
-        addSubview(material)
-        addSubview(icon)
-        addSubview(labels)
+        for child in [material, icon, labels] as [NSView] { addSubview(child) }
         setAccessibilityChildren([])
         applyBorder()
         show(details)
@@ -389,11 +273,9 @@
     }
   }
 
-  /// Shows a menu for a secondary click inside its visible frame. It takes no clicks itself.
   final class TitlebarMenuClickView: NSView {
     var makeMenu: (@MainActor () -> NSMenu)?
     var menuAtPoint: ((NSPoint) -> (@MainActor () -> NSMenu)?)?
-    /// Shows the menu at a point of this view. Replaced in tests, which have no menu tracking.
     var present: @MainActor (NSMenu, NSPoint, NSView) -> Void = { menu, point, view in
       menu.popUp(positioning: nil, at: point, in: view)
     }
@@ -403,8 +285,8 @@
       super.viewDidMoveToWindow()
       stop()
       guard unsafe window != nil else { return }
-      let clicks: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown]
-      monitor = NSEvent.addLocalMonitorForEvents(matching: clicks) { [weak self] event in
+      monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) {
+        [weak self] event in
         // coverage:off the monitor sees only real clicks; the tab menu flow
         self?.takes(event) == true ? nil : event
         // coverage:on
@@ -422,18 +304,16 @@
       menuAtPoint?(point) ?? makeMenu
     }
 
-    /// Shows the menu when `event` is a secondary click on this view.
     func takes(_ event: NSEvent) -> Bool {
-      guard let window = unsafe window, event.window === window,
-        !isHiddenOrHasHiddenAncestor
-      else { return false }
+      guard let window = unsafe window, event.window === window, !isHiddenOrHasHiddenAncestor else {
+        return false
+      }
       let point = convert(event.locationInWindow, from: nil)
       guard
         Self.isMenuClick(
           isRightButton: event.type == .rightMouseDown, modifiers: event.modifierFlags,
           isInside: visibleRect.contains(point)), let makeMenu = menuBuilder(at: point)
       else { return false }
-      // After the monitor returns: the menu tracks the mouse in a loop of its own.
       Task { @MainActor [weak self] in
         guard let self else { return }
         present(makeMenu(), point, self)
@@ -441,10 +321,9 @@
       return true
     }
 
-    /// A right click, or a Control-click, inside the view.
-    static func isMenuClick(
-      isRightButton: Bool, modifiers: NSEvent.ModifierFlags, isInside: Bool
-    ) -> Bool {
+    static func isMenuClick(isRightButton: Bool, modifiers: NSEvent.ModifierFlags, isInside: Bool)
+      -> Bool
+    {
       isInside && (isRightButton || modifiers.contains(.control))
     }
   }

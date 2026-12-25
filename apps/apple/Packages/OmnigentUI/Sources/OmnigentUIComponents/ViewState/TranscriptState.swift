@@ -23,13 +23,7 @@ nonisolated extension OmnigentCoreFFI.RowRole: @retroactive CaseIterable {
   /// All row roles.
   public static let allCases: [Self] = [.user, .assistant, .tool]
   /// Stable string key matching the wire role name.
-  public var rawValue: String {
-    switch self {
-    case .user: "user"
-    case .assistant: "assistant"
-    case .tool: "tool"
-    }
-  }
+  public var rawValue: String { self == .user ? "user" : self == .assistant ? "assistant" : "tool" }
 }
 nonisolated extension OmnigentCoreFFI.ActivityKind: @retroactive CaseIterable {
   /// All activity kinds.
@@ -45,12 +39,7 @@ nonisolated extension OmnigentCoreFFI.AttachmentKind: @retroactive CaseIterable 
   public static let allCases: [Self] = [.image, .file, .audio, .video]
   /// Stable string key matching the wire attachment kind name.
   public var rawValue: String {
-    switch self {
-    case .image: "image"
-    case .file: "file"
-    case .audio: "audio"
-    case .video: "video"
-    }
+    self == .image ? "image" : self == .file ? "file" : self == .audio ? "audio" : "video"
   }
 }
 nonisolated extension OmnigentCoreFFI.Attachment: @retroactive Identifiable {
@@ -70,8 +59,6 @@ nonisolated extension OmnigentCoreFFI.Activity {
   /// Text of the detail section with `id`.
   public func detail(_ id: String) -> String? { details.first { $0.id == id }?.text }
 }
-
-// MARK: - TranscriptRow
 /// Copy-on-write transcript or activity row backed by ``OmnigentCoreFFI/Row``.
 @dynamicMemberLookup
 nonisolated public struct Row: Hashable, Sendable, Identifiable {
@@ -166,8 +153,6 @@ nonisolated public struct Row: Hashable, Sendable, Identifiable {
   /// Hashes all fields used for equality.
   public func hash(into hasher: inout Hasher) { hasher.combine(record.fields) }
 }
-
-// MARK: - TranscriptStatus
 /// Transcript facts needed by the session status line without observing streamed deltas.
 nonisolated public struct TranscriptStatus: Hashable, Sendable {
   /// Whether there are no transcript rows yet.
@@ -217,8 +202,7 @@ public struct LiveTranscriptRows {
   public func applyingHistory(to state: ConversationViewState) -> ConversationViewState {
     guard let history = history?() else { return state }
     var state = state
-    state.hasMoreHistory = history.hasMore
-    state.isLoadingHistory = history.isLoading
+    (state.hasMoreHistory, state.isLoadingHistory) = (history.hasMore, history.isLoading)
     state.historyReads = history.completedReads
     return state
   }

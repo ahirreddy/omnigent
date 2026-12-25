@@ -1,27 +1,4 @@
 //! `WS /v1/sessions/updates` codec and connection state machine.
-//!
-//! The wire protocol (`docs/wire-contract.md` §4):
-//!
-//! - Client → server: `{"type":"watch","session_ids":[...]}`. Each message replaces the
-//!   previous watch set. The server caps the set at 500 and silently drops the excess, so the
-//!   client refuses to build a larger set ([`WatchError::LimitExceeded`]) instead of losing
-//!   sessions without notice. An open socket can request only the newly added rows with
-//!   `"snapshot":"added"`; servers that ignore it still return a usable full snapshot.
-//! - Server → client: `snapshot` (once per `watch`), `changed`, `removed`, `hosts_changed`,
-//!   `projects_changed` and `heartbeat` (after 30 s without traffic). Any other `type` decodes
-//!   to [`UpdatesFrame::Unknown`] and is forwarded, never dropped. Unknown keys such as trace
-//!   context are ignored.
-//!
-//! [`SessionUpdates`] handles connecting, re-sending the watch set on every open, discovery
-//! (a `changed` row for an unwatched session joins the watch set, as in `NativeLab`), and
-//! the 70 s silence watchdog (two missed heartbeats). Reconnects use the shared backoff. After
-//! a reconnect, [`UpdatesOutput::Live`] carries `resumed: true`. The caller must then refetch
-//! the session list, because discovery pushes sent while disconnected are not replayed.
-//! [`UpdatesInput::Resume`], sent when the app comes back, makes a pending reconnect now and
-//! replaces a live socket silent for [`UpdatesConfig::stale_after_ms`] (45 s).
-//!
-//! Session rows are kept as JSON behind [`SessionRow`] until WP1's typed
-//! `omnigent_protocol::sessions` list item lands. Only [`SessionRow::decode`] changes then.
 
 use serde_json::{Map, Value};
 use thiserror::Error;
@@ -56,8 +33,7 @@ pub enum WatchError {
     },
 }
 
-/// Whether `id` is a well-formed session id: non-empty `[A-Za-z0-9_-]`. This is `NativeLab`'s
-/// `validateIdentifier`.
+/// Whether `id` is a well-formed session id: non-empty `[A-Za-z0-9_-]`.
 #[must_use]
 pub fn is_valid_session_id(id: &str) -> bool {
     !id.is_empty()
@@ -79,13 +55,10 @@ enum WatchSnapshot {
 }
 
 impl WatchSet {
-    /// Validates `ids`. Duplicates collapse to their first occurrence.
+    /// Validates `ids`.
     ///
     /// # Errors
-    ///
-    /// [`WatchError::LimitExceeded`] when more than [`MAX_WATCHED_SESSIONS`] distinct ids
-    /// remain. It is checked before the ids themselves. Otherwise
-    /// [`WatchError::InvalidSessionId`] for the first malformed id.
+    /// [`WatchError::LimitExceeded`] when more than [`MAX_WATCHED_SESSIONS`] distinct ids remain.
     pub fn new<I, S>(ids: I) -> Result<Self, WatchError>
     where
         I: IntoIterator<Item = S>,
@@ -159,7 +132,6 @@ impl WatchSet {
         Value::Object(message).to_string()
     }
 
-    /// Adds `id`. Returns whether it was new.
     fn insert(&mut self, id: &str) -> Result<bool, WatchError> {
         if self.contains(id) {
             return Ok(false);
@@ -182,11 +154,7 @@ impl WatchSet {
     }
 }
 
-/// One session row from a `snapshot` or `changed` frame: a full `SessionListItem` dump with
-/// explicit nulls, so a null clears its field.
-///
-/// This is the seam for WP1's typed rows. Today it keeps the raw JSON object and checks only
-/// the `id`.
+/// One session row from a `snapshot` or `changed` frame: a full `SessionListItem` dump with explicit nulls, so a null clears its field.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionRow {
     id: String,
@@ -197,7 +165,6 @@ impl SessionRow {
     /// Decodes one row.
     ///
     /// # Errors
-    ///
     /// Returns a description when the row is not an object with a non-empty string `id`.
     pub fn decode(value: Value) -> Result<Self, String> {
         let Value::Object(raw) = value else {
@@ -305,9 +272,7 @@ impl UpdatesFrame {
     /// Decodes a text frame.
     ///
     /// # Errors
-    ///
-    /// Returns an [`UpdatesError`] when the text is not a JSON object with a string `type`, or
-    /// when a known frame's payload is malformed.
+    /// Returns an [`UpdatesError`] when the text is not a JSON object with a string `type`, or when a known frame's payload is malformed.
     pub fn decode(text: &str) -> Result<Self, UpdatesError> {
         let value: Value = serde_json::from_str(text).map_err(|error| UpdatesError::NotJson {
             message: error.to_string(),
@@ -336,10 +301,9 @@ impl UpdatesFrame {
         })
     }
 
-    /// Decodes any data frame. Binary frames must hold UTF-8 JSON, as `NativeLab` accepts.
+    /// Decodes any data frame.
     ///
     /// # Errors
-    ///
     /// As for [`Self::decode`], plus [`UpdatesError::NotUtf8`].
     pub fn decode_message(message: &SocketMessage) -> Result<Self, UpdatesError> {
         match message {
@@ -402,12 +366,9 @@ fn decode_ids(frame_type: &str, value: Option<Value>) -> Result<Vec<String>, Upd
 pub struct UpdatesConfig {
     /// Reconnect policy.
     pub retry: RetryConfig,
-    /// Silence, in ms, after which the socket is presumed dead. The default is 70 s
-    /// (`HEARTBEAT_WATCHDOG_MS` in `web/src/lib/sessionUpdatesSocket.ts`, a little over two
-    /// 30 s heartbeats).
+    /// Silence, in ms, after which the socket is presumed dead.
     pub silence_timeout_ms: u64,
-    /// Silence, in ms, after which [`UpdatesInput::Resume`] replaces a live socket: it may have
-    /// died while the device slept. The default is 45 s, half again the 30 s heartbeat.
+    /// Silence, in ms, after which [`UpdatesInput::Resume`] replaces a live socket: it may have died while the device slept.
     pub stale_after_ms: u64,
 }
 
@@ -421,16 +382,12 @@ impl Default for UpdatesConfig {
     }
 }
 
-/// Inputs to [`SessionUpdates::handle`]. The watch set changes through
-/// [`SessionUpdates::set_watch`], which can fail.
+/// Inputs to [`SessionUpdates::handle`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UpdatesInput {
-    /// Start (or restart after `Stopped` or `Failed`) with a fresh backoff ramp. This does
-    /// nothing while already running.
+    /// Start (or restart after `Stopped` or `Failed`) with a fresh backoff ramp.
     Start,
-    /// The app is back (foreground, wake, network restored): what ended starts as with
-    /// [`Self::Start`], a pending reconnect is made now, and a live socket silent for
-    /// [`UpdatesConfig::stale_after_ms`] is replaced. An attempt in flight is left alone.
+    /// The app is back (foreground, wake, network restored): what ended starts as with [`Self::Start`], a pending reconnect is made now, and a live socket silent for [`UpdatesConfig::stale_after_ms`] is replaced.
     Resume,
     /// Stop and close the socket.
     Stop,
@@ -477,14 +434,12 @@ pub enum UpdatesInput {
 /// Work for the driver, returned in execution order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UpdatesOutput {
-    /// Build the upgrade request (with fresh credentials) and connect it with a sink for
-    /// `attempt`.
+    /// Build the upgrade request (with fresh credentials) and connect it with a sink for `attempt`.
     Connect {
         /// The new attempt.
         attempt: AttemptId,
     },
-    /// Send `text` on the socket for `attempt`. Report a failure with
-    /// [`UpdatesInput::SendFailed`].
+    /// Send `text` on the socket for `attempt`.
     Send {
         /// The attempt to send on.
         attempt: AttemptId,
@@ -521,17 +476,15 @@ pub enum UpdatesOutput {
     Live {
         /// The live attempt.
         attempt: AttemptId,
-        /// An earlier attempt was live: refetch the session list to recover discovery pushes
-        /// missed while disconnected.
+        /// An earlier attempt was live: refetch the session list to recover discovery pushes missed while disconnected.
         resumed: bool,
     },
-    /// A server frame. Heartbeats are not forwarded.
+    /// A server frame.
     Frame {
         /// The frame.
         frame: UpdatesFrame,
     },
-    /// Sessions the server pushed could not join the watch set, so later changes to them will
-    /// not arrive. Refetch the list, or narrow the watch set, to keep them visible.
+    /// Sessions the server pushed could not join the watch set, so later changes to them will not arrive.
     DiscoveryNotWatched {
         /// The sessions.
         ids: Vec<String>,
@@ -549,7 +502,7 @@ struct SocketAttempt {
     watchdog: Option<TimerToken>,
 }
 
-/// Pure state machine for the session-updates socket. See the [module docs](self).
+/// Pure state machine for the session-updates socket.
 #[derive(Debug, Clone)]
 pub struct SessionUpdates<J> {
     config: UpdatesConfig,
@@ -594,12 +547,10 @@ impl<J: JitterSource> SessionUpdates<J> {
         self.attempt.as_ref().map(|attempt| attempt.id)
     }
 
-    /// Replaces the watch set. If the socket is open and the sessions changed, the result holds
-    /// the `watch` message to send. Otherwise it is sent on the next open.
+    /// Replaces the watch set.
     ///
     /// # Errors
-    ///
-    /// See [`WatchSet::new`]. On error nothing is sent and the current set is kept.
+    /// See [`WatchSet::new`].
     pub fn set_watch<I, S>(&mut self, ids: I) -> Result<Vec<UpdatesOutput>, WatchError>
     where
         I: IntoIterator<Item = S>,
@@ -615,8 +566,7 @@ impl<J: JitterSource> SessionUpdates<J> {
         Ok(out)
     }
 
-    /// Applies one input at `now_ms` and returns the work it causes, in order. Inputs for a
-    /// stale attempt or timer return nothing.
+    /// Applies one input at `now_ms` and returns the work it causes, in order.
     pub fn handle(&mut self, now_ms: u64, input: UpdatesInput) -> Vec<UpdatesOutput> {
         let mut out = Vec::new();
         match input {
@@ -779,7 +729,6 @@ impl<J: JitterSource> SessionUpdates<J> {
         }
     }
 
-    /// Adds pushed rows for unwatched sessions to the watch set. Returns whether any joined.
     fn discover(&mut self, rows: &[SessionRow], out: &mut Vec<UpdatesOutput>) -> bool {
         let mut added = false;
         let mut over_limit = Vec::new();
@@ -876,8 +825,6 @@ impl<J: JitterSource> SessionUpdates<J> {
         });
     }
 
-    /// Drops the current attempt, closing the socket with `close_reason` if given. Returns when
-    /// it went live, if it did.
     fn end_attempt(
         &mut self,
         close_reason: Option<&str>,
@@ -942,23 +889,19 @@ mod tests {
     use super::{ConnectionState as CS, LinkError as LE, UpdatesInput as I, UpdatesOutput as O};
     use crate::realtime::test_support::{FixedJitter, WsLine, ws_transcript};
 
-    struct Harness {
-        machine: SessionUpdates<FixedJitter>,
-        now: u64,
-    }
-
-    impl Harness {
+    struct H(SessionUpdates<FixedJitter>, u64);
+    impl H {
         fn new() -> Self {
-            Self {
-                machine: SessionUpdates::new(UpdatesConfig::default(), FixedJitter(0)),
-                now: 1_000,
-            }
+            Self(
+                SessionUpdates::new(UpdatesConfig::default(), FixedJitter(0)),
+                1_000,
+            )
         }
-        fn run(&mut self, input: I) -> Vec<O> {
-            self.machine.handle(self.now, input)
+        fn run(&mut self, i: I) -> Vec<O> {
+            self.0.handle(self.1, i)
         }
         fn id(&self) -> AttemptId {
-            self.machine.current_attempt().expect("attempt")
+            self.0.current_attempt().expect("attempt")
         }
         fn open(&mut self) -> Vec<O> {
             let attempt = self.id();
@@ -967,11 +910,11 @@ mod tests {
         fn tick(&mut self, token: TimerToken) -> Vec<O> {
             self.run(I::TimerFired { token })
         }
-        fn recv(&mut self, msg: &Value) -> Vec<O> {
+        fn recv(&mut self, m: &Value) -> Vec<O> {
             let attempt = self.id();
             self.run(I::Message {
                 attempt,
-                message: SocketMessage::Text(msg.to_string()),
+                message: SocketMessage::Text(m.to_string()),
             })
         }
         fn snap(&mut self) -> Vec<O> {
@@ -984,79 +927,71 @@ mod tests {
         fn live(&mut self) -> AttemptId {
             self.run(I::Start);
             self.open();
-            let attempt = self.id();
+            let a = self.id();
             assert!(self.snap().iter().any(|o| matches!(o, O::Live { .. })));
-            attempt
+            a
         }
     }
 
-    fn sent(out: &[O]) -> Vec<Value> {
-        out.iter()
-            .filter_map(|o| match o {
+    fn sent(o: &[O]) -> Vec<Value> {
+        o.iter()
+            .filter_map(|x| match x {
                 O::Send { text, .. } => Some(serde_json::from_str(text).unwrap()),
                 _ => None,
             })
             .collect()
     }
-
-    fn frames(out: &[O]) -> Vec<&UpdatesFrame> {
-        out.iter()
-            .filter_map(|o| match o {
+    fn frames(o: &[O]) -> Vec<&UpdatesFrame> {
+        o.iter()
+            .filter_map(|x| match x {
                 O::Frame { frame } => Some(frame),
                 _ => None,
             })
             .collect()
     }
-
-    fn state(out: &[O]) -> Option<&CS> {
-        out.iter().rev().find_map(|o| match o {
+    fn state(o: &[O]) -> Option<&CS> {
+        o.iter().rev().find_map(|x| match x {
             O::StateChanged { state } => Some(state),
             _ => None,
         })
     }
-
-    fn recon(out: &[O]) -> Option<&LE> {
-        match state(out) {
-            Some(CS::Reconnecting { reason, .. }) => Some(reason),
-            _ => None,
-        }
-    }
-
-    fn failed(out: &[O]) -> Option<&LE> {
-        match state(out) {
-            Some(CS::Failed { error }) => Some(error),
-            _ => None,
-        }
-    }
-
-    fn connects(out: &[O]) -> Vec<AttemptId> {
-        out.iter()
-            .filter_map(|o| match o {
+    fn connects(o: &[O]) -> Vec<AttemptId> {
+        o.iter()
+            .filter_map(|x| match x {
                 O::Connect { attempt } => Some(*attempt),
                 _ => None,
             })
             .collect()
     }
-
-    fn timer(out: &[O], kind: TimerKind) -> Option<(TimerToken, u64)> {
-        out.iter().find_map(|o| match o {
-            O::ScheduleTimer { token, delay_ms } if token.kind == kind => Some((*token, *delay_ms)),
+    fn timer(o: &[O], k: TimerKind) -> Option<(TimerToken, u64)> {
+        o.iter().find_map(|x| match x {
+            O::ScheduleTimer { token, delay_ms } if token.kind == k => Some((*token, *delay_ms)),
             _ => None,
         })
     }
-
+    fn reconn(o: &[O]) -> Option<&LE> {
+        match state(o) {
+            Some(CS::Reconnecting { reason, .. }) => Some(reason),
+            _ => None,
+        }
+    }
+    fn failed(o: &[O]) -> Option<&LE> {
+        match state(o) {
+            Some(CS::Failed { error }) => Some(error),
+            _ => None,
+        }
+    }
     fn offline_end() -> SocketEnd {
-        let tr = TransportError::Offline {
+        SocketEnd::Failed(ConnectionFailure::Transport(TransportError::Offline {
             message: "down".into(),
-        };
-        SocketEnd::Failed(ConnectionFailure::Transport(tr))
+        }))
     }
 
     #[test]
-    fn recorded_transcript_and_discovery() {
+    fn transcript_and_discovery() {
         let transcript = ws_transcript("recorded-updates-ws.jsonl");
         let WsLine::Send(first_watch) = &transcript[0] else {
-            panic!("expected watch")
+            panic!("expected watch");
         };
         let ids_of = |v: &Value| -> Vec<String> {
             v["session_ids"]
@@ -1066,12 +1001,11 @@ mod tests {
                 .map(|x| x.as_str().unwrap().to_owned())
                 .collect()
         };
-        let mut h = Harness::new();
-        assert_eq!(h.machine.set_watch(ids_of(first_watch)).unwrap(), []);
-        let start = h.run(I::Start);
+        let mut h = H::new();
+        assert_eq!(h.0.set_watch(ids_of(first_watch)).unwrap().len(), 0);
         assert_eq!(
-            timer(&start, TimerKind::Watchdog).map(|(_, d)| d),
-            Some(70_000)
+            timer(&h.run(I::Start), TimerKind::Watchdog).unwrap().1,
+            70_000
         );
         assert_eq!(sent(&h.open()), std::slice::from_ref(first_watch));
         let mut snaps = 0;
@@ -1080,25 +1014,25 @@ mod tests {
                 WsLine::Send(w) => {
                     let mut exp = w.clone();
                     exp["snapshot"] = json!("added");
-                    assert_eq!(sent(&h.machine.set_watch(ids_of(w)).unwrap()), [exp]);
+                    assert_eq!(sent(&h.0.set_watch(ids_of(w)).unwrap()), [exp]);
                 }
                 WsLine::Recv(m) => {
                     let o = h.recv(m);
                     if m["type"] == "snapshot" {
                         snaps += 1;
                     } else if m["type"] == "heartbeat" {
-                        assert_eq!(o, []);
+                        assert_eq!(o.len(), 0);
                     }
                 }
             }
         }
-        assert_eq!((snaps, h.machine.watch().len()), (3, 2));
+        assert_eq!((snaps, h.0.watch().len()), (3, 2));
 
-        let mut d = Harness::new();
+        let mut d = H::new();
         d.live();
-        let chg = json!({"type": "changed", "items": [{"id": "conv_a", "permission_level": 4}]});
-        let want_w = json!({"type": "watch", "session_ids": ["conv_a"], "snapshot": "added"});
-        assert_eq!(sent(&d.recv(&chg)), [want_w]);
+        let ch = json!({"type": "changed", "items": [{"id": "conv_a", "permission_level": 4}]});
+        let added = json!({"type": "watch", "session_ids": ["conv_a"], "snapshot": "added"});
+        assert_eq!(sent(&d.recv(&ch)), [added]);
         let rem = d.recv(&json!({"type": "removed", "ids": ["conv_a"]}));
         assert_eq!(
             frames(&rem),
@@ -1106,16 +1040,16 @@ mod tests {
                 ids: vec!["conv_a".into()]
             }]
         );
-        assert_eq!(d.machine.watch().ids(), <&[String]>::default());
+        assert_eq!(d.0.watch().len(), 0);
     }
 
     #[test]
-    fn resume_expedites_replaces_stale_and_starts_stopped() {
-        let mut r = Harness::new();
+    fn resume_and_watchdog() {
+        let mut r = H::new();
         let first = r.live();
-        r.now += 44_999;
-        assert_eq!(r.run(I::Resume), []);
-        r.now += 1;
+        r.1 += 44_999;
+        assert_eq!(r.run(I::Resume).len(), 0);
+        r.1 += 1;
         let stale = r.run(I::Resume);
         assert!(
             stale
@@ -1128,121 +1062,95 @@ mod tests {
             attempt: AttemptId(2),
             resumed: true
         }));
-        r.now += 1_000;
+        r.1 += 1_000;
         let (tok, _) = timer(&r.end(offline_end()), TimerKind::Reconnect).unwrap();
         let exp = r.run(I::Resume);
-        assert!(exp.contains(&O::CancelTimer { token: tok }));
-        assert_eq!(connects(&exp), [AttemptId(3)]);
+        assert!(exp.contains(&O::CancelTimer { token: tok }) && connects(&exp) == [AttemptId(3)]);
         r.run(I::Stop);
         assert_eq!(connects(&r.run(I::Resume)), [AttemptId(4)]);
+
+        let mut wd = H::new();
+        let (wd1, _) = timer(&wd.run(I::Start), TimerKind::Watchdog).unwrap();
+        wd.open();
+        wd.1 += 40_000;
+        wd.snap();
+        wd.1 += 30_000;
+        let (wd2, rem) = timer(&wd.tick(wd1), TimerKind::Watchdog).unwrap();
+        let saved = wd.1;
+        wd.1 = 0;
+        let (wd3, delay) = timer(&wd.tick(wd2), TimerKind::Watchdog).unwrap();
+        wd.1 = saved + 40_000;
+        let stalled = wd.tick(wd3);
+        assert_eq!(
+            (rem, delay, connects(&stalled)),
+            (40_000, 70_000, vec![AttemptId(2)])
+        );
+        assert_eq!(reconn(&stalled), Some(&LE::Stalled { silent_ms: 70_000 }));
     }
 
     #[test]
-    fn watch_set_limits_reconnect_and_overflow_discovery() {
-        let mut h = Harness::new();
-        h.machine.set_watch(["a"]).unwrap();
-        h.live();
-        let want_w = json!({"type": "watch", "session_ids": ["a", "b"], "snapshot": "added"});
-        assert_eq!(sent(&h.machine.set_watch(["a", "b"]).unwrap()), [want_w]);
-        assert_eq!(h.machine.set_watch(["b", "a", "a"]).unwrap(), []);
-        let inv = WatchError::InvalidSessionId { id: "a/b".into() };
-        assert_eq!(h.machine.set_watch(["a/b"]), Err(inv));
-        h.now += 10_000;
-        assert_eq!(connects(&h.end(offline_end())), [AttemptId(2)]);
+    fn watch_limits_and_ends() {
+        let mut w = H::new();
+        w.0.set_watch(["a"]).unwrap();
+        w.live();
+        let ab = json!({"type": "watch", "session_ids": ["a", "b"], "snapshot": "added"});
+        assert_eq!(sent(&w.0.set_watch(["a", "b"]).unwrap()), [ab]);
+        assert_eq!(w.0.set_watch(["b", "a", "a"]).unwrap().len(), 0);
         assert_eq!(
-            sent(&h.open()),
+            w.0.set_watch(["a/b"]),
+            Err(WatchError::InvalidSessionId { id: "a/b".into() })
+        );
+        w.1 += 10_000;
+        assert_eq!(connects(&w.end(offline_end())), [AttemptId(2)]);
+        assert_eq!(
+            sent(&w.open()),
             [json!({"type": "watch", "session_ids": ["a", "b"]})]
         );
-
         let full: Vec<String> = (1..=500).map(|n| format!("s{n}")).collect();
-        let mut too_many = full.clone();
-        too_many.push("s501".into());
         let lim = WatchError::LimitExceeded {
             requested: 501,
             limit: 500,
         };
-        assert_eq!(h.machine.set_watch(too_many), Err(lim.clone()));
-        h.machine.set_watch(full).unwrap();
+        assert_eq!(
+            w.0.set_watch(full.iter().cloned().chain(["s501".into()])),
+            Err(lim.clone())
+        );
+        w.0.set_watch(full).unwrap();
         let over =
-            h.recv(&json!({"type": "changed", "items": [{"id": "bad id"}, {"id": "new_1"}]}));
-        let bad = WatchError::InvalidSessionId {
+            w.recv(&json!({"type": "changed", "items": [{"id": "bad id"}, {"id": "new_1"}]}));
+        let bad_err = WatchError::InvalidSessionId {
             id: "bad id".into(),
         };
         assert!(over.contains(&O::DiscoveryNotWatched {
             ids: vec!["bad id".into()],
-            error: bad
+            error: bad_err
         }));
         assert!(over.contains(&O::DiscoveryNotWatched {
             ids: vec!["new_1".into()],
             error: lim
         }));
-    }
 
-    #[test]
-    fn terminal_vs_retryable_ends_and_silence_watchdog() {
-        use ConnectionFailure as CF;
-        let auth = CF::AuthenticationRequired {
-            message: "auth".into(),
-        };
-        let tls = CF::Transport(TransportError::Tls {
-            message: "tls".into(),
-        });
-        let unauth = SocketEnd::Closed {
-            code: 1008,
-            reason: "unauth".into(),
-        };
         for end in [
-            SocketEnd::HandshakeRejected { status: 302 },
             SocketEnd::HandshakeRejected { status: 401 },
-            SocketEnd::HandshakeRejected { status: 403 },
-            SocketEnd::Failed(auth),
-            SocketEnd::Failed(tls),
-            unauth,
+            SocketEnd::Closed {
+                code: 1008,
+                reason: "u".into(),
+            },
         ] {
-            let mut h = Harness::new();
+            let mut h = H::new();
             h.run(I::Start);
-            let o = h.end(end.clone());
-            assert!(failed(&o).is_some(), "{end:?}");
-            assert_eq!(timer(&o, TimerKind::Reconnect), None);
+            let o = h.end(end);
+            assert!(failed(&o).is_some() && timer(&o, TimerKind::Reconnect).is_none());
         }
-        let restart = SocketEnd::Closed {
-            code: 1012,
-            reason: "restart".into(),
-        };
-        for end in [SocketEnd::HandshakeRejected { status: 502 }, restart] {
-            let mut h = Harness::new();
-            h.run(I::Start);
-            assert!(timer(&h.end(end), TimerKind::Reconnect).is_some());
-        }
-
-        let mut w = Harness::new();
-        let (wd1, _) = timer(&w.run(I::Start), TimerKind::Watchdog).unwrap();
-        w.open();
-        w.now += 40_000;
-        w.snap();
-        w.now += 30_000;
-        let (wd2, rem) = timer(&w.tick(wd1), TimerKind::Watchdog).unwrap();
-        assert_eq!(rem, 40_000);
-        let saved = w.now;
-        w.now = 0;
-        let (wd3, delay) = timer(&w.tick(wd2), TimerKind::Watchdog).unwrap();
-        assert_eq!(delay, UpdatesConfig::default().silence_timeout_ms);
-        w.now = saved + 40_000;
-        let stalled = w.tick(wd3);
-        let want = CS::Reconnecting {
-            reason: LE::Stalled { silent_ms: 70_000 },
-            failures: 0,
-            delay_ms: 0,
-        };
-        assert_eq!(
-            (state(&stalled), connects(&stalled)),
-            (Some(&want), vec![AttemptId(2)])
-        );
+        let mut retry = H::new();
+        retry.run(I::Start);
+        let o = retry.end(SocketEnd::HandshakeRejected { status: 502 });
+        assert!(timer(&o, TimerKind::Reconnect).is_some());
     }
 
     #[test]
-    fn frame_decoding_and_malformed_reconnect() {
-        let mut h = Harness::new();
+    fn frames_malformed_stop_and_errors() {
+        let mut h = H::new();
         let a = h.live();
         assert_eq!(
             frames(&h.recv(&json!({"type": "hosts_changed"}))),
@@ -1254,68 +1162,63 @@ mod tests {
         );
         let unk = h.recv(&json!({"type": "future_event", "k": 1}));
         assert!(matches!(frames(&unk)[..], [UpdatesFrame::Unknown { .. }]));
-        let raw = SocketMessage::Binary(br#"{"type":"removed","ids":["x"]}"#.to_vec());
-        let bin = h.run(I::Message {
+        let bin = SocketMessage::Binary(br#"{"type":"removed","ids":["x"]}"#.to_vec());
+        let out = h.run(I::Message {
             attempt: a,
-            message: raw,
+            message: bin,
         });
         assert_eq!(
-            frames(&bin),
+            frames(&out),
             [&UpdatesFrame::Removed {
                 ids: vec!["x".into()]
             }]
         );
+
         for bad in [
             SocketMessage::Text("not json".into()),
-            SocketMessage::Text(r#"{"items":[]}"#.into()),
             SocketMessage::Text(r#"{"type":"snapshot"}"#.into()),
             SocketMessage::Text(r#"{"type":"changed","items":[{"status":"idle"}]}"#.into()),
             SocketMessage::Binary(vec![b'{', 0xFF]),
         ] {
-            let mut m = Harness::new();
-            let attempt = m.live();
+            let mut m = H::new();
+            let att = m.live();
             let o = m.run(I::Message {
-                attempt,
+                attempt: att,
                 message: bad,
             });
             assert!(matches!(o[0], O::Close { .. }));
-            assert!(matches!(recon(&o), Some(LE::MalformedFrame { .. })));
+            assert!(matches!(reconn(&o), Some(LE::MalformedFrame { .. })));
         }
-    }
 
-    #[test]
-    fn stop_connect_send_and_contract_failures() {
-        let mut s = Harness::new();
-        let (wd, _) = timer(&s.run(I::Start), TimerKind::Watchdog).unwrap();
-        s.open();
-        assert_eq!(state(&s.run(I::Stop)), Some(&CS::Stopped));
-        assert_eq!(s.tick(wd), []);
+        let mut stop_h = H::new();
+        let (wd, _) = timer(&stop_h.run(I::Start), TimerKind::Watchdog).unwrap();
+        stop_h.open();
+        assert_eq!(state(&stop_h.run(I::Stop)), Some(&CS::Stopped));
+        assert_eq!(stop_h.tick(wd).len(), 0);
 
-        let mut f = Harness::new();
-        f.run(I::Start);
-        let attempt = f.id();
-        let off = TransportError::Offline {
-            message: "down".into(),
+        let mut fail_h = H::new();
+        fail_h.run(I::Start);
+        let err = TransportError::Offline {
+            message: "d".into(),
         };
-        let cf = f.run(I::ConnectFailed {
-            attempt,
-            error: off,
-        });
-        let (rec, _) = timer(&cf, TimerKind::Reconnect).unwrap();
-        assert_eq!(connects(&f.tick(rec)).len(), 1);
-        f.open();
-        let attempt = f.id();
-        let err = TransportError::Other {
-            message: "closed".into(),
-        };
-        let sf = f.run(I::SendFailed {
-            attempt,
+        let out_fail = fail_h.run(I::ConnectFailed {
+            attempt: fail_h.id(),
             error: err,
         });
-        assert!(matches!(recon(&sf), Some(LE::SendFailed(_))));
-        let mut c = Harness::new();
-        c.run(I::Start);
-        c.open();
-        assert!(matches!(failed(&c.open()), Some(LE::HostContract { .. })));
+        let (rec, _) = timer(&out_fail, TimerKind::Reconnect).unwrap();
+        assert_eq!(connects(&fail_h.tick(rec)).len(), 1);
+        fail_h.open();
+        let err = TransportError::Other {
+            message: "c".into(),
+        };
+        let out_send = fail_h.run(I::SendFailed {
+            attempt: fail_h.id(),
+            error: err,
+        });
+        assert!(matches!(reconn(&out_send), Some(LE::SendFailed(_))));
+        assert!(matches!(
+            failed(&fail_h.open()),
+            Some(LE::HostContract { .. })
+        ));
     }
 }

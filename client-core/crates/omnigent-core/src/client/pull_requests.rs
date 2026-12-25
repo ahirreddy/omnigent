@@ -1,21 +1,19 @@
 //! The right panel's server reads: stored pull requests and the panel features.
-//!
-//! `GET /v1/sessions/{id}/pull-requests` answers from the server while the host is offline;
-//! `GET /v1/info` says which panel features the server offers.
 
-use serde_json::{Map, Value};
+use serde_json::Value;
 
-use super::json::{as_object, opt_array, opt_bool, opt_object, opt_str, opt_u64, req_str};
-use super::requests::validate_identifier;
+use super::json::{
+    as_object, opt_array, opt_bool_or, opt_f64, opt_object, opt_str, opt_str_non_empty,
+    opt_str_trimmed, req_str, req_u64,
+};
+use super::requests::{malformed, validate_identifier};
 use super::{ClientCore, SessionError};
 use crate::http::HttpTransport;
 
-/// The server's page size cap for this route.
 const PAGE_LIMIT: u32 = 100;
-/// A session links at most 50 PRs; more pages than this means the cursor is not advancing.
 const MAX_PAGES: usize = 20;
 
-/// What `GET /v1/info` says the right panel can offer. Missing fields mean unsupported.
+/// What `GET /v1/info` says the right panel can offer.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 #[allow(
@@ -30,16 +28,13 @@ pub struct PanelFeatures {
     /// The tab sidebar, pull request page, and server workspace route are enabled.
     #[cfg_attr(feature = "uniffi", uniffi(default = false))]
     pub host_pull_requests: bool,
-    /// `comment_anchor_metadata`: session comments can carry a pull request's diff
-    /// coordinates, so the Changes tab can leave local review comments for the agent.
+    /// `comment_anchor_metadata`: session comments can carry a pull request's diff coordinates, so the Changes tab can leave local review comments for the agent.
     #[cfg_attr(feature = "uniffi", uniffi(default))]
     pub comment_anchors: bool,
-    /// `features.workflows` and `session_journal`: the server keeps session journals, whose
-    /// plans the Tasks tab shows.
+    /// `features.workflows` and `session_journal`: the server keeps session journals, whose plans the Tasks tab shows.
     #[cfg_attr(feature = "uniffi", uniffi(default = false))]
     pub session_journal: bool,
-    /// `features.agent_browser_devtools`: session agents may drive the owner's browser, so the
-    /// Mac app may open its access-gated debugging endpoint for them.
+    /// `features.agent_browser_devtools`: session agents may drive the owner's browser, so the Mac app may open its access-gated debugging endpoint for them.
     #[cfg_attr(feature = "uniffi", uniffi(default = false))]
     pub agent_browser_devtools: bool,
 }
@@ -48,26 +43,22 @@ impl PanelFeatures {
     /// Decodes the panel fields of a `/v1/info` body.
     ///
     /// # Errors
-    ///
     /// A description of the first field with the wrong shape.
     pub fn from_value(value: &Value) -> Result<Self, String> {
         let object = as_object(value, "/v1/info")?;
         let features = opt_object(object, "features")?;
         let feature = |name: &str| -> Result<bool, String> {
-            Ok(match features {
-                Some(features) => opt_bool(features, name)?.unwrap_or(false),
-                None => false,
-            })
+            features.map_or(Ok(false), |map| opt_bool_or(map, name, false))
         };
         Ok(Self {
             content_search: feature("workspace_content_search")?,
-            pull_requests: opt_bool(object, "session_pull_requests")?.unwrap_or(false),
+            pull_requests: opt_bool_or(object, "session_pull_requests", false)?,
             host_pull_requests: feature("pull_requests_v2")?
                 && feature("workspace_sidebar_v2")?
                 && feature("workspace_api_server_access")?,
-            comment_anchors: opt_bool(object, "comment_anchor_metadata")?.unwrap_or(false),
+            comment_anchors: opt_bool_or(object, "comment_anchor_metadata", false)?,
             session_journal: feature("workflows")?
-                && opt_bool(object, "session_journal")?.unwrap_or(false),
+                && opt_bool_or(object, "session_journal", false)?,
             agent_browser_devtools: feature("agent_browser_devtools")?,
         })
     }
@@ -143,22 +134,21 @@ impl SessionPullRequest {
     /// Decodes one row of the list.
     ///
     /// # Errors
-    ///
     /// A description of the first field with the wrong shape.
     pub fn from_value(value: &Value) -> Result<Self, String> {
         let object = as_object(value, "pull request")?;
-        let number = opt_u64(object, "number")?.ok_or_else(|| "`number` is missing".to_owned())?;
+        let number = req_u64(object, "number")?;
         let state = opt_str(object, "state")?;
-        let is_draft = opt_bool(object, "is_draft")?.unwrap_or(false);
+        let is_draft = opt_bool_or(object, "is_draft", false)?;
         let display = opt_object(object, "provider_display")?;
-        let provider_name = match display {
-            Some(display) => opt_str(display, "display_name")?,
-            None => None,
+        let display_str = |key| {
+            display
+                .map(|d| opt_str(d, key))
+                .transpose()
+                .map(Option::flatten)
         };
-        let number_prefix = match display {
-            Some(display) => opt_str(display, "number_prefix")?,
-            None => None,
-        };
+        let provider_name = display_str("display_name")?;
+        let number_prefix = display_str("number_prefix")?;
         let provider = opt_str(object, "provider")?.unwrap_or_else(|| "github".to_owned());
         let hash_references = provider == "github"
             || (number_prefix.as_deref() == Some("#")
@@ -166,16 +156,13 @@ impl SessionPullRequest {
                     .and_then(|metadata| metadata.get("id"))
                     .and_then(Value::as_str)
                     == Some(&provider));
-        let request_name = match display {
-            Some(display) => opt_str(display, "request_name")?,
-            None => None,
-        };
+        let request_name = display_str("request_name")?;
         Ok(Self {
             url: req_str(object, "url")?,
             host: opt_str(object, "host")?.unwrap_or_default(),
             repository: req_str(object, "repository")?,
             number,
-            title: opt_str(object, "title")?.filter(|title| !title.trim().is_empty()),
+            title: opt_str_trimmed(object, "title")?,
             relationship: opt_str(object, "relationship")?.unwrap_or_default(),
             provider_name,
             number_prefix: number_prefix
@@ -196,31 +183,15 @@ impl SessionPullRequest {
 pub struct SessionPullRequests {
     /// The pull requests.
     pub pull_requests: Vec<SessionPullRequest>,
-    /// Whether the server has imported the session's PRs from its host. Until it has, an empty
-    /// list means "not known yet" rather than "none".
+    /// Whether the server has imported the session's PRs from its host.
     pub synced: bool,
-}
-
-fn opt_f64(object: &Map<String, Value>, key: &str) -> Result<Option<f64>, String> {
-    match object.get(key) {
-        None | Some(Value::Null) => Ok(None),
-        Some(value) => value
-            .as_f64()
-            .map(Some)
-            .ok_or_else(|| format!("`{key}` is not a number")),
-    }
 }
 
 impl<T: HttpTransport> ClientCore<T> {
     /// What the server's right panel can offer (`GET /v1/info`).
     ///
     /// # Errors
-    ///
     /// The read errors and [`SessionError::MalformedResponse`].
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     pub async fn panel_features(&self) -> Result<PanelFeatures, SessionError> {
         let epoch = super::lock(&self.state).epoch;
         let value = self.server_info(super::requests::InfoReadMode::Share).await;
@@ -238,102 +209,67 @@ impl<T: HttpTransport> ClientCore<T> {
         Ok(features)
     }
 
-    /// Every pull request linked to `session_id`, from the server (never the host). Check
-    /// [`PanelFeatures::pull_requests`] first: older servers have no such route.
+    /// Every pull request linked to `session_id`, from the server (never the host).
     ///
     /// # Errors
-    ///
-    /// [`SessionError::InvalidIdentifier`] before any request; the read errors;
-    /// [`SessionError::InvalidPagination`] for a cursor that does not advance;
-    /// [`SessionError::MalformedResponse`].
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
+    /// [`SessionError::InvalidIdentifier`] before any request; the read errors; [`SessionError::InvalidPagination`] for a cursor that does not advance; [`SessionError::MalformedResponse`].
     pub async fn session_pull_requests(
         &self,
         session_id: &str,
     ) -> Result<SessionPullRequests, SessionError> {
-        let result = self.pull_request_pages(session_id).await;
-        self.dispatch();
-        result
+        dispatched!(self, {
+            validate_identifier(session_id)?;
+            let path = format!("/v1/sessions/{session_id}/pull-requests");
+            let bad = malformed(&path);
+            let mut result = SessionPullRequests::default();
+            let mut after: Option<String> = None;
+            for _ in 0..MAX_PAGES {
+                let mut query = vec![("limit", PAGE_LIMIT.to_string())];
+                if let Some(cursor) = &after {
+                    query.push(("after", cursor.clone()));
+                }
+                let value = self.get_json(&path, &query).await?;
+                let object = as_object(&value, "the list").map_err(&bad)?;
+                for row in opt_array(object, "data")
+                    .map_err(&bad)?
+                    .into_iter()
+                    .flatten()
+                {
+                    result
+                        .pull_requests
+                        .push(SessionPullRequest::from_value(row).map_err(&bad)?);
+                }
+                result.synced = opt_bool_or(object, "synced", false).map_err(&bad)?;
+                if !opt_bool_or(object, "has_more", false).map_err(&bad)? {
+                    return Ok(result);
+                }
+                let next = opt_str_non_empty(object, "last_id").map_err(&bad)?;
+                if next.is_none() || next == after {
+                    return Err(SessionError::InvalidPagination);
+                }
+                after = next;
+            }
+            Err(SessionError::InvalidPagination)
+        })
     }
 
-    /// Unlinks `url` from `session_id` on the server, which answers while the host is offline
-    /// and passes the unlink on to the host when it is reachable. Check
-    /// [`PanelFeatures::pull_requests`] first: older servers have no such route.
+    /// Unlinks `url` from `session_id` on the server, which answers while the host is offline and passes the unlink on to the host when it is reachable.
     ///
     /// # Errors
-    ///
     /// [`SessionError::InvalidIdentifier`] before any request, and the write errors.
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     pub async fn unlink_session_pull_request(
         &self,
         session_id: &str,
         url: &str,
     ) -> Result<(), SessionError> {
-        let result = async {
-            validate_identifier(session_id)?;
-            let path = format!("/v1/sessions/{session_id}/pull-requests");
-            let query = [("url", url.to_owned())];
-            self.write(self.prepare("DELETE", &path, &query, None)?)
-                .await
-                .map(|_| ())
-        }
-        .await;
-        self.dispatch();
-        result
-    }
-
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
-    async fn pull_request_pages(
-        &self,
-        session_id: &str,
-    ) -> Result<SessionPullRequests, SessionError> {
         validate_identifier(session_id)?;
         let path = format!("/v1/sessions/{session_id}/pull-requests");
-        let malformed = |detail: String| SessionError::MalformedResponse {
-            detail: format!("{path}: {detail}"),
-        };
-        let mut result = SessionPullRequests::default();
-        let mut after: Option<String> = None;
-        for _ in 0..MAX_PAGES {
-            let mut query = vec![("limit", PAGE_LIMIT.to_string())];
-            if let Some(cursor) = &after {
-                query.push(("after", cursor.clone()));
-            }
-            let value = self.get_json(&path, &query).await?;
-            let object = as_object(&value, "the list").map_err(malformed)?;
-            for row in opt_array(object, "data")
-                .map_err(malformed)?
-                .into_iter()
-                .flatten()
-            {
-                result
-                    .pull_requests
-                    .push(SessionPullRequest::from_value(row).map_err(malformed)?);
-            }
-            result.synced = opt_bool(object, "synced")
-                .map_err(malformed)?
-                .unwrap_or(false);
-            if !opt_bool(object, "has_more")
-                .map_err(malformed)?
-                .unwrap_or(false)
-            {
-                return Ok(result);
-            }
-            let next = opt_str(object, "last_id").map_err(malformed)?;
-            if next.is_none() || next == after {
-                return Err(SessionError::InvalidPagination);
-            }
-            after = next;
-        }
-        Err(SessionError::InvalidPagination)
+        let query = [("url", url.to_owned())];
+        let result = self
+            .write(self.prepare("DELETE", &path, &query, None)?)
+            .await
+            .map(drop);
+        self.dispatch();
+        result
     }
 }

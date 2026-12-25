@@ -3,8 +3,7 @@ public import Observation
 public import OmnigentCoreFFI
 
 /// The new-session composer's `/` skills and `@` mentions before a session exists.
-@Observable
-public final class LaunchCompletionsStore {
+@Observable public final class LaunchCompletionsStore {
   /// Where skills and files are read from.
   public struct Target: Hashable, Sendable {
     /// The host.
@@ -15,16 +14,11 @@ public final class LaunchCompletionsStore {
     public var agentID: String?
     /// The absolute folder the session works in.
     public var folder: String
-
     /// Creates a target.
     public init(hostID: String, harness: String?, agentID: String?, folder: String) {
-      self.hostID = hostID
-      self.harness = harness
-      self.agentID = agentID
-      self.folder = folder
+      (self.hostID, self.harness, self.agentID, self.folder) = (hostID, harness, agentID, folder)
     }
   }
-
   /// Skills for the `/` menu.
   public private(set) var skills: [SlashCommand] = []
   /// Why the `/` menu has no or partial skills; `nil` when complete.
@@ -36,16 +30,13 @@ public final class LaunchCompletionsStore {
   @ObservationIgnored let mentionHistory = DraftMentionHistory()
   /// Why the `@` menu has no results.
   public internal(set) var mentionProblem: String?
-
   private let core: ClientCore
   @ObservationIgnored private var skillsTarget: Target?
   @ObservationIgnored var mentionQuery: String?
   @ObservationIgnored var mentionTask: Task<Void, Never>?
   @ObservationIgnored private var offersWorkflows = false
   @ObservationIgnored private var readWorkflows = false
-
   init(core: ClientCore) { self.core = core }
-
   /// Reads the skills for `target`, or says why there are none (`unavailable`, in the web's words).
   public func loadSkills(_ target: Target?, unavailable: String?) async {
     guard let target, unavailable == nil else {
@@ -69,17 +60,14 @@ public final class LaunchCompletionsStore {
         offersWorkflows || !OmnigentCoreFFI.isWorkflowSkill(name: $0.name)
       }
       skills = OmnigentCoreFFI.skillCommands(harness: target.harness, skills: shown)
-      skillsNote =
-        catalog.warnings.isEmpty
-        ? nil : "Some skills could not be read: \(catalog.warnings.joined(separator: "; "))"
+      skillsNote = String.skillsWarning(catalog.warnings)
     } catch {
       guard skillsTarget == target else { return }
       skillsTarget = nil
       skills = []
-      skillsNote = "Skills are unavailable: \(coreError(error).message)"
+      skillsNote = String.skillsUnavailable(error)
     }
   }
-
   /// Lists the target's folder for the `@` mention being typed at the end of `draft`.
   public func draftChanged(_ draft: String, target: Target?) {
     let query = target == nil ? nil : ComposerStore.mentionQuery(in: draft)
@@ -88,7 +76,6 @@ public final class LaunchCompletionsStore {
       return try await self.listMentions(query, target: target)
     }
   }
-
   private func listMentions(_ query: String, target: Target) async throws -> [String] {
     let root = target.folder.hasSuffix("/") ? String(target.folder.dropLast()) : target.folder
     let folder = query.lastIndex(of: "/").map { String(query[..<$0]) } ?? ""
@@ -100,36 +87,31 @@ public final class LaunchCompletionsStore {
     }
     return ComposerStore.mentionRows(query: query, listing: listing)
   }
-
   static func relative(_ path: String, to root: String) -> String {
     let prefix = root == "/" ? "/" : root + "/"
     return path.hasPrefix(prefix) ? String(path.dropFirst(prefix.count)) : path
   }
-
   /// Tags `path` (a file, or a folder ending in `/`) to go with the first message.
   public func addMention(_ path: String) { addUniqueMention(path) }
-
   /// Untags `path`.
   public func removeMention(_ path: String, undoManager: UndoManager? = nil) {
     mentionHistory.remove(path, from: self, using: undoManager)
   }
-
   /// Clears the tags after the session started.
   public func clearMentions() {
     mentionHistory.reset()
     if !mentions.isEmpty { mentions = [] }
   }
-
   /// `text` with the tagged paths' marker lines ahead of it, worded for `harness`.
   public func message(_ text: String, harness: String?) -> String {
-    guard !mentions.isEmpty else { return text }
-    return OmnigentCoreFFI.mentionPreamble(harness: harness, paths: mentions) + text
+    mentions.isEmpty
+      ? text : OmnigentCoreFFI.mentionPreamble(harness: harness, paths: mentions) + text
   }
 }
 
 extension ConnectionStore {
   /// The new-session composer's skills and mentions; `nil` without a core.
   public func launchCompletions() -> LaunchCompletionsStore? {
-    core.map { LaunchCompletionsStore(core: $0) }
+    core.map(LaunchCompletionsStore.init)
   }
 }

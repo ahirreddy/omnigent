@@ -10,7 +10,7 @@ use serde_json::Value;
 use crate::engine::lock;
 use crate::errors::{CoreError, core_error};
 use crate::host::{ManagedPreferenceSource, SettingsStorage};
-use crate::macros::{debug_name, ffi_records, map_vec};
+use crate::macros::{debug_name, export_impl, ffi_records, map_vec, struct_from};
 
 pub(crate) struct ForeignSettings(pub(crate) Arc<dyn SettingsStorage>);
 
@@ -72,172 +72,67 @@ pub struct SettingsStore {
     inner: Mutex<settings_core::SettingsStore<ForeignSettings>>,
 }
 
-#[uniffi::export]
-impl SettingsStore {
+export_impl!(SettingsStore {
     /// Loads settings from `storage`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`CoreError::Settings`] when storage fails or holds an unexpected value.
-    #[uniffi::constructor]
-    pub fn load(storage: Arc<dyn SettingsStorage>) -> Result<Arc<Self>, CoreError> {
-        let inner =
-            settings_core::SettingsStore::load(ForeignSettings(storage)).map_err(core_error)?;
-        Ok(Arc::new(Self {
-            inner: Mutex::new(inner),
-        }))
-    }
-
+    new fn load(storage: Arc<dyn SettingsStorage>) -> Result<Arc<Self>, CoreError> => {
+        let inner = settings_core::SettingsStore::load(ForeignSettings(storage)).map_err(core_error)?;
+        Ok(Arc::new(Self { inner: Mutex::new(inner) }))
+    };
     /// The saved server, if any.
-    pub fn server_url(&self) -> Option<String> {
-        lock(&self.inner).server_url().map(str::to_owned)
-    }
-
+    fn server_url() -> Option<String> => |this| lock(&this.inner).server_url().map(str::to_owned);
     /// Recent servers, newest first.
-    pub fn recent_servers(&self) -> Vec<String> {
-        lock(&self.inner).recent_servers().to_vec()
-    }
-
+    fn recent_servers() -> Vec<String> => |this| lock(&this.inner).recent_servers().to_vec();
     /// Saves or clears the server URL.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`CoreError::Settings`].
-    pub fn set_server_url(&self, url: Option<String>) -> Result<(), CoreError> {
-        lock(&self.inner).set_server_url(url).map_err(core_error)
-    }
-
+    fn set_server_url(url: Option<String>) -> Result<(), CoreError> => |this|
+        lock(&this.inner).set_server_url(url).map_err(core_error);
     /// Puts `url` at the head of recent servers.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`CoreError::Settings`].
-    pub fn remember_recent_server(&self, url: String) -> Result<(), CoreError> {
-        lock(&self.inner)
-            .remember_recent_server(&url)
-            .map_err(core_error)
-    }
-
+    fn remember_recent_server(url: String) -> Result<(), CoreError> => |this|
+        lock(&this.inner).remember_recent_server(&url).map_err(core_error);
     /// The server to open at launch when auto-open is enabled.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`CoreError::Settings`].
-    pub fn auto_open_server_url(&self) -> Result<Option<String>, CoreError> {
-        lock(&self.inner)
-            .auto_open_server_url()
-            .map(|url| url.map(str::to_owned))
-            .map_err(core_error)
-    }
-
+    fn auto_open_server_url() -> Result<Option<String>, CoreError> => |this|
+        lock(&this.inner).auto_open_server_url().map(|u| u.map(str::to_owned)).map_err(core_error);
     /// Records a successful connection to the saved server.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`CoreError::Settings`].
-    pub fn connection_succeeded(&self) -> Result<(), CoreError> {
-        lock(&self.inner).connection_succeeded().map_err(core_error)
-    }
-
+    fn connection_succeeded() -> Result<(), CoreError> => |this|
+        lock(&this.inner).connection_succeeded().map_err(core_error);
     /// Stops auto-opening `server_url` after a failed OIDC sign-in.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`CoreError::Settings`].
-    pub fn stop_auto_opening_oidc_server(&self, server_url: String) -> Result<bool, CoreError> {
-        lock(&self.inner)
-            .stop_auto_opening_oidc_server(&server_url)
-            .map_err(core_error)
-    }
-
+    fn stop_auto_opening_oidc_server(server_url: String) -> Result<bool, CoreError> => |this|
+        lock(&this.inner).stop_auto_opening_oidc_server(&server_url).map_err(core_error);
     /// Suppresses auto-opening `server_url` until the next successful connection.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`CoreError::Settings`].
-    pub fn suppress_auto_opening_oidc_server(&self, server_url: String) -> Result<bool, CoreError> {
-        lock(&self.inner)
-            .suppress_auto_opening_oidc_server(&server_url)
-            .map_err(core_error)
-    }
-
+    fn suppress_auto_opening_oidc_server(server_url: String) -> Result<bool, CoreError> => |this|
+        lock(&this.inner).suppress_auto_opening_oidc_server(&server_url).map_err(core_error);
     /// The saved or recent server URL with `origin`.
-    pub fn known_server_url(&self, origin: String) -> Option<String> {
-        lock(&self.inner)
-            .known_server_url(&origin)
-            .map(str::to_owned)
-    }
-
+    fn known_server_url(origin: String) -> Option<String> => |this|
+        lock(&this.inner).known_server_url(&origin).map(str::to_owned);
     /// The origins of saved and recent servers.
-    pub fn known_origins(&self) -> Vec<String> {
-        lock(&self.inner).known_origins()
-    }
-
+    fn known_origins() -> Vec<String> => |this| lock(&this.inner).known_origins();
     /// Whether external links with `scheme` may open from `origin`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`CoreError::Settings`].
-    pub fn is_protocol_allowed(&self, scheme: String, origin: String) -> Result<bool, CoreError> {
-        lock(&self.inner)
-            .is_protocol_allowed(&scheme, &origin)
-            .map_err(core_error)
-    }
-
+    fn is_protocol_allowed(scheme: String, origin: String) -> Result<bool, CoreError> => |this|
+        lock(&this.inner).is_protocol_allowed(&scheme, &origin).map_err(core_error);
     /// Allows external links with `scheme` from `origin`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`CoreError::Settings`].
-    pub fn allow_protocol(&self, scheme: String, origin: String) -> Result<(), CoreError> {
-        lock(&self.inner)
-            .allow_protocol(&scheme, &origin)
-            .map_err(core_error)
-    }
-
+    fn allow_protocol(scheme: String, origin: String) -> Result<(), CoreError> => |this|
+        lock(&this.inner).allow_protocol(&scheme, &origin).map_err(core_error);
     /// Imports Electron settings from JSON object text.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`CoreError::Decode`] or [`CoreError::Settings`].
-    pub fn import_electron_settings(
-        &self,
-        json: String,
-    ) -> Result<ElectronImportReport, CoreError> {
+    fn import_electron_settings(json: String) -> Result<ElectronImportReport, CoreError> => |this| {
         let value: Value = serde_json::from_str(&json).map_err(|error| CoreError::Decode {
             message: format!("Electron settings are not JSON: {error}"),
         })?;
-        let report = lock(&self.inner)
-            .import_electron_settings(&value)
-            .map_err(core_error)?;
+        let report = lock(&this.inner).import_electron_settings(&value).map_err(core_error)?;
         Ok(ElectronImportReport {
             imported_server_url: report.imported_server_url,
-            imported_recent_servers: u64::try_from(report.imported_recent_servers)
-                .unwrap_or(u64::MAX),
-            skipped: report
-                .skipped
-                .into_iter()
-                .map(|skipped| SkippedSetting {
-                    key: skipped.key,
-                    value: skipped.value,
-                    reason: format!("{:?}", skipped.reason),
-                })
-                .collect(),
+            imported_recent_servers: u64::try_from(report.imported_recent_servers).unwrap_or(u64::MAX),
+            skipped: report.skipped.into_iter().map(|skipped| SkippedSetting {
+                key: skipped.key,
+                value: skipped.value,
+                reason: format!("{:?}", skipped.reason),
+            }).collect(),
         })
-    }
-}
+    };
+});
 
-impl From<managed_core::ManagedServer> for ManagedServer {
-    fn from(server: managed_core::ManagedServer) -> Self {
-        Self {
-            display_name: server.display_name().to_owned(),
-            url: server.url,
-            name: server.name,
-            origin: server.origin,
-            authority: server.authority,
-        }
-    }
-}
+struct_from!(managed_core::ManagedServer => ManagedServer {
+    same: [url, name, origin, authority],
+    pre(server): { display_name: server.display_name().to_owned() },
+});
 
 struct ForeignManaged {
     source: Arc<dyn ManagedPreferenceSource>,
@@ -293,61 +188,33 @@ impl ManagedPreferences {
     }
 }
 
-#[uniffi::export]
-impl ManagedPreferences {
+export_impl!(ManagedPreferences {
     /// Reads `domains` in priority order.
-    #[uniffi::constructor]
-    pub fn new(domains: Vec<String>, source: Arc<dyn ManagedPreferenceSource>) -> Arc<Self> {
+    new fn new(domains: Vec<String>, source: Arc<dyn ManagedPreferenceSource>) -> Arc<Self> => {
         let decode_errors = Arc::new(Mutex::new(Vec::new()));
         Arc::new(Self {
             inner: managed_core::ManagedPreferences::new(
                 domains,
-                ForeignManaged {
-                    source,
-                    decode_errors: Arc::clone(&decode_errors),
-                },
+                ForeignManaged { source, decode_errors: Arc::clone(&decode_errors) },
             ),
             decode_errors,
         })
-    }
-
+    };
     /// Reads the macOS desktop domains for `bundle_identifier`.
-    #[uniffi::constructor]
-    pub fn desktop(
-        bundle_identifier: Option<String>,
-        source: Arc<dyn ManagedPreferenceSource>,
-    ) -> Arc<Self> {
-        Self::new(
-            managed_core::desktop_domains(bundle_identifier.as_deref()),
-            source,
-        )
-    }
-
+    new fn desktop(bundle_identifier: Option<String>, source: Arc<dyn ManagedPreferenceSource>) -> Arc<Self> =>
+        Self::new(managed_core::desktop_domains(bundle_identifier.as_deref()), source);
     /// The domains read in order.
-    pub fn domains(&self) -> Vec<String> {
-        self.inner.domains().to_vec()
-    }
-
+    fn domains() -> Vec<String> => |this| this.inner.domains().to_vec();
     /// The organization servers.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`CoreError::ManagedConfig`] or [`CoreError::Decode`].
-    pub fn servers(&self) -> Result<ManagedServers, CoreError> {
-        let snapshot = self.checked(self.inner.servers())?;
+    fn servers() -> Result<ManagedServers, CoreError> => |this| {
+        let snapshot = this.checked(this.inner.servers())?;
         Ok(ManagedServers {
             servers_domain: snapshot.servers_domain,
             servers_are_forced: snapshot.servers_are_forced,
             servers: map_vec(snapshot.servers),
         })
-    }
-
+    };
     /// Whether internal features are enabled.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`CoreError::ManagedConfig`] or [`CoreError::Decode`].
-    pub fn internal_features_enabled(&self) -> Result<bool, CoreError> {
-        self.checked(self.inner.internal_features_enabled())
-    }
-}
+    fn internal_features_enabled() -> Result<bool, CoreError> => |this|
+        this.checked(this.inner.internal_features_enabled());
+});

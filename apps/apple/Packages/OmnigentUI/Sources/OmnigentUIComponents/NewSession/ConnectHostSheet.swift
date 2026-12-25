@@ -14,7 +14,7 @@ public struct ConnectHostSheet {
   fileprivate let sshConnected: ((String) -> Void)?
   fileprivate let close: @MainActor () -> Void
 
-  /// Creates a sheet for this server. Supplying a local action enables “Use This Mac”.
+  /// Creates a sheet for this server, optionally enabling local host startup.
   public init(
     serverURL: String, useThisMachine: (@MainActor () async -> String?)? = nil,
     sshConnected: ((String) -> Void)? = nil, close: @escaping @MainActor () -> Void
@@ -25,7 +25,7 @@ public struct ConnectHostSheet {
     self.close = close
   }
 
-  /// Builds the connection form and its host management controls.
+  /// Builds the connection form and host management controls.
   public func makeView(in context: NativeViewContext) -> NativeView {
     HostManager(self, in: context)
   }
@@ -53,42 +53,36 @@ private final class HostManager: NativeSlot {
     super.init(frame: .zero)
     identify("connect-host-sheet")
     presentForm()
-    attachmentDidChange = { [weak self] attached in
-      guard let self else { return }
-      if !attached { releaseTerminal() }
-    }
+    attachmentDidChange = { [weak self] attached in if !attached { self?.releaseTerminal() } }
   }
 
   @available(*, unavailable)
   required init?(coder: NSCoder) { nil }
 
   private func appendLocalConnection(to stack: NativeStack) {
-    if let useThisMachine = model.useThisMachine {
-      let connect = ContentAction("Use This Mac", in: context) { [weak self] in
-        guard let self, !connecting.value else { return }
-        connecting.value = true
-        Task { [weak self] in
-          let result = await useThisMachine()
-          guard let self else { return }
-          connecting.value = false
-          status.content = result.map { context.formDetail($0) }
-        }
-      }.named("connect-host-this-machine")
-      let row = ObservedContent(
-        reading: { [connecting] in connecting.value },
-        render: { working in
-          connect.isEnabled = !working
-          if working {
-            return NativeStack(
-              .horizontal, views: [connect, LoadingCaptionView(title: "Connecting…")])
-          }
-          return connect
-        })
-      stack.append(
-        context.formSection(views: [
-          row, context.formDetail("Runs the Omnigent host on this Mac for this server."),
-        ]))
-    }
+    guard let useThisMachine = model.useThisMachine else { return }
+    let connect = ContentAction("Use This Mac", in: context) { [weak self] in
+      guard let self, !connecting.value else { return }
+      connecting.value = true
+      Task { [weak self] in
+        let result = await useThisMachine()
+        guard let self else { return }
+        connecting.value = false
+        status.content = result.map { context.formDetail($0) }
+      }
+    }.named("connect-host-this-machine")
+    let row = ObservedContent(
+      reading: { [connecting] in connecting.value },
+      render: { working in
+        connect.isEnabled = !working
+        return working
+          ? NativeStack(.horizontal, views: [connect, LoadingCaptionView(title: "Connecting…")])
+          : connect
+      })
+    stack.append(
+      context.formSection(views: [
+        row, context.formDetail("Runs the Omnigent host on this Mac for this server."),
+      ]))
   }
 
   private func presentForm() {
@@ -97,12 +91,11 @@ private final class HostManager: NativeSlot {
     do {
       provider = try source?.load()
       if let provider {
-        let section = RemoteHostSection(
-          provider: provider, records: records,
-          run: { [weak self] operation, name in
-            self?.run(operation, name: name)
-          })
-        stack.append(section.makeView(in: context))
+        stack.append(
+          RemoteHostSection(
+            provider: provider, records: records,
+            run: { [weak self] operation, name in self?.run(operation, name: name) }
+          ).makeView(in: context))
       }
     } catch {
       provider = nil
@@ -125,16 +118,17 @@ private final class HostManager: NativeSlot {
         })
     }
     let command = "omni host --server \(ConnectHostSheet.shellQuoted(model.serverURL))"
-    let manual = context.formSection(views: [
-      contentLabel("Run this on the machine the agents should work on:", font: context.font(.body)),
-      CopyCommandButton(command: command).makeView(in: context),
-      context.formDetail("The host appears in the Host menu once it connects."),
-    ])
-    stack.append(manual)
+    stack.append(
+      context.formSection(views: [
+        contentLabel(
+          "Run this on the machine the agents should work on:", font: context.font(.body)),
+        CopyCommandButton(command: command).makeView(in: context),
+        context.formDetail("The host appears in the Host menu once it connects."),
+      ]))
     appendLocalConnection(to: stack)
     stack.append(status)
-    let title = source == nil ? "Connect a Host" : "Host Manager"
-    content = page(title, body: NativeScrollPane(content: stack))
+    content = page(
+      source == nil ? "Connect a Host" : "Host Manager", body: NativeScrollPane(content: stack))
   }
 
   private func page(_ title: String, body: NativeView, terminal: Bool = false) -> NativeView {
@@ -157,8 +151,7 @@ private final class HostManager: NativeSlot {
   }
 
   private var records: [RemoteHostRecord] {
-    guard let server = URL(string: model.serverURL) else { return [] }
-    return source?.history.records(for: server) ?? []
+    URL(string: model.serverURL).flatMap { source?.history.records(for: $0) } ?? []
   }
 
   private func historySection() -> NativeView {
@@ -179,22 +172,18 @@ private final class HostManager: NativeSlot {
     let terminal = source?.history.terminals[record.id]
     let summary = [
       record.operation.label, record.operation.detail, record.status(active: terminal != nil),
-    ]
-    .compactMap { $0 }.joined(separator: " · ")
-    let date = record.date.formatted(date: .abbreviated, time: .shortened)
+    ].compactMap { $0 }.joined(separator: " · ")
     let row = NativeStack(
       .vertical, spacing: Theme.Spacing.extraSmall,
       views: [
         context.formHeading(record.displayName), context.formDetail(summary),
-        context.formDetail(date),
+        context.formDetail(record.date.formatted(date: .abbreviated, time: .shortened)),
       ])
     guard let terminal else { return row }
     return ContentPair(
       row,
-      NativeButton(
-        String(localized: "Open Terminal", locale: context.locale), role: .standard
-      ) { [weak self] in
-        self?.show(terminal)
+      NativeButton(String(localized: "Open Terminal", locale: context.locale), role: .standard) {
+        [weak self] in self?.show(terminal)
       })
   }
 
@@ -256,7 +245,7 @@ private final class HostManager: NativeSlot {
   }
 }
 
-/// The CLI's available instances, capabilities and interactive runner.
+/// Locally installed host provider's instances, capabilities, and interactive runner.
 public struct RemoteHostProvider: Sendable {
   let name: String
   let instanceTypes: [String]
@@ -270,7 +259,7 @@ public struct RemoteHostProvider: Sendable {
       RemoteHostOperation, String, URL, @escaping @MainActor (RemoteHostEvent) -> Void
     ) throws -> NativeView
 
-  /// Creates a provider with its instance names mapped to the last known hostname.
+  /// Creates a provider with instance types, known hosts, and runner callback.
   public init(
     name: String, instanceTypes: [String], knownInstances: [String: String] = [:],
     supportsNames: Bool = false, canRestart: Bool = false, extensionModes: [String] = [],
@@ -291,7 +280,7 @@ public struct RemoteHostProvider: Sendable {
   }
 }
 
-/// Access to the installed provider and the history shared across sheets.
+/// Access to the installed provider and launch history shared across sheets.
 public struct RemoteHostProviderSource: Sendable {
   let load: @MainActor @Sendable () throws -> RemoteHostProvider?
   let history: RemoteHostLaunchHistory
@@ -307,14 +296,22 @@ public struct RemoteHostProviderSource: Sendable {
 }
 
 extension NativeViewContext {
-  /// Local host management in an edition that supports it.
+  /// Local host management source when supported by the current edition.
   public var remoteHostProviderSource: RemoteHostProviderSource? {
     get { self[RemoteHostProviderSourceOption.self] }
     set { self[RemoteHostProviderSourceOption.self] = newValue }
   }
-
   private enum RemoteHostProviderSourceOption: NativeContextKey {
     static let defaultValue: RemoteHostProviderSource? = nil
+  }
+
+  /// Desktop edition's generic SSH connector.
+  public var sshHostConnector: SSHHostConnector? {
+    get { self[SshHostConnectorOption.self] }
+    set { self[SshHostConnectorOption.self] = newValue }
+  }
+  private enum SshHostConnectorOption: NativeContextKey {
+    static let defaultValue: SSHHostConnector? = nil
   }
 }
 
@@ -340,8 +337,8 @@ struct RemoteHostSection {
     if !provider.instanceTypes.isEmpty {
       create.append(
         context.formChoice(
-          "Instance type", selection: instanceType,
-          options: provider.instanceTypes.map { ($0, $0) }))
+          "Instance type", selection: instanceType, options: provider.instanceTypes.map { ($0, $0) }
+        ))
     }
     create.append(
       ContentAction("Launch Host", in: context) { run(.launch(instanceType.value), name.value) })
@@ -355,17 +352,16 @@ struct RemoteHostSection {
   }
 }
 
-/// SSH setup available to a desktop edition with an interactive local terminal.
+/// SSH host setup connector with an interactive local terminal.
 public struct SSHHostConnector: Sendable {
   /// Runs the connection for the selected server and reports its confirmed host ID.
   public var connect:
     @MainActor @Sendable (String, URL, @escaping @MainActor (SSHHostResult) -> Void) throws ->
       SSHHostTerminal
-
-  /// The verified host list and grant controls for this server.
+  /// Verified host list and grant controls for this server.
   public var management: @MainActor @Sendable (URL) -> NativeView
 
-  /// Creates the platform connector.
+  /// Creates the platform SSH connector.
   public init(
     management: @escaping @MainActor @Sendable (URL) -> NativeView,
     connect:
@@ -377,36 +373,25 @@ public struct SSHHostConnector: Sendable {
   }
 }
 
-/// Result of a connection completed in the host manager.
+/// Result of an SSH host connection completed in the host manager.
 public enum SSHHostResult: Sendable {
-  /// The machine registered; the server-specific identity is present when verified.
+  /// Machine registered with an optional verified server-specific identity.
   case connected(String?)
-  /// Why a connection failed.
+  /// Reason the connection failed.
   case failure(String)
 }
 
-/// An inline terminal with explicit cancellation when the sheet closes.
+/// Inline terminal with explicit cancellation when the sheet closes.
 public struct SSHHostTerminal {
-  /// The terminal surface.
+  /// Terminal surface view.
   public var content: NativeView
   /// Ends the SSH connection and any pending sign-in.
   public var cancel: @MainActor () -> Void
+
   /// Creates a terminal for one connection.
   public init(content: NativeView, cancel: @escaping @MainActor () -> Void) {
     self.content = content
     self.cancel = cancel
-  }
-}
-
-extension NativeViewContext {
-  /// The desktop edition’s generic SSH connector.
-  public var sshHostConnector: SSHHostConnector? {
-    get { self[SshHostConnectorOption.self] }
-    set { self[SshHostConnectorOption.self] = newValue }
-  }
-
-  private enum SshHostConnectorOption: NativeContextKey {
-    static let defaultValue: SSHHostConnector? = nil
   }
 }
 
@@ -415,9 +400,7 @@ struct SSHHostSection {
   let connector: SSHHostConnector
   let connected: ((String) -> Void)?
 
-  func makeView(in context: NativeViewContext) -> NativeView {
-    HostConnection(self, in: context)
-  }
+  func makeView(in context: NativeViewContext) -> NativeView { HostConnection(self, in: context) }
 }
 
 private final class HostConnection: NativeSlot {
@@ -434,12 +417,9 @@ private final class HostConnection: NativeSlot {
     self.configuration = configuration
     self.context = context
     super.init(frame: .zero)
-    let form = context.formSection("Connect over SSH", views: [terminalSlot, status])
-    content = form
+    content = context.formSection("Connect over SSH", views: [terminalSlot, status])
     showInput()
-    attachmentDidChange = { [weak self] attached in
-      if !attached { self?.cancel() }
-    }
+    attachmentDidChange = { [weak self] attached in if !attached { self?.cancel() } }
   }
 
   @available(*, unavailable)
@@ -469,11 +449,9 @@ private final class HostConnection: NativeSlot {
     let message =
       "Omnigent will sign in to \(configuration.server.absoluteString) on this machine and start a background host. "
       + "SSH will prompt for a new host key or credentials in the terminal."
-    context.confirm(
-      "Connect \(host) to this server?", message: message, accept: "Connect",
-      action: { [weak self] in
-        self?.start(host)
-      })
+    context.confirm("Connect \(host) to this server?", message: message, accept: "Connect") {
+      [weak self] in self?.start(host)
+    }
   }
 
   private func start(_ host: String) {
@@ -481,8 +459,8 @@ private final class HostConnection: NativeSlot {
     operation = id
     status.content = nil
     do {
-      let connector = configuration.connector
-      let connection = try connector.connect(host, configuration.server) { [weak self] result in
+      let connection = try configuration.connector.connect(host, configuration.server) {
+        [weak self] result in
         guard let self, operation == id else { return }
         finished.value = true
         switch result {
@@ -505,18 +483,15 @@ private final class HostConnection: NativeSlot {
       let stop = ObservedContent(
         reading: { [finished] in finished.value },
         render: { [weak self, context] ended in
-          ContentAction(
-            ended ? "Close Terminal" : "Cancel Connection", in: context,
-            action: { [weak self] in
-              self?.cancel()
-              self?.showInput()
-            })
+          ContentAction(ended ? "Close Terminal" : "Cancel Connection", in: context) {
+            [weak self] in
+            self?.cancel()
+            self?.showInput()
+          }
         })
       terminalSlot.content = NativeStack(
         .vertical, spacing: Theme.Spacing.medium,
-        views: [
-          SizedContent(connection.content, height: 280), stop,
-        ])
+        views: [SizedContent(connection.content, height: 280), stop])
     } catch {
       status.content = context.formDetail(error.localizedDescription)
       operation = nil

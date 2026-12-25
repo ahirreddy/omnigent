@@ -8,7 +8,9 @@ pub use omnigent_core::creation::HarnessReadiness;
 
 use crate::client::ClientCore;
 use crate::creation::SandboxLaunch;
-use crate::macros::{bidi_struct_from, export_fns, ffi_records, session_methods};
+use crate::macros::{
+    bidi_struct_from, export_fns, ffi_records, from_entries, session_methods, to_entries,
+};
 use crate::sessions::SessionSummary;
 use crate::transcript::ReportedValue;
 
@@ -115,17 +117,14 @@ bidi_struct_from! {
 type Harnesses = std::collections::BTreeMap<String, HarnessReadiness>;
 
 pub(crate) fn harness_statuses(harnesses: Harnesses) -> Vec<HarnessStatus> {
-    harnesses
-        .into_iter()
-        .map(|(harness, readiness)| HarnessStatus { harness, readiness })
-        .collect()
+    to_entries(harnesses, |harness, readiness| HarnessStatus {
+        harness,
+        readiness,
+    })
 }
 
 pub(crate) fn harness_map(statuses: Vec<HarnessStatus>) -> Harnesses {
-    statuses
-        .into_iter()
-        .map(|status| (status.harness, status.readiness))
-        .collect()
+    from_entries(statuses, |s| (s.harness, s.readiness))
 }
 
 bidi_struct_from! {
@@ -146,33 +145,22 @@ bidi_struct_from! {
 
 export_fns! {
     /// Finds the displayed picker row index matching a terminal model report.
-    fn reported_model_option_index(
-        report: String,
-        ids: Vec<String>,
-        models: Vec<Option<String>>,
-    ) -> Option<u64> => {
+    fn reported_model_option_index(report: String, ids: Vec<String>, models: Vec<Option<String>>) -> Option<u64> => {
         let rows: Vec<_> = ids.iter().zip(&models).collect();
-        core::reported_model_option(&rows, &report, |(id, model)| (id.as_str(), model.as_deref()))
-            .map(|index| u64::try_from(index).unwrap_or(u64::MAX))
+        core::reported_model_option(&rows, &report, |(id, m)| (id.as_str(), m.as_deref()))
+            .map(|i| u64::try_from(i).unwrap_or(u64::MAX))
     };
     /// Returns whether the session's terminal supplies the model shown in chat.
     fn uses_harness_model_report(harness: Option<String>, wrapper: Option<String>) -> bool
         => core::uses_harness_model_report(harness.as_deref(), wrapper.as_deref());
     /// Returns display labels for `configuration`.
     fn configuration_labels(configuration: SessionConfiguration) -> ConfigurationLabels => {
-        let configuration = core::SessionConfiguration::from(configuration);
-        ConfigurationLabels {
-            harness: configuration.harness_label(),
-            model: configuration.model_label(),
-            effort: configuration.effort_label(),
-            identity: configuration.identity_label(),
-        }
+        let c = core::SessionConfiguration::from(configuration);
+        ConfigurationLabels { harness: c.harness_label(), model: c.model_label(), effort: c.effort_label(), identity: c.identity_label() }
     };
     /// Returns selectable reasoning efforts for `model`.
-    fn configuration_efforts(
-        configuration: SessionConfiguration,
-        model: Option<String>,
-    ) -> Vec<String> => core::SessionConfiguration::from(configuration).efforts(model.as_deref());
+    fn configuration_efforts(configuration: SessionConfiguration, model: Option<String>) -> Vec<String>
+        => core::SessionConfiguration::from(configuration).efforts(model.as_deref());
     /// Returns whether the harness has a runner-owned model picker.
     fn configuration_supports_models(configuration: SessionConfiguration) -> bool
         => core::SessionConfiguration::from(configuration).supports_models();
@@ -183,57 +171,33 @@ export_fns! {
     fn configuration_supports_effort(configuration: SessionConfiguration) -> bool
         => core::SessionConfiguration::from(configuration).supports_effort();
     /// Returns why a message cannot run now, if unavailable.
-    fn execution_unavailable_reason(configuration: SessionConfiguration) -> Option<String> => {
-        core::SessionConfiguration::from(configuration)
-            .execution_unavailable_reason()
-            .map(str::to_owned)
-    };
+    fn execution_unavailable_reason(configuration: SessionConfiguration) -> Option<String>
+        => core::SessionConfiguration::from(configuration).execution_unavailable_reason().map(str::to_owned);
     /// Creates an empty edit against `baseline`.
     fn configuration_edit(baseline: SessionConfiguration) -> ConfigurationEdit
         => core::ConfigurationEdit::new(baseline.into()).into();
     /// Updates `edit` with `model`, preserving effort only when still supported.
-    fn configuration_select_model(
-        edit: ConfigurationEdit,
-        model: Option<String>,
-    ) -> ConfigurationEdit => {
+    fn configuration_select_model(edit: ConfigurationEdit, model: Option<String>) -> ConfigurationEdit => {
         let mut edit = core::ConfigurationEdit::from(edit);
         edit.select_model(model);
         edit.into()
     };
     /// Merges previewed host model options into `current` when appropriate.
-    fn configuration_with_catalog_models(
-        catalog: ConfigurationCatalog,
-        current: SessionConfiguration,
-    ) -> SessionConfiguration => core::ConfigurationCatalog::from(catalog)
-        .configuration_by_adding_model_options(&current.into())
-        .into();
+    fn configuration_with_catalog_models(catalog: ConfigurationCatalog, current: SessionConfiguration) -> SessionConfiguration
+        => core::ConfigurationCatalog::from(catalog).configuration_by_adding_model_options(&current.into()).into();
     /// Returns why `current` cannot switch in place to `target`, if unavailable.
-    fn harness_switch_unavailable_reason(
-        catalog: ConfigurationCatalog,
-        target: HarnessChoice,
-        current: SessionConfiguration,
-    ) -> Option<String> => core::ConfigurationCatalog::from(catalog)
-        .unavailable_reason(&target.into(), &current.into());
+    fn harness_switch_unavailable_reason(catalog: ConfigurationCatalog, target: HarnessChoice, current: SessionConfiguration) -> Option<String>
+        => core::ConfigurationCatalog::from(catalog).unavailable_reason(&target.into(), &current.into());
     /// Returns the live approval-mode menu for `configuration`.
     fn approval_mode_menu(configuration: SessionConfiguration) -> Option<ApprovalModeMenu> => {
         let menu = approval_core::approval_mode_menu(&core::SessionConfiguration::from(configuration))?;
-        let next = menu.next().map(|option| option.value.clone());
-        Some(ApprovalModeMenu {
-            harness: menu.harness,
-            options: menu.options,
-            selected: menu.selected,
-            next,
-        })
+        let next = menu.next().map(|o| o.value.clone());
+        Some(ApprovalModeMenu { harness: menu.harness, options: menu.options, selected: menu.selected, next })
     };
     /// Returns the launch approval-mode menu for `wrapper`.
     fn launch_approval_mode_menu(wrapper: Option<String>) -> Option<ApprovalModeMenu> => {
         let menu = approval_core::launch_approval_mode_menu(wrapper.as_deref())?;
-        Some(ApprovalModeMenu {
-            harness: menu.harness,
-            options: menu.options,
-            selected: menu.selected,
-            next: None,
-        })
+        Some(ApprovalModeMenu { harness: menu.harness, options: menu.options, selected: menu.selected, next: None })
     };
 }
 
@@ -246,11 +210,8 @@ session_methods! {
     async fn apply_configuration(session_id: String, edit: ConfigurationEdit) -> SessionSummary
         => into |s| s.apply_configuration(&edit.into(), &session_id);
     /// Switches `session_id` in place to built-in agent `target_id`.
-    async fn switch_harness(
-        session_id: String,
-        target_id: String,
-        baseline: SessionConfiguration,
-    ) -> SessionSummary => into |s| s.switch_harness(&target_id, &baseline.into(), &session_id);
+    async fn switch_harness(session_id: String, target_id: String, baseline: SessionConfiguration) -> SessionSummary
+        => into |s| s.switch_harness(&target_id, &baseline.into(), &session_id);
     /// Switches `session_id`'s live approval mode to `value`.
     async fn set_approval_mode(session_id: String, value: String) -> SessionSummary
         => into |s| s.set_approval_mode(&value, &session_id);

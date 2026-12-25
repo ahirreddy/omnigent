@@ -1,11 +1,3 @@
-//! Add nested agent over REST: the source session read fresh, and `POST /v1/sessions` with
-//! `sibling_source_id` on an existing host or a new sandbox. The rules are
-//! [`crate::nested_creation`]'s.
-//!
-//! The server checks the source and the destination policy before it creates anything, and
-//! discards the row of a sibling it could not join to the family, so a `403` or `409` for a
-//! nested create is a definite refusal, unlike for an ordinary one.
-
 use super::create::{CreatedSession, FirstMessage, Refusals};
 use super::requests::validate_identifier;
 use super::sessions::SessionSummary;
@@ -17,46 +9,25 @@ use crate::http::HttpTransport;
 use crate::nested_creation::{NestedRequest, nested_creation_body, nested_sandbox_creation_body};
 
 impl<T: HttpTransport> ClientCore<T> {
-    /// The source of an Add nested agent composer, read fresh (`GET /v1/sessions/{id}`) for its
-    /// title, host, folder and branch. The list's row updates with it.
+    /// The source of an Add nested agent composer, read fresh (`GET /v1/sessions/{id}`) for its title, host, folder and branch.
     ///
     /// # Errors
-    ///
-    /// [`SessionError::InvalidIdentifier`] before any request,
-    /// [`SessionError::SessionNotFound`] for its `404`, and the read errors.
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
+    /// [`SessionError::InvalidIdentifier`] before any request, [`SessionError::SessionNotFound`] for its `404`, and the read errors.
     pub async fn nested_source(&self, session_id: &str) -> Result<SessionSummary, SessionError> {
-        let result = async {
+        dispatched!(self, {
             let (decoded, epoch) = self.fetch_snapshot(session_id).await?;
             let mut source = lock(&self.state).accept_projection(&decoded.projection, epoch)?;
             if let Some(config) = source.configuration.as_mut() {
                 config.approval_mode = decoded.snapshot.permission_mode.value().cloned();
             }
             Ok(source)
-        }
-        .await;
-        self.dispatch();
-        result
+        })
     }
 
-    /// Creates a nested agent beside `request.source_id` on `selection`'s host (the source's own
-    /// sandbox host included), re-validating the capability, the destination policy, readiness
-    /// and the model against a fresh catalog first. `first_message` only lets Smart Routing pick
-    /// a native pane's model; nothing is sent. Never retried.
+    /// Creates a nested agent beside `request.source_id` on `selection`'s host (the source's own sandbox host included), re-validating the capability, the destination policy, readiness and the model against a fresh catalog first.
     ///
     /// # Errors
-    ///
-    /// [`SessionError::InvalidIdentifier`]; [`SessionError::Creation`] with
-    /// [`CreationError::Unavailable`] (nothing sent), [`CreationError::Rejected`] (the server's
-    /// `400`, `403`, `409`, `415` or `422`) or [`CreationError::Uncertain`];
-    /// [`SessionError::Unauthorized`]; the catalog read errors.
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
+    /// [`SessionError::InvalidIdentifier`]; [`SessionError::Creation`] with [`CreationError::Unavailable`] (nothing sent), [`CreationError::Rejected`] (the server's `400`, `403`, `409`, `415` or `422`) or [`CreationError::Uncertain`]; [`SessionError::Unauthorized`]; the catalog read errors.
     pub async fn create_nested_session(
         &self,
         selection: &CreationSelection,
@@ -71,17 +42,10 @@ impl<T: HttpTransport> ClientCore<T> {
         result
     }
 
-    /// Creates a nested agent as [`Self::create_nested_session`], then sends `text` to it. Once
-    /// the session exists the result is `Ok`, with a failed first message in
-    /// [`CreatedSession::first_message`].
+    /// Creates a nested agent as [`Self::create_nested_session`], then sends `text` to it.
     ///
     /// # Errors
-    ///
     /// As [`Self::create_nested_session`].
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     pub async fn create_nested_session_and_send(
         &self,
         selection: &CreationSelection,
@@ -89,7 +53,7 @@ impl<T: HttpTransport> ClientCore<T> {
         title: &str,
         text: &str,
     ) -> Result<CreatedSession, SessionError> {
-        let result = async {
+        dispatched!(self, {
             let receipt = self
                 .create_nested(selection, request, title, Some(text))
                 .await?;
@@ -101,24 +65,13 @@ impl<T: HttpTransport> ClientCore<T> {
                 receipt,
                 first_message,
             })
-        }
-        .await;
-        self.dispatch();
-        result
+        })
     }
 
-    /// Creates a nested agent beside `request.source_id` on a new sandbox, as `target`
-    /// describes, after checking the capability and the destination policy. Sends no message.
-    /// Never retried.
+    /// Creates a nested agent beside `request.source_id` on a new sandbox, as `target` describes, after checking the capability and the destination policy.
     ///
     /// # Errors
-    ///
-    /// As [`Self::create_nested_session`]; [`CreationError::Unavailable`] for a sandbox the
-    /// server does not offer.
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
+    /// As [`Self::create_nested_session`]; [`CreationError::Unavailable`] for a sandbox the server does not offer.
     pub async fn create_nested_sandbox_session(
         &self,
         selection: &CreationSelection,
@@ -126,7 +79,7 @@ impl<T: HttpTransport> ClientCore<T> {
         request: &NestedRequest,
         title: &str,
     ) -> Result<CreationReceipt, SessionError> {
-        let result = async {
+        dispatched!(self, {
             validate_identifier(&selection.agent_id)?;
             let name = checked_title(title, request)?;
             let catalog = self.catalog().await?;
@@ -148,16 +101,9 @@ impl<T: HttpTransport> ClientCore<T> {
             }
             let body = nested_sandbox_creation_body(&selection, &target, name, &agent, request);
             self.submit_nested_creation(&body).await
-        }
-        .await;
-        self.dispatch();
-        result
+        })
     }
 
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     async fn create_nested(
         &self,
         selection: &CreationSelection,
@@ -191,7 +137,6 @@ impl<T: HttpTransport> ClientCore<T> {
         self.submit_nested_creation(&body).await
     }
 
-    #[allow(clippy::future_not_send, reason = "the host supplies the transport")]
     async fn nested_selection(
         &self,
         selection: &CreationSelection,
@@ -213,11 +158,6 @@ impl<T: HttpTransport> ClientCore<T> {
         Ok(selection)
     }
 
-    /// Sends a nested `POST /v1/sessions`: a `403` or `409` is a refusal like a `400`.
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     async fn submit_nested_creation(
         &self,
         body: &serde_json::Value,
@@ -228,7 +168,6 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 }
 
-/// The trimmed title, after checking its length and the request's identifiers.
 fn checked_title<'a>(title: &'a str, request: &NestedRequest) -> Result<&'a str, SessionError> {
     validate_identifier(&request.source_id)?;
     validate_identifier(&request.client_token)?;

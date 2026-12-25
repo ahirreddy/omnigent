@@ -8,7 +8,7 @@ import OmnigentUIComponents
 struct AutomationDetailAdapter: PageAdapter {
   let pages: PagesStore
   let automation: Automation
-  let open: (String) -> Void
+  let open: @MainActor (String) -> Void
   let back: @MainActor () -> Void
   let edit: @MainActor () -> Void
   var share: (@MainActor () -> Void)?
@@ -62,19 +62,19 @@ struct AutomationDetailAdapter: PageAdapter {
   var actions: AutomationDetailActions {
     var actions = AutomationDetailActions()
     let id = automation.id
-    (actions.back, actions.edit) = (back, edit)
-    actions.delete = asyncAction {
-      if await pages.deleteAutomation(id) { back() }
-    }
+    actions.back = back
+    actions.edit = edit
+    actions.delete = asyncAction { if await pages.deleteAutomation(id) { back() } }
     let notify = notify
     actions.runNow = asyncAction {
-      let started = await AutomationsAdapter.runNow(
+      if await AutomationsAdapter.runNow(
         pages, id: id, started: "Run triggered, it will start shortly", notify: notify)
-      if started { await pages.loadAutomationRuns(id) }
+      {
+        await pages.loadAutomationRuns(id)
+      }
     }
     actions.setPaused = asyncAction { await pages.setAutomationPaused(id, $0) }
-    actions.share = share
-    actions.openSession = { open($0) }
+    (actions.share, actions.openSession) = (share, open)
     actions.openPullRequest = { local.openURL($0) }
     actions.runTasks = runTaskActions()
     actions.retry = asyncAction { await pages.loadAutomationRuns(id) }
@@ -83,7 +83,7 @@ struct AutomationDetailAdapter: PageAdapter {
   }
   func runTaskActions() -> WorkflowDetailActions {
     var actions = WorkflowDetailActions()
-    actions.openSession = { open($0) }
+    actions.openSession = open
     guard let connection else { return actions }
     actions.openTask = { sessionID, stepID in
       connection.tasks(sessionID)?.taskToShow = stepID
@@ -91,21 +91,17 @@ struct AutomationDetailAdapter: PageAdapter {
     }
     actions.openWorkflow = openWorkflow
     guard let workflows = connection.workflows else { return actions }
-    actions.runControl = { planID, control in
+    actions.runControl = asyncAction { planID, control in
       guard let (steps, run) = plan(planID) else { return }
-      Task {
-        await connection.applyWorkflowControl(
-          control, run: run, planName: steps.planName, workflowID: nil)
-        await reloadRuns()
-      }
+      await connection.applyWorkflowControl(
+        control, run: run, planName: steps.planName, workflowID: nil)
+      await reloadRuns()
     }
-    actions.taskAction = { planID, stepID, action in
+    actions.taskAction = asyncAction { planID, stepID, action in
       guard let (_, run) = plan(planID), let step = run.steps.first(where: { $0.id == stepID })
       else { return }
-      Task {
-        await workflows.perform(action, task: step.name, in: run, workflowID: nil)
-        await reloadRuns()
-      }
+      await workflows.perform(action, task: step.name, in: run, workflowID: nil)
+      await reloadRuns()
     }
     return actions
   }
@@ -314,7 +310,6 @@ enum AutomationDetailMapping {
     return "\(day), \(time)"
   }
 
-  // MARK: Tasks & Highlighting
   static func rows(
     _ automation: Automation, pages: PagesStore, now: Date, calendar: Calendar,
     tasks: RunTasksContext?

@@ -38,8 +38,7 @@ enum ComposerAdapter {
       slashCommands: composer.slashCommands, mentionCandidates: composer.mentionCandidates,
       queue: composer.queue.items.map(queued), submitWithCommandReturn: submitWithCommandReturn,
       context: context(store, server: server), canSteer: composer.supportsSteering)
-    state.canQueueWhileRunning = composer.supportsBusyQueue
-    state.isReadOnly = isReadOnly(store)
+    (state.canQueueWhileRunning, state.isReadOnly) = (composer.supportsBusyQueue, isReadOnly(store))
     applyNativeQueue(store, to: &state)
     state.configuration?.busyReason = configurationBusyReason(store)
     if state.configuration?.usesModelReport == false, state.configuration?.baseModel == nil {
@@ -48,18 +47,17 @@ enum ComposerAdapter {
     state.offersUnsentMessage = !composer.unsentOffers.isEmpty
     state.commandNotice = composer.commandNotice ?? composer.queueStartNotice
     (state.mcpPanel, state.quickAnswer) = (mcpPanel(store, server: server), quickAnswer(store))
-    state.slashCommandsNote = composer.skillsProblem
-    (state.mentionsNote, state.mentions) = (composer.mentionProblem, composer.mentions)
-    state.reviewComments = composer.reviewComments.map { comment in
+    (state.slashCommandsNote, state.mentionsNote) = (
+      composer.skillsProblem, composer.mentionProblem
+    )
+    (state.mentions, state.quotes) = (composer.mentions, composer.quotes)
+    state.reviewComments = composer.reviewComments.map {
       ComposerReviewComment.make(
-        id: comment.id, path: comment.path, old: comment.anchor.side == .left,
-        lines: (comment.anchor.startLine ?? comment.anchor.line)...comment.anchor.line,
-        body: comment.body)
+        id: $0.id, path: $0.path, old: $0.anchor.side == .left,
+        lines: ($0.anchor.startLine ?? $0.anchor.line)...$0.anchor.line, body: $0.body)
     }
-    state.quotes = composer.quotes
     state.approvalPickerRequest = composer.approvalPickerRequests
-    state.asksToReplaceDraft = composer.pendingEdit != nil
-    state.editLoads = composer.editLoads
+    (state.asksToReplaceDraft, state.editLoads) = (composer.pendingEdit != nil, composer.editLoads)
     state.connection = windowShowsOutage && !store.isOffline ? nil : connection(store)
     state.statusPlaceholder = statusPlaceholder(store, connection: state.connection)
     state.liveness = LivenessAdapter.notice(store, serverURL: server?.baseUrl)
@@ -121,18 +119,17 @@ enum ComposerAdapter {
     var extras = ComposerExtraActions(
       selectApprovalMode: asyncAction { await composer.selectApprovalMode($0.id) },
       editQueued: { message, text in
-        guard let id = Int(message.id) else { return }
-        composer.editQueued(id, text: text)
-        drain()
+        if let id = Int(message.id) {
+          composer.editQueued(id, text: text)
+          drain()
+        }
       },
-      sendQueuedNow: { message in
-        guard let id = Int(message.id) else { return }
-        Task { await composer.sendQueuedNow(id) }
-      },
+      sendQueuedNow: asyncAction { if let id = Int($0.id) { await composer.sendQueuedNow(id) } },
       removeQueued: { message in
-        guard let id = Int(message.id) else { return }
-        composer.removeQueued(id)
-        drain()
+        if let id = Int(message.id) {
+          composer.removeQueued(id)
+          drain()
+        }
       },
       moveQueued: { composer.moveQueued(fromOffsets: $0, toOffset: $1) },
       recallPrevious: recall(prompts),
@@ -145,18 +142,19 @@ enum ComposerAdapter {
       isRunning() && composer.submitDraftToHarness(queueAfterTurn: $0 == .queue)
     }
     extras.startHarnessQueue = asyncAction(composer.startNativeQueue)
-    extras.restoreUnsent = composer.restoreUnsent
-    extras.history = history(composer, prompts: prompts)
-    extras.stagePastedText = composer.stagePastedText
-    extras.attachMention = composer.addMention
+    (extras.restoreUnsent, extras.stagePastedText) = (
+      composer.restoreUnsent, composer.stagePastedText
+    )
+    (extras.history, extras.attachMention) = (
+      history(composer, prompts: prompts), composer.addMention
+    )
     extras.setMentionRemoval(composer.removeMention)
     extras.quotes = ComposerQuoteActions(
       remove: { composer.removeQuote(at: $0) },
       editLead: { composer.editQuoteLead(at: $0, text: $1) })
     extras.setSmartRouting = asyncAction(composer.setSmartRouting)
     extras.replaceDraftWithEdit = composer.replaceDraftWithEdit
-    extras.keepDraftOverEdit = composer.keepDraftOverEdit
-    extras.liveness.checkAgain = reconnect
+    (extras.keepDraftOverEdit, extras.liveness.checkAgain) = (composer.keepDraftOverEdit, reconnect)
     return extras
   }
   static func availability(_ store: ConversationStore) -> ComposerAvailability {
@@ -262,7 +260,6 @@ enum ComposerAdapter {
     }
   }
 
-  // MARK: - Configuration
   static func configuration(
     _ composer: ComposerStore, settings: OmnigentCoreFFI.SessionSettings?
   ) -> ComposerConfiguration? {
@@ -341,7 +338,6 @@ enum ComposerAdapter {
     return configuration
   }
 
-  // MARK: - MCP Panel
   static func mcpPanel(_ store: ConversationStore, server: ConnectedServer?)
     -> McpServersPanelState?
   {
@@ -376,7 +372,13 @@ enum ComposerAdapter {
     var state = McpServersPanelState.Row(
       id: row.key, name: row.name, detail: row.description, symbol: mcpSymbol(row))
     if let account = row.account {
-      state.account = (live == nil ? "" : "Account: ") + mcpAccountLabel(account)
+      let label =
+        switch account {
+        case .connected: "Connected"
+        case .signInRequired: "Sign-in required"
+        case .unavailable: "Not available to your account"
+        }
+      state.account = (live == nil ? "" : "Account: ") + label
       state.accountTone = account == .signInRequired ? .warning : .secondary
     }
     if let live {
@@ -449,13 +451,6 @@ enum ComposerAdapter {
     let connected = row.live.map { $0.status == "connected" } ?? (row.account == .connected)
     return connected ? .connected : .idle
   }
-  private static func mcpAccountLabel(_ account: McpAccount) -> String {
-    switch account {
-    case .connected: "Connected"
-    case .signInRequired: "Sign-in required"
-    case .unavailable: "Not available to your account"
-    }
-  }
   private static func mcpLiveLabel(_ live: McpLiveState) -> String {
     let label =
       switch live.status {
@@ -471,18 +466,16 @@ enum ComposerAdapter {
     return "\(label): \(error)"
   }
 
-  // MARK: - Quick Answer & Usage & Connection
   static func quickAnswer(_ store: ConversationStore) -> ComposerQuickAnswer? {
     guard let section = store.sections.first(where: { $0.id == "quick-answer" }) else {
       return nil
     }
-    func detail(_ id: String) -> String? { section.details.first { $0.id == id }?.text }
-    let question = detail("question") ?? section.summary
-    let answer = detail("answer") ?? ""
+    let question = section.detail("question") ?? section.summary
+    let answer = section.detail("answer") ?? ""
     let key = ComposerStore.quickAnswerKey(question: question, answer: answer)
     guard key != store.composer.dismissedQuickAnswer else { return nil }
     return ComposerQuickAnswer(
-      question: question, answer: answer, isTruncated: detail("truncated") != nil)
+      question: question, answer: answer, isTruncated: section.detail("truncated") != nil)
   }
   static func dismissQuickAnswer(_ store: ConversationStore) -> @MainActor () -> Void {
     {
@@ -496,11 +489,9 @@ enum ComposerAdapter {
     return min(1, max(0, Double(tokens.used) / Double(tokens.window)))
   }
   static func contextTokens(_ sections: [OmnigentCoreFFI.EventSection]) -> ContextTokens? {
-    guard let usage = sections.first(where: { $0.id == "usage" }) else { return nil }
-    func value(_ id: String) -> Double? {
-      usage.details.first { $0.id == id }.flatMap { Double($0.text) }
-    }
-    guard let tokens = value("context_tokens"), let window = value("context_window"),
+    guard let usage = sections.first(where: { $0.id == "usage" }),
+      let tokens = usage.detail("context_tokens").flatMap(Double.init),
+      let window = usage.detail("context_window").flatMap(Double.init),
       tokens.isFinite, window.isFinite, window > 0
     else { return nil }
     return ContextTokens(used: count(tokens), window: count(window))
@@ -510,7 +501,7 @@ enum ComposerAdapter {
     return rounded >= 0x1p63 ? .max : (rounded < -0x1p63 ? .min : Int(rounded))
   }
   static func modelInUse(_ sections: [OmnigentCoreFFI.EventSection]) -> String? {
-    sections.first { $0.id == "usage" }?.details.first { $0.id == "model_in_use" }?.text
+    sections.first { $0.id == "usage" }?.detail("model_in_use")
   }
   static func connection(_ store: ConversationStore) -> ComposerConnectionNotice? {
     guard !store.isClosed, store.supersededBy == nil,
@@ -545,11 +536,10 @@ enum ConnectionReason {
     }
   }
   private static func innermost(_ message: String) -> String {
-    let parts = message.components(separatedBy: ": ")
-    return parts.last { !$0.trimmingCharacters(in: .whitespaces).isEmpty } ?? message
+    message.components(separatedBy: ": ").last { !$0.trimmedText.isEmpty } ?? message
   }
   private static func sentence(_ text: String) -> String {
-    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    let trimmed = text.trimmedText
     guard let first = trimmed.first else { return trimmed }
     let capitalized = first.uppercased() + trimmed.dropFirst()
     return [".", "!", "?", ")"].contains { capitalized.hasSuffix($0) }

@@ -1,29 +1,21 @@
-//! The client core: one object per server connection that owns the session state and performs
-//! every REST call through the host's [`HttpTransport`].
-//!
-//! Port of `NativeLab`'s `LocalServerSessionClient` actor (REST half). [`ClientCore`] holds:
-//!
-//! - the [`HostedConnection`] (identity confirmation, `401` ends it);
-//! - the cached [`SessionSummary`] of every session it has read, with per-session metadata
-//!   epochs so a slow read never rolls back newer metadata from an event or a list row;
-//! - the session whose live stream is open and hydrated (sends require it);
-//! - the [`SubmissionLedger`] and the [`AttachmentDraftStore`] that gate every message send;
-//! - the [`IntentLedger`] of list-row edits that show before the server answers.
-//!
-//! Every method takes `&self`; state sits behind a mutex that is never held across an `.await`,
-//! so a disconnect can land while a request is in flight and the late result is discarded.
-//! Changes are reported to [`ClientListener`]s as granular [`ClientEvent`]s, after the lock is
-//! released.
-//!
-//! The operations are grouped by file: [`sessions`] (list, inventory, organisation), [`items`]
-//! (history and conversation pages), [`events`] (send, interrupt, resolve, changed files,
-//! uploads), [`create`] (catalog and creation), [`fork`] (fork and start) and [`configure`]
-//! (model, effort and harness).
+//! Client core owning session state and REST operations over [`HttpTransport`].
 
 #![allow(
     clippy::significant_drop_tightening,
     reason = "each operation applies its state changes under one guard so they land atomically"
 )]
+#![allow(
+    clippy::future_not_send,
+    reason = "Send-ness follows the host transport; WASM transports are !Send by design"
+)]
+
+macro_rules! dispatched {
+    ($this:expr, { $($body:tt)* }) => {{
+        let result = async { $($body)* }.await;
+        $this.dispatch();
+        result
+    }};
+}
 
 pub mod agent_costs;
 pub mod agent_info;
@@ -130,148 +122,116 @@ use crate::server_url;
 /// Host policy for the core.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CoreConfig {
-    /// Accept `http://` server URLs. Schemeless loopback input then defaults to http.
+    /// Whether to accept `http://` server URLs.
     pub allows_insecure_http: bool,
 }
 
-/// A change the UI should apply. Events arrive in order, after the operation that caused them
-/// has updated the core's state.
+/// UI change event emitted in order after state updates.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ClientEvent {
-    /// The connection opened or ended. After `false`, every request fails `NotConnected` until
-    /// the next connect.
+    /// Connection state changed.
     ConnectionChanged {
-        /// Whether the core is connected now.
+        /// Whether connected now.
         connected: bool,
     },
-    /// These summaries are new or changed.
+    /// Added or updated session summaries.
     SessionsChanged {
-        /// The summaries, in the order they were read.
+        /// Summaries in read order.
         sessions: Vec<SessionSummary>,
     },
-    /// These sessions were deleted or lost access.
+    /// Deleted or inaccessible sessions.
     SessionsRemoved {
-        /// The ids.
+        /// Removed session ids.
         ids: Vec<String>,
     },
-    /// The session list may be stale; refetch the inventory when convenient.
+    /// Session list may be stale; refetch inventory when convenient.
     InventoryInvalidated,
-    /// A write may have changed this session's transcript or metadata: re-hydrate it if it is
-    /// open.
+    /// Re-hydrate this session if open.
     HydrationRequested {
-        /// The session.
+        /// Target session id.
         session_id: String,
     },
-    /// The changed-files section of the open session has new contents.
+    /// Updated changed-files section for an open session.
     ChangedFiles {
-        /// The session.
+        /// Target session id.
         session_id: String,
-        /// The environment, for example `default`.
+        /// Environment id (e.g. `default`).
         environment_id: String,
-        /// The entries, or why they are unavailable.
+        /// Loaded entries or unavailability message.
         update: ChangedFilesUpdate,
     },
-    /// For the host, not the UI: call [`ClientCore::intent_timer_elapsed`] with `timer` after
-    /// [`IntentTimer::delay_ms`]. Without it an accepted edit masks its field until a server
-    /// row agrees, and an edit lost with the link waits for the link without limit.
+    /// Host timer request; call [`ClientCore::intent_timer_elapsed`] after [`IntentTimer::delay_ms`].
     IntentTimerRequested {
-        /// The timer.
+        /// Requested timer.
         timer: IntentTimer,
     },
-    /// A message to this session is being sent: if it is open and idle, show it working until
-    /// the server reports the turn, [`Self::TurnExpectationEnded`] names this expectation, or
-    /// [`crate::reconcile::TURN_EXPECTATION_MS`] passes.
+    /// Outgoing message expects a turn on this session.
     TurnExpected {
-        /// The session.
+        /// Target session id.
         session_id: String,
-        /// Identifies this send's expectation.
+        /// Expectation identifier.
         expectation: u64,
     },
-    /// The send behind `expectation` was not accepted: stop showing the turn it expected.
+    /// Expected turn was not accepted.
     TurnExpectationEnded {
-        /// The session.
+        /// Target session id.
         session_id: String,
-        /// From [`Self::TurnExpected`].
+        /// Matching [`Self::TurnExpected`] identifier.
         expectation: u64,
     },
 }
 
-/// Receives [`ClientEvent`]s. Called outside the core's lock, on the thread that ran the
-/// operation; implementations must not block.
+/// Non-blocking listener for [`ClientEvent`]s.
 pub trait ClientListener: Send + Sync {
-    /// One event.
+    /// Handles one event.
     fn on_event(&self, event: ClientEvent);
 }
 
-/// Identifies one [`ClientCore::subscribe`] registration.
+/// Registration identifier from [`ClientCore::subscribe`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct SubscriptionId(u64);
 
 impl SubscriptionId {
-    /// The raw id, for FFI mirrors.
+    /// Raw id for FFI mirrors.
     #[must_use]
     pub const fn get(self) -> u64 {
         self.0
     }
 }
 
-/// Everything the core knows about the connected server. Reset on connect and disconnect.
 #[derive(Debug, Default)]
 struct State {
     connection: Option<HostedConnection>,
     connected: Option<ConnectedServer>,
-    /// Only the most recent explicit capability refresh may change the connected protocol.
     server_pages_reads: u64,
     info_read: std::sync::Weak<requests::InfoRead>,
     bearer_revision: u64,
-    /// Bumped by every connect and disconnect; results from an older epoch are discarded.
     epoch: u64,
     summaries: BTreeMap<String, SessionSummary>,
-    /// Bumped whenever a session's metadata may have changed under an in-flight read.
     metadata_epochs: BTreeMap<String, u64>,
-    /// A list response started before this epoch cannot restore the removed row.
     removal_epochs: BTreeMap<String, u64>,
     metadata_revision: u64,
-    /// Conversation-page revision counter.
     revision: u64,
-    /// Sessions whose stream is open and hydrated; a window's tabs keep several open.
     live_sessions: BTreeSet<String>,
-    /// Sessions created here whose first message the server has not taken yet. Their machine
-    /// may still be starting (a new sandbox), so a message to them is the server's to hold.
     awaiting_first_message: BTreeSet<String>,
-    /// Sessions created here that no list page has shown yet. A list read that began before
-    /// the create was answered does not have them, and must not take their rows away.
     unlisted_creations: BTreeSet<String>,
-    /// What a session created here is called until the server names it: its first message, cut
-    /// as the server cuts the title it seeds once the message is stored (the web does the same).
     first_message_titles: BTreeMap<String, String>,
     configuration_mutations: BTreeSet<String>,
     changed_files: BTreeMap<(String, String), ChangedFilesFetch>,
     ledger: SubmissionLedger,
     send_receipts: BTreeMap<DraftKey, send_receipts::SendReceipt>,
-    /// List-row edits that have not settled. They belong to the scope, as the ledger does.
     intents: IntentLedger,
-    /// The host reports its live link to the server, so a link that returns will be heard of.
     link_watched: bool,
-    /// The host reported its live link to the server down: list-row edits are refused.
     link_down: bool,
-    /// How often the live link has returned; a write lost with it goes again after the next.
     link_returns: u64,
     drafts: AttachmentDraftStore,
-    /// Which files the server delivers as files, from the last `/v1/info` read; the default
-    /// extensions until one is read.
     attachment_policy: FilesystemAttachments,
     composer: BTreeMap<(String, String), String>,
-    /// The last [`ClientEvent::TurnExpected`] id handed out.
     turn_expectations: u64,
     events: Vec<ClientEvent>,
-    /// Where sessions run, for replica routing on host-sharded servers.
     routing: routing::ReplicaRouting,
-    /// Side chats seen so far: they belong to their session's tab, never the session list.
     side_chats: BTreeSet<String>,
-    /// Each open session's stream events, for the execution logs' live view.
     stream_logs: BTreeMap<String, stream_log::StreamLog>,
-    /// The user turned off automatic session titles (a device preference, kept across connects).
     background_titles_off: bool,
     workspace_pull_requests: workspace_pull_requests::PageRoutes,
 }
@@ -283,8 +243,6 @@ struct ChangedFilesFetch {
 }
 
 impl State {
-    /// Forgets everything tied to the previous connection. Delivery state (the ledgers and
-    /// drafts) belongs to the scope and session, so it survives a reconnect.
     fn reset_connection_state(&mut self) {
         self.epoch = self.epoch.wrapping_add(1);
         self.connected = None;
@@ -306,7 +264,6 @@ impl State {
         self.attachment_policy = FilesystemAttachments::default();
     }
 
-    /// The send behind `expectation` was not accepted: the conversation stops showing its turn.
     fn end_turn_expectation(&mut self, session_id: &str, expectation: u64) {
         self.events.push(ClientEvent::TurnExpectationEnded {
             session_id: session_id.to_owned(),
@@ -314,9 +271,6 @@ impl State {
         });
     }
 
-    /// The queued events as the UI gets them. List changes carry what the list shows: side
-    /// chats are dropped (the server's `GET /v1/sessions` leaves them out, but its updates
-    /// stream and per-session reads do not), and every row goes through [`Self::shown_rows`].
     fn take_events(&mut self) -> Vec<ClientEvent> {
         let mut events = std::mem::take(&mut self.events);
         if self.side_chats.is_empty() && self.intents.is_empty() {
@@ -334,7 +288,6 @@ impl State {
         events
     }
 
-    /// Whether the connected server shards replicas by host (a Databricks workspace).
     fn routes_by_host(&self) -> bool {
         self.connection
             .as_ref()
@@ -364,11 +317,7 @@ impl State {
         self.drop_intents(id);
     }
 
-    /// Stamps `summary` with the next metadata revision, bumping the session's metadata epoch
-    /// when anything that gates a write changed.
     fn record_summary(&mut self, mut summary: SessionSummary) -> SessionSummary {
-        // A session created here goes by its first message until the server (or the user)
-        // names it; every row of it passes through here on its way to the cache.
         if let Some(title) = self.first_message_titles.get(&summary.id) {
             if summary.title == crate::reconcile::UNTITLED_SESSION {
                 summary.title.clone_from(title);
@@ -394,19 +343,16 @@ impl State {
         self.summaries.insert(summary.id.clone(), summary.clone());
     }
 
-    /// The delivery scope (server plus account) of the current connection.
     fn scope(&self) -> Result<String, SessionError> {
         self.scope_id().ok_or(SessionError::NotConnected)
     }
 
-    /// [`Self::scope`], `None` when not connected.
     fn scope_id(&self) -> Option<String> {
         self.connected
             .as_ref()
             .map(|server| server.scope.account_id())
     }
 
-    /// A `401` (or an auth-required transport failure) ends the connection.
     fn authentication_failed(&mut self) {
         if let Some(connection) = self.connection.as_mut() {
             connection.disconnect();
@@ -417,7 +363,7 @@ impl State {
     }
 }
 
-/// The client core, generic over the host transport.
+/// Client core generic over the host transport.
 #[derive(Debug)]
 pub struct ClientCore<T> {
     transport: T,
@@ -425,13 +371,10 @@ pub struct ClientCore<T> {
     submission_seed: Option<u64>,
     state: Mutex<State>,
     listeners: Mutex<Listeners>,
-    /// The device's IANA time zone, sent with session creates (see [`TIMEZONE_HEADER`]).
     timezone: Mutex<Option<String>>,
     native_browser_relay: Mutex<Option<bool>>,
 }
 
-/// The header a session create carries so schedules the server makes for the caller (Omni
-/// Advisor's) follow the caller's time zone, as the web sends it.
 const TIMEZONE_HEADER: &str = "X-Omnigent-Timezone";
 
 #[derive(Default)]
@@ -456,7 +399,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl<T: HttpTransport> ClientCore<T> {
-    /// A core that sends through `transport`.
+    /// Creates a core using `transport`.
     pub fn new(transport: T, config: CoreConfig) -> Self {
         Self {
             transport,
@@ -469,20 +412,19 @@ impl<T: HttpTransport> ClientCore<T> {
         }
     }
 
-    /// Gives outgoing user messages a stable server id using a random per-client prefix.
+    /// Sets a random per-client seed for stable outgoing message ids.
     #[must_use]
     pub const fn with_submission_seed(mut self, seed: u64) -> Self {
         self.submission_seed = Some(seed);
         self
     }
 
-    /// The policy this core was created with.
+    /// Policy this core was created with.
     pub const fn config(&self) -> CoreConfig {
         self.config
     }
 
-    /// Sets the device's IANA time zone (`Europe/Paris`) that session creates carry; `None`, or a
-    /// name with characters no zone has, sends none and the server uses UTC.
+    /// Sets the device IANA time zone sent with session creates.
     pub fn set_timezone(&self, timezone: Option<&str>) {
         let valid = timezone.filter(|zone| {
             !zone.is_empty()
@@ -494,26 +436,20 @@ impl<T: HttpTransport> ClientCore<T> {
         *lock(&self.timezone) = valid.map(str::to_owned);
     }
 
-    /// The time zone session creates carry, if any.
+    /// Time zone sent with session creates, if any.
     pub fn timezone(&self) -> Option<String> {
         lock(&self.timezone).clone()
     }
 
-    /// The host transport.
+    /// Host transport.
     pub const fn transport(&self) -> &T {
         &self.transport
     }
 
-    /// Normalizes `server_url` and reads the server's manifest.
+    /// Normalizes `server_url` and reads the server manifest.
     ///
     /// # Errors
-    ///
-    /// [`CoreError::InvalidUrl`] before any request, [`CoreError::Transport`] when the host fails,
-    /// and see [`discovery_from_response`] for the rest.
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
+    /// Returns [`CoreError`] on invalid URL, transport, or manifest failure.
     pub async fn discover_server(&self, server_url: &str) -> Result<ServerDiscovery, CoreError> {
         let url = server_url::normalize(server_url, self.config.allows_insecure_http).map_err(
             |error| CoreError::InvalidUrl {
@@ -524,7 +460,7 @@ impl<T: HttpTransport> ClientCore<T> {
         discovery_from_response(&url, &response)
     }
 
-    /// Registers `listener` for every later [`ClientEvent`].
+    /// Registers `listener` for future [`ClientEvent`]s.
     pub fn subscribe(&self, listener: Arc<dyn ClientListener>) -> SubscriptionId {
         let mut listeners = lock(&self.listeners);
         let id = SubscriptionId(listeners.next_id);
@@ -533,7 +469,7 @@ impl<T: HttpTransport> ClientCore<T> {
         id
     }
 
-    /// Removes a registration. Returns whether it existed.
+    /// Removes a registration and returns whether it existed.
     pub fn unsubscribe(&self, id: SubscriptionId) -> bool {
         let mut listeners = lock(&self.listeners);
         let before = listeners.entries.len();
@@ -541,12 +477,11 @@ impl<T: HttpTransport> ClientCore<T> {
         listeners.entries.len() != before
     }
 
-    /// How many listeners are registered.
+    /// Count of registered listeners.
     pub fn listener_count(&self) -> usize {
         lock(&self.listeners).entries.len()
     }
 
-    /// Delivers queued events to every listener, outside the state lock.
     fn dispatch(&self) {
         let events = lock(&self.state).take_events();
         if events.is_empty() {
@@ -564,19 +499,10 @@ impl<T: HttpTransport> ClientCore<T> {
         }
     }
 
-    /// Runs discovery and identity confirmation for a new connection, replacing any previous
-    /// one (credentials and identity are fixed per connection; switch accounts this way).
+    /// Connects and confirms identity, replacing any previous connection.
     ///
     /// # Errors
-    ///
-    /// [`SessionError::Auth`] with the [`HostedAuthError`](crate::auth::errors::HostedAuthError)
-    /// (transport failures map to [`SessionError::Transport`] and
-    /// [`SessionError::Cancelled`]); [`SessionError::NotConnected`] when another connect or a
-    /// disconnect superseded this one while it ran.
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
+    /// Returns auth, transport, cancellation, or superseded-connection errors.
     pub async fn connect(
         &self,
         endpoint: ServerEndpoint,
@@ -587,16 +513,10 @@ impl<T: HttpTransport> ClientCore<T> {
             .await
     }
 
-    /// As [`Self::connect`], with the server's `/v1/info` when the caller read it a moment ago,
-    /// which saves the connect that round trip.
+    /// Connects using a recently fetched `/v1/info` body to avoid an extra round trip.
     ///
     /// # Errors
-    ///
-    /// As [`Self::connect`].
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
+    /// Returns the same errors as [`Self::connect`].
     pub async fn connect_knowing(
         &self,
         endpoint: ServerEndpoint,
@@ -610,17 +530,10 @@ impl<T: HttpTransport> ClientCore<T> {
         result
     }
 
-    /// Reconnects with the current connection's credentials; the identity confirmed earlier
-    /// stays pinned.
+    /// Reconnects with the current connection credentials and pinned identity.
     ///
     /// # Errors
-    ///
-    /// [`SessionError::NotConnected`] when there was never a connection, then as
-    /// [`Self::connect`].
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
+    /// Returns [`SessionError::NotConnected`] if never connected, then as [`Self::connect`].
     pub async fn reconnect(&self) -> Result<ConnectedServer, SessionError> {
         let connection = lock(&self.state)
             .connection
@@ -631,10 +544,6 @@ impl<T: HttpTransport> ClientCore<T> {
         result
     }
 
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     async fn run_connect(
         &self,
         mut connection: HostedConnection,
@@ -666,8 +575,7 @@ impl<T: HttpTransport> ClientCore<T> {
         Ok(server)
     }
 
-    /// Ends the connection. In-flight reads then fail [`SessionError::NotConnected`] and
-    /// in-flight writes [`SessionError::DeliveryUncertain`].
+    /// Ends the current connection and clears connection-scoped state.
     pub fn disconnect(&self) {
         {
             let mut state = lock(&self.state);
@@ -685,16 +593,10 @@ impl<T: HttpTransport> ClientCore<T> {
         self.dispatch();
     }
 
-    /// Replaces the connection's bearer with a renewed one for the same identity (an OIDC or
-    /// Databricks token refresh), without a reconnect: cached sessions, metadata epochs and the
-    /// live session stay, and requests prepared from now on carry `bearer`.
+    /// Replaces the bearer token for the active connection without reconnecting.
     ///
     /// # Errors
-    ///
-    /// [`SessionError::NotConnected`] while disconnected; [`SessionError::Auth`] with
-    /// [`HostedAuthError::UnsupportedAuthentication`](crate::auth::errors::HostedAuthError) for a
-    /// connection without a bearer, or [`HostedAuthError::Unauthorized`](crate::auth::errors::HostedAuthError)
-    /// for a bearer that cannot be sent.
+    /// Returns [`SessionError::NotConnected`] or [`SessionError::Auth`] on invalid bearer use.
     pub fn rotate_bearer(&self, bearer: SecretString) -> Result<(), SessionError> {
         let mut state = lock(&self.state);
         let connection = state
@@ -713,31 +615,26 @@ impl<T: HttpTransport> ClientCore<T> {
         lock(&self.state).is_connected()
     }
 
-    /// What the last successful connect confirmed, while still connected.
+    /// Last confirmed server info while connected.
     pub fn connected_server(&self) -> Option<ConnectedServer> {
         lock(&self.state).connected.clone()
     }
 
-    /// Which files the server delivers to the agent as files, from the last `/v1/info` read
-    /// (the composer's command options or the new-session catalog); the default extensions
-    /// until one is read.
+    /// Filesystem attachment policy from the last `/v1/info` read.
     pub fn attachment_policy(&self) -> FilesystemAttachments {
         lock(&self.state).attachment_policy.clone()
     }
 
-    /// Keeps the filesystem attachment policy of a `/v1/info` body just read on this connection
-    /// (a read from an earlier connection fails before it gets here).
     pub(crate) fn record_attachment_policy(&self, info: &serde_json::Value) {
         lock(&self.state).attachment_policy = FilesystemAttachments::from_info(info);
     }
 
-    /// The cached summary of `session_id`.
+    /// Cached summary for `session_id`.
     pub fn cached_summary(&self, session_id: &str) -> Option<SessionSummary> {
         lock(&self.state).summaries.get(session_id).cloned()
     }
 
-    /// The rows of `ids`, in order, as the list shows them now: their cached summaries with any
-    /// pending edit applied. An id without one, or whose row an edit hides, is left out.
+    /// Shown summaries for `ids` in order, with pending edits applied.
     pub fn shown_summaries(&self, ids: &[String]) -> Vec<SessionSummary> {
         let state = lock(&self.state);
         let rows = ids
@@ -747,14 +644,12 @@ impl<T: HttpTransport> ClientCore<T> {
         state.shown_rows(rows)
     }
 
-    /// Every cached summary, by id.
+    /// All cached summaries.
     pub fn cached_summaries(&self) -> Vec<SessionSummary> {
         lock(&self.state).summaries.values().cloned().collect()
     }
 
-    /// Marks whether `session_id`'s live stream is open and hydrated. The stream driver marks it
-    /// after `Ready` and a successful snapshot, and unmarks it when the stream stops; message
-    /// sends and configuration changes require it.
+    /// Marks whether `session_id` has an open, hydrated live stream.
     pub fn set_live_session(&self, session_id: &str, live: bool) {
         let mut state = lock(&self.state);
         if live {
@@ -764,12 +659,12 @@ impl<T: HttpTransport> ClientCore<T> {
         }
     }
 
-    /// Unmarks every session, for example when every stream stops.
+    /// Clears all live session markers.
     pub fn clear_live_sessions(&self) {
         lock(&self.state).live_sessions.clear();
     }
 
-    /// Whether `session_id`'s live stream is open and hydrated.
+    /// Whether `session_id` has an open, hydrated live stream.
     pub fn is_live_session(&self, session_id: &str) -> bool {
         lock(&self.state).live_sessions.contains(session_id)
     }

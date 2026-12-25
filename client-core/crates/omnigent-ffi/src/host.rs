@@ -9,7 +9,7 @@ pub use omnigent_core::auth::{SecureStoreError, SecureStoreKey};
 pub use omnigent_core::http::{HttpHeader, HttpRequest, HttpResponse, TransportError};
 pub use omnigent_core::realtime::SocketMessage;
 
-use crate::macros::debug_name;
+use crate::macros::{debug_name, export_impl, ffi_enums};
 
 /// Sends one HTTP request and returns its final response without following redirects.
 #[uniffi::export(with_foreign)]
@@ -19,19 +19,17 @@ pub trait HttpTransport: Send + Sync {
     async fn send(&self, request: HttpRequest) -> Result<HttpResponse, TransportError>;
 }
 
-/// Why a stream or socket failed without an HTTP response.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
-#[allow(
-    missing_docs,
-    reason = "variants mirror transport connection failure kinds"
-)]
-pub enum ConnectionFailure {
-    Offline { message: String },
-    Timeout { message: String },
-    Cancelled,
-    Tls { message: String },
-    Other { message: String },
-    AuthenticationRequired { message: String },
+ffi_enums! {
+    /// Why a stream or socket failed without an HTTP response.
+    pub enum ConnectionFailure {
+        Offline { message: String }, Timeout { message: String }, Cancelled,
+        Tls { message: String }, Other { message: String }, AuthenticationRequired { message: String },
+    }
+    /// How a WebSocket connection ended.
+    pub enum SocketEnd {
+        Closed { code: u16, reason: String }, HandshakeRejected { status: u16 },
+        Failed { failure: ConnectionFailure },
+    }
 }
 
 /// Opens event-stream requests whose body is pushed into a [`ByteSink`].
@@ -116,16 +114,15 @@ impl CoreTask {
     }
 }
 
-#[uniffi::export]
-impl CoreTask {
+export_impl!(CoreTask {
     /// Runs the work; subsequent calls return immediately.
-    pub async fn run(&self) {
-        let future = crate::engine::lock(&self.future).take();
+    async fn run() -> () => |this| {
+        let future = crate::engine::lock(&this.future).take();
         if let Some(future) = future {
             future.await;
         }
-    }
-}
+    };
+});
 
 /// Host secure storage for credentials.
 #[uniffi::export(with_foreign)]
@@ -235,37 +232,16 @@ impl ByteSink {
     }
 }
 
-#[uniffi::export]
-impl ByteSink {
+export_impl!(ByteSink {
     /// Delivers the response status and headers.
-    pub fn response(&self, status: u16, headers: Vec<HttpHeader>) {
-        (self.deliver)(SinkEvent::Response(core::realtime::StreamResponseHead {
-            status,
-            headers,
-        }));
-    }
-
+    fn response(status: u16, headers: Vec<HttpHeader>) -> () => |this|
+        (this.deliver)(SinkEvent::Response(core::realtime::StreamResponseHead { status, headers }));
     /// Delivers body bytes as received.
-    pub fn chunk(&self, bytes: Vec<u8>) {
-        (self.deliver)(SinkEvent::Chunk(bytes));
-    }
-
+    fn chunk(bytes: Vec<u8>) -> () => |this| (this.deliver)(SinkEvent::Chunk(bytes));
     /// Delivers stream completion or failure.
-    pub fn finish(&self, failure: Option<ConnectionFailure>) {
-        (self.deliver)(SinkEvent::Finished(
-            failure.map_or(Ok(()), |f| Err(f.into())),
-        ));
-    }
-}
-
-/// How a WebSocket connection ended.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
-#[allow(missing_docs, reason = "variants mirror socket termination causes")]
-pub enum SocketEnd {
-    Closed { code: u16, reason: String },
-    HandshakeRejected { status: u16 },
-    Failed { failure: ConnectionFailure },
-}
+    fn finish(failure: Option<ConnectionFailure>) -> () => |this|
+        (this.deliver)(SinkEvent::Finished(failure.map_or(Ok(()), |f| Err(f.into()))));
+});
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum SocketEvent {
@@ -288,23 +264,14 @@ impl MessageSink {
     }
 }
 
-#[uniffi::export]
-impl MessageSink {
+export_impl!(MessageSink {
     /// Delivers the completed 101 handshake.
-    pub fn opened(&self) {
-        (self.deliver)(SocketEvent::Opened);
-    }
-
+    fn opened() -> () => |this| (this.deliver)(SocketEvent::Opened);
     /// Delivers one inbound data frame.
-    pub fn message(&self, message: SocketMessage) {
-        (self.deliver)(SocketEvent::Message(message));
-    }
-
+    fn message(message: SocketMessage) -> () => |this| (this.deliver)(SocketEvent::Message(message));
     /// Delivers socket termination.
-    pub fn ended(&self, end: SocketEnd) {
-        (self.deliver)(SocketEvent::Ended(end.into()));
-    }
-}
+    fn ended(end: SocketEnd) -> () => |this| (this.deliver)(SocketEvent::Ended(end.into()));
+});
 
 impl From<ConnectionFailure> for core::realtime::ConnectionFailure {
     fn from(failure: ConnectionFailure) -> Self {

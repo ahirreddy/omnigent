@@ -1,13 +1,4 @@
 //! Databricks workspace OAuth, token management, and org routing.
-//!
-//! Port of the web/ios Databricks sign-in (`web/ios/Omnigent/Databricks*.swift`, documented in
-//! `web/ios/docs/databricks-oauth.md`) and the `NativeLab` org-routing tests. Everything here is sans-IO:
-//! requests are [`crate::http::HttpRequest`]s for the host transport, secure storage goes through
-//! the shared [`crate::auth::SecureStore`] key/record contract, randomness comes from
-//! [`crate::auth::EntropySource`], and time arrives as `now_ms`.
-//!
-//! The host keeps the OS pieces: presenting the sign-in browser (`ASWebAuthenticationSession`),
-//! Keychain item attributes, `WebKit` cookie stores, and persisting the sign-out marker list.
 pub mod attempt;
 pub mod bootstrap;
 pub mod client;

@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import OmnigentCoreFFI
 import OmnigentPlatform
@@ -23,7 +24,6 @@ struct CLIOutputText {
   let text: String
   let isStreaming: Bool
   var linkedText: LinkedChatText?
-
   func makeView(in context: NativeViewContext) -> NativeView {
     switch context.transcriptAppearance.outputRendering {
     case .plain:
@@ -40,7 +40,6 @@ struct CLIOutputText {
       return NativeStack(.vertical, views: [body, Self.cursor(in: context)])
     }
   }
-
   static func cursor(in context: NativeViewContext) -> NativeView {
     contentLabel(
       CLICursor.glyph, font: context.cliFont(),
@@ -51,7 +50,6 @@ struct CLIOutputText {
 struct CLIUserBand: Equatable {
   let row: Row
   let decoration: MessageDecoration
-
   func makeView(in context: NativeViewContext) -> NativeView {
     let awaiting = row.awaitingAgentSince != nil
     let host = MessageActionsHost(
@@ -86,7 +84,6 @@ struct CLIUserBand: Equatable {
     host.describeContent(speaker)
     return host.named("message-\(row.id)")
   }
-
   private func originContent(_ session: String, in context: NativeViewContext) -> NativeView {
     let expanded = RowDisclosure(context).binding(SessionOrigin.disclosureKey(row.id))
     return ObservedContent(
@@ -106,7 +103,6 @@ struct CLIUserBand: Equatable {
           .vertical, spacing: Theme.Spacing.small, views: [header, prompt(in: context)])
       })
   }
-
   private func prompt(in context: NativeViewContext) -> NativeView {
     CLIUserText(
       text: UserPrompt.source(row), references: decoration.promptReferences,
@@ -114,7 +110,6 @@ struct CLIUserBand: Equatable {
         && QuestionReplyMarkdown.text(row.questionReplies) == nil
     ).makeView(in: context)
   }
-
   private var speaker: String {
     if row.originSessionId != nil { return "Another session said" }
     return decoration.showsAvatar ? "\(row.author ?? "Someone") said" : "You said"
@@ -124,7 +119,6 @@ struct CLIUserBand: Equatable {
 struct CLIAssistantBlock: Equatable {
   let row: Row
   let decoration: MessageDecoration
-
   func makeView(in context: NativeViewContext) -> NativeView {
     MessageActionsHost(row: row, pinned: false, showsOnTouch: decoration.showsActions, in: context)
     { values, focus in
@@ -165,7 +159,6 @@ private func appendMessageDetails(_ row: Row, to stack: NativeStack, in context:
 
 struct CLIInterruptedLine {
   let rowID: String
-
   func makeView(in context: NativeViewContext) -> NativeView {
     let label = contentLabel(
       "⎿ Interrupted", font: context.cliFont(), color: context.cliPalette.dim.color)
@@ -174,14 +167,9 @@ struct CLIInterruptedLine {
   }
 }
 
-// MARK: - CLITranscriptRows
-
-/// One block of the CLI transcript: the folded segments, plus a "Worked for" footer under each
-/// settled turn, where the Codex CLI puts it.
 nonisolated enum CLIBlock: Hashable, Sendable, Identifiable {
   case segment(TurnSegment)
   case footer(id: String, text: String)
-
   var id: String {
     switch self {
     case .segment(let segment): segment.id
@@ -191,16 +179,12 @@ nonisolated enum CLIBlock: Hashable, Sendable, Identifiable {
 }
 
 nonisolated enum CLILayout {
-  /// Adds a footer after each settled turn (the segments between user messages) that reports a
-  /// duration or a time. The live turn has none; its working line shows instead.
-  /// `closesLastTurn` settles the last turn too: the segments end before a user message.
   static func blocks(
     _ segments: [TurnSegment], durations: [String: TimeInterval], timestamps: [String: Date],
     isRunning: Bool, closesLastTurn: Bool = false, now: Date = Date()
   ) -> [CLIBlock] {
     var blocks: [CLIBlock] = []
     var turn: [TurnSegment] = []
-
     func flush(isLast: Bool) {
       guard !turn.isEmpty else { return }
       blocks += turn.map(CLIBlock.segment)
@@ -212,7 +196,6 @@ nonisolated enum CLILayout {
       }
       turn.removeAll(keepingCapacity: true)
     }
-
     for segment in segments {
       if segment.isTurnBoundary {
         flush(isLast: false)
@@ -224,8 +207,6 @@ nonisolated enum CLILayout {
     flush(isLast: !closesLastTurn)
     return blocks
   }
-
-  /// "Worked for 12s • 9:47 PM", "Worked for 12s" or the time alone.
   static func footer(
     _ turn: [TurnSegment], durations: [String: TimeInterval], timestamps: [String: Date],
     now: Date
@@ -249,20 +230,16 @@ extension TurnSegment {
     if case .item(let item) = self { return item.isUserMessage }
     return false
   }
-
-  /// A user message or a notice, where a turn ends.
   nonisolated var isTurnBoundary: Bool {
     if case .item(let item) = self { return item.isTurnBoundary }
     return false
   }
-
   nonisolated var isStreaming: Bool {
     switch self {
     case .item(let item): item.isStreaming
     case .worked(_, _, let items, let isLive): isLive || items.contains(where: \.isStreaming)
     }
   }
-
   nonisolated var items: [TranscriptItem] {
     switch self {
     case .item(let item): [item]
@@ -271,11 +248,9 @@ extension TurnSegment {
   }
 }
 
-/// One CLI block; equatable so unchanged rows skip re-rendering while output streams.
 struct CLIBlockView: Equatable {
   let block: CLIBlock
   let decorations: [String: MessageDecoration]
-
   func makeView(in context: NativeViewContext) -> NativeView {
     var values = context
     values.markdownOutputRendering = context.transcriptAppearance.outputRendering
@@ -286,26 +261,18 @@ struct CLIBlockView: Equatable {
       case .segment(.worked(let id, _, let items, let isLive)):
         CLIWorkGroup(id: id, items: items, isLive: isLive, decorations: decorations).makeView(
           in: values)
-      case .footer(_, let text):
-        CLIFooterLine(text: text).makeView(in: values)
+      case .footer(_, let text): CLIFooterLine(text: text).makeView(in: values)
       }
     return content.countsRenders("row")
   }
 }
 
-// MARK: - CLIRevealedActions
-
-/// One control a CLI block reveals on hover or focus, also offered in its context menu and as a
-/// VoiceOver action.
 struct CLIAction: Identifiable {
   let title: String
   let systemImage: String
-  /// The button's accessibility identifier.
   let identifier: String
   let perform: @MainActor () -> Void
-
   var id: String { identifier }
-
   var entry: TabMenuEntry {
     .action(.init(title: title, symbol: systemImage, identifier: identifier, run: perform))
   }
@@ -314,7 +281,6 @@ struct CLIAction: Identifiable {
 struct CLITouchActionsButton {
   static let width: CGFloat = 28
   let actions: [CLIAction]
-
   func makeView(in context: NativeViewContext) -> NativeView {
     if actions.count == 1, let action = actions.first {
       return ContentAction(
@@ -331,9 +297,7 @@ struct CLITouchActionsButton {
   private func attachCLIActions(
     _ actions: NativeView, to body: NativeView, appendingTo stack: NativeStack? = nil,
     in values: NativeViewContext
-  ) -> NativeView {
-    CLIActionOverlay(body, buttons: actions)
-  }
+  ) -> NativeView { CLIActionOverlay(body, buttons: actions) }
 
   extension NativeView {
     func cliActions(
@@ -365,20 +329,15 @@ struct CLITouchActionsButton {
     private let buttons: NativeView
     private let trailingClearance: CGFloat
     var hidesUntilFocused = false { didSet { buttons.isHidden = hidesUntilFocused } }
-
     init(
       _ body: NativeView, actions: [CLIAction] = [], buttons: NativeView,
       trailingClearance: CGFloat = 0
     ) {
-      self.buttons = buttons
-      self.trailingClearance = trailingClearance
+      (self.buttons, self.trailingClearance) = (buttons, trailingClearance)
       super.init(body) { _ in actions.map(\.entry) }
       addSubview(buttons)
     }
-
-    @available(*, unavailable)
     required init?(coder: NSCoder) { nil }
-
     override func arrange(in rect: CGRect) {
       super.arrange(in: rect)
       let fit = buttons.contentSizeThatFits(width: max(0, rect.width - trailingClearance))
@@ -388,18 +347,16 @@ struct CLITouchActionsButton {
             ? rect.minX + trailingClearance : rect.maxX - fit.width - trailingClearance,
           y: rect.minY, width: fit.width, height: fit.height))
     }
-
     override var acceptsFirstResponder: Bool { hidesUntilFocused }
     override func becomeFirstResponder() -> Bool {
       buttons.isHidden = false
       requestLayout()
       return true
     }
-
     override func resignFirstResponder() -> Bool {
       Task { @MainActor [weak self] in
         guard let self, hidesUntilFocused else { return }
-        let responder = unsafe window?.firstResponder as? NSView
+        let responder = unsafe window?.firstResponder as? NativeView
         buttons.isHidden = responder?.isDescendant(of: self) != true
       }
       return true

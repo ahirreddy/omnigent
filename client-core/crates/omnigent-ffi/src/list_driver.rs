@@ -1,7 +1,6 @@
 //! Session list window, pagination, pins, and sidebar snapshot loading.
 
 use std::collections::BTreeSet;
-use std::sync::Arc;
 
 use futures::future::AbortHandle;
 use omnigent_core::SessionError;
@@ -19,8 +18,7 @@ use crate::engine::{Engine, Msg};
 use crate::errors::CoreError;
 use crate::events::{CoreEvent, ErrorScope};
 use crate::project_driver::{FolderRead, Folders};
-use crate::runtime::post;
-use crate::sessions::SessionListChange;
+use crate::runtime::abort_opt;
 
 pub(crate) enum ListMsg {
     Refresh,
@@ -249,16 +247,15 @@ impl Engine {
     }
 
     fn schedule_list_reconcile(&mut self) {
-        if let Some(timer) = self.list.reconcile.take() {
-            timer.abort();
-        }
+        abort_opt(&mut self.list.reconcile);
         if self.is_demo() {
             return;
         }
-        let tx = self.sender();
-        self.list.reconcile = Some(self.host.after(LIST_RECONCILE_INTERVAL_MS, move || {
-            post(&tx, Msg::List(ListMsg::Refresh));
-        }));
+        self.list.reconcile = Some(self.host.post_after(
+            LIST_RECONCILE_INTERVAL_MS,
+            &self.tx,
+            Msg::List(ListMsg::Refresh),
+        ));
     }
 
     pub(crate) fn first_sidebar_read(&mut self) {
@@ -278,20 +275,15 @@ impl Engine {
         let (projects_read, ids) = self.list.folders.reserve_snapshot();
         let listed = self.list.listed;
         let limit = self.list.reload_limit();
-        let sessions = Arc::clone(&self.sessions);
-        let tx = self.sender();
-        self.host.spawn(async move {
+        self.spawn_msg(move |sessions| async move {
             let result = sessions
                 .sidebar_snapshot(&server.scope, listed, limit, &ids)
                 .await;
-            post(
-                &tx,
-                Msg::List(ListMsg::SnapshotLoaded {
-                    generation,
-                    projects_read,
-                    result: Box::new(result),
-                }),
-            );
+            Msg::List(ListMsg::SnapshotLoaded {
+                generation,
+                projects_read,
+                result: Box::new(result),
+            })
         });
     }
 
@@ -350,11 +342,9 @@ impl Engine {
         if self.is_demo() {
             return;
         }
-        let sessions = Arc::clone(&self.sessions);
-        let tx = self.sender();
-        self.host.spawn(async move {
+        self.spawn_msg(move |sessions| async move {
             let result = sessions.pinned_session_page().await;
-            post(&tx, Msg::List(ListMsg::PinsLoaded { generation, result }));
+            Msg::List(ListMsg::PinsLoaded { generation, result })
         });
         self.refresh_folders();
     }
@@ -362,11 +352,9 @@ impl Engine {
     fn read_reload_page(&self, after: Option<String>, limit: u32) {
         let generation = self.list.generation;
         let listed = self.list.listed;
-        let sessions = Arc::clone(&self.sessions);
-        let tx = self.sender();
-        self.host.spawn(async move {
+        self.spawn_msg(move |sessions| async move {
             let result = sessions.listed_page(after.as_deref(), limit, listed).await;
-            post(&tx, Msg::List(ListMsg::Loaded { generation, result }));
+            Msg::List(ListMsg::Loaded { generation, result })
         });
     }
 
@@ -403,10 +391,11 @@ impl Engine {
         match result {
             Ok(page) if self.list.holds_for_saved => {
                 self.list.held = Some(page);
-                let tx = self.sender();
-                self.list.hold_timer = Some(self.host.after(HELD_PAGE_MAX_MS, move || {
-                    post(&tx, Msg::List(ListMsg::HoldElapsed { generation }));
-                }));
+                self.list.hold_timer = Some(self.host.post_after(
+                    HELD_PAGE_MAX_MS,
+                    &self.tx,
+                    Msg::List(ListMsg::HoldElapsed { generation }),
+                ));
                 self.release_held_page(false);
             }
             Ok(page) => {
@@ -433,9 +422,7 @@ impl Engine {
         let Some(page) = self.list.held.take() else {
             return;
         };
-        if let Some(timer) = self.list.hold_timer.take() {
-            timer.abort();
-        }
+        abort_opt(&mut self.list.hold_timer);
         self.list.holds_for_saved = false;
         self.show_page(page);
     }
@@ -457,11 +444,7 @@ impl Engine {
             .map(|row| row.id.clone())
             .collect();
         shown.extend(self.sessions.shown_summaries(&others));
-        self.emit(CoreEvent::SessionListChanged {
-            change: SessionListChange::Reset {
-                sessions: shown.iter().cloned().map(Into::into).collect(),
-            },
-        });
+        self.emit_sessions_reset(&shown);
         self.leave_early();
         self.read_observe(&shown);
         self.emit(CoreEvent::SessionListLoaded);
@@ -497,11 +480,7 @@ impl Engine {
             return;
         }
         if !page.sessions.is_empty() {
-            self.emit(CoreEvent::SessionListChanged {
-                change: SessionListChange::Upsert {
-                    sessions: page.sessions.iter().cloned().map(Into::into).collect(),
-                },
-            });
+            self.emit_sessions_upsert(&page.sessions);
             self.read_observe(&page.sessions);
             self.update_watch();
             self.saved_list_more(&page.rows);
@@ -528,11 +507,7 @@ impl Engine {
                 sort_mode: saved.sort,
             });
         }
-        self.emit(CoreEvent::SessionListChanged {
-            change: SessionListChange::Reset {
-                sessions: summaries.iter().cloned().map(Into::into).collect(),
-            },
-        });
+        self.emit_sessions_reset(summaries);
         self.observe_read_rows(summaries, false);
         self.emit(CoreEvent::SessionListLoaded);
         self.emit_list_paging();
@@ -553,13 +528,11 @@ impl Engine {
         self.emit_list_paging();
         let generation = self.list.generation;
         let listed = self.list.listed;
-        let sessions = Arc::clone(&self.sessions);
-        let tx = self.sender();
-        self.host.spawn(async move {
+        self.spawn_msg(move |sessions| async move {
             let result = sessions
                 .listed_page(Some(&cursor), DEFAULT_PAGE_LIMIT, listed)
                 .await;
-            post(&tx, Msg::List(ListMsg::MoreLoaded { generation, result }));
+            Msg::List(ListMsg::MoreLoaded { generation, result })
         });
     }
 
@@ -574,11 +547,7 @@ impl Engine {
                 self.list.rows = self.list.rows.saturating_add(added);
                 self.list.next_cursor = page.next_cursor;
                 if !page.sessions.is_empty() {
-                    self.emit(CoreEvent::SessionListChanged {
-                        change: SessionListChange::Upsert {
-                            sessions: page.sessions.iter().cloned().map(Into::into).collect(),
-                        },
-                    });
+                    self.emit_sessions_upsert(&page.sessions);
                     self.read_observe(&page.sessions);
                 }
                 self.emit_list_paging();
@@ -608,12 +577,7 @@ impl Engine {
     }
 
     fn list_failed(&mut self, error: SessionError) {
-        let error = CoreError::from(error);
-        if error.requires_sign_in() {
-            self.sign_in_lost(error);
-        } else {
-            self.error(ErrorScope::SessionList, error);
-        }
+        self.fail_or_sign_in(ErrorScope::SessionList, error);
     }
 
     fn emit_list_paging(&mut self) {

@@ -8,8 +8,8 @@ import OmnigentPlatform
 #endif
 
 final class ThemeColorControlsView: NativeSlot {
-  private let theme: ThemeSettingsView
-  private var context: NativeViewContext
+  fileprivate let theme: ThemeSettingsView
+  fileprivate var context: NativeViewContext
   private var locale: Locale?
   private let paletteTitle: NativeLabel
   private let descriptionLabel: NativeLabel
@@ -18,25 +18,25 @@ final class ThemeColorControlsView: NativeSlot {
   private let contrastTitle: NativeLabel
   private let contrastDetail: NativeLabel
   private let contrastValue: NativeLabel
-  private let system = SettingsSwitchView(frame: .zero)
-  private let translucent = SettingsSwitchView(frame: .zero)
+  fileprivate let system = SettingsSwitchView(frame: .zero)
+  fileprivate let translucent = SettingsSwitchView(frame: .zero)
 
   #if os(macOS)
-    private let palettePicker = MacThemeMenu(frame: .zero, pullsDown: false)
-    private let accentWell = NSColorWell()
-    private let tintWell = NSColorWell()
-    private let contrastSlider = NSSlider(
+    fileprivate let palettePicker = MacThemeMenu(frame: .zero, pullsDown: false)
+    fileprivate let accentWell = NSColorWell()
+    fileprivate let tintWell = NSColorWell()
+    fileprivate let contrastSlider = NSSlider(
       value: 0, minValue: 0, maxValue: 100, target: nil, action: nil)
-    private let paletteRow: HighlightRow
-    private lazy var reveal = AppKitSettingsRow(
+    fileprivate let paletteRow: NativeSlot
+    fileprivate lazy var reveal = AppKitSettingsRow(
       "settings.theme", row: paletteRow, control: palettePicker)
   #else
-    private let palettePicker = UIButton(configuration: .plain())
-    private let accentWell = UIColorWell()
-    private let tintWell = UIColorWell()
-    private let contrastSlider = UISlider()
-    private var displayedPalette: String?
-    private var menuThemes: [OmnigentTheme] = []
+    fileprivate let palettePicker = UIButton(configuration: .plain())
+    fileprivate let accentWell = UIColorWell()
+    fileprivate let tintWell = UIColorWell()
+    fileprivate let contrastSlider = UISlider()
+    fileprivate var displayedPalette: String?
+    fileprivate var menuThemes: [OmnigentTheme] = []
   #endif
 
   init(_ theme: ThemeSettingsView, in context: NativeViewContext) {
@@ -52,43 +52,16 @@ final class ThemeColorControlsView: NativeSlot {
     contrastDetail = NativeLabel(
       "Separates text, borders, and surfaces.", font: caption, secondary: true)
     contrastValue = NativeLabel("", font: .monospacedDigit(size: body.pointSize), lines: 1)
-    let paletteCaption = NativeStack(spacing: 2, views: [paletteTitle, descriptionLabel])
-    let palettePair = ContentPair(paletteCaption, palettePicker)
+    let palettePair = ContentPair(
+      NativeStack(spacing: 2, views: [paletteTitle, descriptionLabel]), palettePicker)
     #if os(macOS)
-      paletteRow = HighlightRow(content: palettePair)
+      paletteRow = NativeSlot(content: palettePair)
     #endif
     super.init(frame: .zero)
-
     contrastValue.identify("settings.theme-contrast-value")
     palettePicker.configureAccessibility(id: "settings.theme", label: "Theme palette")
     contrastSlider.configureAccessibility(label: "Theme contrast")
-    #if os(macOS)
-      system.toggle.controlSize = .mini
-      translucent.toggle.controlSize = .mini
-      for well in [accentWell, tintWell] {
-        well.colorWellStyle = .minimal
-        well.supportsAlpha = false
-        well.target = self
-        well.action = #selector(colorChanged(_:))
-      }
-      contrastSlider.target = self
-      contrastSlider.action = #selector(contrastChanged)
-      contrastSlider.isContinuous = true
-      paletteRow.onAttach = { [weak self] in self?.reveal.revealIfMounted() }
-      let firstRow: NativeView = paletteRow
-    #else
-      palettePicker.showsMenuAsPrimaryAction = true
-      for (label, well) in [("Accent", accentWell), ("Background tint", tintWell)] {
-        well.supportsAlpha = false
-        well.title = label
-        well.configureAccessibility(label: label)
-        well.addTarget(self, action: #selector(colorChanged(_:)), for: .valueChanged)
-      }
-      contrastSlider.maximumValue = 100
-      contrastSlider.addTarget(self, action: #selector(contrastChanged), for: .valueChanged)
-      let firstRow: NativeView = palettePair
-    #endif
-
+    let firstRow = configurePlatformControls(palettePair: palettePair)
     let sliderStack = NativeStack(.horizontal, spacing: 8)
     sliderStack.append(contrastSlider, share: 1)
     sliderStack.append(contrastValue)
@@ -109,9 +82,7 @@ final class ThemeColorControlsView: NativeSlot {
   }
 
   func update(in context: NativeViewContext) {
-    #if os(iOS)
-      let schemeChanged = self.context.colorScheme != context.colorScheme
-    #endif
+    let schemeChanged = self.context.colorScheme != context.colorScheme
     self.context = context
     let preferences = theme.preferences
     if locale != context.locale {
@@ -133,50 +104,8 @@ final class ThemeColorControlsView: NativeSlot {
     descriptionLabel.value = theme.paletteDescription
     contrastValue.align(context.isRightToLeft ? .left : .right)
     let current = max(0, min(100, preferences.custom.contrast))
-
-    #if os(macOS)
-      palettePicker.apply(
-        theme: preferences.theme, choices: preferences.themes, selection: preferences.paletteID,
-        in: context
-      ) { [preferences] id in preferences.paletteID = id }
-      paletteRow.highlight = reveal.update(in: context)
-      for well in [accentWell, tintWell] {
-        let color = theme.colorBinding(accent: well === accentWell, in: context.colorScheme).value
-          .resolved(in: context)
-        if well.color != color { well.color = color }
-      }
-      if contrastSlider.doubleValue != current { contrastSlider.doubleValue = current }
-      for control in [palettePicker as NSControl, accentWell, tintWell, contrastSlider]
-      where control.isEnabled != context.isEnabled {
-        control.isEnabled = context.isEnabled
-      }
-    #else
-      let palette = preferences.paletteID
-      if schemeChanged || displayedPalette != palette || menuThemes != preferences.themes {
-        displayedPalette = palette
-        menuThemes = preferences.themes
-        palettePicker.configuration?.title = preferences.theme.name
-        palettePicker.configuration?.image = ThemeSwatch.image(for: preferences.theme, in: context)
-        palettePicker.configuration?.imagePadding = 8
-        palettePicker.configureAccessibility(value: preferences.theme.name)
-        palettePicker.menu = UIMenu(
-          children: menuThemes.map { entry in
-            UIAction(
-              title: entry.name, image: ThemeSwatch.image(for: entry, in: context),
-              state: entry.id == palette ? .on : .off
-            ) { [preferences] _ in preferences.paletteID = entry.id }
-          })
-      }
-      for well in [accentWell, tintWell] {
-        let color = theme.colorBinding(accent: well === accentWell, in: context.colorScheme).value
-        if well.selectedColor != color { well.selectedColor = color }
-      }
-      if !contrastSlider.isTracking { contrastSlider.value = Float(current) }
-      for control in [palettePicker, accentWell, tintWell, contrastSlider] as [UIControl] {
-        control.isEnabled = context.isEnabled
-      }
-    #endif
-
+    updatePlatformControls(
+      preferences: preferences, contrast: current, schemeChanged: schemeChanged, in: context)
     contrastValue.value = String(Int(current.rounded()))
     system.apply(
       SettingsSwitchRow(
@@ -193,25 +122,6 @@ final class ThemeColorControlsView: NativeSlot {
         isOn: theme.customBinding(\.translucentSidebar)), in: context)
     invalidateMeasurement()
   }
-
-  #if os(macOS)
-    @objc private func colorChanged(_ well: NSColorWell) {
-      theme.colorBinding(accent: well === accentWell, in: context.colorScheme).value = well.color
-    }
-
-    @objc private func contrastChanged() {
-      theme.customBinding(\.contrast).value = contrastSlider.doubleValue
-    }
-  #else
-    @objc private func colorChanged(_ well: UIColorWell) {
-      guard let color = well.selectedColor else { return }
-      theme.colorBinding(accent: well === accentWell, in: context.colorScheme).value = color
-    }
-
-    @objc private func contrastChanged() {
-      theme.customBinding(\.contrast).value = Double(contrastSlider.value)
-    }
-  #endif
 }
 
 enum ThemeSwatch {
@@ -221,49 +131,72 @@ enum ThemeSwatch {
       palette.accent, palette.brandAccent, palette.canvas ?? NativeColor(white: 0.5, alpha: 1),
     ]
     let swatches = context.isRightToLeft ? Array(colors.reversed()) : colors
-    func drawSwatches() {
+    return renderSwatches { ctx in
+      ctx.setLineWidth(0.5)
       for (index, color) in swatches.enumerated() {
         let rect = CGRect(x: CGFloat(index) * 11 + 0.25, y: 0.25, width: 8.5, height: 8.5)
-        #if os(macOS)
-          let circle = NSBezierPath(ovalIn: rect)
-        #else
-          let circle = UIBezierPath(ovalIn: rect)
-        #endif
-        color.setFill()
-        circle.fill()
-        NativeColor.separator.setStroke()
-        circle.lineWidth = 0.5
-        circle.stroke()
+        ctx.setFillColor(color.cgColor)
+        ctx.fillEllipse(in: rect)
+        ctx.setStrokeColor(NativeColor.separator.cgColor)
+        ctx.strokeEllipse(in: rect)
       }
     }
-    #if os(macOS)
-      return NSImage(size: NSSize(width: 31, height: 9), flipped: false) { _ in
-        drawSwatches()
-        return true
-      }
-    #else
-      return UIGraphicsImageRenderer(size: CGSize(width: 31, height: 9)).image { _ in
-        drawSwatches()
-      }.withRenderingMode(.alwaysOriginal)
-    #endif
   }
 }
 
 #if os(macOS)
-  private final class HighlightRow: NativeSlot {
-    var onAttach: (() -> Void)?
-    var highlight: NSColor? { didSet { if highlight != oldValue { setNeedsRedraw() } } }
-
-    override func viewDidMoveToWindow() {
-      super.viewDidMoveToWindow()
-      onAttach?()
+  extension ThemeColorControlsView {
+    fileprivate func configurePlatformControls(palettePair: NativeView) -> NativeView {
+      system.toggle.controlSize = .mini
+      translucent.toggle.controlSize = .mini
+      for well in [accentWell, tintWell] {
+        well.colorWellStyle = .minimal
+        well.supportsAlpha = false
+        well.target = self
+        well.action = #selector(colorChanged(_:))
+      }
+      contrastSlider.target = self
+      contrastSlider.action = #selector(contrastChanged)
+      contrastSlider.isContinuous = true
+      paletteRow.attachmentDidChange = { [weak self] attached in
+        if attached { self?.reveal.revealIfMounted() }
+      }
+      return paletteRow
     }
 
-    override func draw(_ dirtyRect: NSRect) {
-      super.draw(dirtyRect)
-      if let highlight {
-        highlight.setFill()
-        NSBezierPath(roundedRect: bounds, xRadius: 6, yRadius: 6).fill()
+    fileprivate func updatePlatformControls(
+      preferences: ThemePreferences, contrast: Double, schemeChanged: Bool,
+      in context: NativeViewContext
+    ) {
+      palettePicker.apply(
+        theme: preferences.theme, choices: preferences.themes, selection: preferences.paletteID,
+        in: context
+      ) { [preferences] id in preferences.paletteID = id }
+      paletteRow.setSurface(background: reveal.update(in: context), cornerRadius: 6)
+      for well in [accentWell, tintWell] {
+        let color = theme.colorBinding(accent: well === accentWell, in: context.colorScheme).value
+          .resolved(in: context)
+        if well.color != color { well.color = color }
+      }
+      if contrastSlider.doubleValue != contrast { contrastSlider.doubleValue = contrast }
+      for control in [palettePicker as NSControl, accentWell, tintWell, contrastSlider]
+      where control.isEnabled != context.isEnabled { control.isEnabled = context.isEnabled }
+    }
+
+    @objc private func colorChanged(_ well: NSColorWell) {
+      theme.colorBinding(accent: well === accentWell, in: context.colorScheme).value = well.color
+    }
+
+    @objc private func contrastChanged() {
+      theme.customBinding(\.contrast).value = contrastSlider.doubleValue
+    }
+  }
+
+  extension ThemeSwatch {
+    fileprivate static func renderSwatches(_ draw: @escaping (CGContext) -> Void) -> NativeImage {
+      NSImage(size: NSSize(width: 31, height: 9), flipped: false) { _ in
+        if let ctx = NSGraphicsContext.current?.cgContext { draw(ctx) }
+        return true
       }
     }
   }
@@ -331,6 +264,67 @@ enum ThemeSwatch {
         let id = item.representedObject as? String
       else { return }
       onSelect?(id)
+    }
+  }
+#else
+  extension ThemeColorControlsView {
+    fileprivate func configurePlatformControls(palettePair: NativeView) -> NativeView {
+      palettePicker.showsMenuAsPrimaryAction = true
+      for (label, well) in [("Accent", accentWell), ("Background tint", tintWell)] {
+        well.supportsAlpha = false
+        well.title = label
+        well.configureAccessibility(label: label)
+        well.addTarget(self, action: #selector(colorChanged(_:)), for: .valueChanged)
+      }
+      contrastSlider.maximumValue = 100
+      contrastSlider.addTarget(self, action: #selector(contrastChanged), for: .valueChanged)
+      return palettePair
+    }
+
+    fileprivate func updatePlatformControls(
+      preferences: ThemePreferences, contrast: Double, schemeChanged: Bool,
+      in context: NativeViewContext
+    ) {
+      let palette = preferences.paletteID
+      if schemeChanged || displayedPalette != palette || menuThemes != preferences.themes {
+        displayedPalette = palette
+        menuThemes = preferences.themes
+        palettePicker.configuration?.title = preferences.theme.name
+        palettePicker.configuration?.image = ThemeSwatch.image(for: preferences.theme, in: context)
+        palettePicker.configuration?.imagePadding = 8
+        palettePicker.configureAccessibility(value: preferences.theme.name)
+        palettePicker.menu = UIMenu(
+          children: menuThemes.map { entry in
+            UIAction(
+              title: entry.name, image: ThemeSwatch.image(for: entry, in: context),
+              state: entry.id == palette ? .on : .off
+            ) { [preferences] _ in preferences.paletteID = entry.id }
+          })
+      }
+      for well in [accentWell, tintWell] {
+        let color = theme.colorBinding(accent: well === accentWell, in: context.colorScheme).value
+        if well.selectedColor != color { well.selectedColor = color }
+      }
+      if !contrastSlider.isTracking { contrastSlider.value = Float(contrast) }
+      for control in [palettePicker, accentWell, tintWell, contrastSlider] as [UIControl] {
+        control.isEnabled = context.isEnabled
+      }
+    }
+
+    @objc private func colorChanged(_ well: UIColorWell) {
+      guard let color = well.selectedColor else { return }
+      theme.colorBinding(accent: well === accentWell, in: context.colorScheme).value = color
+    }
+
+    @objc private func contrastChanged() {
+      theme.customBinding(\.contrast).value = Double(contrastSlider.value)
+    }
+  }
+
+  extension ThemeSwatch {
+    fileprivate static func renderSwatches(_ draw: (CGContext) -> Void) -> NativeImage {
+      UIGraphicsImageRenderer(size: CGSize(width: 31, height: 9)).image { draw($0.cgContext) }
+        .withRenderingMode(.alwaysOriginal)
     }
   }
 #endif

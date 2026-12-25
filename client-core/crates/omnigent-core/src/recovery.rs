@@ -1,5 +1,4 @@
-//! How a failed turn recovers (the web's error card Retry): a turn the runner survived continues
-//! in place; one whose runner or terminal died resumes the session.
+//! How a failed turn recovers (the web's error card Retry): a turn the runner survived continues in place; one whose runner or terminal died resumes the session.
 
 use crate::reducer::{Activity, ActivityKind};
 

@@ -74,12 +74,7 @@
       private var focusScheduled = false
       private var shortcuts = MacComposerShortcuts()
       private var lastFocus = false
-      private var lastStyle: ComposerDraftStyle?
-      private var baseColor: NSColor?
-      private var source: ComposerTokenSource?
-      private var accent: NativeColor?
-      private var hadTokens = false
-      private var lastStyledText: String?
+      private var styler = ComposerTextStyler()
 
       init(_ parent: MacComposerTextEditor) { self.parent = parent }
 
@@ -122,7 +117,7 @@
             input.setSelectedRange(caret)
             input.scrollRangeToVisible(caret)
             replacing = false
-            lastStyledText = nil
+            styler.invalidateText()
           }
         }
         style(input, draft: draft)
@@ -139,7 +134,7 @@
         shouldChangeTypingAttributes oldTypingAttributes: [String: Any],
         toAttributes newTypingAttributes: [NSAttributedString.Key: Any]
       ) -> [NSAttributedString.Key: Any] {
-        guard let baseColor else { return newTypingAttributes }
+        guard let baseColor = styler.baseColor else { return newTypingAttributes }
         guard
           newTypingAttributes[.backgroundColor] != nil
             || newTypingAttributes[.foregroundColor] as? NSColor != baseColor
@@ -187,14 +182,8 @@
         if typographyChanged || input.placeholder?.string != parent.placeholder
           || input.compactPlaceholder?.string != parent.compactPlaceholder
         {
-          let style = parent.style
-          let paragraph = NSMutableParagraphStyle()
-          paragraph.lineSpacing = style.leading
           input.setAccessibilityPlaceholderValue(parent.placeholder)
-          let attributes: [NSAttributedString.Key: Any] = [
-            .font: style.nativeFont, .paragraphStyle: paragraph,
-            .foregroundColor: style.cli?.placeholder.platformColor ?? NSColor.secondaryLabelColor,
-          ]
+          let attributes = parent.style.placeholderAttributes
           input.placeholder = NSAttributedString(string: parent.placeholder, attributes: attributes)
           input.compactPlaceholder = parent.compactPlaceholder.map {
             NSAttributedString(string: $0, attributes: attributes)
@@ -206,18 +195,12 @@
       private func style(_ input: Input, draft: String) {
         guard !input.hasMarkedText() else { return }
         let style = parent.style
-        let typographyChanged = lastStyle != style
-        let styleChanged = typographyChanged || source != parent.source || accent != parent.accent
-        updatePlaceholder(input, typographyChanged: typographyChanged, empty: draft.isEmpty)
-        guard styleChanged || lastStyledText != draft, let storage = unsafe input.textStorage else {
-          return
-        }
-        if typographyChanged {
-          let paragraph = NSMutableParagraphStyle()
-          paragraph.lineSpacing = style.leading
-          let font = style.nativeFont
-          let color = style.cli?.text.platformColor ?? NSColor.textColor
-          baseColor = color
+        updatePlaceholder(
+          input, typographyChanged: styler.typographyChanged(for: style), empty: draft.isEmpty)
+        guard let storage = unsafe input.textStorage else { return }
+        styler.apply(
+          draft: draft, style: style, source: parent.source, accent: parent.accent, storage: storage
+        ) { font, color, paragraph in
           input.font = font
           input.textColor = color
           input.defaultParagraphStyle = paragraph
@@ -229,17 +212,7 @@
               .paragraphStyle, value: paragraph, range: NSRange(location: 0, length: storage.length)
             )
           }
-          lastStyle = style
         }
-        let tokens = ComposerTokens(draft: draft, source: parent.source).tokens
-        if hadTokens || !tokens.isEmpty || styleChanged {
-          ComposerTextTint.apply(
-            tokens, to: storage, accent: parent.accent, base: baseColor ?? .textColor)
-        }
-        hadTokens = !tokens.isEmpty
-        source = parent.source
-        accent = parent.accent
-        lastStyledText = draft
       }
 
       func handle(_ event: NSEvent) -> Bool {

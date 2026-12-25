@@ -1,12 +1,11 @@
 import Foundation
 import OmnigentCoreFFI
 
-/// Where a nested session sits, as the web's search rows show it: its project folder, then the
-/// session it is nested under.
+/// Breadcrumb showing the project and parent session of a nested palette row.
 nonisolated public struct PaletteBreadcrumb: Hashable, Sendable {
-  /// The project folder's name, when it is filed.
+  /// Project folder name, when filed.
   public var project: String?
-  /// The title of the session it is nested under.
+  /// Title of the parent session.
   public var parent: String
 
   /// Creates a breadcrumb.
@@ -15,23 +14,23 @@ nonisolated public struct PaletteBreadcrumb: Hashable, Sendable {
     self.parent = parent
   }
 
-  /// A nested member's breadcrumb, `nil` for any other session. The parent is its family's
-  /// representative: by its title, a loaded row's, or "Session group".
+  /// Returns a breadcrumb for a nested session, or `nil` for top-level sessions.
   public static func nested(
     _ session: SessionSummary, project: String?, loadedTitle: (String) -> String?
   ) -> Self? {
     guard let representative = session.nestedUnder else { return nil }
-    let parent =
-      session.family?.representativeTitle ?? loadedTitle(representative) ?? "Session group"
-    return Self(project: project, parent: parent)
+    return Self(
+      project: project,
+      parent: session.family?.representativeTitle ?? loadedTitle(representative) ?? "Session group")
   }
 }
 
-// MARK: - PaletteCatalog
-
-/// The palette's actions, the web's first and with its labels, then the native ones, with their
-/// current-session availability.
 enum PaletteCatalog {
+  private static let searchSettings = PaletteEntry(
+    id: "search-settings", title: "Search settings\u{2026}",
+    detail: "Settings and keyboard shortcuts", symbol: "magnifyingglass",
+    keywords: ["preferences", "find a setting", "shortcut"], target: .searchSettings)
+
   static func entries(state: PaletteViewState, commands: SessionCommandActions) -> [PaletteEntry] {
     var entries = [
       PaletteEntry(
@@ -52,23 +51,22 @@ enum PaletteCatalog {
       PaletteEntry(
         id: "inspector", title: "Toggle workspace sidebar", detail: "Current session",
         symbol: "sidebar.right", shortcut: AppShortcuts.text(AppShortcuts.toggleInspector),
-        isEnabled: commands.toggleInspector != nil,
-        keywords: ["right panel", "files", "changes"], target: .toggleInspector),
+        isEnabled: commands.toggleInspector != nil, keywords: ["right panel", "files", "changes"],
+        target: .toggleInspector),
       PaletteEntry(
-        id: "find", title: "Find a session by name", detail: state.scope,
-        symbol: "magnifyingglass", shortcut: AppShortcuts.text(AppShortcuts.findSession),
-        target: .findSession),
+        id: "find", title: "Find a session by name", detail: state.scope, symbol: "magnifyingglass",
+        shortcut: AppShortcuts.text(AppShortcuts.findSession), target: .findSession),
       PaletteEntry(
         id: "next", title: "Go to next session that needs you", detail: state.scope,
-        symbol: "hand.raised", isEnabled: state.hasNextRequest,
-        keywords: ["request", "approval"], target: .nextRequest),
+        symbol: "hand.raised", isEnabled: state.hasNextRequest, keywords: ["request", "approval"],
+        target: .nextRequest),
       PaletteEntry(
         id: "changes", title: "Open Changes", detail: "Current session",
         symbol: "doc.text.magnifyingglass", isEnabled: commands.openChanges != nil,
         keywords: ["diff"], target: .changes),
       PaletteEntry(
-        id: "composer", title: "Focus chat input", detail: "Current session",
-        symbol: "text.cursor", shortcut: AppShortcuts.text(AppShortcuts.focusComposer),
+        id: "composer", title: "Focus chat input", detail: "Current session", symbol: "text.cursor",
+        shortcut: AppShortcuts.text(AppShortcuts.focusComposer),
         isEnabled: commands.focusComposer != nil, keywords: ["composer"], target: .composer),
       PaletteEntry(
         id: "terminal", title: "Toggle Chat / Terminal view", detail: "Current session",
@@ -79,37 +77,25 @@ enum PaletteCatalog {
         id: "server", title: "Switch server", detail: "Configured servers", symbol: "server.rack",
         target: .switchServer),
     ]
-    // The pages the server offers, after Go to Inbox as in the sidebar.
     let inbox = (entries.firstIndex { $0.id == "inbox" } ?? entries.count - 1) + 1
     entries.insert(contentsOf: pages(state), at: inbox)
     return entries + quickPickEntries(state, commands) + state.sidebarViewCommands
   }
 
-  private static func quickPickEntries(
-    _ state: PaletteViewState, _ commands: SessionCommandActions
-  ) -> [PaletteEntry] {
+  private static func quickPickEntries(_ state: PaletteViewState, _ commands: SessionCommandActions)
+    -> [PaletteEntry]
+  {
     guard state.quickPickAvailable else { return [] }
-    let feature = featureCommand(enabled: state.usesFuzzySearch)
-    return state.usesFuzzySearch
-      ? [feature] + FocusedPaletteCommand.entries(for: commands) : [feature]
-  }
-
-  private static func featureCommand(enabled: Bool) -> PaletteEntry {
-    PaletteEntry(
+    let enabled = state.usesFuzzySearch
+    let feature = PaletteEntry(
       id: enabled ? "feature-flags" : "enable-quick-pick",
       title: enabled ? "Override UI feature flag…" : "Use QuickPick command palette",
       detail: "This device", symbol: "flag",
       keywords: ["flags", "features", "overrides", "palette"],
       target: enabled ? .featureOverrides : .enableQuickPick)
+    return enabled ? [feature] + FocusedPaletteCommand.entries(for: commands) : [feature]
   }
 
-  /// Search settings…, as the web's ⌘K offers it.
-  private static let searchSettings = PaletteEntry(
-    id: "search-settings", title: "Search settings\u{2026}",
-    detail: "Settings and keyboard shortcuts", symbol: "magnifyingglass",
-    keywords: ["preferences", "find a setting", "shortcut"], target: .searchSettings)
-
-  /// Automations, Workflows and Usage, when the server offers them.
   private static func pages(_ state: PaletteViewState) -> [PaletteEntry] {
     var pages: [PaletteEntry] = []
     if state.showsAutomations {
@@ -121,21 +107,21 @@ enum PaletteCatalog {
     if state.showsPullRequests {
       pages.append(
         PaletteEntry(
-          id: "all-pull-requests", title: "Show all pull requests",
-          detail: "This session", symbol: TabKind.pullRequest.systemImage, target: .pullRequests))
+          id: "all-pull-requests", title: "Show all pull requests", detail: "This session",
+          symbol: TabKind.pullRequest.systemImage, target: .pullRequests))
     }
     pages.append(contentsOf: state.pullRequestCommands)
     if state.canFinishReview {
       pages.append(
         PaletteEntry(
-          id: "finish-review", title: "Finish Review…",
-          detail: "Selected pull request", symbol: "checkmark.bubble", target: .finishReview))
+          id: "finish-review", title: "Finish Review…", detail: "Selected pull request",
+          symbol: "checkmark.bubble", target: .finishReview))
     }
     if state.canDiscardReview {
       pages.append(
         PaletteEntry(
-          id: "discard-review", title: "Discard Pending Review…",
-          detail: "Selected pull request", symbol: "trash", target: .discardReview))
+          id: "discard-review", title: "Discard Pending Review…", detail: "Selected pull request",
+          symbol: "trash", target: .discardReview))
     }
     if state.showsWorkflows {
       pages.append(
@@ -153,13 +139,10 @@ enum PaletteCatalog {
   }
 }
 
-// MARK: - PaletteCursor
-
 final class PaletteCursor {
   var id: String?
   var editedQuery: String?
 
-  /// Both the next draw and a key delivered before it can resolve the new selection.
   func selectAfterEditing(_ query: String, in results: [PaletteEntry]) {
     guard editedQuery == query else { return }
     editedQuery = nil
@@ -167,29 +150,22 @@ final class PaletteCursor {
   }
 
   func move(forward: Bool, in results: [PaletteEntry]) {
-    let selected = id
-    let current = results.firstIndex { $0.id == selected && $0.isEnabled }
-    let next: PaletteEntry?
-    if forward {
-      let start = current.map { $0 + 1 } ?? results.startIndex
-      next = results[start...].first(where: \.isEnabled)
-    } else {
-      let end = current ?? results.endIndex
-      next = results[..<end].last(where: \.isEnabled)
-    }
+    let current = results.firstIndex { $0.id == id && $0.isEnabled }
+    let next: PaletteEntry? =
+      forward
+      ? results[(current.map { $0 + 1 } ?? results.startIndex)...].first(where: \.isEnabled)
+      : results[..<(current ?? results.endIndex)].last(where: \.isEnabled)
     id = next?.id ?? current.map { results[$0].id }
   }
 }
 
-// MARK: - PalettePullRequest
-
-/// The linked pull request used for exact number and URL lookups in QuickPick.
+/// Linked pull request reference used for exact number and URL lookups in QuickPick.
 nonisolated public struct PalettePullRequest: Hashable, Sendable {
   let number: UInt64
   let url: String
   let identity: String?
 
-  /// Creates the reference from the server's list record.
+  /// Creates a pull request reference from its number, URL, and optional repository slug.
   public init(number: UInt64, url: String, repository: String? = nil) {
     identity = repository.flatMap { $0.isEmpty ? nil : $0 }.map { "\($0)#\(number)" }
     self.number = number
@@ -235,8 +211,6 @@ nonisolated enum PalettePullRequestLookup: Equatable {
   }
 }
 
-// MARK: - PaletteResultList
-
 struct PaletteResultList {
   let sections: [PaletteSection]
   let query: String
@@ -245,37 +219,25 @@ struct PaletteResultList {
   let status: PaletteSearchStatus?
   let highlighted: (PaletteEntry) -> (title: AttributedString, detail: AttributedString)
   let activate: (PaletteEntry) -> Void
-
 }
 
-// MARK: - PaletteResults
-
-/// What the palette searches: everything, sessions by name (Option-Command-S), or servers.
 nonisolated enum PaletteScope: String, CaseIterable, Identifiable, Sendable {
   case all = "All"
   case sessions = "Sessions"
   case servers = "Servers"
-
   var id: Self { self }
 }
 
-/// A titled group of palette results.
 nonisolated struct PaletteSection: Hashable, Sendable, Identifiable {
   let title: String
   let entries: [PaletteEntry]
-
   var id: String { title }
 }
 
-/// The palette's result groups in the web's order: sessions (up to five recent ones before the
-/// user types), then "In messages", then actions.
 nonisolated enum PaletteResults {
-  /// Recent sessions shown before typing, so the actions stay in view.
   static let idleSessionLimit = 5
-  /// Server matches asked for at a time, of each kind; Show more asks for this many more.
   static let searchPageSize = 10
 
-  /// Non-empty result groups in display order for a scope and query.
   static func sections(
     scope: PaletteScope, query: String, commands: [PaletteEntry], state: PaletteViewState,
     found: PaletteSearchResults, recent: PaletteSearchResults? = nil, index: QuickPickIndex? = nil
@@ -314,8 +276,7 @@ nonisolated enum PaletteResults {
       sections = [
         PaletteSection(title: "Sessions", entries: titles),
         PaletteSection(
-          title: "In messages", entries: found.messages.filter { shown.insert($0.target).inserted }
-        ),
+          title: "In messages", entries: found.messages.filter { shown.insert($0.target).inserted }),
         PaletteSection(
           title: "Actions",
           entries: search(commands, query: query, state: state, source: .command, index: index)),
@@ -324,7 +285,6 @@ nonisolated enum PaletteResults {
     return sections.filter { !$0.entries.isEmpty }
   }
 
-  /// Loaded sessions that match, then the server's title matches not already listed.
   static func sessionMatches(
     _ state: PaletteViewState, _ query: String, _ found: PaletteSearchResults,
     titlesOnly: Bool = false, index: QuickPickIndex? = nil
@@ -342,8 +302,7 @@ nonisolated enum PaletteResults {
 
   static func search(
     _ entries: [PaletteEntry], query: String, state: PaletteViewState,
-    source: QuickPickMatch.Source,
-    titlesOnly: Bool = false, index: QuickPickIndex? = nil
+    source: QuickPickMatch.Source, titlesOnly: Bool = false, index: QuickPickIndex? = nil
   ) -> [PaletteEntry] {
     if state.quickPickAvailable && state.usesFuzzySearch {
       return QuickPickMatch(query, source: source, index: index).results(entries)
@@ -351,28 +310,23 @@ nonisolated enum PaletteResults {
     return PaletteSearch.results(
       entries, query: query, titlesOnly: titlesOnly, fuzzy: state.usesFuzzySearch)
   }
+
   static func highlighted(
     _ entry: PaletteEntry, query: String, state: PaletteViewState, index: QuickPickIndex
-  ) -> (
-    title: AttributedString, detail: AttributedString
-  ) {
+  ) -> (title: AttributedString, detail: AttributedString) {
     guard state.quickPickAvailable && state.usesFuzzySearch else {
       return (PaletteSearch.highlighted(entry.title, query: query), AttributedString(entry.detail))
     }
-    let source: QuickPickMatch.Source
-    switch entry.target {
-    case .session: source = .session
-    case .server: source = .server
-    default: source = .command
-    }
+    let source: QuickPickMatch.Source =
+      switch entry.target {
+      case .session: .session
+      case .server: .server
+      default: .command
+      }
     return QuickPickMatch(query, source: source, index: index).highlighted(entry)
   }
-
 }
 
-// MARK: - PaletteSearch
-
-/// UI-only fuzzy matching: exact and prefix matches lead compact subsequence matches.
 nonisolated enum PaletteSearch {
   private struct Match {
     let score: Int
@@ -380,7 +334,6 @@ nonisolated enum PaletteSearch {
     let entry: PaletteEntry
   }
 
-  /// Matching entries, best first.
   static func results(
     _ entries: [PaletteEntry], query: String, titlesOnly: Bool = false, fuzzy: Bool = true
   ) -> [PaletteEntry] {
@@ -390,11 +343,21 @@ nonisolated enum PaletteSearch {
       let text =
         titlesOnly
         ? entry.title : ([entry.title, entry.detail] + entry.keywords).joined(separator: " ")
-      guard let rank = score(query, in: normalize(text), fuzzy: fuzzy) else { return nil }
-      return Match(score: rank, index: index, entry: entry)
-    }.sorted { lhs, rhs in
-      lhs.score == rhs.score ? lhs.index < rhs.index : lhs.score > rhs.score
-    }.map(\.entry)
+      return score(query, in: normalize(text), fuzzy: fuzzy).map {
+        Match(score: $0, index: index, entry: entry)
+      }
+    }.sorted { $0.score == $1.score ? $0.index < $1.index : $0.score > $1.score }.map(\.entry)
+  }
+
+  static func highlighted(_ title: String, query: String) -> AttributedString {
+    var text = AttributedString(title)
+    let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !needle.isEmpty,
+      let range = title.range(of: needle, options: [.caseInsensitive, .diacriticInsensitive]),
+      let attributed = Range(range, in: text)
+    else { return text }
+    text[attributed].inlinePresentationIntent = .stronglyEmphasized
+    return text
   }
 
   private static func normalize(_ text: String) -> String {
@@ -412,9 +375,9 @@ nonisolated enum PaletteSearch {
     var previous = -2
     for character in query where !character.isWhitespace {
       guard let index = characters[cursor...].firstIndex(of: character) else { return nil }
-      score += index == previous + 1 ? 20 : 1
-      if index == 0 || characters[index - 1].isWhitespace { score += 10 }
-      score -= index - cursor
+      score +=
+        (index == previous + 1 ? 20 : 1)
+        + (index == 0 || characters[index - 1].isWhitespace ? 10 : 0) - (index - cursor)
       previous = index
       cursor = index + 1
     }
@@ -422,17 +385,12 @@ nonisolated enum PaletteSearch {
   }
 }
 
-// MARK: - PaletteSearchStatus
-
-/// What the palette's server search is asked: the query, how many matches, and which attempt
-/// (Retry searches the same query again).
 nonisolated struct PaletteSearchRequest: Hashable {
   let query: String
   let limit: Int
   let attempt: Int
 }
 
-/// Presentation and actions for the server search row in both native palettes.
 struct PaletteSearchStatus {
   enum Content: Equatable {
     case searching
@@ -447,9 +405,7 @@ struct PaletteSearchStatus {
       }
     }
 
-    var failure: String? {
-      if case .failure(let detail) = self { detail } else { nil }
-    }
+    var failure: String? { if case .failure(let detail) = self { detail } else { nil } }
 
     var button: (title: String, identifier: String)? {
       switch self {
@@ -464,23 +420,6 @@ struct PaletteSearchStatus {
   var action: (@MainActor () -> Void)?
 }
 
-extension PaletteSearch {
-  /// `title` with the first case- and diacritic-insensitive query match emphasized.
-  nonisolated static func highlighted(_ title: String, query: String) -> AttributedString {
-    var text = AttributedString(title)
-    let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !needle.isEmpty,
-      let range = title.range(of: needle, options: [.caseInsensitive, .diacriticInsensitive]),
-      let attributed = Range(range, in: text)
-    else { return text }
-    text[attributed].inlinePresentationIntent = .stronglyEmphasized
-    return text
-  }
-}
-
-// MARK: - PaletteSessionPages
-
-/// A verb-first command lets the user find the session and review its action before running it.
 nonisolated struct PaletteSessionVerb: Hashable {
   let id: String
   let label: String
@@ -540,9 +479,6 @@ nonisolated struct PaletteReturnPoint {
   let limit: Int
 }
 
-// MARK: - FocusedPaletteCommand
-
-/// QuickPick actions supplied by the focused conversation and its terminal.
 @MainActor
 struct FocusedPaletteCommand {
   let id: String
@@ -613,7 +549,6 @@ struct FocusedPaletteCommand {
   }
 
   static func perform(_ id: String, in actions: SessionCommandActions) {
-    guard let command = commands.first(where: { $0.id == id }) else { return }
-    actions[keyPath: command.action]?()
+    commands.first(where: { $0.id == id }).flatMap { actions[keyPath: $0.action] }?()
   }
 }

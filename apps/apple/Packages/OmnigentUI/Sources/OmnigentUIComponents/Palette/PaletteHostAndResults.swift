@@ -8,7 +8,7 @@ public import OmnigentPlatform
   public import UIKit
 #endif
 
-/// An action a visible page contributes to QuickPick, using the handler from its own control.
+/// Action contributed by a mounted page to the command palette.
 public struct PagePaletteAction {
   let id: String
   let title: String
@@ -35,17 +35,16 @@ public struct PagePaletteAction {
   func entry(source: UUID, session: String? = nil) -> PaletteEntry {
     PaletteEntry(
       id: "page-\(source)-\(id)", title: title, detail: detail, symbol: symbol,
-      isEnabled: isEnabled, keywords: keywords,
+      isEnabled: isEnabled,
+      keywords: keywords,
       target: session.map { .sessionCommand(source: source, session: $0, id: id) }
         ?? .pageCommand(source: source, id: id))
   }
 }
 
-/// Holds the latest view's handlers. Only an open palette asks for its list.
 final class PagePaletteSource: Equatable {
   let id = UUID()
   var actions: @MainActor () -> [PagePaletteAction] = { [] }
-
   var sessionActions: (@MainActor (String) -> [PagePaletteAction])?
 
   nonisolated static func == (lhs: PagePaletteSource, rhs: PagePaletteSource) -> Bool {
@@ -53,7 +52,6 @@ final class PagePaletteSource: Equatable {
   }
 }
 
-/// The sources physically mounted in this window. A closed or hidden page loses its actions.
 final class PagePaletteSources {
   private var providers: [PagePaletteSource] = []
   private var pages: [Page] = []
@@ -111,15 +109,12 @@ final class PagePaletteSources {
     }
   }
 
-  /// Resolve again after the sheet closes, in case the row, its permission or its target changed.
   func perform(source: UUID, id: String, state: PaletteViewState, session: String? = nil) {
     guard state.quickPickAvailable, state.usesFuzzySearch,
       let provider = visible.first(where: { $0.id == source })
     else { return }
     let offered = session.map { provider.sessionActions?($0) ?? [] } ?? provider.actions()
-    guard let action = offered.first(where: { $0.id == id }),
-      action.isEnabled
-    else { return }
+    guard let action = offered.first(where: { $0.id == id }), action.isEnabled else { return }
     action.run()
   }
 }
@@ -134,22 +129,18 @@ extension NativeViewContext {
     static let defaultValue: PagePaletteSources? = nil
   }
 
-  /// Offers actions while the view is mounted in the active pane. Capture view owners weakly.
+  /// Registers palette actions while `view` is mounted in the active pane.
   public func pagePaletteActions(
     on view: NativeView, _ actions: @escaping @MainActor () -> [PagePaletteAction]
   ) {
-    let active = isActiveTabPane && !isTabContentHidden
-    pagePaletteSources?.update(view, actions: active ? actions : nil)
+    pagePaletteSources?.update(
+      view, actions: isActiveTabPane && !isTabContentHidden ? actions : nil)
   }
-}
 
-// MARK: - SessionPaletteHost
-
-extension NativeViewContext {
-  /// Offers session actions throughout a window, even when its sidebar is hidden.
+  /// Registers session palette actions for a window even when its sidebar is hidden.
   public func sessionPaletteActions(
-    state: @escaping @MainActor () -> SidebarViewState,
-    actions: SidebarActions, row: @escaping @MainActor (String) -> SidebarRowContent?
+    state: @escaping @MainActor () -> SidebarViewState, actions: SidebarActions,
+    row: @escaping @MainActor (String) -> SidebarRowContent?
   ) {
     guard let sources = pagePaletteSources else { return }
     let host = SessionPaletteHost(
@@ -183,7 +174,6 @@ private final class SessionPaletteHost {
     self.context = context
   }
 
-  /// The sheet retains these values through dismissal, even if the sidebar gets a new model.
   private func value<Value>(_ field: ReferenceWritableKeyPath<SessionPaletteHost, Value>)
     -> NativeValue<Value>
   {
@@ -196,10 +186,9 @@ private final class SessionPaletteHost {
     }
     SessionDialogs(
       renaming: value(\.renaming), renameText: value(\.renameText),
-      confirmingDelete: value(\.deleting),
-      confirmingBulkDelete: .constant([]), confirmingLeave: value(\.leaving),
-      confirmingStop: value(\.stopping),
-      rowInfo: info, actions: actions.sessions, deletedMany: {}
+      confirmingDelete: value(\.deleting), confirmingBulkDelete: .constant([]),
+      confirmingLeave: value(\.leaving), confirmingStop: value(\.stopping), rowInfo: info,
+      actions: actions.sessions, deletedMany: {}
     ).present(in: context)
   }
 
@@ -215,6 +204,16 @@ private final class SessionPaletteHost {
     let state = state()
     guard state.nestedDrafts[id] == nil else { return [] }
     let session = row.session
+    let newProject: (@MainActor () -> Void)? =
+      if actions.createProject != nil {
+        { [self] in
+          projectName = ""
+          projectPrompt = .create(moving: session)
+          presentProject()
+        }
+      } else {
+        nil
+      }
     let menu = SessionRowMenu(
       session: session, isUnread: row.isUnread, isShared: row.info.isShared,
       pinLimitReached: state.pinnedCount >= state.pinLimit, projects: state.filingProjects,
@@ -240,20 +239,10 @@ private final class SessionPaletteHost {
         $0.sessionIds.contains(id)
           || (row.info.projectID != nil && row.info.projectID == $0.projectID)
           || (row.info.projectID == nil && row.info.projectLabel == $0.name)
-      },
-      newProject: actions.createProject.map { _ in
-        { [self] in
-          projectName = ""
-          projectPrompt = .create(moving: session)
-          presentProject()
-        }
-      },
-      shareUnavailableReason: actions.sessions.shareUnavailableReason)
+      }, newProject: newProject, shareUnavailableReason: actions.sessions.shareUnavailableReason)
     return menu.paletteActions(ownerIsUnknown: row.info.ownerIsUnknown)
   }
 }
-
-// MARK: - PaletteResultsList
 
 private enum PaletteListSectionID: Hashable {
   case group(Int, String)
@@ -265,7 +254,6 @@ private enum PaletteListRowID: Hashable {
   case status
 }
 
-/// Cross-platform palette results list backed by ``NativeListView``.
 @MainActor
 final class PaletteResultsList {
   private let list: NativeListView<PaletteListSectionID, PaletteListRowID>
@@ -295,20 +283,15 @@ final class PaletteResultsList {
     list.onActivate = { [weak self] row, _ in
       if case .entry(let id) = row { _ = self?.activateEntry(id) }
     }
-    list.reuseID = {
-      if case .status = $0 { return "palette-status" }
-      return "palette-result"
-    }
+    list.reuseID = { if case .status = $0 { "palette-status" } else { "palette-result" } }
     list.rowHeight = .measured(estimated: 48) { [weak self] row, width in
       self?.measureHeight(for: row, width: width) ?? 48
     }
-    list.makeRow = { key in
-      key == "palette-status"
+    list.makeRow = {
+      $0 == "palette-status"
         ? PaletteStatusRowView(frame: .zero) : PaletteResultRowView(frame: .zero)
     }
-    list.configureRow = { [weak self] view, row, _ in
-      self?.configure(view, for: row)
-    }
+    list.configureRow = { [weak self] view, row, _ in self?.configure(view, for: row) }
   }
 
   func update(_ next: PaletteResultList, color: NativeColor) {
@@ -318,12 +301,11 @@ final class PaletteResultsList {
     results = next
     entriesByID = Dictionary(
       next.sections.flatMap(\.entries).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-
     let sectionsChanged = previous?.sections != next.sections
     let statusPresenceChanged = (previous?.status == nil) != (next.status == nil)
-
     if previous == nil || sectionsChanged || statusPresenceChanged {
-      list.apply(sections: buildSections(for: next), forceReload: previous == nil || sectionsChanged)
+      list.apply(
+        sections: buildSections(for: next), forceReload: previous == nil || sectionsChanged)
     } else {
       let highlightChanged = previous?.query != next.query || previous?.quickPick != next.quickPick
       let statusContentChanged = previous?.status?.content != next.status?.content
@@ -335,7 +317,6 @@ final class PaletteResultsList {
         markSelection(next.selection, selected: true)
       }
     }
-
     if previous?.selection != next.selection, let id = next.selection {
       list.reveal(.entry(id), position: .nearest)
     }
@@ -378,9 +359,7 @@ final class PaletteResultsList {
         id: .group(index, section.title), header: .title(section.title),
         rows: section.entries.map { .entry($0.id) })
     }
-    if list.status != nil {
-      sections.append(NativeListSection(id: .status, rows: [.status]))
-    }
+    if list.status != nil { sections.append(NativeListSection(id: .status, rows: [.status])) }
     return sections
   }
 
@@ -392,7 +371,8 @@ final class PaletteResultsList {
   }
 
   private func markSelection(_ id: String?, selected: Bool) {
-    guard let id, let view = list.visibleRowView(for: .entry(id)) else { return }
-    (view as? PaletteResultRowView)?.mark(selected, color: selectionColor)
+    if let id, let view = list.visibleRowView(for: .entry(id)) as? PaletteResultRowView {
+      view.mark(selected, color: selectionColor)
+    }
   }
 }

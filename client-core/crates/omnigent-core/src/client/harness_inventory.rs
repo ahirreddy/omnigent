@@ -1,21 +1,18 @@
 //! A harness's MCP servers, skills and plugins on a host, for its Settings page.
-//!
-//! As the web's `HarnessCatalog` and `useHarnessInventory` read them:
-//! `GET /v1/hosts/{id}/mcp-servers`, `GET /v1/skills?host_id&harness&path=~`, Claude's
-//! `GET /v1/hosts/{id}/plugins` and a skill's `GET /v1/hosts/{id}/harnesses/{h}/skills/{name}`.
 
 use std::collections::BTreeMap;
 
 use serde_json::Value;
 
-use super::json::{as_object, opt_array, opt_bool, opt_str, req_str};
-use super::requests::validate_identifier;
+use super::json::{as_object, opt_array, opt_bool_or, opt_str, opt_strings, put_opt, req_str};
+use super::requests::{
+    host_path, invalid_identifier, invalid_input, malformed, uncertain, validate_identifier,
+};
 use super::{ClientCore, SessionError};
 use crate::http::HttpTransport;
 use crate::slash::Skill;
 
-/// The family of a native harness whose inventory the page lists: `claude`, `codex`, `cursor`
-/// or `pi`; `None` for any other harness.
+/// The family of a native harness whose inventory the page lists: `claude`, `codex`, `cursor` or `pi`; `None` for any other harness.
 #[must_use]
 pub fn inventory_family(harness: &str) -> Option<&'static str> {
     match harness {
@@ -83,8 +80,7 @@ pub struct HostMcpServer {
 }
 
 impl HostMcpServer {
-    /// The host reports an Omnigent on/off switch for it: a Claude or Codex server with a known
-    /// state. Its organization may still lock it ([`Self::managed`]).
+    /// The host reports an Omnigent on/off switch for it: a Claude or Codex server with a known state.
     #[must_use]
     pub fn has_switch(&self) -> bool {
         self.enabled.is_some() && matches!(self.harness.as_str(), "claude" | "codex")
@@ -296,9 +292,6 @@ fn mcp_row(family: &str, server: &HostMcpServer) -> McpRow {
 }
 
 /// The inventory's tabs from what the host reported (`buildInventoryContext`).
-///
-/// `family`'s MCP servers, the skills no plugin ships (a `plugin:skill` name belongs to its
-/// plugin) and the plugins, from Claude's plugin list when the host has one, else from the names.
 #[must_use]
 pub fn harness_inventory(
     family: &str,
@@ -515,14 +508,13 @@ fn mcp_server_from(value: &Value) -> Result<HostMcpServer, String> {
         source_id: opt_str(object, "source_id")?,
         url_host: opt_str(object, "url_host")?,
         enabled,
-        managed: opt_bool(object, "managed")?.unwrap_or(false),
-        locked: opt_bool(object, "locked")?.unwrap_or(false),
+        managed: opt_bool_or(object, "managed", false)?,
+        locked: opt_bool_or(object, "locked", false)?,
         auth_status: opt_str(object, "auth_status")?,
         sign_in_url: opt_str(object, "sign_in_url")?,
     })
 }
 
-/// A plugin's entries: entry id and name, or names alone from an older host.
 type Entries = Vec<(Option<String>, String)>;
 
 fn entries(
@@ -540,16 +532,13 @@ fn entries(
             .collect::<Result<Vec<_>, String>>()?;
         return Ok((list, true));
     }
-    let list = opt_array(object, names)?
-        .into_iter()
-        .flatten()
-        .map(|name| {
-            name.as_str()
-                .map(|name| (None, name.to_owned()))
-                .ok_or_else(|| format!("`{names}` holds a non-string"))
-        })
-        .collect::<Result<Vec<_>, String>>()?;
-    Ok((list, false))
+    Ok((
+        opt_strings(object, names)?
+            .into_iter()
+            .map(|name| (None, name))
+            .collect(),
+        false,
+    ))
 }
 
 fn plugin_from(value: &Value) -> Result<HostPlugin, String> {
@@ -562,13 +551,13 @@ fn plugin_from(value: &Value) -> Result<HostPlugin, String> {
         marketplace: opt_str(object, "marketplace")?.unwrap_or_default(),
         version: opt_str(object, "version")?,
         description: opt_str(object, "description")?,
-        enabled: opt_bool(object, "enabled")?.unwrap_or(false),
+        enabled: opt_bool_or(object, "enabled", false)?,
         skills,
         mcp_servers,
         has_skill_entries,
         has_mcp_entries,
-        has_hooks: opt_bool(object, "has_hooks")?.unwrap_or(false),
-        has_commands: opt_bool(object, "has_commands")?.unwrap_or(false),
+        has_hooks: opt_bool_or(object, "has_hooks", false)?,
+        has_commands: opt_bool_or(object, "has_commands", false)?,
     })
 }
 
@@ -581,23 +570,14 @@ fn list<T>(
     as_object(value, path)
         .and_then(|object| opt_array(object, key))
         .and_then(|items| items.into_iter().flatten().map(decode).collect())
-        .map_err(|detail| SessionError::MalformedResponse {
-            detail: format!("{path}: {detail}"),
-        })
+        .map_err(malformed(path))
 }
 
 impl<T: HttpTransport> ClientCore<T> {
-    /// `harness`'s MCP servers, skills and plugins on `host_id`, as its Settings page lists
-    /// them: each read on its own, so one failing leaves the others.
+    /// `harness`'s MCP servers, skills and plugins on `host_id`, as its Settings page lists them: each read on its own, so one failing leaves the others.
     ///
     /// # Errors
-    ///
-    /// [`SessionError::InvalidInput`] for a harness whose inventory isn't listed;
-    /// `InvalidIdentifier` before any request.
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
+    /// [`SessionError::InvalidInput`] for a harness whose inventory isn't listed; `InvalidIdentifier` before any request.
     pub async fn host_harness_inventory(
         &self,
         host_id: &str,
@@ -606,26 +586,20 @@ impl<T: HttpTransport> ClientCore<T> {
         self.host_inventory(host_id, harness, true).await
     }
 
-    /// As [`Self::host_harness_inventory`], with the plugins read from Claude's plugin list when
-    /// `plugin_list` (Settings, which shows installed but disabled plugins too), else from the
-    /// `plugin:skill` names and the MCP servers' plugins: only the active ones, as the web's
-    /// import review shows them.
+    /// As [`Self::host_harness_inventory`], with the plugins read from Claude's plugin list when `plugin_list` (Settings, which shows installed but disabled plugins too), else from the `plugin:skill` names and the MCP servers' plugins: only the active ones, as the web's import review shows them.
     ///
     /// # Errors
-    ///
     /// As [`Self::host_harness_inventory`].
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     pub async fn host_inventory(
         &self,
         host_id: &str,
         harness: &str,
         plugin_list: bool,
     ) -> Result<HostInventory, SessionError> {
-        let family = inventory_family(harness).ok_or_else(|| SessionError::InvalidInput {
-            reason: format!("{harness} lists no MCP servers, skills or plugins."),
+        let family = inventory_family(harness).ok_or_else(|| {
+            invalid_input(format!(
+                "{harness} lists no MCP servers, skills or plugins."
+            ))
         })?;
         validate_identifier(host_id)?;
         let servers = self.host_mcp_servers(host_id).await;
@@ -664,89 +638,59 @@ impl<T: HttpTransport> ClientCore<T> {
     /// The MCP servers every harness on `host_id` has configured.
     ///
     /// # Errors
-    ///
-    /// `InvalidIdentifier` before any request; the read errors (409 while the host is
-    /// offline, 501 from a host too old to list them); [`SessionError::MalformedResponse`].
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
+    /// `InvalidIdentifier` before any request; the read errors (409 while the host is offline, 501 from a host too old to list them); [`SessionError::MalformedResponse`].
     pub async fn host_mcp_servers(
         &self,
         host_id: &str,
     ) -> Result<Vec<HostMcpServer>, SessionError> {
-        validate_identifier(host_id)?;
-        let path = format!("/v1/hosts/{host_id}/mcp-servers");
+        let path = host_path(host_id, "/mcp-servers")?;
         let value = self.get_json(&path, &[]).await;
         self.dispatch();
         list(&value?, &path, "mcp_servers", mcp_server_from)
     }
 
-    /// Turns a row's server on or off for Omnigent sessions of its harness on `host_id` (`PUT
-    /// /v1/hosts/{id}/mcp-servers/enabled`), as the web's switch; the server as it is now. Only
-    /// rows with an unlocked [`McpSwitch`] can change.
+    /// Turns a row's server on or off for Omnigent sessions of its harness on `host_id` (`PUT /v1/hosts/{id}/mcp-servers/enabled`), as the web's switch; the server as it is now.
     ///
     /// # Errors
-    ///
-    /// `InvalidIdentifier` before any request, also for a row without a free switch; `Rejected`
-    /// for one the host refuses (an organization's, say); the write errors;
-    /// `DeliveryUncertain` for an unreadable answer.
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
+    /// `InvalidIdentifier` before any request, also for a row without a free switch; `Rejected` for one the host refuses (an organization's, say); the write errors; `DeliveryUncertain` for an unreadable answer.
     pub async fn set_host_mcp_server_enabled(
         &self,
         host_id: &str,
         row: &McpRow,
         enabled: bool,
     ) -> Result<HostMcpServer, SessionError> {
-        validate_identifier(host_id)?;
+        let path = host_path(host_id, "/mcp-servers/enabled")?;
         let Some(switch) = row.switch.as_ref().filter(|switch| !switch.locked) else {
-            return Err(SessionError::InvalidIdentifier {
-                value: row.name.clone(),
-            });
+            return Err(invalid_identifier(&row.name));
         };
-        let path = format!("/v1/hosts/{host_id}/mcp-servers/enabled");
         let mut body = serde_json::Map::new();
         body.insert("harness".into(), Value::String(switch.harness.clone()));
         body.insert("server".into(), Value::String(row.name.clone()));
-        if let Some(plugin) = &row.plugin {
-            body.insert("plugin".into(), Value::String(plugin.clone()));
-        }
-        if let Some(source_id) = &row.source_id {
-            body.insert("source_id".into(), Value::String(source_id.clone()));
-        }
+        put_opt(&mut body, "plugin", row.plugin.clone().map(Value::String));
+        put_opt(
+            &mut body,
+            "source_id",
+            row.source_id.clone().map(Value::String),
+        );
         body.insert("enabled".into(), Value::Bool(enabled));
         let result = self.write_json("PUT", &path, &Value::Object(body)).await;
         self.dispatch();
-        let value = result?;
-        value
+        result?
             .get("server")
             .ok_or_else(|| "`server` is missing".to_owned())
             .and_then(mcp_server_from)
-            .map_err(|detail| SessionError::DeliveryUncertain {
-                detail: format!("unreadable {path} answer: {detail}"),
-            })
+            .map_err(|detail| uncertain(format!("unreadable {path} answer: {detail}")))
     }
 
-    /// Claude's plugins on `host_id`; `None` from a host or server too old to list them (404
-    /// or 501), whose plugins come from the skill and server names instead.
+    /// Claude's plugins on `host_id`; `None` from a host or server too old to list them (404 or 501), whose plugins come from the skill and server names instead.
     ///
     /// # Errors
-    ///
-    /// `InvalidIdentifier` before any request; the other read errors;
-    /// [`SessionError::MalformedResponse`].
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
+    /// `InvalidIdentifier` before any request; the other read errors; [`SessionError::MalformedResponse`].
     pub async fn host_plugins(
         &self,
         host_id: &str,
     ) -> Result<Option<Vec<HostPlugin>>, SessionError> {
-        validate_identifier(host_id)?;
-        let path = format!("/v1/hosts/{host_id}/plugins");
+        let path = host_path(host_id, "/plugins")?;
         let value = self.get_json(&path, &[]).await;
         self.dispatch();
         match value {
@@ -756,17 +700,10 @@ impl<T: HttpTransport> ClientCore<T> {
         }
     }
 
-    /// A skill's contents on `host_id` for `harness` (`plugin:skill` with its `source_id`
-    /// for a plugin's skill).
+    /// A skill's contents on `host_id` for `harness` (`plugin:skill` with its `source_id` for a plugin's skill).
     ///
     /// # Errors
-    ///
-    /// `InvalidIdentifier` before any request; the read errors (404 where the harness shows
-    /// none, 501 from an older host); [`SessionError::MalformedResponse`].
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
+    /// `InvalidIdentifier` before any request; the read errors (404 where the harness shows none, 501 from an older host); [`SessionError::MalformedResponse`].
     pub async fn host_skill_content(
         &self,
         host_id: &str,
@@ -784,28 +721,22 @@ impl<T: HttpTransport> ClientCore<T> {
                 .all(|byte| byte.is_ascii_alphanumeric() || b"-_.:".contains(&byte))
             && !name.starts_with('.');
         if !plain {
-            return Err(SessionError::InvalidIdentifier {
-                value: name.to_owned(),
-            });
+            return Err(invalid_identifier(name));
         }
         let path = format!("/v1/hosts/{host_id}/harnesses/{harness}/skills/{name}");
         let query: Vec<(&str, String)> = source_id
             .map(|id| vec![("source_id", id.to_owned())])
             .unwrap_or_default();
-        let value = self.get_json(&path, &query).await;
-        self.dispatch();
-        let value = value?;
-        let decoded = as_object(&value, &path).and_then(|object| {
+        self.get_decoded(&path, &query, |value| {
+            let object = as_object(value, &path)?;
             Ok(SkillContent {
                 name: req_str(object, "name")?,
                 description: opt_str(object, "description")?.unwrap_or_default(),
                 content: req_str(object, "content")?,
-                truncated: opt_bool(object, "truncated")?.unwrap_or(false),
+                truncated: opt_bool_or(object, "truncated", false)?,
             })
-        });
-        decoded.map_err(|detail| SessionError::MalformedResponse {
-            detail: format!("{path}: {detail}"),
         })
+        .await
     }
 }
 

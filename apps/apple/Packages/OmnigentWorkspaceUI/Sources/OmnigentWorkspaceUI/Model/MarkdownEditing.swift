@@ -3,110 +3,74 @@ import Observation
 import OmnigentCoreFFI
 import cmark_gfm
 
-// Text views count in UTF-16 offsets, as `NSString` does.
 // swiftlint:disable legacy_objc_type
 
-/// A formatting action of the Markdown editor's toolbar, as the web's `MarkdownEditorToolbar`.
+/// Formatting action in the Markdown editor toolbar.
 nonisolated public enum MarkdownFormat: String, CaseIterable, Identifiable, Sendable {
-  /// `**bold**`.
+  /// Bold (`**text**`).
   case bold
-  /// `*italic*`.
+  /// Italic (`*text*`).
   case italic
-  /// `~~strikethrough~~`.
+  /// Strikethrough (`~~text~~`).
   case strikethrough
-  /// `` `inline code` ``.
+  /// Inline code (`` `text` ``).
   case code
-  /// `[text](https://)`.
+  /// Link (`[text](https://)`).
   case link
-  /// Plain text: drops heading, quote and list markers.
+  /// Plain paragraph with block markers removed.
   case paragraph
-  /// `# Heading 1`.
+  /// Level-1 heading (`# `).
   case heading1
-  /// `## Heading 2`.
+  /// Level-2 heading (`## `).
   case heading2
-  /// `### Heading 3`.
+  /// Level-3 heading (`### `).
   case heading3
-  /// `> Quote`.
+  /// Block quote (`> `).
   case quote
-  /// `- Bullet`.
+  /// Unordered list item (`- `).
   case bulletList
-  /// `1. Numbered`.
+  /// Ordered list item (`1. `).
   case numberedList
-  /// `- [ ] Task`.
+  /// Task list item (`- [ ] `).
   case taskList
 
-  /// The raw value.
+  /// Raw identifier.
   public var id: String { rawValue }
+  /// Toolbar button label.
+  public var title: String { spec.title }
+  /// Toolbar SF Symbol name.
+  public var systemImage: String { spec.symbol }
+  var wrapper: String? { spec.wrapper }
+  var linePrefix: String? { spec.prefix }
 
-  /// The toolbar's label, as the web's button titles.
-  public var title: String {
+  // swiftlint:disable large_tuple
+  private var spec: (title: String, symbol: String, wrapper: String?, prefix: String?) {
     switch self {
-    case .bold: "Bold"
-    case .italic: "Italic"
-    case .strikethrough: "Strikethrough"
-    case .code: "Inline code"
-    case .link: "Link"
-    case .paragraph: "Normal"
-    case .heading1: "Heading 1"
-    case .heading2: "Heading 2"
-    case .heading3: "Heading 3"
-    case .quote: "Quote"
-    case .bulletList: "Bullet list"
-    case .numberedList: "Numbered list"
-    case .taskList: "Task list"
+    case .bold: ("Bold", "bold", "**", nil)
+    case .italic: ("Italic", "italic", "*", nil)
+    case .strikethrough: ("Strikethrough", "strikethrough", "~~", nil)
+    case .code: ("Inline code", "chevron.left.forwardslash.chevron.right", "`", nil)
+    case .link: ("Link", "link", nil, nil)
+    case .paragraph: ("Normal", "paragraphsign", nil, nil)
+    case .heading1: ("Heading 1", "1.square", nil, "# ")
+    case .heading2: ("Heading 2", "2.square", nil, "## ")
+    case .heading3: ("Heading 3", "3.square", nil, "### ")
+    case .quote: ("Quote", "text.quote", nil, "> ")
+    case .bulletList: ("Bullet list", "list.bullet", nil, "- ")
+    case .numberedList: ("Numbered list", "list.number", nil, "1. ")
+    case .taskList: ("Task list", "checklist", nil, "- [ ] ")
     }
   }
-
-  /// The toolbar's symbol.
-  public var systemImage: String {
-    switch self {
-    case .bold: "bold"
-    case .italic: "italic"
-    case .strikethrough: "strikethrough"
-    case .code: "chevron.left.forwardslash.chevron.right"
-    case .link: "link"
-    case .paragraph: "paragraphsign"
-    case .heading1: "1.square"
-    case .heading2: "2.square"
-    case .heading3: "3.square"
-    case .quote: "text.quote"
-    case .bulletList: "list.bullet"
-    case .numberedList: "list.number"
-    case .taskList: "checklist"
-    }
-  }
-
-  var wrapper: String? {
-    switch self {
-    case .bold: "**"
-    case .italic: "*"
-    case .strikethrough: "~~"
-    case .code: "`"
-    default: nil
-    }
-  }
-
-  var linePrefix: String? {
-    switch self {
-    case .heading1: "# "
-    case .heading2: "## "
-    case .heading3: "### "
-    case .quote: "> "
-    case .bulletList: "- "
-    case .taskList: "- [ ] "
-    case .numberedList: "1. "
-    default: nil
-    }
-  }
+  // swiftlint:enable large_tuple
 }
 
-/// One replacement in a text and the selection after it, in UTF-16 offsets as text views count.
+/// Replacement range, new text, and resulting UTF-16 selection.
 nonisolated public struct TextReplacement: Hashable, Sendable {
-  /// The replaced range.
+  /// Replaced UTF-16 range.
   public var range: NSRange
-  /// The new text.
+  /// Replacement text.
   public var text: String
-  /// The selection afterwards.
+  /// Selection after applying the replacement.
   public var selection: NSRange
 }
 
@@ -118,17 +82,16 @@ nonisolated public enum MarkdownFormatting {
   }
   // swiftlint:enable large_tuple
 
-  /// The replacement that applies `format` to `selection` of `text`.
+  /// Computes the text replacement applying `format` to `selection` in `text`.
   public static func apply(_ format: MarkdownFormat, to text: String, selection: NSRange)
     -> TextReplacement
   {
     let source = text as NSString
     let location = min(max(selection.location, 0), source.length)
-    let selection = NSRange(
+    let clamped = NSRange(
       location: location, length: min(max(selection.length, 0), source.length - location))
-    if let marker = format.wrapper { return wrap(source, selection, marker) }
-    if format == .link { return link(source, selection) }
-    return lines(source, selection, format)
+    if let marker = format.wrapper { return wrap(source, clamped, marker) }
+    return format == .link ? link(source, clamped) : lines(source, clamped, format)
   }
 
   private static func wrap(_ text: NSString, _ selection: NSRange, _ marker: String)
@@ -205,20 +168,18 @@ nonisolated public enum MarkdownFormatting {
   private static func link(_ text: NSString, _ selection: NSRange) -> TextReplacement {
     let label = text.substring(with: selection)
     let url = "https://"
-    let replacement = "[\(label)](\(url))"
     let selected =
       label.isEmpty
       ? NSRange(location: selection.location + 1, length: 0)
       : NSRange(
         location: selection.location + (label as NSString).length + 3,
         length: (url as NSString).length)
-    return TextReplacement(range: selection, text: replacement, selection: selected)
+    return TextReplacement(range: selection, text: "[\(label)](\(url))", selection: selected)
   }
 
   private static func lines(_ text: NSString, _ selection: NSRange, _ format: MarkdownFormat)
     -> TextReplacement
   {
-    // A selection that ends at the start of a line leaves that line alone.
     var covered = selection
     if covered.length > 0, text.character(at: NSMaxRange(covered) - 1) == 0x0A {
       covered.length -= 1
@@ -228,24 +189,22 @@ nonisolated public enum MarkdownFormatting {
     let lines = text.substring(with: block).components(separatedBy: "\n")
     let stripped = lines.map(strip)
     let nonEmpty = lines.indices.filter { !lines[$0].trimmingCharacters(in: .whitespaces).isEmpty }
-    let alreadyFormatted =
-      !nonEmpty.isEmpty
-      && nonEmpty.allSatisfy { has(format, lines[$0]) }
+    let alreadyFormatted = !nonEmpty.isEmpty && nonEmpty.allSatisfy { has(format, lines[$0]) }
     var number = 0
-    let rewritten = lines.indices.map { index -> String in
+    let replacement = lines.indices.map { index -> String in
       let (indent, body) = stripped[index]
       guard let prefix = format.linePrefix, !alreadyFormatted,
         nonEmpty.contains(index) || lines.count == 1
       else { return indent + body }
       number += 1
       return indent + (format == .numberedList ? "\(number). " : prefix) + body
-    }
-    let replacement = rewritten.joined(separator: "\n")
+    }.joined(separator: "\n")
     let newLength = (replacement as NSString).length
     if selection.length == 0, lines.count == 1 {
-      // Keep the caret on the same character of the line's text.
-      let shift = newLength - block.length
-      let caret = max(block.location, min(selection.location + shift, block.location + newLength))
+      let caret = max(
+        block.location,
+        min(selection.location + newLength - block.length, block.location + newLength)
+      )
       return TextReplacement(
         range: block, text: replacement, selection: NSRange(location: caret, length: 0))
     }
@@ -255,11 +214,11 @@ nonisolated public enum MarkdownFormatting {
   }
 
   private static func strip(_ line: String) -> (String, String) {
-    guard let match = line.prefixMatch(of: blockMarker) else {
-      let indent = line.prefix { $0 == " " || $0 == "\t" }
-      return (String(indent), String(line.dropFirst(indent.count)))
+    if let match = line.prefixMatch(of: blockMarker) {
+      return (String(match.output.1), String(line[match.range.upperBound...]))
     }
-    return (String(match.output.1), String(line[match.range.upperBound...]))
+    let indent = line.prefix { $0 == " " || $0 == "\t" }
+    return (String(indent), String(line.dropFirst(indent.count)))
   }
 
   private static func has(_ format: MarkdownFormat, _ line: String) -> Bool {
@@ -313,6 +272,7 @@ struct MarkdownBlockSelection: Equatable {
 final class MarkdownEditingDocument {
   private(set) var blocks: [MarkdownEditingBlock]
   var source: String { blocks.map(\.fullSource).joined() }
+
   init(_ text: String = "") { blocks = text.isEmpty ? [] : Self.parse(text) }
 
   func replace(_ source: String) { blocks = Self.parse(source) }
@@ -334,7 +294,6 @@ final class MarkdownEditingDocument {
       let visible = Set(block.findProjection?.ranges(matching: needle) ?? [])
       let starts = Set(visible.map(\.location))
       let ends = Set(visible.map(NSMaxRange))
-      // A decoded entity or escaped punctuation can cover more source than a literal hit.
       let sourceOnly = literal.filter {
         !starts.contains($0.location) && !ends.contains(NSMaxRange($0))
       }
@@ -436,16 +395,14 @@ final class MarkdownEditingDocument {
             let code = unsafe cmark_node_get_type(node) == CMARK_NODE_CODE_BLOCK
             let diagram =
               info?.lowercased().split(whereSeparator: \.isWhitespace).first == "mermaid"
-            var empty = false
-            if diagram, let literal = unsafe cmark_node_get_literal(node) {
-              empty = unsafe String(cString: literal).trimmingCharacters(
-                in: .whitespacesAndNewlines
-              ).isEmpty
-            }
+            let empty =
+              diagram
+              && (unsafe cmark_node_get_literal(node).map {
+                unsafe String(cString: $0).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+              } ?? false)
             let table =
               unsafe cmark_node_get_type_string(node).map { unsafe String(cString: $0) == "table" }
               ?? false
-            // TextKit can select across adjoining prose. Tables and code keep their own controls.
             if code || table || result.last?.isProse != true {
               result.append(
                 .init(line: line, diagram: diagram, code: code, table: table, startsInSource: empty)
@@ -462,9 +419,9 @@ final class MarkdownEditingDocument {
     return nodes.enumerated().map { index, node in
       let start = index == 0 ? 0 : node.line
       let end = index + 1 < nodes.count ? nodes[index + 1].line : rows.count
-      let suffix = end < rows.count ? "\n" : ""
       return MarkdownEditingBlock(
-        id: index, source: rows[start..<end].joined(separator: "\n") + suffix,
+        id: index,
+        source: rows[start..<end].joined(separator: "\n") + (end < rows.count ? "\n" : ""),
         isDiagram: node.diagram, isCode: node.code, isTable: node.table,
         startsInSource: node.startsInSource)
     }
@@ -481,9 +438,7 @@ struct WorkspaceMarkdownFileRouting {
   init(file: WorkspaceFile, editor: FileEditor?) {
     guard FilePreviewKind.of(path: file.path) == .markdown, case .text(let preview) = file.preview
     else {
-      isLarge = false
-      usesSourceEditor = false
-      modes = []
+      (isLarge, usesSourceEditor, modes) = (false, false, [])
       return
     }
     let size = editor.map { UInt64($0.initialByteCount) } ?? file.byteCount
@@ -491,11 +446,10 @@ struct WorkspaceMarkdownFileRouting {
     let full = !preview.serverTruncated && !preview.clipped
     usesSourceEditor = isLarge && full && editor != nil
     let canPreview = size <= Self.previewLimit && full
-    if isLarge {
-      modes = (canPreview ? [.preview] : []) + [usesSourceEditor ? .edit : .source]
-    } else {
-      modes = (canPreview ? [.preview] : []) + [.source] + (full && editor != nil ? [.edit] : [])
-    }
+    modes =
+      isLarge
+      ? (canPreview ? [.preview] : []) + [usesSourceEditor ? .edit : .source]
+      : (canPreview ? [.preview] : []) + [.source] + (full && editor != nil ? [.edit] : [])
   }
 
   func mode(preference: FileViewMode, visit: FileViewMode?) -> FileViewMode {
@@ -528,10 +482,13 @@ struct MarkdownFindProjection {
     let units = Array(source.utf16)
     var group: PresentationIntent?
     var paragraph = Paragraph()
+    func flush() {
+      if !paragraph.text.isEmpty { paragraphs.append(paragraph) }
+      paragraph = Paragraph()
+    }
     for run in parsed.runs {
       if group != run.presentationIntent {
-        if !paragraph.text.isEmpty { paragraphs.append(paragraph) }
-        paragraph = Paragraph()
+        flush()
         group = run.presentationIntent
       }
       if run.inlinePresentationIntent?.contains(.softBreak) == true,
@@ -550,18 +507,16 @@ struct MarkdownFindProjection {
         paragraph.text.append(visible)
         paragraph.origins.append(contentsOf: origins)
       } else {
-        // An attachment or an unmappable run cannot bridge two unrelated pieces of text.
-        if !paragraph.text.isEmpty { paragraphs.append(paragraph) }
-        paragraph = Paragraph()
+        flush()
       }
     }
-    if !paragraph.text.isEmpty { paragraphs.append(paragraph) }
+    flush()
   }
 
   func ranges(matching needle: String) -> [NSRange] {
     paragraphs.flatMap { paragraph in
-      Self.ranges(of: needle, in: paragraph.text).map { range in
-        NSUnionRange(paragraph.origins[range.location], paragraph.origins[NSMaxRange(range) - 1])
+      Self.ranges(of: needle, in: paragraph.text).map {
+        NSUnionRange(paragraph.origins[$0.location], paragraph.origins[NSMaxRange($0) - 1])
       }
     }
   }
@@ -573,8 +528,9 @@ struct MarkdownFindProjection {
     while let range = text.range(of: needle, options: .caseInsensitive, range: remaining),
       !range.isEmpty
     {
-      let location = utf16Offset + text[remaining.lowerBound..<range.lowerBound].utf16.count
-      let selection = NSRange(location: location, length: text[range].utf16.count)
+      let selection = NSRange(
+        location: utf16Offset + text[remaining.lowerBound..<range.lowerBound].utf16.count,
+        length: text[range].utf16.count)
       results.append(selection)
       utf16Offset = NSMaxRange(selection)
       remaining = range.upperBound..<text.endIndex
@@ -697,9 +653,30 @@ struct MarkdownTableSource: Equatable {
     let column: Int
   }
 
-  enum Axis: String, CaseIterable { case row, column }
-  enum ColumnAlignment: String, CaseIterable { case left, center, right }
+  enum Axis: String, CaseIterable {
+    case row
+    case column
+  }
+
+  enum ColumnAlignment: String, CaseIterable {
+    case left
+    case center
+    case right
+  }
+
   static let sizes = 1...6
+
+  var rows: [MarkdownTableRow]
+  var delimiter: MarkdownTableRow
+  private let before: [String]
+  private let after: [String]
+  var width: Int { delimiter.cells.count }
+
+  var source: String {
+    let lines =
+      rows.isEmpty ? [] : [rows[0].source, delimiter.source] + rows.dropFirst().map(\.source)
+    return (before + lines + after).joined(separator: "\n")
+  }
 
   static func insertion(rows: Int, columns: Int, into source: String, at selection: NSRange)
     -> TextReplacement?
@@ -709,8 +686,7 @@ struct MarkdownTableSource: Equatable {
     let row = "|" + String(repeating: "  |", count: columns)
     let delimiter = "|" + String(repeating: " --- |", count: columns)
     let table = ([row, delimiter] + Array(repeating: row, count: rows - 1)).joined(separator: "\n")
-    let before = source[..<range.lowerBound]
-    let after = source[range.upperBound...]
+    let (before, after) = (source[..<range.lowerBound], source[range.upperBound...])
     let prefix =
       before.isEmpty || before.hasSuffix("\n\n") ? "" : (before.hasSuffix("\n") ? "\n" : "\n\n")
     let suffix =
@@ -718,16 +694,6 @@ struct MarkdownTableSource: Equatable {
     return TextReplacement(
       range: selection, text: prefix + table + suffix,
       selection: NSRange(location: selection.location + prefix.utf16.count + 2, length: 0))
-  }
-  var rows: [MarkdownTableRow]
-  var delimiter: MarkdownTableRow
-  private let before: [String]
-  private let after: [String]
-  var width: Int { delimiter.cells.count }
-  var source: String {
-    let lines =
-      rows.isEmpty ? [] : [rows[0].source, delimiter.source] + rows.dropFirst().map(\.source)
-    return (before + lines + after).joined(separator: "\n")
   }
 
   init?(_ source: String) {
@@ -779,8 +745,15 @@ struct MarkdownTableSource: Equatable {
     let dashes = delimiter.text(column).trimmingCharacters(in: CharacterSet(charactersIn: ":"))
     let leading = alignment == .left || alignment == .center
     let trailing = alignment == .right || alignment == .center
-    let rule = (leading ? ":" : "") + dashes + (trailing ? ":" : "")
-    delimiter.setCell(column, to: rule)
+    delimiter.setCell(column, to: (leading ? ":" : "") + dashes + (trailing ? ":" : ""))
+  }
+
+  private mutating func mutateColumns(_ count: Int, _ update: (inout [String]) -> Void) {
+    for rowIndex in rows.indices {
+      rows[rowIndex].pad(to: count)
+      update(&rows[rowIndex].cells)
+      rows[rowIndex].encloseEmptyEdges()
+    }
   }
 
   mutating func insert(_ axis: Axis, at index: Int) {
@@ -790,12 +763,7 @@ struct MarkdownTableSource: Equatable {
       row.encloseEmptyEdges()
       rows.insert(row, at: index)
     } else {
-      let count = width
-      for rowIndex in rows.indices {
-        rows[rowIndex].pad(to: count)
-        rows[rowIndex].cells.insert("  ", at: index)
-        rows[rowIndex].encloseEmptyEdges()
-      }
+      mutateColumns(width) { $0.insert("  ", at: index) }
       delimiter.cells.insert(" --- ", at: index)
     }
   }
@@ -806,11 +774,7 @@ struct MarkdownTableSource: Equatable {
     } else if width == 1 {
       rows.removeAll()
     } else {
-      for rowIndex in rows.indices {
-        rows[rowIndex].pad(to: width)
-        rows[rowIndex].cells.remove(at: index)
-        rows[rowIndex].encloseEmptyEdges()
-      }
+      mutateColumns(width) { $0.remove(at: index) }
       delimiter.cells.remove(at: index)
       delimiter.encloseEmptyEdges()
     }
@@ -822,12 +786,7 @@ struct MarkdownTableSource: Equatable {
     if axis == .row {
       rows.insert(rows.remove(at: start), at: end)
     } else {
-      for rowIndex in rows.indices {
-        rows[rowIndex].pad(to: count)
-        let cell = rows[rowIndex].cells.remove(at: start)
-        rows[rowIndex].cells.insert(cell, at: end)
-        rows[rowIndex].encloseEmptyEdges()
-      }
+      mutateColumns(count) { $0.insert($0.remove(at: start), at: end) }
       delimiter.cells.insert(delimiter.cells.remove(at: start), at: end)
     }
   }

@@ -41,7 +41,7 @@ enum NewSessionAdapter {
           ? nil
           : creationUnavailableReason(catalog: catalog, agentId: entry.agent.id, hostId: hostID))
     }
-    let groups = Dictionary(uniqueKeysWithValues: sorted.map { ($0.agent.id, $0.group) })
+    let groups = sorted.keyed(by: \.agent.id, value: \.group)
     guard let selectedID else { return (choices, groups) }
     let shown = choices.filter { choice in
       let isHarness = [.harness, .otherHarness].contains(groups[choice.id])
@@ -124,8 +124,10 @@ enum NewSessionAdapter {
       return (choice, previous)
     }
     let branch = defaults.makeBranch()
-    let base = defaults.base.trimmingCharacters(in: .whitespaces)
-    return (.new(branch: branch, base: base), WorktreeSeed(folder: folder, branch: branch))
+    return (
+      .new(branch: branch, base: defaults.base.trimmedText),
+      WorktreeSeed(folder: folder, branch: branch)
+    )
   }
   static func isRepository(_ worktrees: CreationLoad<[HostWorktree]>) -> Bool {
     worktrees.value?.contains(where: \.isMain) == true
@@ -147,7 +149,6 @@ enum NewSessionAdapter {
   }
 }
 
-// MARK: - Sandbox Adapter
 /// Identifies the session and host the user selected before a runtime sheet opens.
 public struct SandboxRuntimeTarget: Sendable {
   /// Session selected when the sheet opened.
@@ -279,7 +280,6 @@ extension ConversationContainer {
   }
 }
 
-// MARK: - Sandbox Choices
 struct SandboxChoices: Equatable {
   enum ProfileCheck: Equatable {
     case current
@@ -431,7 +431,6 @@ struct SandboxChoices: Equatable {
   }
 }
 
-// MARK: - Picker Visibility
 /// Settings › Show in agent pickers over the catalog.
 public enum PickerVisibilityAdapter {
   static func shown(
@@ -443,7 +442,7 @@ public enum PickerVisibilityAdapter {
   static func entries(_ catalog: OmnigentCoreFFI.CreationCatalog) -> [PickerVisibilityEntry] {
     let ordered = NewSessionAdapter.agents(catalog, hostID: "").choices
     let agents = catalog.agents.keyed(by: \.id)
-    var seen = Set<String>()
+    var seen: Set<String> = []
     return ordered.compactMap { choice in
       guard let agent = agents[choice.id], seen.insert(agent.name).inserted else { return nil }
       let isHarness = agent.pickerSection == .harness

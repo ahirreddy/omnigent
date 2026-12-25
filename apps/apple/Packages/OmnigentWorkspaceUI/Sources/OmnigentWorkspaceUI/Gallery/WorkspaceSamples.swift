@@ -1,48 +1,37 @@
 import Foundation
 public import OmnigentCoreFFI
 
-// Sample data for previews, the gallery and tests. It mirrors the recorded server responses
-// in `client-core/fixtures/workspace/` as the Rust core would decode them (tree order, previews,
-// grouped search results, totals, diffs with side-by-side rows).
-
-/// Sample workspace content.
+/// Sample workspace content for previews, the gallery, and tests.
 public enum WorkspaceSamples {
-  /// The sample environment root.
+  /// Sample environment root path.
   public static let root = "/workspace/fixture"
-
   private static let modified = Date(timeIntervalSince1970: 1_793_502_799)
 
-  /// Directory listings by path.
+  private static func dir(_ path: String) -> WorkspaceEntry {
+    WorkspaceEntry(path: path, kind: .directory, modifiedAt: modified)
+  }
+
+  private static func file(_ path: String, _ size: UInt64) -> WorkspaceEntry {
+    WorkspaceEntry(path: path, kind: .file, size: size, modifiedAt: modified)
+  }
+
+  /// Directory listings by workspace-relative path.
   public static let directories: [String: [WorkspaceEntry]] = [
     "": [
-      WorkspaceEntry(path: ".git", kind: .directory, modifiedAt: modified),
-      WorkspaceEntry(path: "assets", kind: .directory, modifiedAt: modified),
-      WorkspaceEntry(path: "docs", kind: .directory, modifiedAt: modified),
-      WorkspaceEntry(path: "src", kind: .directory, modifiedAt: modified),
-      WorkspaceEntry(path: ".gitignore", kind: .file, size: 16, modifiedAt: modified),
-      WorkspaceEntry(path: "build.log", kind: .file, size: 512, modifiedAt: modified),
-      WorkspaceEntry(path: "README.md", kind: .file, size: 151, modifiedAt: modified),
+      dir(".git"), dir("assets"), dir("docs"), dir("src"),
+      file(".gitignore", 16), file("build.log", 512), file("README.md", 151),
     ],
     ".git": [],
-    "assets": [
-      WorkspaceEntry(path: "assets/logo.png", kind: .file, size: 165, modifiedAt: modified)
-    ],
-    "docs": [
-      WorkspaceEntry(path: "docs/caf\u{e9} notes.md", kind: .file, size: 73, modifiedAt: modified)
-    ],
+    "assets": [file("assets/logo.png", 165)],
+    "docs": [file("docs/caf\u{e9} notes.md", 73)],
     "src": [
-      WorkspaceEntry(path: "src/util", kind: .directory, modifiedAt: modified),
-      WorkspaceEntry(path: "src/generated.rs", kind: .file, size: 1_900_000, modifiedAt: modified),
-      WorkspaceEntry(path: "src/lib.rs", kind: .file, size: 1_204, modifiedAt: modified),
-      WorkspaceEntry(path: "src/main.rs", kind: .file, size: 129, modifiedAt: modified),
-      WorkspaceEntry(path: "src/new_file.rs", kind: .file, size: 38, modifiedAt: modified),
+      dir("src/util"), file("src/generated.rs", 1_900_000), file("src/lib.rs", 1_204),
+      file("src/main.rs", 129), file("src/new_file.rs", 38),
     ],
-    "src/util": [
-      WorkspaceEntry(path: "src/util/mod.rs", kind: .file, size: 64, modifiedAt: modified)
-    ],
+    "src/util": [file("src/util/mod.rs", 64)],
   ]
 
-  /// `src/main.rs` after the session's change.
+  /// Sample `src/main.rs` source text.
   public static let mainText = """
     fn main() {
         // Fixture needle: entry point.
@@ -53,12 +42,12 @@ public enum WorkspaceSamples {
 
     """
 
-  /// The text file sample.
+  /// Sample `src/main.rs` workspace file.
   public static let mainFile = WorkspaceFile(
     path: "src/main.rs", byteCount: 129,
     preview: .text(TextPreview(text: mainText, lineCount: 6, language: .rust)))
 
-  /// A longer Rust file.
+  /// Sample `src/lib.rs` source text.
   public static let libText = """
     //! Fixture library: a few helpers the agent edited.
 
@@ -90,12 +79,12 @@ public enum WorkspaceSamples {
 
     """
 
-  /// The longer Rust file sample.
+  /// Sample `src/lib.rs` workspace file.
   public static let libFile = WorkspaceFile(
     path: "src/lib.rs", byteCount: 1_204,
     preview: .text(TextPreview(text: libText, lineCount: 28, language: .rust)))
 
-  /// The README sample.
+  /// Sample `README.md` workspace file.
   public static let readmeFile = WorkspaceFile(
     path: "README.md", byteCount: 151,
     preview: .text(
@@ -109,18 +98,18 @@ public enum WorkspaceSamples {
 
           """, lineCount: 5, language: .markdown)))
 
-  /// The base64 of the recorded 8x8 PNG.
+  /// Base64-encoded 8x8 sample PNG.
   public static let logoBase64 =
     "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAbElEQVR4nA3JQQEAMAgDMZSgpEqqhOepQAlKqmjLN1VFFypcTLHF"
     + "FSmqmm7UuJlmm2vSP0QLCYsRK05EP0wbGZsxa87EP4YeNHiYYYcbMj+WXrR4mWWXW7I/jj50+JhjjztyP0IHBYcJGy4kPLAsVIEx"
     + "yOP/AAAAAElFTkSuQmCC"
 
-  /// The image sample.
+  /// Sample PNG workspace file.
   public static let logoFile = WorkspaceFile(
     path: "assets/logo.png", byteCount: 165,
     preview: .image(format: .png, data: Data(base64Encoded: logoBase64) ?? Data()))
 
-  /// A generated file the core clipped at its preview limit.
+  /// Sample clipped generated source file.
   public static let generatedFile = WorkspaceFile(
     path: "src/generated.rs", byteCount: 1_900_000,
     preview: .text(
@@ -128,65 +117,54 @@ public enum WorkspaceSamples {
         text: (1...400).map { "pub const VALUE_\($0): u32 = \($0 * 7);\n" }.joined(),
         lineCount: 400, language: .rust, clipped: true)))
 
-  /// A binary sample.
+  /// Sample binary file.
   public static let binaryFile = WorkspaceFile(
     path: "build.log", byteCount: 512, preview: .binary(reason: .nulBytes))
 
-  /// Files by path.
-  public static let files: [String: WorkspaceFile] = [
-    mainFile.path: mainFile,
-    libFile.path: libFile,
-    readmeFile.path: readmeFile,
-    logoFile.path: logoFile,
-    generatedFile.path: generatedFile,
-    binaryFile.path: binaryFile,
-  ]
+  /// Sample files keyed by path.
+  public static let files: [String: WorkspaceFile] = Dictionary(
+    uniqueKeysWithValues: [mainFile, libFile, readmeFile, logoFile, generatedFile, binaryFile].map {
+      ($0.path, $0)
+    })
 
-  /// The recorded content search for "fixture needle", grouped by the core.
+  private static func searchFile(_ path: String, _ rows: [(UInt64, UInt64, String, Int, Int)])
+    -> ContentSearchFile
+  {
+    ContentSearchFile(
+      path: path,
+      matches: rows.map {
+        ContentMatch(
+          path: path, line: $0.0, column: $0.1, text: $0.2, match: TextRange(start: $0.3, end: $0.4)
+        )
+      })
+  }
+
+  /// Sample grouped content search result for `"fixture needle"`.
   public static let searchResult = ContentSearchResult(files: [
-    ContentSearchFile(
-      path: "README.md",
-      matches: [
-        ContentMatch(
-          path: "README.md", line: 3, column: 1,
-          text: "Fixture Needle: a small repository recorded for tests.",
-          match: TextRange(start: 0, end: 14)),
-        ContentMatch(
-          path: "README.md", line: 5, column: 7,
-          text: "> The fixture needle appears in several files.",
-          match: TextRange(start: 6, end: 20)),
+    searchFile(
+      "README.md",
+      [
+        (3, 1, "Fixture Needle: a small repository recorded for tests.", 0, 14),
+        (5, 7, "> The fixture needle appears in several files.", 6, 20),
       ]),
-    ContentSearchFile(
-      path: "docs/caf\u{e9} notes.md",
-      matches: [
-        ContentMatch(
-          path: "docs/caf\u{e9} notes.md", line: 2, column: 10,
-          text: "Caf\u{e9} au fixture needle, with notes.", match: TextRange(start: 8, end: 22)),
-        ContentMatch(
-          path: "docs/caf\u{e9} notes.md", line: 4, column: 4,
-          text: "\u{1F600} fixture needle again.", match: TextRange(start: 3, end: 17)),
+    searchFile(
+      "docs/caf\u{e9} notes.md",
+      [
+        (2, 10, "Caf\u{e9} au fixture needle, with notes.", 8, 22),
+        (4, 4, "\u{1F600} fixture needle again.", 3, 17),
       ]),
-    ContentSearchFile(
-      path: "src/lib.rs",
-      matches: [
-        ContentMatch(
-          path: "src/lib.rs", line: 7, column: 33,
-          text: "    format!(\"Hello, {name}! The fixture needle is here.\")",
-          match: TextRange(start: 32, end: 46))
-      ]),
-    ContentSearchFile(
-      path: "src/main.rs",
-      matches: [
-        ContentMatch(
-          path: "src/main.rs", line: 2, column: 8, text: "    // Fixture needle: entry point.",
-          match: TextRange(start: 7, end: 21)),
-        ContentMatch(
-          path: "src/main.rs", line: 3, column: 15,
-          text: "    println!(\"fixture needle says hi\");", match: TextRange(start: 14, end: 28)),
+    searchFile(
+      "src/lib.rs", [(7, 33, "    format!(\"Hello, {name}! The fixture needle is here.\")", 32, 46)]
+    ),
+    searchFile(
+      "src/main.rs",
+      [
+        (2, 8, "    // Fixture needle: entry point.", 7, 21),
+        (3, 15, "    println!(\"fixture needle says hi\");", 14, 28),
       ]),
   ])
 
-  /// The recorded changes.
+  /// Sample changed-files list.
   public static let changes = ChangesList(
     files: [
       ChangedFile(path: "src/new_file.rs", status: .created, linesAdded: 2),
@@ -196,7 +174,7 @@ public enum WorkspaceSamples {
     ],
     totals: ChangeTotals(created: 1, modified: 2, deleted: 1, linesAdded: 10, linesRemoved: 7))
 
-  /// The diff of `src/main.rs`.
+  /// Sample diff for `src/main.rs`.
   public static let mainDiff = SampleDiffs.diff(
     path: "src/main.rs",
     hunks: [
@@ -204,14 +182,12 @@ public enum WorkspaceSamples {
         old: 2, new: 2,
         lines: [
           .context("    // Fixture needle: entry point."),
-          .context("    println!(\"fixture needle says hi\");"),
-          .context("}"),
-          .added(""),
+          .context("    println!(\"fixture needle says hi\");"), .context("}"), .added(""),
           .added("// Modified during fixture recording."),
         ])
     ])
 
-  /// A diff with several hunks, for navigation.
+  /// Multi-hunk sample diff for `src/lib.rs`.
   public static let libDiff = SampleDiffs.diff(
     path: "src/lib.rs",
     hunks: [
@@ -219,8 +195,7 @@ public enum WorkspaceSamples {
         old: 1, new: 1,
         lines: [
           .removed("//! Fixture library."),
-          .added("//! Fixture library: a few helpers the agent edited."),
-          .context(""),
+          .added("//! Fixture library: a few helpers the agent edited."), .context(""),
           .context("use std::collections::BTreeMap;"),
         ]),
       SampleDiffs.Hunk(
@@ -228,26 +203,22 @@ public enum WorkspaceSamples {
         lines: [
           .context("pub fn greet(name: &str) -> String {"),
           .removed("    format!(\"Hello, {}!\", name)"),
-          .added("    format!(\"Hello, {name}! The fixture needle is here.\")"),
-          .context("}"),
+          .added("    format!(\"Hello, {name}! The fixture needle is here.\")"), .context("}"),
         ]),
       SampleDiffs.Hunk(
         old: 10, new: 10,
         lines: [
-          .removed("/// Counts words."),
-          .added("/// Counts words, case-insensitively."),
+          .removed("/// Counts words."), .added("/// Counts words, case-insensitively."),
           .context("pub fn word_counts(text: &str) -> BTreeMap<String, usize> {"),
           .context("    let mut counts = BTreeMap::new();"),
           .context("    for word in text.split_whitespace() {"),
           .removed("        *counts.entry(word.to_owned()).or_insert(0) += 1;"),
           .added("        *counts.entry(word.to_lowercase()).or_insert(0) += 1;"),
-          .added("    }"),
-          .added("    counts"),
-          .context("}"),
+          .added("    }"), .added("    counts"), .context("}"),
         ]),
     ])
 
-  /// The diff of the new file.
+  /// Sample diff for an added file.
   public static let addedDiff = SampleDiffs.diff(
     path: "src/new_file.rs", change: .added,
     hunks: [
@@ -256,7 +227,7 @@ public enum WorkspaceSamples {
         lines: [.added("// New during fixture recording."), .added("pub fn x() {}")])
     ])
 
-  /// The diff of the deleted file.
+  /// Sample diff for a deleted file.
   public static let deletedDiff = SampleDiffs.diff(
     path: "src/util/mod.rs", change: .deleted,
     hunks: [
@@ -265,20 +236,16 @@ public enum WorkspaceSamples {
         lines: [.removed("pub mod util {"), .removed("    pub fn noop() {}"), .removed("}")])
     ])
 
-  /// A diff the core could not compute.
+  /// Sample too-large diff placeholder.
   public static let tooLargeDiff = FileDiff(
     oldPath: "src/generated.rs", newPath: "src/generated.rs", change: .modified, hunks: [],
     splitRows: [], added: 0, removed: 0, tooLarge: true)
 
-  /// Diffs by path.
-  public static let diffs: [String: FileDiff] = [
-    mainDiff.path: mainDiff,
-    libDiff.path: libDiff,
-    addedDiff.path: addedDiff,
-    deletedDiff.path: deletedDiff,
-  ]
+  /// Sample diffs keyed by path.
+  public static let diffs: [String: FileDiff] = Dictionary(
+    uniqueKeysWithValues: [mainDiff, libDiff, addedDiff, deletedDiff].map { ($0.path, $0) })
 
-  /// A search model that has already searched for "fixture needle".
+  /// Returns a content search model pre-populated with `"fixture needle"` results.
   public static func searchedModel() -> ContentSearchModel {
     let model = ContentSearchModel(source: SampleWorkspaceDataSource())
     model.query.query = "fixture needle"
@@ -307,29 +274,33 @@ enum SampleDiffs {
     var added: UInt64 = 0
     var removed: UInt64 = 0
     for (index, hunk) in hunks.enumerated() {
-      var old = max(hunk.old, 1)
-      var new = max(hunk.new, 1)
-      var lines: [DiffLine] = []
-      for line in hunk.lines {
+      var (old, new) = (max(hunk.old, 1), max(hunk.new, 1))
+      let lines: [DiffLine] = hunk.lines.map { line in
         switch line {
         case .context(let text):
-          lines.append(DiffLine(kind: .context, oldNumber: old, newNumber: new, text: text))
-          old += 1
-          new += 1
+          defer {
+            old += 1
+            new += 1
+          }
+          return DiffLine(kind: .context, oldNumber: old, newNumber: new, text: text)
         case .added(let text):
-          lines.append(DiffLine(kind: .added, oldNumber: nil, newNumber: new, text: text))
-          new += 1
-          added += 1
+          defer {
+            new += 1
+            added += 1
+          }
+          return DiffLine(kind: .added, oldNumber: nil, newNumber: new, text: text)
         case .removed(let text):
-          lines.append(DiffLine(kind: .removed, oldNumber: old, newNumber: nil, text: text))
-          old += 1
-          removed += 1
+          defer {
+            old += 1
+            removed += 1
+          }
+          return DiffLine(kind: .removed, oldNumber: old, newNumber: nil, text: text)
         }
       }
-      let header = header(hunk, lines: lines)
-      built.append(DiffHunk(header: header, lines: lines))
-      rows.append(.hunk(index: UInt64(index), header: header))
-      rows.append(contentsOf: pair(lines))
+      let title = header(hunk, lines: lines)
+      built.append(DiffHunk(header: title, lines: lines))
+      rows.append(.hunk(index: UInt64(index), header: title))
+      rows += pair(lines)
     }
     return FileDiff(
       oldPath: change == .added ? nil : path, newPath: change == .deleted ? nil : path,
@@ -337,11 +308,12 @@ enum SampleDiffs {
   }
 
   private static func header(_ hunk: Hunk, lines: [DiffLine]) -> String {
+    let range = { (start: UInt64, count: Int) in count == 1 ? "\(start)" : "\(start),\(count)" }
     let oldCount = lines.count { $0.kind != .added }
     let newCount = lines.count { $0.kind != .removed }
-    let range = { (start: UInt64, count: Int) in count == 1 ? "\(start)" : "\(start),\(count)" }
-    let section = hunk.section.isEmpty ? "" : " \(hunk.section)"
-    return "@@ -\(range(hunk.old, oldCount)) +\(range(hunk.new, newCount)) @@\(section)"
+    return
+      "@@ -\(range(hunk.old, oldCount)) +\(range(hunk.new, newCount)) @@"
+      + (hunk.section.isEmpty ? "" : " \(hunk.section)")
   }
 
   private static func pair(_ lines: [DiffLine]) -> [SplitRow] {
@@ -384,14 +356,12 @@ enum SampleDiffs {
   }
 
   private static func changedSpans(_ old: String, _ new: String) -> (TextRange, TextRange) {
-    let oldBytes = Array(old.utf8)
-    let newBytes = Array(new.utf8)
+    let (oldBytes, newBytes) = (Array(old.utf8), Array(new.utf8))
+    let limit = min(oldBytes.count, newBytes.count)
     var prefix = 0
-    while prefix < min(oldBytes.count, newBytes.count), oldBytes[prefix] == newBytes[prefix] {
-      prefix += 1
-    }
+    while prefix < limit, oldBytes[prefix] == newBytes[prefix] { prefix += 1 }
     var suffix = 0
-    while suffix < min(oldBytes.count, newBytes.count) - prefix,
+    while suffix < limit - prefix,
       oldBytes[oldBytes.count - 1 - suffix] == newBytes[newBytes.count - 1 - suffix]
     {
       suffix += 1
@@ -403,32 +373,31 @@ enum SampleDiffs {
   }
 }
 
-// The protocol requires `async`; this in-memory source never suspends.
 // swiftlint:disable async_without_await
 
-/// An in-memory `WorkspaceDataSource` over `WorkspaceSamples`, for previews, the gallery and tests.
+/// In-memory `WorkspaceDataSource` backed by `WorkspaceSamples`.
 public final class SampleWorkspaceDataSource: WorkspaceDataSource {
-  /// Entries per directory page.
+  /// Maximum entries returned per directory page.
   public var pageSize: Int
-  /// Paths whose reads fail with the given failure.
+  /// Injected failures keyed by path or operation marker.
   public var failures: [String: WorkspaceFailure]
-  /// The failure every content search returns, when set.
+  /// Injected failure returned for content searches.
   public var searchFailure: WorkspaceFailure?
-  /// Every request, as `"<operation> <path>"`.
+  /// Recorded request log entries.
   public private(set) var requests: [String] = []
-  /// Text saved by `save`, by path; reads return it.
+  /// Saved file overrides keyed by path.
   public var savedTexts: [String: String] = [:]
-  /// Review comments, as left with `addComment`, in the order they were left.
+  /// Stored review comments in creation order.
   public var comments: [SampleComment] = []
   private var nextCommentID = 0
 
-  /// A sample source.
+  /// Creates an in-memory sample data source.
   public init(pageSize: Int = 1_000, failures: [String: WorkspaceFailure] = [:]) {
     self.pageSize = max(pageSize, 1)
     self.failures = failures
   }
 
-  /// See `WorkspaceDataSource`.
+  /// Lists a page of sample directory entries.
   public func listDirectory(_ path: String, after cursor: String?) async throws(WorkspaceFailure)
     -> DirectoryPage
   {
@@ -438,22 +407,21 @@ public final class SampleWorkspaceDataSource: WorkspaceDataSource {
       throw WorkspaceFailure(.notFound, message: "Path '\(path)' not found")
     }
     let start =
-      cursor.flatMap { cursor in entries.firstIndex { $0.path == cursor } }.map { $0 + 1 } ?? 0
+      cursor.flatMap { value in entries.firstIndex { $0.path == value } }.map { $0 + 1 } ?? 0
     let end = min(start + pageSize, entries.count)
     let page = Array(entries[start..<end])
     return DirectoryPage(
       directory: path, entries: page, nextCursor: end < entries.count ? page.last?.path : nil)
   }
 
-  /// See `WorkspaceDataSource`.
+  /// Reads a sample or previously saved file.
   public func readFile(_ path: String) async throws(WorkspaceFailure) -> WorkspaceFile {
     requests.append("read \(path)")
     if let failure = failures[path] { throw failure }
     if let saved = savedTexts[path] {
-      let lines = UInt64(saved.count { $0 == "\n" })
       return WorkspaceFile(
         path: path, byteCount: UInt64(saved.utf8.count),
-        preview: .text(TextPreview(text: saved, lineCount: lines)))
+        preview: .text(TextPreview(text: saved, lineCount: UInt64(saved.count { $0 == "\n" }))))
     }
     if let file = WorkspaceSamples.files[path] { return file }
     let text = "// \(path)\n"
@@ -462,7 +430,7 @@ public final class SampleWorkspaceDataSource: WorkspaceDataSource {
       preview: .text(TextPreview(text: text, lineCount: 1)))
   }
 
-  /// See `WorkspaceDataSource`.
+  /// Searches sample file paths matching `query`.
   public func searchPaths(_ query: String, under folder: String, include: String, exclude: String)
     async throws(WorkspaceFailure) -> PathSearchResult
   {
@@ -470,31 +438,31 @@ public final class SampleWorkspaceDataSource: WorkspaceDataSource {
     let needle = query.lowercased()
     let excluded = exclude.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
     let entries = WorkspaceSamples.directories.values.joined().filter { entry in
-      (folder.isEmpty || entry.path.hasPrefix(folder + "/"))
-        && !entry.kind.isDirectory && entry.path.lowercased().contains(needle)
+      (folder.isEmpty || entry.path.hasPrefix(folder + "/")) && !entry.kind.isDirectory
+        && entry.path.lowercased().contains(needle)
         && !excluded.contains { !$0.isEmpty && entry.path.hasPrefix($0) }
     }
     return PathSearchResult(entries: entries.sorted { $0.path < $1.path })
   }
 
-  /// See `WorkspaceDataSource`.
+  /// Searches sample content for `"fixture needle"`.
   public func searchContent(_ query: ContentSearchQuery) async throws(WorkspaceFailure)
     -> ContentSearchResult
   {
     requests.append("search-content \(query.query)")
     if let searchFailure { throw searchFailure }
-    if query.query.lowercased().contains("fixture needle") { return WorkspaceSamples.searchResult }
-    return ContentSearchResult(files: [])
+    return query.query.lowercased().contains("fixture needle")
+      ? WorkspaceSamples.searchResult : ContentSearchResult(files: [])
   }
 
-  /// See `WorkspaceDataSource`.
+  /// Returns sample changed files.
   public func changes() async throws(WorkspaceFailure) -> ChangesList {
     requests.append("changes")
     if let failure = failures["#changes"] { throw failure }
     return WorkspaceSamples.changes
   }
 
-  /// See `WorkspaceDataSource`.
+  /// Returns the sample diff for `path`.
   public func diff(_ path: String) async throws(WorkspaceFailure) -> FileDiff {
     requests.append("diff \(path)")
     if let failure = failures[path] { throw failure }
@@ -504,27 +472,28 @@ public final class SampleWorkspaceDataSource: WorkspaceDataSource {
     return diff
   }
 
-  /// See `WorkspaceDataSource`. Fails with `failures["#save"]` when set.
+  /// Saves text in memory, checking `base` for conflicts.
   public func save(_ path: String, text: String, base: String?) async throws(WorkspaceFailure)
     -> FileSaveResult
   {
     requests.append("save \(path)")
     if let failure = failures["#save"] { throw failure }
-    let current = try await currentText(path)
+    let current: String? =
+      if case .text(let preview) = try await readFile(path).preview { preview.text } else { nil }
     if let base, current != base, current != text { return .conflict(latest: current) }
     savedTexts[path] = text
     return .saved
   }
 
-  /// See `WorkspaceDataSource`.
+  /// Returns stored comments for `path`.
   public func comments(on path: String, text: String) async throws(WorkspaceFailure)
     -> [FileCommentLine]
   {
     comments.filter { $0.path == path }.map(\.comment)
-      .sorted { ($0.line ?? .max, $0.id) < ($1.line ?? .max, $0.id) }
+      .sorted { ($0.line ?? .max, $0.id) < ($1.line ?? .max, $1.id) }
   }
 
-  /// See `WorkspaceDataSource`.
+  /// Adds an in-memory review comment on `span`.
   public func addComment(_ body: String, on span: FileTextSpan) async throws(WorkspaceFailure) {
     requests.append("comment \(span.reference)")
     if let failure = failures["#comment"] { throw failure }
@@ -536,7 +505,7 @@ public final class SampleWorkspaceDataSource: WorkspaceDataSource {
   }
 
   // swiftlint:disable discouraged_optional_boolean
-  /// See `WorkspaceDataSource`.
+  /// Updates an in-memory review comment.
   public func updateComment(_ id: String, body: String?, open: Bool?)
     async throws(WorkspaceFailure)
   {
@@ -550,14 +519,14 @@ public final class SampleWorkspaceDataSource: WorkspaceDataSource {
   }
   // swiftlint:enable discouraged_optional_boolean
 
-  /// See `WorkspaceDataSource`.
+  /// Deletes an in-memory review comment.
   public func deleteComment(_ id: String) async throws(WorkspaceFailure) {
     requests.append("delete-comment \(id)")
     if let failure = failures["#comment"] { throw failure }
     comments.removeAll { $0.comment.id == id }
   }
 
-  /// See `WorkspaceDataSource`.
+  /// Marks matching in-memory comments as sent.
   public func sendCommentsToAgent(_ ids: [String]) async throws(WorkspaceFailure) {
     requests.append("send-comments \(ids.joined(separator: ","))")
     if let failure = failures["#send"] { throw failure }
@@ -566,25 +535,20 @@ public final class SampleWorkspaceDataSource: WorkspaceDataSource {
     }
   }
 
-  private func currentText(_ path: String) async throws(WorkspaceFailure) -> String? {
-    guard case .text(let text) = try await readFile(path).preview else { return nil }
-    return text.text
-  }
-
-  /// See `WorkspaceDataSource`.
+  /// Resolves `path` beneath `WorkspaceSamples.root`.
   public func absoluteLocation(of path: String) -> String? {
     path.isEmpty ? WorkspaceSamples.root : "\(WorkspaceSamples.root)/\(path)"
   }
 }
 
-/// A comment the sample source keeps, with its file.
+/// Review comment paired with its workspace path in `SampleWorkspaceDataSource`.
 public struct SampleComment: Hashable, Sendable {
-  /// The comment.
+  /// Review comment entry.
   public var comment: FileCommentLine
-  /// Its file.
+  /// Workspace-relative file path.
   public var path: String
 
-  /// A comment.
+  /// Creates a sample comment record.
   public init(comment: FileCommentLine, path: String) {
     self.comment = comment
     self.path = path

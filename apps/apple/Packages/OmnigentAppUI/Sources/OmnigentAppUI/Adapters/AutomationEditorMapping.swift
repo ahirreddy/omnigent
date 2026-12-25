@@ -225,17 +225,11 @@ enum AutomationEditorMapping {
     return mode
   }
   static func blocker(_ draft: AutomationDraftState, isEditing: Bool) -> String? {
-    guard !draft.runsInSandbox, draft.hostID.trimmingCharacters(in: .whitespaces).isEmpty else {
-      return nil
-    }
-    if !draft.workspace.trimmingCharacters(in: .whitespaces).isEmpty {
-      return "Pick a host before pinning a workspace."
-    }
+    guard !draft.runsInSandbox, draft.hostID.trimmedText.isEmpty else { return nil }
+    if !draft.workspace.trimmedText.isEmpty { return "Pick a host before pinning a workspace." }
     return isEditing ? nil : "Pick the host this automation runs on."
   }
 }
-
-// MARK: - Overrides & Workers
 extension AutomationEditorMapping {
   static func overrides(
     pages: PagesStore, agentID: String, hostID: String, inSandbox: Bool, model: String = ""
@@ -282,7 +276,7 @@ extension AutomationEditorMapping {
     if harness == "claude-native" { return claudeEfforts }
     if harness == "pi-native" { return piEfforts }
     let model = models.first { $0.value == picked } ?? models.first { $0.isDefault == true }
-    var seen = Set<String>()
+    var seen: Set<String> = []
     return (model?.supportedReasoningEfforts ?? []).compactMap { choice in
       let effort = choice.reasoningEffort
       guard !effort.isEmpty, seen.insert(effort).inserted else { return nil }

@@ -192,54 +192,27 @@ export_fns! {
     fn line_character_range(text: String, line: u64) -> Option<Vec<u64>>
         => comments_core::line_character_range(&text, line).map(|(start, end)| vec![start, end]);
     /// Resolves current line numbers for comments on `path`.
-    fn file_comment_lines(
-        comments: Vec<FileComment>,
-        path: String,
-        text: String,
-    ) -> Vec<FileCommentLine> => comments_core::file_comment_lines(&comments, &path, &text)
-        .into_iter()
-        .map(|(line, comment)| FileCommentLine {
-            line,
-            html_occurrence: html_comments::comment_html_occurrence(&comment, &text),
-            comment,
-        })
-        .collect();
+    fn file_comment_lines(comments: Vec<FileComment>, path: String, text: String) -> Vec<FileCommentLine>
+        => comments_core::file_comment_lines(&comments, &path, &text).into_iter().map(|(line, comment)| FileCommentLine {
+            line, html_occurrence: html_comments::comment_html_occurrence(&comment, &text), comment,
+        }).collect();
     /// Filters unseen open file comments for the Inbox.
-    fn comment_inbox(
-        comments: Vec<FileComment>,
-        seen_ids: Vec<String>,
-        viewer_id: Option<String>,
-    ) -> Vec<FileComment> => {
+    fn comment_inbox(comments: Vec<FileComment>, seen_ids: Vec<String>, viewer_id: Option<String>) -> Vec<FileComment> => {
         let seen: BTreeSet<String> = seen_ids.into_iter().collect();
         comments_core::comment_inbox(&comments, &seen, viewer_id.as_deref())
     };
     /// Slices `report` to the inclusive UTC date window `since..=until`.
-    fn usage_window(
-        report: UsageReport,
-        since: Option<String>,
-        until: Option<String>,
-    ) -> UsageWindow => usage_core::usage_window(&report, since.as_deref(), until.as_deref());
+    fn usage_window(report: UsageReport, since: Option<String>, until: Option<String>) -> UsageWindow
+        => usage_core::usage_window(&report, since.as_deref(), until.as_deref());
     /// Maps an HTML preview selection back to its character range in `source`.
-    fn html_source_range(
-        source: String,
-        selected: String,
-        occurrence: u64,
-    ) -> Option<HtmlSourceRange> => html_comments::html_anchor_range(&source, &selected, occurrence)
-        .map(|(start_index, end_index)| HtmlSourceRange { start_index, end_index });
+    fn html_source_range(source: String, selected: String, occurrence: u64) -> Option<HtmlSourceRange>
+        => html_comments::html_anchor_range(&source, &selected, occurrence)
+            .map(|(start_index, end_index)| HtmlSourceRange { start_index, end_index });
     /// Lists Inbox dismiss options in display order.
     fn inbox_dismiss_options() -> Vec<InboxDismissOption> => [
-        InboxDismissReason::AlreadyDone,
-        InboxDismissReason::Useful,
-        InboxDismissReason::NotRelevant,
-        InboxDismissReason::Incorrect,
-        InboxDismissReason::NotNow,
-    ]
-    .into_iter()
-    .map(|reason| InboxDismissOption {
-        reason,
-        label: InboxResolution::from(reason).label().to_owned(),
-    })
-    .collect();
+        InboxDismissReason::AlreadyDone, InboxDismissReason::Useful, InboxDismissReason::NotRelevant,
+        InboxDismissReason::Incorrect, InboxDismissReason::NotNow,
+    ].into_iter().map(|reason| InboxDismissOption { reason, label: InboxResolution::from(reason).label().to_owned() }).collect();
     /// Returns the display name of Omni Advisor.
     fn advisor_name() -> String => advisor_core::ADVISOR_NAME.to_owned();
 }
@@ -248,24 +221,12 @@ session_methods! {
     /// Reads `session_id`'s latest agent reply or error.
     fwd latest_output(session_id: String = r) -> Option<LatestOutput>;
     /// Adds a comment on a character range of `path`.
-    async fn add_session_comment(
-        session_id: String,
-        path: String,
-        body: String,
-        start_index: u64,
-        end_index: u64,
-        anchor: Option<String>,
-    ) -> FileComment => |s| async move {
+    async fn add_session_comment(session_id: String, path: String, body: String, start_index: u64, end_index: u64, anchor: Option<String>) -> FileComment => |s| async move {
         let comment = comments_core::NewFileComment { path, body, start_index, end_index, anchor };
         s.add_session_comment(&session_id, &comment).await
     };
     /// Edits, resolves, or reopens a file comment.
-    async fn update_session_comment(
-        session_id: String,
-        comment_id: String,
-        body: Option<String>,
-        open: Option<bool>,
-    ) -> FileComment => |s| async move {
+    async fn update_session_comment(session_id: String, comment_id: String, body: Option<String>, open: Option<bool>) -> FileComment => |s| async move {
         let update = comments_core::CommentUpdate { body, open };
         s.update_session_comment(&session_id, &comment_id, &update).await
     };
@@ -282,30 +243,18 @@ session_methods! {
     /// Lists local pull request review comments for `session_id`.
     fwd session_review_comments(session_id: String = r) -> Vec<LocalReviewComment>;
     /// Adds a pull request review comment at `anchor`.
-    fwd add_review_comment(
-        session_id: String = r,
-        path: String = r,
-        body: String = r,
-        anchor: ReviewCommentAnchor = r,
-    ) -> LocalReviewComment;
+    fwd add_review_comment(session_id: String = r, path: String = r, body: String = r, anchor: ReviewCommentAnchor = r) -> LocalReviewComment;
     /// Lists a page of open agent inbox items.
     fwd agent_inbox_items(after: Option<String> = d) -> AgentInboxPageRecord => into;
     /// Marks a bounded batch of inbox items read.
-    fwd mark_inbox_read_batch(
-        account_id: String = r,
-        agent_id: Option<String> = d,
-        after: Option<String> = d,
-    ) -> InboxReadBatchRecord;
+    fwd mark_inbox_read_batch(account_id: String = r, agent_id: Option<String> = d, after: Option<String> = d) -> InboxReadBatchRecord;
     /// Marks one agent inbox item read or unread.
     fwd mark_agent_inbox_item(item_id: String = r, read: bool) -> AgentInboxUpdateRecord => into;
     /// Records that an agent inbox item's action at `index` was taken.
     async fn take_agent_inbox_action(item_id: String, index: u32) -> AgentInboxUpdateRecord
         => into |s| s.resolve_agent_inbox_item(&item_id, InboxResolution::ActionTaken(index));
     /// Dismisses an agent inbox item with `reason`.
-    async fn dismiss_agent_inbox_item(
-        item_id: String,
-        reason: InboxDismissReason,
-    ) -> AgentInboxUpdateRecord
+    async fn dismiss_agent_inbox_item(item_id: String, reason: InboxDismissReason) -> AgentInboxUpdateRecord
         => into |s| s.resolve_agent_inbox_item(&item_id, reason.into());
     /// Lists a page of automation failures without sessions.
     fwd automation_failures(after: Option<String> = d) -> AutomationFailurePageRecord => into;

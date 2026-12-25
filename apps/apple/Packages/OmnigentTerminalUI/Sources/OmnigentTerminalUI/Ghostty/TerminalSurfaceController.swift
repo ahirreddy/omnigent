@@ -102,6 +102,7 @@ public final class TerminalSurfaceController {
   @ObservationIgnored var queueGrid: TerminalGridSize?
   @ObservationIgnored private var outputBeforeFirstSize: [UInt8] = []
   @ObservationIgnored var heldOutputLimit = 16 << 20
+  @ObservationIgnored private var contentScale: Double = 0
   @ObservationIgnored let view: TerminalSurfaceView
   #if os(macOS)
     @ObservationIgnored var localEvent: (@MainActor (LocalTerminalEvent) -> Void)?
@@ -174,12 +175,14 @@ public final class TerminalSurfaceController {
     #if os(macOS)
       unsafe config.platform_tag = GHOSTTY_PLATFORM_MACOS
       unsafe config.platform.macos.nsview = unsafe Unmanaged.passUnretained(view).toOpaque()
-      unsafe config.scale_factor = Double(NSScreen.main?.backingScaleFactor ?? 2)
+      contentScale = Double(NSScreen.main?.backingScaleFactor ?? 2)
+      unsafe config.scale_factor = contentScale
     #else
       unsafe config.platform_tag = GHOSTTY_PLATFORM_IOS
       unsafe config.platform.ios.uiview = unsafe Unmanaged.passUnretained(view).toOpaque()
-      unsafe config.scale_factor = Double(
+      contentScale = Double(
         view.traitCollection.displayScale > 0 ? view.traitCollection.displayScale : 3)
+      unsafe config.scale_factor = contentScale
     #endif
     unsafe config.userdata = unsafe Unmanaged.passUnretained(self).toOpaque()
     unsafe config.font_size = 0
@@ -316,7 +319,8 @@ public final class TerminalSurfaceController {
     guard let surface = unsafe surface, let width = Self.pixels(points.width, scale),
       let height = Self.pixels(points.height, scale)
     else { return }
-    unsafe ghostty_surface_set_content_scale(surface, Double(scale), Double(scale))
+    contentScale = Double(scale)
+    unsafe ghostty_surface_set_content_scale(surface, contentScale, contentScale)
     unsafe ghostty_surface_set_size(surface, width, height)
     reportGrid()
   }
@@ -680,6 +684,13 @@ extension TerminalSurfaceController {
       unsafe ghostty_surface_update_theme_config(surface, config)
     }
     unsafe ghostty_surface_set_color_scheme(surface, colorScheme.ghostty)
+    // Ghostty's updateConfig skips unbalanced padding updates; toggling scale refreshes it.
+    if contentScale > 0 {
+      let nudged = contentScale + 0.05
+      unsafe ghostty_surface_set_content_scale(surface, nudged, nudged)
+      unsafe ghostty_surface_set_content_scale(surface, contentScale, contentScale)
+      if gridSize != nil { reportGrid() }
+    }
     unsafe ghostty_surface_refresh(surface)
     view.requestRender()
   }

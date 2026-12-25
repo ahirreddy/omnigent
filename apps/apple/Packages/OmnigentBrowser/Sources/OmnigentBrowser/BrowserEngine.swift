@@ -6,83 +6,51 @@ public import Observation
 nonisolated public enum BrowserEngineKind: String, CaseIterable, Codable, Hashable, Sendable,
   Identifiable
 {
-  /// Chromium via CEF. macOS only.
   case chromium
-  /// The web view the OS provides. Currently WKWebView on macOS and iOS.
   case system
-
   /// Stable identifier for lists and pickers.
   public var id: String { rawValue }
-
   /// User-facing engine name.
-  public var displayName: String {
-    switch self {
-    case .chromium: "Chromium"
-    case .system: "System (WebKit)"
-    }
-  }
-
+  public var displayName: String { self == .chromium ? "Chromium" : "System (WebKit)" }
   /// Whether this platform can ever host the engine.
   public var isSupportedOnThisPlatform: Bool {
-    switch self {
-    case .system: return true
-    case .chromium:
-      #if os(macOS)
-        return true
-      #else
-        return false
-      #endif
-    }
+    self == .system || browserValue(mac: true, touch: false)
   }
-
   /// Engines the user may choose on this platform, in display order.
   public static var supportedOnThisPlatform: [Self] { allCases.filter(\.isSupportedOnThisPlatform) }
 }
 
 /// Whether an engine can be used right now.
 nonisolated public enum BrowserEngineAvailability: Hashable, Sendable {
-  /// Ready, or expected to start on first use.
   case available
-  /// Cannot be used; the error says why.
   case unavailable(BrowserError)
-
   /// Whether the engine can be used.
   public var isAvailable: Bool { self == .available }
 }
 
 /// A started engine that creates tabs.
 public protocol BrowserEngine: AnyObject {
-  /// The engine kind.
   var kind: BrowserEngineKind { get }
-  /// Creates a tab, optionally starting a load.
   func makeTab(profile: BrowserProfile, initialURL: URL?) throws(BrowserError) -> any BrowserTab
-  /// Clears `types` of engine data for `profile` modified since `since` (`nil`: all).
   func removeData(
     _ types: BrowserDataTypes, for profile: BrowserProfile, since: Date?, origins: [URL]
   ) async throws(BrowserError)
-  /// Deletes everything the engine stores for a profile that is being deleted.
   func deleteProfileData(_ profile: BrowserProfile) async throws(BrowserError)
 }
 
 /// Resolves engine kinds to engines. Inject a fake in tests.
 public protocol BrowserEngineProvider: AnyObject {
-  /// Engines this build offers, in display order.
   var offeredEngines: [BrowserEngineKind] { get }
-  /// Cheap check that never starts an engine.
   func availability(of kind: BrowserEngineKind) -> BrowserEngineAvailability
-  /// Returns the engine, starting it on first use.
   func engine(for kind: BrowserEngineKind) throws(BrowserError) -> any BrowserEngine
-  /// The engine of `kind` if it has started; never starts one.
   func runningEngine(for kind: BrowserEngineKind) -> (any BrowserEngine)?
 }
 
 extension BrowserEngineProvider {
   /// Every engine this platform supports. Providers that ship fewer engines override this.
   public var offeredEngines: [BrowserEngineKind] { BrowserEngineKind.supportedOnThisPlatform }
-
   /// The engine of `kind` if it has started; providers that track engines override this.
   public func runningEngine(for kind: BrowserEngineKind) -> (any BrowserEngine)? { nil }
-
   /// Clears `types` of engine data for `profile` across all offered engines.
   public func removeData(
     _ types: BrowserDataTypes, for profile: BrowserProfile, since: Date?, origins: [URL]
@@ -91,7 +59,6 @@ extension BrowserEngineProvider {
       try await engine(for: kind).removeData(types, for: profile, since: since, origins: origins)
     }
   }
-
   /// Deletes all of a deleted profile's engine data from every offered engine.
   public func deleteProfileData(_ profile: BrowserProfile) async throws(BrowserError) {
     for kind in offeredEngines where availability(of: kind).isAvailable {
@@ -102,11 +69,8 @@ extension BrowserEngineProvider {
 
 /// An engine that is not part of the core package, such as Chromium from `OmnigentBrowserChromium`.
 public protocol BrowserEngineFactory: AnyObject {
-  /// The engine kind this factory starts.
   var kind: BrowserEngineKind { get }
-  /// Cheap check that never starts the engine.
   func availability() -> BrowserEngineAvailability
-  /// Starts the engine.
   func start() throws(BrowserError) -> any BrowserEngine
 }
 
@@ -116,7 +80,6 @@ public final class DefaultBrowserEngineProvider: BrowserEngineProvider {
   private let factories: [BrowserEngineKind: any BrowserEngineFactory]
   private var startedEngines: [BrowserEngineKind: any BrowserEngine] = [:]
   private var startErrors: [BrowserEngineKind: BrowserError] = [:]
-
   /// Creates a provider.
   public init(additionalEngines: [any BrowserEngineFactory] = []) {
     var factories: [BrowserEngineKind: any BrowserEngineFactory] = [:]
@@ -125,26 +88,21 @@ public final class DefaultBrowserEngineProvider: BrowserEngineProvider {
     }
     self.factories = factories
   }
-
   /// Supported engines (system plus registered), ordered by `BrowserEngineKind`.
   public var offeredEngines: [BrowserEngineKind] {
     BrowserEngineKind.supportedOnThisPlatform.filter { $0 == .system || factories[$0] != nil }
   }
-
   /// See `BrowserEngineProvider.availability(of:)`.
   public func availability(of kind: BrowserEngineKind) -> BrowserEngineAvailability {
     guard kind.isSupportedOnThisPlatform else { return .unavailable(.engineUnsupported(kind)) }
     if kind == .system { return .available }
     guard let factory = factories[kind] else { return .unavailable(Self.notOffered(kind)) }
-    if let startError = startErrors[kind] { return .unavailable(startError) }
-    return factory.availability()
+    return startErrors[kind].map(BrowserEngineAvailability.unavailable) ?? factory.availability()
   }
-
   /// The engine of `kind` if it has started; never starts one.
   public func runningEngine(for kind: BrowserEngineKind) -> (any BrowserEngine)? {
     kind == .system ? systemEngine : startedEngines[kind]
   }
-
   /// See `BrowserEngineProvider.engine(for:)`.
   public func engine(for kind: BrowserEngineKind) throws(BrowserError) -> any BrowserEngine {
     guard kind.isSupportedOnThisPlatform else { throw .engineUnsupported(kind) }
@@ -166,7 +124,6 @@ public final class DefaultBrowserEngineProvider: BrowserEngineProvider {
       throw error
     }
   }
-
   private static func notOffered(_ kind: BrowserEngineKind) -> BrowserError {
     .engineNotBundled(kind, reason: "This edition of the app ships only the system engine.")
   }
@@ -180,29 +137,20 @@ nonisolated public struct BrowserAgentDevToolsEndpoint: Sendable, Equatable,
   public let port: Int
   /// The WebSocket path, with the session's secret.
   public let path: String
-
   /// The port only: interpolating an endpoint into a log line must not leak its secret.
   public var description: String { "127.0.0.1:\(port) (secret path withheld)" }
   /// Same as `description`.
   public var debugDescription: String { description }
-
   /// Creates an endpoint.
-  public init(port: Int, path: String) {
-    self.port = port
-    self.path = path
-  }
+  public init(port: Int, path: String) { (self.port, self.path) = (port, path) }
 }
 
 /// Engine exposing an access-gated loopback Chrome DevTools endpoint (Chromium).
 public protocol BrowserAgentDevToolsGate: AnyObject {
-  /// Opens the endpoint if needed, once the engine runs.
   func agentDevToolsEndpoint(scope: String) async throws(BrowserError)
     -> BrowserAgentDevToolsEndpoint
-  /// Sets the DevTools targets `scope` may use: its tabs.
   func setAgentDevToolsScope(_ scope: String, targets: Set<String>)
-  /// Lets `scope` use one more target, e.g. a tab just opened for its agent.
   func addAgentDevToolsTarget(_ target: String, scope: String)
-  /// Closes the endpoint and its connections.
   func closeAgentDevToolsEndpoint()
 }
 
@@ -210,10 +158,8 @@ public protocol BrowserAgentDevToolsGate: AnyObject {
 nonisolated public struct BrowserDataTypes: OptionSet, Sendable, Hashable, Codable {
   /// Raw bits.
   public let rawValue: Int
-
   /// Creates a set from raw bits.
   public init(rawValue: Int) { self.rawValue = rawValue }
-
   /// Cookies (the engine's).
   public static let cookies = Self(rawValue: 1 << 0)
   /// Cached images and files (the engine's).
@@ -226,7 +172,6 @@ nonisolated public struct BrowserDataTypes: OptionSet, Sendable, Hashable, Codab
   public static let siteSettings = Self(rawValue: 1 << 4)
   /// The downloads list; files stay on disk (the app's).
   public static let downloads = Self(rawValue: 1 << 5)
-
   /// What engines store.
   public static let engineData: Self = [.cookies, .cache, .siteData]
   /// Everything.
@@ -237,40 +182,30 @@ nonisolated public struct BrowserDataTypes: OptionSet, Sendable, Hashable, Codab
 nonisolated public struct BrowserProfile: Hashable, Sendable {
   /// How long profile data lives.
   public enum Persistence: Hashable, Sendable {
-    /// Stored on disk and kept across launches.
     case persistent
-    /// Kept in memory for the life of the process.
     case ephemeral
   }
-
   /// Caller-chosen identity, for example a server ID or origin.
   public let identifier: String
   /// Whether data survives relaunch.
   public let persistence: Persistence
-
   /// Creates a profile.
   public init(identifier: String, persistence: Persistence) {
-    self.identifier = identifier
-    self.persistence = persistence
+    (self.identifier, self.persistence) = (identifier, persistence)
   }
-
   /// A persistent profile scoped to one Omnigent server.
   public static func server(_ serverID: String) -> Self {
     Self(identifier: "server:\(serverID)", persistence: .persistent)
   }
-
   /// An in-memory profile, for example for one agent conversation.
   public static func ephemeral(_ identifier: String) -> Self {
     Self(identifier: identifier, persistence: .ephemeral)
   }
-
   private var digest: SHA256.Digest { SHA256.hash(data: Data(identifier.utf8)) }
-
   /// Filesystem-safe directory name derived from the identifier.
   public var storageKey: String {
-    digest.prefix(16).map { String(format: "%02x", $0) }.joined()
+    digest.prefix(16).map { ($0 < 16 ? "0" : "") + String($0, radix: 16) }.joined()
   }
-
   /// Deterministic RFC 9562 v8 UUID for `WKWebsiteDataStore(forIdentifier:)`.
   public var dataStoreIdentifier: UUID {
     var bytes = Array(digest.prefix(16))
@@ -289,18 +224,13 @@ nonisolated public struct BrowserProfile: Hashable, Sendable {
 public final class BrowserPreferences {
   /// `UserDefaults` key holding the chosen engine's raw value.
   public static let engineDefaultsKey = "ai.omnigent.browser.engine"
-
   @ObservationIgnored private let defaults: UserDefaults
-
   /// The engine used when the user has not chosen one.
   public let defaultEngine: BrowserEngineKind
-
   /// Engines a stored choice may name. Anything else falls back to `defaultEngine`.
   public let allowedEngines: [BrowserEngineKind]
-
   /// The user's explicit choice, if any.
   public private(set) var storedEngine: BrowserEngineKind?
-
   /// The engine to use.
   public var engine: BrowserEngineKind {
     get { storedEngine ?? defaultEngine }
@@ -309,18 +239,21 @@ public final class BrowserPreferences {
       defaults.set(newValue.rawValue, forKey: Self.engineDefaultsKey)
     }
   }
-
   /// Creates preferences with an explicit default and allowed engines.
   public init(
     defaults: UserDefaults = .standard, defaultEngine: BrowserEngineKind,
     allowedEngines: [BrowserEngineKind] = BrowserEngineKind.supportedOnThisPlatform
   ) {
-    self.defaults = defaults
-    self.defaultEngine = defaultEngine
-    self.allowedEngines = allowedEngines
-    storedEngine = Self.readStoredEngine(from: defaults, allowed: allowedEngines)
+    (self.defaults, self.defaultEngine, self.allowedEngines) = (
+      defaults, defaultEngine, allowedEngines
+    )
+    if let raw = defaults.string(forKey: Self.engineDefaultsKey),
+      let kind = BrowserEngineKind(rawValue: raw), kind.isSupportedOnThisPlatform,
+      allowedEngines.contains(kind)
+    {
+      storedEngine = kind
+    }
   }
-
   /// Creates preferences whose default and allowed engines reflect what the provider offers.
   public convenience init(defaults: UserDefaults = .standard, provider: any BrowserEngineProvider) {
     let offered = provider.offeredEngines
@@ -329,11 +262,9 @@ public final class BrowserPreferences {
       ? provider.availability(of: .chromium)
       : .unavailable(.engineNotBundled(.chromium, reason: "Not offered by this build."))
     self.init(
-      defaults: defaults,
-      defaultEngine: Self.defaultEngine(chromiumAvailability: chromium),
+      defaults: defaults, defaultEngine: Self.defaultEngine(chromiumAvailability: chromium),
       allowedEngines: offered)
   }
-
   /// Chromium when supported and available, otherwise the system engine.
   public static func defaultEngine(chromiumAvailability: BrowserEngineAvailability)
     -> BrowserEngineKind
@@ -341,89 +272,46 @@ public final class BrowserPreferences {
     BrowserEngineKind.chromium.isSupportedOnThisPlatform && chromiumAvailability.isAvailable
       ? .chromium : .system
   }
-
   /// Forgets the explicit choice.
   public func resetToDefault() {
     storedEngine = nil
     defaults.removeObject(forKey: Self.engineDefaultsKey)
   }
-
-  private static func readStoredEngine(from defaults: UserDefaults, allowed: [BrowserEngineKind])
-    -> BrowserEngineKind?
-  {
-    guard let raw = defaults.string(forKey: engineDefaultsKey),
-      let kind = BrowserEngineKind(rawValue: raw), kind.isSupportedOnThisPlatform,
-      allowed.contains(kind)
-    else { return nil }
-    return kind
-  }
 }
 
 /// Every failure the embedded browser can report.
 nonisolated public enum BrowserError: Error, Hashable, Sendable {
-  /// The platform cannot host the engine (Chromium on iOS).
   case engineUnsupported(BrowserEngineKind)
-  /// The engine is supported but missing from this build or app bundle.
   case engineNotBundled(BrowserEngineKind, reason: String)
-  /// The engine is bundled but failed to start. The provider remembers it until relaunch.
   case engineFailedToStart(BrowserEngineKind, reason: String)
-  /// The engine's process stopped or hung while in use. Reloading the tab restarts it.
   case engineStopped(BrowserEngineKind, reason: String)
-  /// The engine reported an error that has no more specific case.
   case engineError(BrowserEngineKind, message: String)
-  /// A string could not be turned into a loadable URL.
   case invalidURL(String)
-  /// A main-frame navigation failed.
   case navigationFailed(url: URL?, code: Int, message: String)
-  /// A navigation was superseded or stopped. Reported, but not presented as a failure.
   case navigationCancelled(url: URL?)
-  /// The web content (renderer) process exited. Reloading the tab starts a new one.
   case contentProcessTerminated(reason: String)
-  /// Script evaluation threw or could not run.
   case scriptFailed(message: String)
-  /// Script evaluation produced a value with no `BrowserScriptValue` equivalent.
   case unsupportedScriptResult(String)
-  /// The page tried to start a download, which this build does not support yet.
   case downloadsUnsupported(url: URL?)
-  /// The engine does not implement the feature.
   case featureUnsupported(feature: String, engine: BrowserEngineKind)
-  /// A Chrome DevTools Protocol call failed.
   case devToolsFailed(method: String, message: String)
-  /// The tab has not finished creating its engine view yet.
   case tabNotReady
-  /// The tab was closed.
   case tabClosed
-  /// Capturing a page snapshot failed.
   case snapshotFailed(String)
-  /// Find-in-page failed.
   case findFailed(String)
-  /// A URL policy or navigation rule stopped a navigation.
   case navigationBlocked(url: URL?, reason: String)
-  /// The popup policy stopped a window the page opened.
   case popupBlocked(url: URL?, reason: String)
-  /// The request is not allowed (an override the policy forbids, for example).
   case notAllowed(String)
-  /// A download failed or could not be controlled.
   case downloadFailed(String)
-  /// Storing or reading a credential failed (Keychain status in the message).
   case credentialStoreFailed(String)
-  /// Agent input or an agent action failed.
   case agentActionFailed(String)
-  /// Reading or writing the browser's files (profiles, history, bookmarks, restore state) failed.
   case storageFailed(String)
-  /// Saved state is from a newer version of the app.
   case restoreStateUnsupported(version: Int)
-  /// No profile has this ID.
   case profileNotFound(UUID)
-  /// A profile operation is not possible (deleting the last profile, an empty name).
   case profileInvalid(String)
-  /// Printing failed.
   case printFailed(String)
-  /// A design tool (Annotate, Draw) couldn't hand its request on.
   case designToolFailed(String)
-  /// A Chrome extension cannot be installed or used; the message says why.
   case extensionFailed(String)
-
   /// Whether the error only reflects a superseded or stopped navigation.
   public var isCancellation: Bool {
     if case .navigationCancelled = self { return true }
@@ -473,31 +361,23 @@ extension BrowserError: LocalizedError {
     case .restoreStateUnsupported(let version):
       "The saved browser state (version \(version)) is from a newer version of the app."
     case .profileNotFound(let id): "No browser profile has the ID \(id.uuidString)."
-    case .profileInvalid(let message): message
+    case .profileInvalid(let message), .designToolFailed(let message),
+      .extensionFailed(let message):
+      message
     case .printFailed(let message): "Printing failed: \(message)"
-    case .designToolFailed(let message): message
-    case .extensionFailed(let message): message
     }
   }
 }
 
 /// A JavaScript value returned from script evaluation, normalized across engines.
 nonisolated public enum BrowserScriptValue: Hashable, Sendable {
-  /// `undefined`, including scripts whose completion value is empty.
   case undefined
-  /// `null`.
   case null
-  /// A boolean.
   case bool(Bool)
-  /// A number. `NaN` and infinities are preserved.
   case number(Double)
-  /// A string.
   case string(String)
-  /// An array.
   case array([Self])
-  /// A plain object.
   case object([String: Self])
-
   /// Converts a Foundation object graph (WebKit and `JSONSerialization` results).
   public init(foundationObject: Any?) throws(BrowserError) {
     guard let object = foundationObject else {
@@ -515,43 +395,25 @@ nonisolated public enum BrowserScriptValue: Hashable, Sendable {
     case let number as Double: self = .number(number)
     case let integer as Int: self = .number(Double(integer))
     case let array as [Any]:
-      self = .array(
-        try array.map { element throws(BrowserError) in try Self(foundationObject: element) })
-    case let dictionary as [String: Any]: self = .object(try Self.convert(dictionary))
+      self = .array(try array.map { elem throws(BrowserError) in try Self(foundationObject: elem) })
+    case let dict as [String: Any]:
+      var values: [String: Self] = [:]
+      for (key, elem) in dict { values[key] = try Self(foundationObject: elem) }
+      self = .object(values)
     case let date as Date: self = .number(date.timeIntervalSince1970 * 1000)
-    default:
-      throw .unsupportedScriptResult(String(describing: type(of: object)))
+    default: throw .unsupportedScriptResult(String(describing: type(of: object)))
     }
   }
-
-  private static func convert(_ dictionary: [String: Any]) throws(BrowserError) -> [String: Self] {
-    var values: [String: Self] = [:]
-    for (key, element) in dictionary {
-      values[key] = try Self(foundationObject: element)
-    }
-    return values
-  }
-
   /// Parses a JSON document.
   public init(jsonData: Data) throws(BrowserError) {
     let object: Any
     do {
       object = try JSONSerialization.jsonObject(with: jsonData, options: [.fragmentsAllowed])
-    } catch {
-      throw .scriptFailed(message: "Invalid JSON result: \(error.localizedDescription)")
-    }
+    } catch { throw .scriptFailed(message: "Invalid JSON result: \(error.localizedDescription)") }
     try self.init(foundationObject: object)
   }
-
   /// The string payload, if this is a string.
-  public var stringValue: String? {
-    if case .string(let value) = self { return value }
-    return nil
-  }
-
+  public var stringValue: String? { if case .string(let value) = self { value } else { nil } }
   /// The number payload, if this is a number.
-  public var numberValue: Double? {
-    if case .number(let value) = self { return value }
-    return nil
-  }
+  public var numberValue: Double? { if case .number(let value) = self { value } else { nil } }
 }

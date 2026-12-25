@@ -8,55 +8,39 @@ import OmnigentPlatform
   import UIKit
 #endif
 
-/// Base layout view for Inbox list rows that synchronize automatic table row heights across platforms.
-class InboxAutoSizedRow: NativeLayoutView {
+class InboxAutoSizedRow: NativeSlot {
   #if os(macOS)
     private lazy var measuredHeight = heightAnchor.constraint(equalToConstant: 1)
     private var layoutWidth: CGFloat = 0
-  #endif
-  var onHeightChange: (() -> Void)?
 
-  override init(frame: CGRect) {
-    super.init(frame: frame)
-    #if os(macOS)
+    override init(frame: CGRect) {
+      super.init(frame: frame)
       measuredHeight.priority = .init(999)
       measuredHeight.isActive = true
-    #endif
-  }
+    }
 
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
-
-  func updateWidth(_ width: CGFloat) {
-    #if os(macOS)
+    func updateWidth(_ width: CGFloat) {
       guard width > 1 else { return }
       layoutWidth = width
       syncMacHeight()
-    #endif
-  }
+    }
 
-  func notifyHeightChanged() {
-    #if os(macOS)
-      syncMacHeight()
-    #else
-      onHeightChange?()
-    #endif
-  }
+    func notifyHeightChanged() { syncMacHeight() }
 
-  #if os(macOS)
     private func syncMacHeight() {
       let width = layoutWidth > 1 ? layoutWidth : bounds.width
       guard width > 1 else { return }
       let height = max(1, ceil(preferredSize(in: .init(width: width)).height))
       if measuredHeight.constant != height { measuredHeight.constant = height }
     }
+  #else
+    func updateWidth(_ width: CGFloat) {}
+    func notifyHeightChanged() { onHeightChange?() }
   #endif
+  var onHeightChange: (() -> Void)?
 }
 
-// MARK: - Summary Row
-
-/// Clickable summary row displaying the kind tile/avatar and wrapped summary face.
-final class InboxSummaryButton: ContentButton, NativeMeasuring {
+final class InboxSummaryButton: InteractiveRowButton {
   private let face = InboxSummaryFace(frame: .zero)
   private let tile = NativeView(frame: .zero)
   private let glyph = NativeIcon()
@@ -65,7 +49,6 @@ final class InboxSummaryButton: ContentButton, NativeMeasuring {
   private var rtl = false
   private var isRowSelected = false
   private var selectionColor: NativeColor = .clear
-  private var hovered = false
   private(set) var itemID: String?
   private var currentItem: InboxItem?
   private var currentActions = InboxActions()
@@ -74,22 +57,13 @@ final class InboxSummaryButton: ContentButton, NativeMeasuring {
   var perform: ((String, InboxItemAction) -> Bool)?
 
   #if os(macOS)
-    override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { false }
     override var intrinsicContentSize: NSSize {
       NSSize(width: NSView.noIntrinsicMetric, height: contentHeight)
     }
-    override func hitTest(_ point: NSPoint) -> NSView? { super.hitTest(point) == nil ? nil : self }
-    override func layout() {
-      super.layout()
-      arrange(in: bounds)
-    }
+    private func configurePlatformButton() { focusRingType = .none }
   #else
-    override func layoutSubviews() {
-      super.layoutSubviews()
-      arrange(in: bounds)
-    }
-    override func sizeThatFits(_ size: CGSize) -> CGSize { preferredSize(in: .init(size)) }
+    private func configurePlatformButton() {}
   #endif
 
   override init(frame: CGRect) {
@@ -103,37 +77,15 @@ final class InboxSummaryButton: ContentButton, NativeMeasuring {
     for child in [tile, glyph, initials, face] as [NativeView] {
       child.configureAccessibility(isElement: false)
     }
-    #if os(macOS)
-      title = ""
-      isBordered = false
-      focusRingType = .none
-      target = self
-      action = #selector(pressed)
-    #else
-      tile.isUserInteractionEnabled = false
-      face.isUserInteractionEnabled = false
-      face.isOpaque = false
-      addTarget(self, action: #selector(pressed), for: .primaryActionTriggered)
-    #endif
-    configureAccessibility(role: .button, isElement: true)
-    onHover { [weak self] inside in
-      self?.hovered = inside
-      self?.updateBackground()
-    }
+    tile.setInteractionEnabled(false)
+    face.setInteractionEnabled(false)
+    configurePlatformButton()
+    onPress = { [weak self] in if let id = self?.itemID { self?.toggle?(id) } }
     attachContextMenu { [weak self] in self?.buildMenuItems() ?? [] }
   }
 
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
-
   func show(_ item: InboxItem, feed: InboxFeed, environment: NativeViewContext, width: CGFloat) {
-    if itemID != item.id {
-      #if os(macOS)
-        cancelPress()
-      #else
-        cancelTracking(with: nil)
-      #endif
-    }
+    if itemID != item.id { cancelButtonTracking() }
     itemID = item.id
     currentItem = item
     currentActions = feed.actions
@@ -167,8 +119,18 @@ final class InboxSummaryButton: ContentButton, NativeMeasuring {
       value: feed.expanded.contains(item.id)
         ? String(localized: "Expanded") : String(localized: "Collapsed"),
       role: .button, isElement: true, selected: isRowSelected)
-    configureCustomActions(for: item, actions: feed.actions)
-    updateBackground()
+    let id = item.id
+    setCustomAccessibilityActions(
+      InboxItemAction.options(for: item, actions: feed.actions).map { option in
+        (
+          option.title(for: item),
+          { @MainActor [weak self] in
+            guard let self, self.itemID == id else { return false }
+            return self.perform?(id, option) == true
+          }
+        )
+      })
+    updateHighlight()
     requestLayout()
   }
 
@@ -182,27 +144,6 @@ final class InboxSummaryButton: ContentButton, NativeMeasuring {
     }
   }
 
-  private func configureCustomActions(for item: InboxItem, actions: InboxActions) {
-    let id = item.id
-    let options = InboxItemAction.options(for: item, actions: actions)
-    #if os(macOS)
-      setAccessibilityCustomActions(
-        options.map { option in
-          NSAccessibilityCustomAction(name: option.title(for: item)) { [weak self] in
-            guard let self, self.itemID == id else { return false }
-            return self.perform?(id, option) == true
-          }
-        })
-    #else
-      accessibilityCustomActions = options.map { option in
-        UIAccessibilityCustomAction(name: option.title(for: item)) { [weak self] _ in
-          guard let self, self.itemID == id else { return false }
-          return self.perform?(id, option) == true
-        }
-      }
-    #endif
-  }
-
   func measure(_ width: CGFloat) {
     guard width > 0 else { return }
     let height = preferredSize(in: .init(width: width)).height
@@ -212,45 +153,32 @@ final class InboxSummaryButton: ContentButton, NativeMeasuring {
     }
   }
 
-  func preferredSize(in limit: ControlSizeLimit) -> CGSize {
+  override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
     let inset = Theme.Spacing.medium
     let width = limit.width ?? 400
-    let textWidth = max(1, width - 32 - 3 * inset)
-    let height = max(32, face.size(for: textWidth).height) + 2 * inset
-    #if os(iOS)
-      let minHeight = max(Theme.Control.target, height)
-    #else
-      let minHeight = height
-    #endif
-    return CGSize(width: width, height: ceil(minHeight))
+    let height = max(32, face.size(for: max(1, width - 32 - 3 * inset)).height) + 2 * inset
+    return CGSize(width: width, height: ceil(max(Theme.Control.target, height)))
   }
 
-  private func arrange(in rect: CGRect) {
+  override func arrange(in rect: CGRect) {
     let inset = Theme.Spacing.medium
     tile.place(x: rtl ? rect.width - inset - 32 : inset, y: inset, width: 32, height: 32)
     glyph.place(in: tile.bounds.insetBy(dx: 6, dy: 6))
     let initHeight = initials.contentSizeThatFits(width: 32).height
     initials.place(x: 0, y: (32 - initHeight) / 2, width: 32, height: initHeight)
     face.place(
-      x: rtl ? inset : 32 + 2 * inset, y: inset,
-      width: max(1, rect.width - 32 - 3 * inset), height: max(32, rect.height - 2 * inset))
+      x: rtl ? inset : 32 + 2 * inset, y: inset, width: max(1, rect.width - 32 - 3 * inset),
+      height: max(32, rect.height - 2 * inset))
   }
 
-  private func updateBackground() {
+  override func updateHighlight() {
     let fill: NativeColor? =
       isRowSelected
-      ? selectionColor : (hovered ? NativeColor.primaryLabel.withAlphaComponent(0.05) : nil)
+      ? selectionColor : (isHovered ? NativeColor.primaryLabel.withAlphaComponent(0.05) : nil)
     setSurface(background: fill, cornerRadius: Theme.Radius.small)
-  }
-
-  @objc private func pressed() {
-    if let itemID { toggle?(itemID) }
   }
 }
 
-// MARK: - Detail Action Strip
-
-/// Shared Open / Mark-as-read command bar attached to expanded Inbox detail cells.
 final class InboxDetailCommands: NativeLayoutView {
   private let open = ContentAction("", in: .init()) {}
   private let read = ContentAction("", in: .init()) {}
@@ -260,15 +188,11 @@ final class InboxDetailCommands: NativeLayoutView {
 
   override init(frame: CGRect) {
     super.init(frame: frame)
-    row.append(open)
-    row.append(read)
+    row.setViews([open, read])
     addSubview(row)
     open.invoke = { [weak self] in self?.perform(.open) }
     read.invoke = { [weak self] in self?.perform(.markRead) }
   }
-
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
 
   func show(_ next: InboxRow, enabled: Bool) {
     let previous = current
@@ -288,11 +212,9 @@ final class InboxDetailCommands: NativeLayoutView {
         continue
       }
       let title = option.title(for: next.item)
+      button.setPresentation(title: title)
       #if os(macOS)
-        button.title = title
         button.contentTintColor = .secondaryLabel
-      #else
-        button.configuration?.title = title
       #endif
       button.isEnabled = option.isAvailable(for: next.item, enabled: enabled)
       let key = option == .open ? "open" : "mark-read"
@@ -314,17 +236,8 @@ final class InboxDetailCommands: NativeLayoutView {
   override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
     isHidden ? .zero : row.preferredSize(in: limit)
   }
-
-  override func arrange(in rect: CGRect) { row.place(in: rect) }
 }
 
-// MARK: - Inline Approval Row
-
-#if os(macOS)
-  typealias MacInboxApprovalCell = InboxApprovalRowView
-#endif
-
-/// Cross-platform inline approval card inside an expanded Inbox row.
 final class InboxApprovalRowView: InboxAutoSizedRow {
   private let card = NativeStack(
     insets: .init(horizontal: Theme.Spacing.medium, vertical: Theme.Spacing.small))
@@ -339,8 +252,8 @@ final class InboxApprovalRowView: InboxAutoSizedRow {
 
   static func inlineSummary(for item: InboxItem, environment: NativeViewContext) -> DecisionSummary?
   {
-    guard let decision = item.decision, case .approval = decision.kind,
-      !decision.isMirrored, !decision.needsBrowser, item.isUnresolved
+    guard let decision = item.decision, case .approval = decision.kind, !decision.isMirrored,
+      !decision.needsBrowser, item.isUnresolved
     else { return nil }
     #if os(macOS)
       guard environment.dynamicTypeSize == .large, environment.layoutWidth != .compact else {
@@ -357,18 +270,14 @@ final class InboxApprovalRowView: InboxAutoSizedRow {
 
   override init(frame: CGRect) {
     super.init(frame: frame)
-    card.append(summary)
+    card.setViews([summary])
     #if os(macOS)
       card.configureAccessibility(role: .group, isElement: true)
       summary.configureAccessibility(role: .group, isElement: true)
     #endif
-    column.append(card)
-    column.append(commands)
-    addSubview(column)
+    column.setViews([card, commands])
+    content = column
   }
-
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
 
   func show(
     _ next: InboxRow, content: DecisionSummary, environment: NativeViewContext, width: CGFloat,
@@ -409,23 +318,14 @@ final class InboxApprovalRowView: InboxAutoSizedRow {
     updateWidth(width)
     requestLayout()
   }
-
-  override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
-    column.preferredSize(in: limit)
-  }
-
-  override func arrange(in rect: CGRect) { column.place(in: rect) }
 }
 
-// MARK: - Inline Reply Row
-
-/// Cross-platform inline reply composer, status notice, full-reply trigger, and row commands.
 final class InboxReplyRowView: InboxAutoSizedRow {
-  private let full = ContentAction(String(localized: "Show full reply"), in: .init()) {}
-  private let input = InboxReplyTextInput(frame: .zero)
-  private let send = NativeButton(String(localized: "Send"), role: .primary)
+  fileprivate let full = ContentAction(String(localized: "Show full reply"), in: .init()) {}
+  fileprivate let input = InboxReplyTextInput(frame: .zero)
+  fileprivate let send = NativeButton(String(localized: "Send"), role: .primary)
   private let glyph = NativeIcon(pointSize: 14)
-  private let status = NativeLabel("", lines: 0)
+  fileprivate let status = NativeLabel("", lines: 0)
   private let editor = NativeStack(.horizontal, spacing: Theme.Spacing.small, alignment: .end)
   private let notice = NativeStack(.horizontal, spacing: Theme.Spacing.small, alignment: .center)
   private let commands = InboxDetailCommands(frame: .zero)
@@ -435,19 +335,18 @@ final class InboxReplyRowView: InboxAutoSizedRow {
       top: 0, leading: Theme.Spacing.medium, bottom: Theme.Spacing.small,
       trailing: Theme.Spacing.medium))
   private var row: InboxRow?
-  private var environment = NativeViewContext()
-  private var fullSheet: NativeSheet?
+  fileprivate var environment = NativeViewContext()
   #if os(macOS)
-    private var popover: NSPopover?
+    fileprivate var popover: NSPopover?
+  #else
+    fileprivate var fullSheet: NativeSheet?
   #endif
 
   override init(frame: CGRect) {
     super.init(frame: frame)
     status.font = .preferredFont(forTextStyle: .callout)
-    #if os(macOS)
-      full.font = status.font
-      send.keyEquivalent = ""
-    #endif
+    send.disableKeyEquivalent()
+    configureReplyChrome()
     full.invoke = { [weak self] in self?.showFullReply() }
     send.onPress = { [weak self] in self?.submit() }
     input.onChange = { [weak self] text in
@@ -456,28 +355,20 @@ final class InboxReplyRowView: InboxAutoSizedRow {
       self?.notifyHeightChanged()
     }
     input.onSubmit = { [weak self] in self?.submit() }
-
     editor.append(input, share: 1)
     editor.append(send)
     notice.append(glyph)
     notice.append(status, share: 1)
     notice.isHidden = true
     full.isHidden = true
-    column.append(full)
-    column.append(editor)
-    column.append(notice)
-    column.append(commands)
-    addSubview(column)
-
+    column.setViews([full, editor, notice, commands])
+    content = column
     attachmentDidChange = { [weak self] attached in
       guard let self else { return }
       if !attached { self.closePopover() }
       self.scheduleRequest()
     }
   }
-
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
 
   func show(
     _ next: InboxRow, environment: NativeViewContext, commandReturnSends: Bool, width: CGFloat
@@ -500,21 +391,11 @@ final class InboxReplyRowView: InboxAutoSizedRow {
       full.identify("inbox-full-reply-\(item.id)")
       full.isHidden = next.fullReplyText == nil
       send.isBusy = item.reply == .sending
-      #if os(macOS)
-        send.title = item.reply == .sending ? "" : String(localized: "Send")
-        send.configureAccessibility(label: String(localized: "Send"))
-      #else
-        send.setTitle(String(localized: "Send"))
-      #endif
+      updateSendButtonTitle(sending: item.reply == .sending)
     }
-    #if os(macOS)
-      send.bezelColor = Theme.accent.resolve(in: environment)
-    #else
-      send.configuration?.baseBackgroundColor = Theme.accent.resolve(in: environment)
-    #endif
+    send.setAccentFill(Theme.accent.resolve(in: environment))
     full.isEnabled = environment.isEnabled
     if input.isEditing && !allowsEditing {
-      // Ending an active edit synchronously reenters the current focus/keyboard pass.
       Task { @MainActor [weak self] in
         guard let self, self.row?.item.id == item.id, !self.allowsEditing else { return }
         self.updateEditor()
@@ -592,7 +473,20 @@ final class InboxReplyRowView: InboxAutoSizedRow {
   private func showFullReply() {
     guard let row, let text = row.fullReplyText, isAttachedToWindow else { return }
     closePopover()
-    #if os(macOS)
+    presentFullReply(text, row: row)
+  }
+}
+
+#if os(macOS)
+  extension InboxReplyRowView {
+    fileprivate func configureReplyChrome() { full.font = status.font }
+
+    fileprivate func updateSendButtonTitle(sending: Bool) {
+      send.title = sending ? "" : String(localized: "Send")
+      send.configureAccessibility(label: String(localized: "Send"))
+    }
+
+    fileprivate func presentFullReply(_ text: String, row: InboxRow) {
       let controller = NSViewController()
       controller.view = FullInboxReply(text: text, itemID: row.item.id).makeView(in: environment)
       controller.view.frame.size = CGSize(width: 560, height: 480)
@@ -601,7 +495,21 @@ final class InboxReplyRowView: InboxAutoSizedRow {
       panel.contentViewController = controller
       popover = panel
       panel.show(relativeTo: full.bounds, of: full, preferredEdge: .maxY)
-    #else
+    }
+
+    fileprivate func closePopover() {
+      popover?.close()
+      popover = nil
+    }
+  }
+#else
+  extension InboxReplyRowView {
+    fileprivate func configureReplyChrome() {}
+    fileprivate func updateSendButtonTitle(sending: Bool) {
+      send.setTitle(String(localized: "Send"))
+    }
+
+    fileprivate func presentFullReply(_ text: String, row: InboxRow) {
       var anchored = environment
       anchored.presentationAnchor = full
       fullSheet = anchored.presentSheet(
@@ -609,32 +517,17 @@ final class InboxReplyRowView: InboxAutoSizedRow {
       ) { sheetContext in
         FullInboxReply(text: text, itemID: row.item.id).makeView(in: sheetContext)
       }
-    #endif
-  }
+    }
 
-  private func closePopover() {
-    #if os(macOS)
-      popover?.close()
-      popover = nil
-    #else
+    fileprivate func closePopover() {
       fullSheet?.dismiss()
       fullSheet = nil
-    #endif
-  }
+    }
 
-  #if os(iOS)
     var editingRange: NSRange? { input.editingRange }
     func restoreEditing(at range: NSRange) { input.restoreEditing(at: range) }
-  #endif
-
-  override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
-    column.preferredSize(in: limit)
   }
-
-  override func arrange(in rect: CGRect) { column.place(in: rect) }
-}
-
-// MARK: - Platform Multiline Reply Input (1...6 lines, Return / Command-Return)
+#endif
 
 private final class InboxReplyTextInput: NativeLayoutView {
   var commandReturnSends = false
@@ -696,8 +589,6 @@ private final class InboxReplyTextInput: NativeLayoutView {
         ).height ?? 24
       return CGSize(width: width, height: ceil(min(lineHeight * 6 + 10, max(24, raw))))
     }
-
-    override func arrange(in rect: CGRect) { field.place(in: rect) }
 
     private final class MacReplyBridge: NSObject, NSTextFieldDelegate {
       weak var owner: InboxReplyTextInput?
@@ -862,7 +753,4 @@ private final class InboxReplyTextInput: NativeLayoutView {
       }
     }
   #endif
-
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
 }

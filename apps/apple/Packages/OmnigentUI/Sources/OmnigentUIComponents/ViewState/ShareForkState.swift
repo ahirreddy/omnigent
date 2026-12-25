@@ -134,28 +134,22 @@ nonisolated public struct ForkViewState: Hashable, Sendable, Identifiable {
     recentDirectories: [String] = [], isForking: Bool = false, errorMessage: String? = nil,
     startUnavailableReason: String? = nil
   ) {
-    (self.id, self.kind, self.agents, self.agentID) = (id, kind, agents, agentID)
-    (self.directory, self.recentDirectories) = (directory, recentDirectories)
-    (self.isForking, self.errorMessage) = (isForking, errorMessage)
-    self.startUnavailableReason = startUnavailableReason
+    (self.startUnavailableReason, self.errorMessage) = (startUnavailableReason, errorMessage)
+    (self.recentDirectories, self.directory, self.agentID) = (recentDirectories, directory, agentID)
+    (self.id, self.kind, self.agents, self.isForking) = (id, kind, agents, isForking)
   }
   /// Validates the selected destination before submission, returning a blocking message or `nil`.
   public func startProblem(_ choices: ForkChoices) -> String? {
     guard needsDestination else { return nil }
     if isLoadingCatalog { return "Loading hosts…" }
-    if choices.isSandbox {
-      guard kind != .anotherDirectory, options.offersSandbox else {
-        return "Choose an available host."
-      }
-      if options.isCheckingBranches { return "Checking current branches…" }
-      if let problem = options.sandboxProblem { return problem }
-      if options.modelSelection.map({ $0 != choices.selection }) == true || options.isLoadingModels
-      {
-        return "Loading models…"
-      }
-      return options.modelProblem
+    guard choices.isSandbox else { return hostProblem(choices) }
+    guard kind != .anotherDirectory, options.offersSandbox else {
+      return "Choose an available host."
     }
-    return hostProblem(choices)
+    if options.isCheckingBranches { return "Checking current branches…" }
+    if let problem = options.sandboxProblem { return problem }
+    let staleModels = options.modelSelection.map { $0 != choices.selection } == true
+    return staleModels || options.isLoadingModels ? "Loading models…" : options.modelProblem
   }
   private func hostProblem(_ choices: ForkChoices) -> String? {
     guard let id = choices.hostID else {
@@ -166,22 +160,19 @@ nonisolated public struct ForkViewState: Hashable, Sendable, Identifiable {
         ? (startUnavailableReason ?? "Choose an available host.") : "Choose an available host."
     }
     if let reason = host.unavailableReason { return reason }
-    guard let path = choices.directory.trimmedNonEmpty else {
-      return "Choose a working directory."
-    }
+    guard let path = choices.directory.trimmedNonEmpty else { return "Choose a working directory." }
     return HostMoveRules.resolvedWorkspace(path, home: "/") == nil || path.contains("\0")
       ? "Enter an absolute directory or a path under ~/." : nil
   }
   /// Dialog title.
-  public var title: String { kindCopy.title }
+  public var title: String {
+    kind == .session
+      ? "Clone session"
+      : kind == .anotherDirectory ? "Continue in another directory" : "Fork from this response"
+  }
   /// Confirm button verb.
-  public var verb: String { kindCopy.verb }
-  private var kindCopy: (title: String, verb: String) {
-    switch kind {
-    case .session: ("Clone session", "Clone")
-    case .fromMessage: ("Fork from this response", "Fork")
-    case .anotherDirectory: ("Continue in another directory", "Continue")
-    }
+  public var verb: String {
+    kind == .session ? "Clone" : kind == .anotherDirectory ? "Continue" : "Fork"
   }
   var initialChoices: ForkChoices {
     var initial = ForkChoices(agentID: agentID, directory: directory, start: needsDestination)
@@ -191,9 +182,7 @@ nonisolated public struct ForkViewState: Hashable, Sendable, Identifiable {
     let sameProvider = options.sandboxes.first {
       $0.provider != nil && $0.provider == options.sourceSandboxProvider
     }
-    if options.offersSandbox, kind != .anotherDirectory,
-      sameProvider != nil || available == nil
-    {
+    if options.offersSandbox, kind != .anotherDirectory, sameProvider != nil || available == nil {
       initial.selectHost(
         nil, sandbox: true, provider: (sameProvider ?? options.sandboxes.first)?.provider)
     } else if let host = available ?? options.hosts.first {
@@ -232,8 +221,6 @@ public struct ForkActions {
     cancel: @escaping @MainActor () -> Void
   ) { (self.forkWith, self.selectionChanged, self.cancel) = (forkWith, selectionChanged, cancel) }
 }
-
-// MARK: - ForkOptionsState
 /// Host destination option for the fork dialog.
 public typealias ForkHostOption = OmnigentCoreFFI.ForkHost
 /// New-sandbox destination option for the fork dialog.
@@ -294,8 +281,7 @@ nonisolated public struct ForkOptions: Hashable, Sendable {
   public var harnessNames: [String: String] = [:]
   /// Creates fork options.
   public init(
-    hosts: [ForkHostOption] = [], offersSandbox: Bool = false,
-    sandboxes: [ForkSandboxOption] = [],
+    hosts: [ForkHostOption] = [], offersSandbox: Bool = false, sandboxes: [ForkSandboxOption] = [],
     repositories: SandboxRepositoriesState = SandboxRepositoriesState(),
     isCheckingBranches: Bool = false, profiles: SandboxProfilesState? = nil,
     models: [ModelOption] = [], approvalModes: [String: [ApprovalModeOption]] = [:]
@@ -348,20 +334,12 @@ nonisolated public struct ForkChoices: Hashable, Sendable {
   }
   mutating func selectHost(_ id: String?, sandbox: Bool = false, provider: String? = nil) {
     guard hostID != id || isSandbox != sandbox || sandboxProvider != provider else { return }
-    isSandbox = sandbox
-    sandboxProvider = provider
-    hostID = id
-    model = nil
-    effort = nil
-    directory = ""
-    branch = ""
+    (isSandbox, sandboxProvider, hostID) = (sandbox, provider, id)
+    (model, effort, directory, branch) = (nil, nil, "", "")
   }
   mutating func selectAgent(_ id: String) {
     guard agentID != id else { return }
-    agentID = id
-    model = nil
-    effort = nil
-    approvalMode = nil
+    (agentID, model, effort, approvalMode) = (id, nil, nil, nil)
   }
   /// Creates fork choices.
   public init(agentID: String, directory: String, start: Bool, hostID: String? = nil) {

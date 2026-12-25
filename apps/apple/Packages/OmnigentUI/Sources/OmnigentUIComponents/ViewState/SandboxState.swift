@@ -53,11 +53,8 @@ nonisolated public struct SandboxRepositoriesState: Hashable, Sendable {
   }
   /// The chip's label: none, the single repository's name, or a count.
   public func label(name: (String) -> String) -> String {
-    switch repos.count {
-    case 0: "No repository"
-    case 1: name(repos[0].url)
-    default: "\(repos.count) repositories"
-    }
+    repos.isEmpty
+      ? "No repository" : repos.count == 1 ? name(repos[0].url) : "\(repos.count) repositories"
   }
 }
 /// The repository picker's actions.
@@ -135,13 +132,10 @@ public struct SandboxProfilesActions {
   /// Creates profile picker actions.
   public init(
     select: @escaping @MainActor (SandboxProfileOption) -> Void,
-    search: (@MainActor (String) async -> Result<[SandboxProfileOption], FolderBrowseError>)? =
-      nil,
+    search: (@MainActor (String) async -> Result<[SandboxProfileOption], FolderBrowseError>)? = nil,
     retry: (@MainActor () -> Void)? = nil
   ) { (self.select, self.search, self.retry) = (select, search, retry) }
 }
-
-// MARK: - SandboxStatusState
 nonisolated extension SandboxOperation {
   /// Stable action identifier passed to ``SandboxStatusActions/perform``.
   public var identifier: String { self == .wake ? "wake" : "stop" }
@@ -155,26 +149,18 @@ nonisolated public struct SandboxStatusState: Hashable, Sendable {
     case resting
     case attention
     case failed
+    private static let labels: [Self: String] = [
+      .progress: "In progress", .running: "Running", .resting: "At rest", .attention: "Needs you",
+      .failed: "Failed",
+    ]
+    private static let fromPhase: [SandboxPhase: Self] = [
+      .launching: .progress, .waking: .progress, .actionRequired: .attention, .failed: .failed,
+      .running: .running,
+    ]
     /// The mark for a core sandbox phase.
-    public init(_ phase: SandboxPhase) {
-      switch phase {
-      case .launching, .waking: self = .progress
-      case .actionRequired: self = .attention
-      case .failed: self = .failed
-      case .running: self = .running
-      case .agentAsleep, .asleep, .offline, .unknown: self = .resting
-      }
-    }
+    public init(_ phase: SandboxPhase) { self = Self.fromPhase[phase] ?? .resting }
     /// Accessibility label for the mark.
-    public var label: String {
-      switch self {
-      case .progress: "In progress"
-      case .running: "Running"
-      case .resting: "At rest"
-      case .attention: "Needs you"
-      case .failed: "Failed"
-      }
-    }
+    public var label: String { Self.labels[self] ?? "At rest" }
   }
   /// Whether the server reports a component as connected.
   public enum Link: String, Hashable, Sendable {
@@ -184,20 +170,12 @@ nonisolated public struct SandboxStatusState: Hashable, Sendable {
     // swiftlint:disable discouraged_optional_boolean
     /// Creates a link from an optional online flag.
     public init(_ isOnline: Bool?) {
-      switch isOnline {
-      case true?: self = .online
-      case false?: self = .offline
-      case nil: self = .unreported
-      }
+      self = isOnline == true ? .online : isOnline == false ? .offline : .unreported
     }
     // swiftlint:enable discouraged_optional_boolean
     /// Human-readable label for the link state.
     public var label: String {
-      switch self {
-      case .online: "Online"
-      case .offline: "Offline"
-      case .unreported: "Not reported"
-      }
+      self == .online ? "Online" : self == .offline ? "Offline" : "Not reported"
     }
   }
   /// One operation offered for the sandbox.

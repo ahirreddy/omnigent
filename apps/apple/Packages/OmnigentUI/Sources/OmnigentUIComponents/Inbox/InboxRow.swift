@@ -27,7 +27,6 @@ struct InboxRow {
     if isExpanded, item.kind == .suggestion, item.isUnread { actions.markRead?(item) }
   }
 
-  /// Standalone gallery rows and keyboard tests use the same native cells as the Inbox.
   func makeView(in context: NativeViewContext = .init()) -> NativeView {
     let view = InboxSingleRow(frame: .zero)
     view.show(self, in: context)
@@ -55,8 +54,6 @@ private final class InboxSingleRow: NativeSlot {
   }
 }
 
-/// The row's kind at a glance, as the web's tiles: a raised hand for requests, the author's
-/// initials for comments, and a check or an alert for finished sessions.
 struct InboxKindTile {
   let item: InboxItem
 
@@ -79,15 +76,13 @@ struct InboxKindTile {
   }
 }
 
-/// The full reply uses the same Markdown view as the conversation.
 struct FullInboxReply {
   let text: String
   let itemID: String
 
   func makeView(in context: NativeViewContext) -> NativeView {
     let body = NativeStack(
-      insets: .init(Theme.Spacing.medium),
-      views: [MarkdownView(text).makeView(in: context)])
+      insets: .init(Theme.Spacing.medium), views: [MarkdownView(text).makeView(in: context)])
     return NativeScrollPane(content: body).named("inbox-full-reply-text-\(itemID)")
   }
 }
@@ -106,10 +101,7 @@ extension InboxRow {
     let failed: Bool
   }
 
-  var showsReplyEditor: Bool {
-    item.reply != .sent && item.canReply && actions.reply != nil
-  }
-
+  var showsReplyEditor: Bool { item.reply != .sent && item.canReply && actions.reply != nil }
   var fullReplyText: String? { item.reply == .sent ? nil : item.fullText }
 
   var replyNotice: ReplyNotice? {
@@ -136,12 +128,10 @@ extension InboxRow {
   }
 
   func submitDraft(_ text: String) {
-    guard canSend(text) else { return }
-    actions.reply?(item, text)
+    if canSend(text) { actions.reply?(item, text) }
   }
 }
 
-/// The visible and spoken strings of an Inbox summary, independent of the expanded detail.
 struct InboxSummary: Equatable {
   let kind: String
   let headline: String
@@ -240,8 +230,7 @@ struct InboxSummaryStyle: Equatable {
   }
 }
 
-/// One backing view lays out a row's text, including wrapped headlines and the optional execution context.
-final class InboxSummaryFace: NativeView {
+final class InboxSummaryFace: NativeLayoutView {
   private(set) var summary: InboxSummary?
   private var style: InboxSummaryStyle?
   private var markers = NSAttributedString(string: "")
@@ -251,9 +240,13 @@ final class InboxSummaryFace: NativeView {
   private var measuredSize: CGSize = .zero
   private var frames: [CGRect] = []
 
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    hitTestBehavior = .ignoreAll
+    setTransparentForRedraw()
+  }
+
   #if os(macOS)
-    override var isFlipped: Bool { true }
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
     @objc var drawnText: String { summary?.lines.joined(separator: "\n") ?? "" }
   #endif
 
@@ -329,7 +322,6 @@ final class InboxSummaryFace: NativeView {
   }
 }
 
-/// Failures from the different sources are independent and individually retryable.
 struct InboxFeedBanners {
   let state: InboxViewState
   let actions: InboxActions
@@ -338,8 +330,7 @@ struct InboxFeedBanners {
   func makeView(in context: NativeViewContext) -> NativeView? {
     let banners = NativeStack(spacing: Theme.Spacing.small)
     func banner(
-      _ message: String, retry: String = "Retry",
-      action: (@MainActor () -> Void)? = nil, id: String
+      _ message: String, retry: String = "Retry", action: (@MainActor () -> Void)? = nil, id: String
     ) {
       let row = NativeStack(.horizontal, spacing: Theme.Spacing.small)
       let tint = Theme.failure.resolve(in: context)
@@ -367,8 +358,8 @@ struct InboxFeedBanners {
     }
     if state.suggestionsFailed {
       banner(
-        "Couldn’t load suggestions.", retry: "Retry suggestions",
-        action: actions.retrySuggestions, id: "inbox-suggestions-error")
+        "Couldn’t load suggestions.", retry: "Retry suggestions", action: actions.retrySuggestions,
+        id: "inbox-suggestions-error")
     }
     if state.automationsFailed, filter != .awaiting {
       banner(
@@ -380,7 +371,11 @@ struct InboxFeedBanners {
 }
 
 struct InboxFeedPaging {
-  enum Page: CaseIterable { case sessions, suggestions, automations }
+  enum Page: CaseIterable {
+    case sessions
+    case suggestions
+    case automations
+  }
 
   struct Command {
     let id: String
@@ -420,7 +415,6 @@ struct InboxFeedPaging {
   }
 }
 
-/// Each feed keeps its button as the other feeds start and finish loading.
 final class InboxPagingCell: InboxAutoSizedRow {
   private let spinner = NativeSpinner(size: .small, spinning: false)
   private let caption = NativeLabel(InboxFeedPaging.checkingTitle, secondary: true, lines: 0)
@@ -430,9 +424,7 @@ final class InboxPagingCell: InboxAutoSizedRow {
   }
   private let column = NativeStack(
     spacing: Theme.Spacing.small,
-    insets: .init(
-      top: Theme.Spacing.small, leading: Theme.Spacing.medium,
-      bottom: Theme.Spacing.small, trailing: Theme.Spacing.medium),
+    insets: .init(horizontal: Theme.Spacing.medium, vertical: Theme.Spacing.small),
     alignment: .start)
   private var paging: InboxFeedPaging?
 
@@ -451,11 +443,8 @@ final class InboxPagingCell: InboxAutoSizedRow {
       button.onPress = { [weak self] in self?.paging?.commands[page]?.load?() }
       column.append(button)
     }
-    addSubview(column)
+    content = column
   }
-
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
 
   func show(_ next: InboxFeedPaging, environment: NativeViewContext, width: CGFloat = 0) {
     let previous = paging
@@ -486,10 +475,4 @@ final class InboxPagingCell: InboxAutoSizedRow {
     if needsMeasure { notifyHeightChanged() }
     requestLayout()
   }
-
-  override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
-    column.preferredSize(in: limit)
-  }
-
-  override func arrange(in rect: CGRect) { column.place(in: rect) }
 }

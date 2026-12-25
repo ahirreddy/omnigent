@@ -1,40 +1,27 @@
-//! Query validation for path and content search, and content-search results with match
-//! ranges.
-//!
-//! Content search answers `{matches: [{path, line, column, text, match_start, match_end}],
-//! truncated, warning}`. `line` and `column` are 1-based; `column`, `match_start` and
-//! `match_end` count UTF-16 code units, and the two offsets index `text`, a preview of the line
-//! (cut to about 400 characters around the first match, with `…` marking a cut). A failed
-//! search (an invalid regular expression, missing ripgrep) still answers 200, with
-//! `{"error": "<text>"}`.
-//!
-//! ripgrep runs without `--sort`, so match order varies between runs; [`ContentSearchResult`]
-//! orders matches by path, then line and column.
+//! Query validation for path and content search, and content-search results with match ranges.
 
 use serde_json::Value;
 
 use super::error::{ServerFailure, WorkspaceError};
 use super::path::WorkspacePath;
 use crate::client::json::{as_object, opt_array, opt_bool, opt_str, opt_u64, req_str};
+use crate::macros::pub_structs;
 
 /// The most results either search returns.
 pub const MAX_SEARCH_LIMIT: u32 = 500;
 /// The longest query or filter list the server accepts, in characters.
 pub const MAX_QUERY_CHARS: usize = 4096;
 
-/// A path (file name) search.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PathSearchQuery {
-    /// Case-insensitive substring of the name or relative path.
-    pub query: String,
-    /// The directory to search under; the root searches everything.
-    pub under: WorkspacePath,
-    /// Globs a result must match, for example `src/**` or `*.{ts,tsx}`.
-    pub include: Vec<String>,
-    /// Globs that drop a result.
-    pub exclude: Vec<String>,
-    /// At most this many results, `1..=500`.
-    pub limit: u32,
+pub_structs! {
+    /// A path (file name) search.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct PathSearchQuery {
+        pub query: String => "Case-insensitive substring of the name or relative path.",
+        pub under: WorkspacePath => "The directory to search under; the root searches everything.",
+        pub include: Vec<String> => "Globs a result must match, for example `src/**` or `*.{ts,tsx}`.",
+        pub exclude: Vec<String> => "Globs that drop a result.",
+        pub limit: u32 => "At most this many results, `1..=500`.",
+    }
 }
 
 impl PathSearchQuery {
@@ -59,21 +46,17 @@ impl PathSearchQuery {
     }
 }
 
-/// A content (text) search.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ContentSearchQuery {
-    /// A single-line literal, or a ripgrep regular expression when `regex`.
-    pub query: String,
-    /// Letter case must match.
-    pub case_sensitive: bool,
-    /// Interpret `query` as a regular expression.
-    pub regex: bool,
-    /// Globs a file must match; an explicit include overrides ignore rules, as in ripgrep.
-    pub include: Vec<String>,
-    /// Globs that exclude files; they win over includes.
-    pub exclude: Vec<String>,
-    /// At most this many matching lines, `1..=500`.
-    pub limit: u32,
+pub_structs! {
+    /// A content (text) search.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct ContentSearchQuery {
+        pub query: String => "A single-line literal, or a ripgrep regular expression when `regex`.",
+        pub case_sensitive: bool => "Letter case must match.",
+        pub regex: bool => "Interpret `query` as a regular expression.",
+        pub include: Vec<String> => "Globs a file must match; an explicit include overrides ignore rules, as in ripgrep.",
+        pub exclude: Vec<String> => "Globs that exclude files; they win over includes.",
+        pub limit: u32 => "At most this many matching lines, `1..=500`.",
+    }
 }
 
 impl ContentSearchQuery {
@@ -136,7 +119,6 @@ fn validate_limit(limit: u32) -> Result<(), WorkspaceError> {
     }
 }
 
-/// The comma-separated wire form of `globs`, blanks dropped.
 pub(super) fn joined_globs(globs: &[String]) -> Result<String, WorkspaceError> {
     let kept: Vec<&str> = globs
         .iter()
@@ -153,8 +135,7 @@ pub(super) fn joined_globs(globs: &[String]) -> Result<String, WorkspaceError> {
     Ok(joined)
 }
 
-/// Splits a comma-separated filter field the way the server does: on top-level commas only,
-/// so `*.{js,ts}, *.md` is two patterns.
+/// Splits a comma-separated filter field the way the server does: on top-level commas only, so `*.{js,ts}, *.md` is two patterns.
 #[must_use]
 #[cfg_attr(feature = "uniffi", uniffi::export(name = "split_workspace_globs"))]
 pub fn split_globs(raw: &str) -> Vec<String> {
@@ -181,54 +162,39 @@ pub fn split_globs(raw: &str) -> Vec<String> {
         .collect()
 }
 
-/// A half-open range of offsets.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-pub struct TextRange {
-    /// First offset.
-    pub start: u64,
-    /// One past the last offset.
-    pub end: u64,
-}
-
-/// One matching line.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-pub struct ContentMatch {
-    /// Environment-root-relative path.
-    pub path: WorkspacePath,
-    /// 1-based line number.
-    pub line: u64,
-    /// 1-based column of the match in the full line, in UTF-16 code units.
-    pub column: u64,
-    /// The line preview.
-    pub text: String,
-    /// The first match within `text`, in UTF-16 code units (Swift `String.utf16`, JavaScript).
-    pub match_utf16: TextRange,
-    /// The same range in UTF-8 bytes (Rust `str`, Swift `String.utf8`).
-    pub match_utf8: TextRange,
-}
-
-/// Matches in one file.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-pub struct ContentSearchFile {
-    /// The file.
-    pub path: WorkspacePath,
-    /// Its matches, by line.
-    pub matches: Vec<ContentMatch>,
-}
-
-/// A finished content search.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ContentSearchResult {
-    /// Matches by path, then line and column.
-    pub matches: Vec<ContentMatch>,
-    /// The search stopped early (the limit, the 15 s budget, or read errors): results are
-    /// partial and "no matches" is not definitive.
-    pub truncated: bool,
-    /// Why results may be incomplete, in the server's words.
-    pub warning: Option<String>,
+pub_structs! {
+    /// A half-open range of offsets.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+    pub struct TextRange {
+        pub start: u64 => "First offset.",
+        pub end: u64 => "One past the last offset.",
+    }
+    /// One matching line.
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+    pub struct ContentMatch {
+        pub path: WorkspacePath => "Environment-root-relative path.",
+        pub line: u64 => "1-based line number.",
+        pub column: u64 => "1-based column of the match in the full line, in UTF-16 code units.",
+        pub text: String => "The line preview.",
+        pub match_utf16: TextRange => "The first match within `text`, in UTF-16 code units (Swift `String.utf16`, JavaScript).",
+        pub match_utf8: TextRange => "The same range in UTF-8 bytes (Rust `str`, Swift `String.utf8`).",
+    }
+    /// Matches in one file.
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+    pub struct ContentSearchFile {
+        pub path: WorkspacePath => "The file.",
+        pub matches: Vec<ContentMatch> => "Its matches, by line.",
+    }
+    /// A finished content search.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct ContentSearchResult {
+        pub matches: Vec<ContentMatch> => "Matches by path, then line and column.",
+        pub truncated: bool => "The search stopped early (the limit, the 15 s budget, or read errors): results are partial and \"no matches\" is not definitive.",
+        pub warning: Option<String> => "Why results may be incomplete, in the server's words.",
+    }
 }
 
 impl ContentSearchResult {
@@ -250,9 +216,7 @@ impl ContentSearchResult {
 }
 
 /// Converts UTF-16 offsets into `text` to UTF-8 byte offsets.
-///
 /// # Errors
-///
 /// When an offset is past the end or splits a surrogate pair.
 pub fn utf16_to_utf8(text: &str, range: TextRange) -> Result<TextRange, String> {
     if range.start > range.end {

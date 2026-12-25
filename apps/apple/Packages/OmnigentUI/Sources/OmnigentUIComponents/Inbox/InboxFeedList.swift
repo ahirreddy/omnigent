@@ -46,25 +46,15 @@ extension InboxFeed: NativeControlConfiguration {
   func refresh(_ view: InboxFeedList, context: Context) {
     view.show(self, environment: context.environment)
   }
-  func measure(_ proposal: ControlSizeLimit, control view: InboxFeedList, context: Context)
-    -> CGSize?
-  {
-    #if os(macOS)
-      let size = CGSize(width: proposal.width ?? 10, height: proposal.height ?? 10)
-      return size.width.isFinite && size.height.isFinite ? size : nil
-    #else
-      return nil
-    #endif
-  }
+
   static func releaseControl(_ view: InboxFeedList, coordinator: ()) { view.stopClock() }
 }
 
-/// Cross-platform grouped Inbox triage feed backed by ``NativeListView``.
 final class InboxFeedList: NativeLayoutView {
   let list: NativeListView<InboxFeedSection, InboxFeedRow>
-  private var feed: InboxFeed?
-  private var environment = NativeViewContext()
-  private var items: [String: InboxItem] = [:]
+  fileprivate var feed: InboxFeed?
+  fileprivate var environment = NativeViewContext()
+  fileprivate var items: [String: InboxItem] = [:]
   private var approvals: [String: DecisionSummary] = [:]
   private var reviewed: [String: String] = [:]
   private var style: InboxSummaryStyle?
@@ -72,8 +62,8 @@ final class InboxFeedList: NativeLayoutView {
   private var clock: Timer?
   private var pendingFocus = false
   #if os(iOS)
-    private var pendingUpdate: (InboxFeed, NativeViewContext)?
-    private var resizingRow = false
+    fileprivate var pendingUpdate: (InboxFeed, NativeViewContext)?
+    fileprivate var resizingRow = false
   #endif
 
   override init(frame: CGRect) {
@@ -81,20 +71,11 @@ final class InboxFeedList: NativeLayoutView {
     super.init(frame: frame)
     list.floatsGroupRows = true
     list.preserveScrollAnchor = true
-    list.isAnchorCandidate = {
-      if case .paging = $0 { return false }
-      return true
-    }
+    list.isAnchorCandidate = { if case .paging = $0 { false } else { true } }
     list.selectionMode = .none
     list.highlightStyle = .none
     list.allowsInnerControlFocus = true
-    #if os(macOS)
-      list.tableView.identify("inbox-feed")
-    #else
-      list.tableView.identify("inbox")
-      list.tableView.keyboardDismissMode = .interactive
-    #endif
-
+    configurePlatformTable()
     list.reuseID = \.reuseID
     list.makeRow = { [weak self] key in self?.makeRowView(for: key) ?? NativeView(frame: .zero) }
     list.configureRow = { [weak self] view, row, state in
@@ -122,30 +103,12 @@ final class InboxFeedList: NativeLayoutView {
     addSubview(list)
   }
 
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
-
   func show(_ next: InboxFeed, environment: NativeViewContext) {
-    #if os(iOS)
-      if pendingUpdate != nil {
-        pendingUpdate = (next, environment)
-        return
-      }
-      if activeTouchReplyEditor() != nil {
-        // Defer diff while keyboard layout is active so the first responder is not detached.
-        pendingUpdate = (next, environment)
-        Task { @MainActor [weak self] in
-          guard let self, let (queued, queuedEnv) = self.pendingUpdate else { return }
-          self.pendingUpdate = nil
-          self.applyFeed(queued, environment: queuedEnv)
-        }
-        return
-      }
-    #endif
+    if deferShowIfEditing(next, environment: environment) { return }
     applyFeed(next, environment: environment)
   }
 
-  private func applyFeed(_ next: InboxFeed, environment: NativeViewContext) {
+  fileprivate func applyFeed(_ next: InboxFeed, environment: NativeViewContext) {
     let prior = feed
     let priorItems = items
     feed = next
@@ -168,27 +131,20 @@ final class InboxFeedList: NativeLayoutView {
       for item in group.items {
         nextItems[item.id] = item
         sectionRows.append(.summary(item.id))
-        if next.expanded.contains(item.id) {
-          sectionRows.append(detailRow(for: item))
-        }
+        if next.expanded.contains(item.id) { sectionRows.append(detailRow(for: item)) }
       }
       nextSections.append(
         NativeListSection(
-          id: .date(group.title),
-          header: group.title.isEmpty ? nil : .title(group.title),
+          id: .date(group.title), header: group.title.isEmpty ? nil : .title(group.title),
           rows: sectionRows))
     }
     items = nextItems
     reviewed = reviewed.filter {
       next.expanded.contains($0.key) && items[$0.key]?.decision?.id == $0.value
     }
-    if !next.paging.isEmpty {
-      nextSections.append(NativeListSection(id: .paging, rows: [.paging]))
-    }
+    if !next.paging.isEmpty { nextSections.append(NativeListSection(id: .paging, rows: [.paging])) }
 
-    #if os(iOS)
-      let savedFocus = selectionChanged ? nil : activeTouchReplyEditor()
-    #endif
+    let savedFocus = selectionChanged ? nil : captureEditingReply()
     list.preserveScrollAnchor = !selectionChanged
     let structureChanged = list.sections != nextSections
     if structureChanged {
@@ -196,24 +152,11 @@ final class InboxFeedList: NativeLayoutView {
     } else {
       refreshVisible(next, prior: prior, priorItems: priorItems, redraw: redraw)
     }
-
-    #if os(iOS)
-      if structureChanged, let savedFocus {
-        Task { @MainActor [weak self] in
-          guard let self, self.feed?.selection == next.selection,
-            let cell = self.list.visibleRowView(for: .reply(savedFocus.id)) as? InboxReplyRowView
-          else { return }
-          cell.restoreEditing(at: savedFocus.range)
-        }
-      }
-    #endif
-
-    if selectionChanged, let id = next.selection {
-      list.reveal(.summary(id), position: .nearest)
+    if structureChanged, let savedFocus {
+      restoreEditingReply(savedFocus, expectedSelection: next.selection)
     }
-    if prior?.focusRequest != next.focusRequest, next.focusRequest > 0 {
-      requestListFocus()
-    }
+    if selectionChanged, let id = next.selection { list.reveal(.summary(id), position: .nearest) }
+    if prior?.focusRequest != next.focusRequest, next.focusRequest > 0 { requestListFocus() }
     updateClock()
   }
 
@@ -224,8 +167,7 @@ final class InboxFeedList: NativeLayoutView {
       approvals[item.id] = summary
       return .approval(item.id)
     }
-    if item.hasReplyDetail && !item.isUnresolved { return .reply(item.id) }
-    return .detail(item.id)
+    return item.hasReplyDetail && !item.isUnresolved ? .reply(item.id) : .detail(item.id)
   }
 
   private func refreshVisible(
@@ -249,26 +191,16 @@ final class InboxFeedList: NativeLayoutView {
     }
   }
 
-  private var currentWidth: CGFloat {
-    #if os(macOS)
-      list.tableView.tableColumns.first?.width ?? bounds.width
-    #else
-      list.tableView.bounds.width
-    #endif
-  }
-
   private func makeRowView(for key: String) -> NativeView {
-    let view: NativeView
-    switch key {
-    case "inbox-summary": view = InboxSummaryButton(frame: .zero)
-    case "inbox-reply": view = InboxReplyRowView(frame: .zero)
-    case "inbox-approval": view = InboxApprovalRowView(frame: .zero)
-    case "inbox-paging": view = InboxPagingCell(frame: .zero)
-    default: view = InboxExpandedCell(frame: .zero)
-    }
-    #if os(iOS)
-      (view as? InboxAutoSizedRow)?.onHeightChange = { [weak self] in self?.scheduleRowResize() }
-    #endif
+    let view: NativeView =
+      switch key {
+      case "inbox-summary": InboxSummaryButton(frame: .zero)
+      case "inbox-reply": InboxReplyRowView(frame: .zero)
+      case "inbox-approval": InboxApprovalRowView(frame: .zero)
+      case "inbox-paging": InboxPagingCell(frame: .zero)
+      default: InboxExpandedCell(frame: .zero)
+      }
+    observeRowResize(view)
     return view
   }
 
@@ -279,8 +211,7 @@ final class InboxFeedList: NativeLayoutView {
       guard let item = items[id], let button = view as? InboxSummaryButton else { return }
       button.show(item, feed: feed, environment: environment, width: width)
       button.toggle = { [weak self] itemID in
-        guard let self, let current = self.items[itemID] else { return }
-        self.feed?.row(current).toggle()
+        if let current = self?.items[itemID] { self?.feed?.row(current).toggle() }
       }
       button.perform = { [weak self] itemID, action in
         self?.performAction(action, on: itemID) == true
@@ -324,23 +255,16 @@ final class InboxFeedList: NativeLayoutView {
     for row: InboxFeedRow, swipe: Bool, include: (InboxItemAction) -> Bool
   ) -> [NativeListAction] {
     guard let id = row.itemID, let item = items[id], let actions = feed?.actions else { return [] }
-    return InboxItemAction.options(for: item, actions: actions)
-      .filter(include)
-      .map { option in
-        NativeListAction(
-          title: swipe ? option.swipeTitle : option.title(for: item), symbol: option.symbol,
-          isEnabled: option.isAvailable(for: item, enabled: environment.isEnabled)
-        ) { [weak self] in _ = self?.performAction(option, on: id) }
-      }
+    return InboxItemAction.options(for: item, actions: actions).filter(include).map { option in
+      NativeListAction(
+        title: swipe ? option.swipeTitle : option.title(for: item), symbol: option.symbol,
+        isEnabled: option.isAvailable(for: item, enabled: environment.isEnabled)
+      ) { [weak self] in _ = self?.performAction(option, on: id) }
+    }
   }
 
   private func handleKey(_ key: NativeListKey) -> Bool {
-    guard let navigate = feed?.navigate else { return false }
-    #if os(macOS)
-      guard unsafe list.tableView.window?.firstResponder === list.tableView else { return false }
-    #else
-      guard list.tableView.isFirstResponder else { return false }
-    #endif
+    guard let navigate = feed?.navigate, isListFocused else { return false }
     switch key {
     case .down, .character("j"): navigate(.next)
     case .up, .character("k"): navigate(.previous)
@@ -390,41 +314,7 @@ final class InboxFeedList: NativeLayoutView {
     RunLoop.main.add(timer, forMode: .common)
   }
 
-  private var isWindowVisible: Bool {
-    #if os(macOS)
-      unsafe list.tableView.window?.isVisible == true
-    #else
-      list.isAttachedToWindow
-    #endif
-  }
-
-  override func arrange(in rect: CGRect) { list.place(in: rect) }
-
   #if os(iOS)
-    private func activeTouchReplyEditor() -> (id: String, range: NSRange)? {
-      for section in list.sections {
-        for row in section.rows {
-          if case .reply(let id) = row,
-            let cell = list.visibleRowView(for: row) as? InboxReplyRowView,
-            let range = cell.editingRange
-          {
-            return (id, range)
-          }
-        }
-      }
-      return nil
-    }
-
-    private func scheduleRowResize() {
-      guard !resizingRow, list.isAttachedToWindow else { return }
-      resizingRow = true
-      Task { @MainActor [weak self] in
-        guard let self else { return }
-        self.resizingRow = false
-        self.list.invalidateRowHeights()
-      }
-    }
-
     override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
       if let key = presses.first?.key, key.keyCode == .keyboardReturnOrEnter,
         key.modifierFlags == .command, let feed, let id = feed.selection,
@@ -439,3 +329,104 @@ final class InboxFeedList: NativeLayoutView {
     }
   #endif
 }
+
+#if os(macOS)
+  extension InboxFeed {
+    func measure(_ proposal: ControlSizeLimit, control view: InboxFeedList, context: Context)
+      -> CGSize?
+    {
+      let size = CGSize(width: proposal.width ?? 10, height: proposal.height ?? 10)
+      return size.width.isFinite && size.height.isFinite ? size : nil
+    }
+  }
+
+  extension InboxFeedList {
+    fileprivate var currentWidth: CGFloat {
+      list.tableView.tableColumns.first?.width ?? bounds.width
+    }
+    fileprivate var isListFocused: Bool {
+      unsafe list.tableView.window?.firstResponder === list.tableView
+    }
+    fileprivate var isWindowVisible: Bool { unsafe list.tableView.window?.isVisible == true }
+    fileprivate func configurePlatformTable() { list.tableView.identify("inbox-feed") }
+    fileprivate func deferShowIfEditing(_ next: InboxFeed, environment: NativeViewContext) -> Bool {
+      false
+    }
+    fileprivate func captureEditingReply() -> (id: String, range: NSRange)? { nil }
+    fileprivate func restoreEditingReply(
+      _ saved: (id: String, range: NSRange), expectedSelection: String?
+    ) {}
+    fileprivate func observeRowResize(_ view: NativeView) {}
+  }
+#else
+  extension InboxFeed {
+    func measure(_ proposal: ControlSizeLimit, control view: InboxFeedList, context: Context)
+      -> CGSize?
+    { nil }
+  }
+
+  extension InboxFeedList {
+    fileprivate var currentWidth: CGFloat { list.tableView.bounds.width }
+    fileprivate var isListFocused: Bool { list.tableView.isFirstResponder }
+    fileprivate var isWindowVisible: Bool { list.isAttachedToWindow }
+
+    fileprivate func configurePlatformTable() {
+      list.tableView.identify("inbox")
+      list.tableView.keyboardDismissMode = .interactive
+    }
+
+    fileprivate func deferShowIfEditing(_ next: InboxFeed, environment: NativeViewContext) -> Bool {
+      if pendingUpdate != nil {
+        pendingUpdate = (next, environment)
+        return true
+      }
+      guard captureEditingReply() != nil else { return false }
+      pendingUpdate = (next, environment)
+      Task { @MainActor [weak self] in
+        guard let self, let (queued, queuedEnv) = self.pendingUpdate else { return }
+        self.pendingUpdate = nil
+        self.applyFeed(queued, environment: queuedEnv)
+      }
+      return true
+    }
+
+    fileprivate func captureEditingReply() -> (id: String, range: NSRange)? {
+      for section in list.sections {
+        for row in section.rows {
+          if case .reply(let id) = row,
+            let cell = list.visibleRowView(for: row) as? InboxReplyRowView,
+            let range = cell.editingRange
+          {
+            return (id, range)
+          }
+        }
+      }
+      return nil
+    }
+
+    fileprivate func restoreEditingReply(
+      _ saved: (id: String, range: NSRange), expectedSelection: String?
+    ) {
+      Task { @MainActor [weak self] in
+        guard let self, self.feed?.selection == expectedSelection,
+          let cell = self.list.visibleRowView(for: .reply(saved.id)) as? InboxReplyRowView
+        else { return }
+        cell.restoreEditing(at: saved.range)
+      }
+    }
+
+    fileprivate func observeRowResize(_ view: NativeView) {
+      (view as? InboxAutoSizedRow)?.onHeightChange = { [weak self] in self?.scheduleRowResize() }
+    }
+
+    private func scheduleRowResize() {
+      guard !resizingRow, list.isAttachedToWindow else { return }
+      resizingRow = true
+      Task { @MainActor [weak self] in
+        guard let self else { return }
+        self.resizingRow = false
+        self.list.invalidateRowHeights()
+      }
+    }
+  }
+#endif

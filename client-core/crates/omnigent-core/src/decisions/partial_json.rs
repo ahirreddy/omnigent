@@ -1,34 +1,16 @@
 //! A JSON reader for previews the server cut off at a fixed length.
-//!
-//! `content_preview` is capped (1024 characters for native permission hooks, 300 for SDK
-//! harnesses), so the JSON in it often ends mid-value. [`parse`] reads what is there:
-//! - Every value that ends before the cut is kept exactly.
-//! - A string, number or literal the cut runs through is dropped, with its key, so a cut path or
-//!   text never reads as complete.
-//! - A container the cut runs through keeps its complete members and is marked
-//!   [`Json::is_cut`], and so is every container around it.
-//!
-//! Input that is not a JSON prefix (rather than a cut one) is an error.
 
-/// A parsed JSON value. Containers record whether the cut ran through them.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) enum Json {
-    /// `null`.
     Null,
-    /// `true` or `false`.
     Bool(bool),
-    /// A number, as written.
     Number(String),
-    /// A string.
     String(String),
-    /// An array and whether it was cut.
     Array(Vec<Self>, bool),
-    /// An object, members in document order, and whether it was cut.
     Object(Vec<(String, Self)>, bool),
 }
 
 impl Json {
-    /// A fully received tool input from an older hook's structured `file_edit`.
     pub(super) fn from_object(object: &serde_json::Map<String, serde_json::Value>) -> Self {
         Self::Object(
             object
@@ -51,7 +33,6 @@ impl Json {
         }
     }
 
-    /// The member `key` of an object (the last one, as JSON parsers do).
     pub(super) fn get(&self, key: &str) -> Option<&Self> {
         match self {
             Self::Object(members, _) => members
@@ -63,14 +44,12 @@ impl Json {
         }
     }
 
-    /// The first of `keys` present as a string.
     pub(super) fn text(&self, keys: &[&str]) -> Option<&str> {
         keys.iter()
             .find_map(|key| self.get(key))
             .and_then(Self::as_str)
     }
 
-    /// The string, if this is one.
     pub(super) const fn as_str(&self) -> Option<&str> {
         match self {
             Self::String(text) => Some(text.as_str()),
@@ -78,18 +57,14 @@ impl Json {
         }
     }
 
-    /// Whether the cut ran through this container.
     pub(super) const fn is_cut(&self) -> bool {
         matches!(self, Self::Array(_, true) | Self::Object(_, true))
     }
 }
 
-/// Why a preview is not a JSON prefix.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct NotJson;
 
-/// Parses the JSON value at the start of `text`. Whitespace may follow a complete value; anything
-/// else is [`NotJson`].
 pub(super) fn parse(text: &str) -> Result<Json, NotJson> {
     let mut reader = Reader {
         bytes: text.as_bytes(),
@@ -112,11 +87,8 @@ struct Reader<'a> {
     depth: usize,
 }
 
-/// The deepest nesting read, as `serde_json`: a server's `[[[[...` must not overflow the stack,
-/// which would abort the app rather than fail the parse.
 const MAX_DEPTH: usize = 128;
 
-/// `Ok(None)`: the cut ran through a scalar, which is dropped.
 type Step = Result<Option<Json>, NotJson>;
 
 impl Reader<'_> {
@@ -124,12 +96,10 @@ impl Reader<'_> {
         self.bytes.get(self.at).copied()
     }
 
-    /// The unread text. Positions only ever stop on character boundaries.
     fn rest(&self) -> Result<&str, NotJson> {
         self.text.get(self.at..).ok_or(NotJson)
     }
 
-    /// The text from `start` to the position.
     fn since(&self, start: usize) -> Result<&str, NotJson> {
         self.text.get(start..self.at).ok_or(NotJson)
     }
@@ -195,7 +165,6 @@ impl Reader<'_> {
         Ok(Some(Json::Number(raw.to_owned())))
     }
 
-    /// A string at `"`; `None` when the cut runs through it.
     fn string(&mut self) -> Result<Option<String>, NotJson> {
         self.at += 1;
         let mut out = String::new();
@@ -244,7 +213,6 @@ impl Reader<'_> {
         }
     }
 
-    /// Four hex digits, joined with a following low surrogate; `None` when cut.
     fn unicode(&mut self) -> Result<Option<char>, NotJson> {
         let Some(high) = self.hex4()? else {
             return Ok(None);

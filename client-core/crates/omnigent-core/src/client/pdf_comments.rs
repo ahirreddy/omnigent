@@ -1,17 +1,11 @@
 //! Comments on a PDF's selected text, anchored as the web's `pdfCommentHelpers` anchors them.
-//!
-//! A PDF comment keeps the selection's page, its rectangles (fractions of the page, from the
-//! top left) and its text in `anchor_content`, behind [`PDF_ANCHOR_PREFIX`], so any client can
-//! paint the highlight again.
 
 use serde_json::{Value, json};
 
 /// Marks a comment anchor as a PDF selection rather than file text.
 pub const PDF_ANCHOR_PREFIX: &str = "__pdf__";
 
-/// Comment offsets one page apart, as the web's.
 const PAGE_STRIDE: f64 = 1_000_000.0;
-/// Fraction steps per page side in a comment's offset, as the web's.
 const FRACTION_STEPS: f64 = 10_000.0;
 
 /// A rectangle on a page: fractions of its width and height, from its top left corner.
@@ -54,8 +48,7 @@ pub struct EncodedPdfAnchor {
     pub anchor_content: String,
 }
 
-/// The selection `anchor` stands for; `None` for an anchor on file text or one that doesn't
-/// parse.
+/// The selection `anchor` stands for; `None` for an anchor on file text or one that doesn't parse.
 #[must_use]
 #[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn decode_pdf_anchor(anchor: &str) -> Option<PdfAnchor> {
@@ -104,15 +97,13 @@ pub fn encode_pdf_anchor(anchor: &PdfAnchor) -> EncodedPdfAnchor {
     }
 }
 
-/// A comment anchor as the comments panel and messages show it: a PDF selection's text, else
-/// the anchor trimmed (web `displayAnchorContent`).
+/// A comment anchor as the comments panel and messages show it: a PDF selection's text, else the anchor trimmed (web `displayAnchorContent`).
 #[must_use]
 #[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn anchor_display_text(anchor: &str) -> String {
     decode_pdf_anchor(anchor).map_or_else(|| anchor.trim().to_owned(), |decoded| decoded.text)
 }
 
-/// `value` as a whole non-negative number; offsets are never negative or fractional.
 #[allow(
     clippy::as_conversions,
     clippy::cast_possible_truncation,

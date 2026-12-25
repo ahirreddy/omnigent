@@ -9,6 +9,9 @@ public import OmnigentPlatform
 
 /// Displays a workspace file in preview, source, edit, media, spreadsheet, or binary fallback mode.
 public struct FileViewerView: WorkspaceScreen {
+  static let viewModeKey = "workspace.fileViewMode"
+  static let showsCommentsKey = "workspace.showsComments"
+
   let file: WorkspaceFile
   let line: UInt64?
   let source: any WorkspaceDataSource
@@ -19,35 +22,28 @@ public struct FileViewerView: WorkspaceScreen {
   var browser: WorkspaceBrowserModel?
   var defaults = UserDefaults.standard
 
-  static let viewModeKey = "workspace.fileViewMode"
-  static let showsCommentsKey = "workspace.showsComments"
-
   /// Creates a file viewer screen.
   public init(
     file: WorkspaceFile, line: UInt64? = nil, source: any WorkspaceDataSource,
     actions: WorkspaceActions = .none, editor: FileEditor? = nil,
     review: FileReviewContext? = nil, linkedCommentID: String? = nil
   ) {
-    self.file = file
-    self.line = line
-    self.source = source
-    self.actions = actions
-    self.editor = editor
-    self.review = review
-    self.linkedCommentID = linkedCommentID
+    (
+      self.file, self.line, self.source, self.actions, self.editor, self.review,
+      self.linkedCommentID
+    ) =
+      (file, line, source, actions, editor, review, linkedCommentID)
   }
 
   /// Creates the native file viewer.
   public func makeView() -> NativeView { makeBoundView(FileViewerPane(defaults: defaults)) }
-
   /// Updates an existing file viewer in place.
   public func update(_ view: NativeView, context: NativeViewContext?) {
     updateBoundView(view, as: FileViewerPane.self, context: context) { $0.show(self) }
   }
 
   var modes: [FileViewMode] {
-    let markdownModes = routing.modes
-    if !markdownModes.isEmpty { return markdownModes }
+    if !routing.modes.isEmpty { return routing.modes }
     var modes: [FileViewMode] = previewKind == nil ? [] : [.preview]
     if case .text = file.preview {
       modes.append(.source)
@@ -62,17 +58,11 @@ public struct FileViewerView: WorkspaceScreen {
     WorkspaceMarkdownFileRouting(file: file, editor: actions.canEdit ? editor : nil)
   }
 
-  func edited(_ preview: TextPreview, _ text: String) -> TextPreview {
-    var preview = preview
-    preview.text = text
-    return preview
-  }
-
   var previewKind: FilePreviewKind? {
     let kind = FilePreviewKind.of(path: file.path)
     if kind == .dataTable, file.dataTable != nil { return kind }
-    guard case .text = file.preview else { return nil }
-    return kind
+    if case .text = file.preview { return kind }
+    return nil
   }
 
   var shownTable: DataTablePreview? {
@@ -92,16 +82,12 @@ public struct FileViewerView: WorkspaceScreen {
     case .text(let text):
       let clipped = text.clipped && !showsTable
       guard text.serverTruncated || clipped else { return nil }
-      return notice(for: text, clipped: clipped)
+      return clipped
+        ? "Showing the first \(text.lineCount.formatted()) lines. Open the file to see all of it."
+        : serverNotice
     case .binary where showsTable && file.dataTable?.truncated == true: return serverNotice
     default: return nil
     }
-  }
-
-  private func notice(for text: TextPreview, clipped: Bool) -> String {
-    let lines = text.lineCount.formatted()
-    if clipped { return "Showing the first \(lines) lines. Open the file to see all of it." }
-    return serverNotice
   }
 
   var downloadFile: (() -> Void)? {
@@ -113,23 +99,19 @@ public struct FileViewerView: WorkspaceScreen {
   var serverNotice: String {
     "The server returned the first \(file.byteCount.formatted(.byteCount(style: .file)))."
   }
+
   var details: String {
     var parts: [String] = []
-    if case .text(let text) = file.preview {
+    switch file.preview {
+    case .text(let text):
       if let language = text.language { parts.append(language.displayName) }
-      parts.append("\(text.lineCount.formatted()) lines")
-      parts.append(text.lineEnding.rawValue)
-    } else if case .image(let format, _) = file.preview {
-      parts.append(format.rawValue)
-    } else if case .pdf = file.preview {
-      parts.append("PDF")
-    } else if case .model = file.preview {
-      parts.append("3D model")
-    } else if case .spreadsheet(let format, _) = file.preview {
-      parts.append(format.title)
-    } else if case .video = file.preview {
-      // A video is streamed, not read, so its size is not known here.
-      return "Video"
+      parts += ["\(text.lineCount.formatted()) lines", text.lineEnding.rawValue]
+    case .image(let format, _): parts.append(format.rawValue)
+    case .pdf: parts.append("PDF")
+    case .model: parts.append("3D model")
+    case .spreadsheet(let format, _): parts.append(format.title)
+    case .video: return "Video"
+    case .binary: break
     }
     parts.append(file.byteCount.formatted(.byteCount(style: .file)))
     return parts.joined(separator: "  ")
@@ -153,38 +135,31 @@ final class FileViewerPane: WorkspaceSurface {
   private var model: FileViewerView?
   private var hasNotice = false
   private var shownMode: FileViewMode = .preview
+  private var commentsVisible: Bool { showsLinkedComment || comments.value }
 
   init(defaults: UserDefaults) {
     mode = StoredPreference(FileViewerView.viewModeKey, default: .preview, store: defaults)
     comments = StoredPreference(FileViewerView.showsCommentsKey, default: false, store: defaults)
     super.init(frame: .zero)
-    addSubview(header)
-    addSubview(divider)
+    addSubviews([header, divider])
     header.choose = { [weak self] in self?.request($0) }
-    header.toggle = { [weak self] in
-      guard let self else { return }
-      self.setComments(!self.commentsVisible)
-    }
+    header.toggle = { [weak self] in if let self { setComments(!commentsVisible) } }
     identify("workspace.viewer")
   }
-
   @available(*, unavailable) required init?(coder: NSCoder) { nil }
 
   func show(_ next: FileViewerView) {
     let changed = model?.file.path != next.file.path || model?.source !== next.source
     if changed {
-      largeFileMode = nil
-      contentType = nil
-      commentPanel?.removeFromSuperview()
-      commentPanel = nil
+      (largeFileMode, contentType) = (nil, nil)
+      installChild(&commentPanel, nil)
     }
     if changed || model?.line != next.line {
       dismissedLine = nil
       if next.line != nil, next.routing.usesSourceEditor { largeFileMode = .edit }
     }
     if changed || model?.linkedCommentID != next.linkedCommentID {
-      selectedID = next.linkedCommentID
-      showsLinkedComment = selectedID != nil
+      (selectedID, showsLinkedComment) = (next.linkedCommentID, next.linkedCommentID != nil)
     }
     model = next
     shownMode = resolveMode(next)
@@ -213,9 +188,19 @@ final class FileViewerPane: WorkspaceSurface {
     guard choice != shownMode, let model else { return }
     if shownMode == .edit, let editor = model.editor, editor.isDirty {
       header.resetMode(shownMode)
-      confirmLeaving(editor) { [weak self] in
+      askToSave("Save changes before switching views?") { [weak self] answer in
         guard let self, self.model?.editor === editor else { return }
-        self.select(choice)
+        switch answer {
+        case .save:
+          Task {
+            await editor.save()
+            if !editor.isDirty { self.select(choice) }
+          }
+        case .discard:
+          editor.revert()
+          self.select(choice)
+        case .cancel: break
+        }
       }
     } else {
       select(choice)
@@ -253,8 +238,7 @@ final class FileViewerPane: WorkspaceSurface {
         (contentType == ObjectIdentifier(WorkspaceVideoView.self)
           ? content as? NativeScrollPane : nil)
         ?? NativeScrollPane(content: VideoCard(frame: .zero), centersShortContent: true)
-      container.insets = ContentInsets(16)
-      container.centersShortContent = true
+      (container.insets, container.centersShortContent) = (ContentInsets(16), true)
       container.use(context)
       card.update(container.content, context: context)
       replace(with: container, type: WorkspaceVideoView.self)
@@ -279,30 +263,28 @@ final class FileViewerPane: WorkspaceSurface {
         FileEditorView(
           editor: editor, language: text.skipHighlighting ? nil : text.language,
           isMarkdown: next.previewKind == .markdown && !next.routing.usesSourceEditor,
-          review: next.review,
-          citedLine: next.line != dismissedLine ? next.line : nil,
+          review: next.review, citedLine: next.line != dismissedLine ? next.line : nil,
           focusedComment: next.review?.comments.first { $0.id == selectedID }, comment: comment))
     } else if let kind = next.previewKind, shownMode == .preview {
-      let htmlReview =
-        kind == .html
-        ? next.review.map {
+      let htmlReview: HTMLPreviewReview? =
+        if kind == .html, let review = next.review {
           HTMLPreviewReview(
-            path: next.file.path, review: $0, source: next.source,
+            path: next.file.path, review: review, source: next.source,
             isDirty: next.editor?.isDirty == true, selectedCommentID: selection,
             comment: comment, show: show)
-        } : nil
+        } else { nil }
       install(
         FilePreviewView(
-          kind: kind, text: next.editedText(text),
-          table: next.shownTable, htmlReview: htmlReview))
+          kind: kind, text: next.editedText(text), table: next.shownTable, htmlReview: htmlReview))
     } else if next.editor?.isDirty == true {
-      install(
-        CodeTextView(preview: next.edited(text, next.editedText(text)), markedLine: next.line))
+      var edited = text
+      edited.text = next.editedText(text)
+      install(CodeTextView(preview: edited, markedLine: next.line))
     } else {
       install(
         CodeTextView(
-          preview: text, markedLine: next.line, path: next.file.path,
-          review: next.review, selectedCommentID: selectedID, comment: comment, showComment: show))
+          preview: text, markedLine: next.line, path: next.file.path, review: next.review,
+          selectedCommentID: selectedID, comment: comment, showComment: show))
     }
   }
 
@@ -315,14 +297,9 @@ final class FileViewerPane: WorkspaceSurface {
   }
 
   private func replace(with child: NativeView, type: Any.Type) {
-    guard child !== content else { return }
-    content?.removeFromSuperview()
     contentType = ObjectIdentifier(type)
-    content = child
-    addSubview(child)
+    installChild(&content, child)
   }
-
-  private var commentsVisible: Bool { showsLinkedComment || comments.value }
 
   private func setComments(_ visible: Bool) {
     showsLinkedComment = false
@@ -334,9 +311,9 @@ final class FileViewerPane: WorkspaceSurface {
     NativeValue(
       get: { [weak self] in self?.selectedID },
       set: { [weak self] identifier in
-        guard let self, self.selectedID != identifier else { return }
-        self.selectedID = identifier
-        self.refresh()
+        guard let self, selectedID != identifier else { return }
+        selectedID = identifier
+        refresh()
       })
   }
 
@@ -350,8 +327,7 @@ final class FileViewerPane: WorkspaceSurface {
   private func showComments(_ review: FileReviewContext?) {
     display(commentDivider, when: review != nil)
     guard let review else {
-      commentPanel?.removeFromSuperview()
-      commentPanel = nil
+      installChild(&commentPanel, nil)
       return
     }
     let panel = FileCommentsPanel(review: review, selectedID: selection) { [weak self] in
@@ -360,9 +336,7 @@ final class FileViewerPane: WorkspaceSurface {
     if let commentPanel {
       panel.update(commentPanel, context: context)
     } else {
-      let child = panel.makeView(in: context)
-      addSubview(child)
-      commentPanel = child
+      installChild(&commentPanel, panel.makeView(in: context))
     }
   }
 
@@ -390,24 +364,6 @@ final class FileViewerPane: WorkspaceSurface {
     }
     if let content {
       position(content, leading: 0, top: top, width: size.width, height: size.height)
-    }
-  }
-}
-
-extension FileViewerPane {
-  fileprivate func confirmLeaving(_ editor: FileEditor, select: @escaping @MainActor () -> Void) {
-    askToSave("Save changes before switching views?") { choice in
-      switch choice {
-      case .save:
-        Task {
-          await editor.save()
-          if !editor.isDirty { select() }
-        }
-      case .discard:
-        editor.revert()
-        select()
-      case .cancel: break
-      }
     }
   }
 }

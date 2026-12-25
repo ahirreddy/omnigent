@@ -7,17 +7,16 @@ use url::Url;
 use super::endpoint::ServerEndpoint;
 use super::errors::HostedAuthError;
 use crate::http::{HttpRequest, HttpResponse};
+use crate::macros::{pub_enums, pub_structs};
 
-/// Host-based classification, independent of mount discovery. Port of web/ios
-/// `ServerAuthentication`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum ServerAuthentication {
-    /// A Databricks workspace (`databricks.com`, `azuredatabricks.net`): native Databricks OAuth.
-    DatabricksWorkspace,
-    /// A Databricks App (`databricksapps.com`): keeps the platform's inline SSO.
-    DatabricksApp,
-    /// Anything else: the server's own sign-in.
-    Oidc,
+pub_enums! {
+    /// Host-based classification, independent of mount discovery.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+    pub enum ServerAuthentication {
+        DatabricksWorkspace => "A Databricks workspace (`databricks.com`, `azuredatabricks.net`): native Databricks OAuth.",
+        DatabricksApp => "A Databricks App (`databricksapps.com`): keeps the platform's inline SSO.",
+        Oidc => "Anything else: the server's own sign-in.",
+    }
 }
 
 pub(crate) const WORKSPACE_DOMAINS: [&str; 2] = ["databricks.com", "azuredatabricks.net"];
@@ -82,28 +81,22 @@ pub enum SidebarRead {
     Snapshot,
 }
 
-/// The authentication and session protocol fields of `GET /v1/info` (`ServerInfoResponse` in `omnigent/server/app.py`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ServerInfo {
-    /// The explicit single-user local runtime.
-    pub single_user: bool,
-    /// Built-in username/password accounts.
-    pub accounts_enabled: bool,
-    /// `"/auth/login"` for OIDC, `"/login"` for accounts, `None` for header mode.
-    pub login_url: Option<String>,
-    /// Accounts mode with no admin yet.
-    pub needs_setup: bool,
-    /// The server serves the first sidebar pages in one account-scoped read.
-    pub sidebar_read: SidebarRead,
-    /// Session events the connected server implements. Older servers omit this field.
-    pub session_event_types: Vec<String>,
+pub_structs! {
+    /// The authentication and session protocol fields of `GET /v1/info` (`ServerInfoResponse` in `omnigent/server/app.py`).
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct ServerInfo {
+        pub single_user: bool => "The explicit single-user local runtime.",
+        pub accounts_enabled: bool => "Built-in username/password accounts.",
+        pub login_url: Option<String> => "`\"/auth/login\"` for OIDC, `\"/login\"` for accounts, `None` for header mode.",
+        pub needs_setup: bool => "Accounts mode with no admin yet.",
+        pub sidebar_read: SidebarRead => "The server serves the first sidebar pages in one account-scoped read.",
+        pub session_event_types: Vec<String> => "Session events the connected server implements. Older servers omit this field.",
+    }
 }
 
 impl ServerInfo {
-    /// Decodes a `/v1/info` body. `single_user` and `accounts_enabled` are required booleans.
-    ///
+    /// Decodes a `/v1/info` body.
     /// # Errors
-    ///
     /// [`HostedAuthError::MalformedResponse`] when the body is not such an object.
     pub fn from_json(body: &[u8]) -> Result<Self, HostedAuthError> {
         let value: Value = serde_json::from_slice(body).map_err(|error| malformed(&error))?;
@@ -157,51 +150,37 @@ fn malformed(detail: &impl ToString) -> HostedAuthError {
     }
 }
 
-/// How a native client signs in to a server.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-pub enum AuthenticationMode {
-    /// An explicit single-user server on a loopback `http://` root: no credentials.
-    ///
-    /// Only the server says so (`/v1/info.single_user` with no sign-in of its own). Loopback
-    /// alone never implies it: an accounts or OIDC server on `127.0.0.1` signs in normally.
-    LocalSingleUser,
-    /// Username/password accounts.
-    Accounts,
-    /// The server's OIDC sign-in in the system browser.
-    Oidc,
-    /// Identity comes from in front of the server (a proxy, Databricks, an embedding app); the
-    /// client brings its own bearer.
-    Proxy,
-    /// A manifest mode newer than this client. Never mapped onto a known mode.
-    Unsupported {
-        /// The mode string as sent.
-        mode: String,
-    },
+pub_enums! {
+    /// How a native client signs in to a server.
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+    #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+    pub enum AuthenticationMode {
+        LocalSingleUser => "An explicit single-user server on a loopback `http://` root: no credentials.",
+        Accounts => "Username/password accounts.",
+        Oidc => "The server's OIDC sign-in in the system browser.",
+        Proxy => "Identity comes from in front of the server (a proxy, Databricks, an embedding app); the client brings its own bearer.",
+        Unsupported { mode: String => "The mode string as sent." } => "A manifest mode newer than this client. Never mapped onto a known mode.",
+    }
 }
 
-/// The result of discovery.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AuthenticationDiscovery {
-    /// How to sign in.
-    pub mode: AuthenticationMode,
-    /// The canonical API root.
-    pub base_url: String,
-    /// Accounts mode with no admin yet: the user must run first-time setup in the web app.
-    pub needs_setup: bool,
+pub_structs! {
+    /// The result of discovery.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct AuthenticationDiscovery {
+        pub mode: AuthenticationMode => "How to sign in.",
+        pub base_url: String => "The canonical API root.",
+        pub needs_setup: bool => "Accounts mode with no admin yet: the user must run first-time setup in the web app.",
+    }
 }
 
 /// `GET /v1/info` for `endpoint`, unauthenticated.
-///
 /// # Errors
-///
 /// See [`ServerEndpoint::request`].
 pub fn info_request(endpoint: &ServerEndpoint) -> Result<HttpRequest, HostedAuthError> {
     endpoint.request("/v1/info", &[], None)
 }
 
-/// `NativeLab`'s mode derivation from `/v1/info` alone, for servers without a manifest `auth`
-/// block. Databricks-org endpoints are always [`AuthenticationMode::Proxy`].
+/// `NativeLab`'s mode derivation from `/v1/info` alone, for servers without a manifest `auth` block.
 #[must_use]
 pub fn mode_from_info(endpoint: &ServerEndpoint, info: &ServerInfo) -> AuthenticationMode {
     if endpoint.databricks_org_id().is_some() {
@@ -217,11 +196,7 @@ pub fn mode_from_info(endpoint: &ServerEndpoint, info: &ServerInfo) -> Authentic
     }
 }
 
-/// Whether `info` describes the explicit single-user runtime on a loopback `http://` root: the
-/// server reports `single_user` and has no sign-in of its own (no accounts, no login URL).
-///
-/// This is the only single-user rule. Host locality is necessary (the server's marker means
-/// "this machine's own server") but never sufficient.
+/// Whether `info` describes the explicit single-user runtime on a loopback `http://` root: the server reports `single_user` and has no sign-in of its own (no accounts, no login URL).
 #[must_use]
 pub fn is_local_single_user(endpoint: &ServerEndpoint, info: &ServerInfo) -> bool {
     endpoint.is_loopback_http()
@@ -237,13 +212,7 @@ impl ServerInfo {
     }
 }
 
-/// The mode from the manifest's `auth` block when the server sent one, otherwise from
-/// `/v1/info`.
-///
-/// The server derives both from one helper, so the manifest wins; `/v1/info` still decides
-/// single-user. The local runtime reports `none` or `header` there (identity comes from the
-/// single-user marker, not a proxy), so either is [`AuthenticationMode::LocalSingleUser`] when
-/// [`is_local_single_user`] holds. `accounts` and `oidc` sign in wherever the server runs.
+/// The mode from the manifest's `auth` block when the server sent one, otherwise from `/v1/info`.
 #[must_use]
 pub fn resolve_mode(
     endpoint: &ServerEndpoint,
@@ -270,9 +239,7 @@ pub fn resolve_mode(
 }
 
 /// Maps the `/v1/info` response into a discovery result.
-///
 /// # Errors
-///
 /// As [`info_from_response`].
 pub fn discovery_from_info_response(
     endpoint: &ServerEndpoint,
@@ -284,9 +251,7 @@ pub fn discovery_from_info_response(
 }
 
 /// The `/v1/info` response's auth fields.
-///
 /// # Errors
-///
 /// The status checks of [`check_json_response`], then [`ServerInfo::from_json`].
 pub fn info_from_response(response: &HttpResponse) -> Result<ServerInfo, HostedAuthError> {
     check_json_response(response, false)?;
@@ -307,14 +272,9 @@ pub fn discovery_from_info(
     }
 }
 
-/// `NativeLab`'s response policy for auth endpoints: 200 (and 202 when `allow_pending`) with a JSON
-/// body; a 3xx is never followed; 401 and 403 are typed.
-///
+/// `NativeLab`'s response policy for auth endpoints: 200 (and 202 when `allow_pending`) with a JSON body; a 3xx is never followed; 401 and 403 are typed.
 /// # Errors
-///
-/// [`HostedAuthError::RedirectNotAllowed`], [`HostedAuthError::Unauthorized`],
-/// [`HostedAuthError::Forbidden`], [`HostedAuthError::HttpStatus`], or
-/// [`HostedAuthError::MalformedResponse`] for a non-JSON body.
+/// [`HostedAuthError::RedirectNotAllowed`], [`HostedAuthError::Unauthorized`], [`HostedAuthError::Forbidden`], [`HostedAuthError::HttpStatus`], or [`HostedAuthError::MalformedResponse`] for a non-JSON body.
 pub fn check_json_response(
     response: &HttpResponse,
     allow_pending: bool,

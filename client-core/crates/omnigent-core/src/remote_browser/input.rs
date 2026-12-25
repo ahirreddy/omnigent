@@ -1,10 +1,6 @@
 //! Input validation and coalescing.
-//!
-//! Mouse moves and wheel events are coalesced: at most one goes out per
-//! [`InputCoalescer::interval_ms`]; the latest move wins and wheel deltas are summed. Any other
-//! input first flushes the pending move or wheel, so the host sees events in the order the user
-//! made them and never loses a `down`, `up`, key or IME event.
 
+use crate::macros::{pub_enums, pub_structs};
 use omnigent_protocol::remote_browser::{
     EditCommand, EditOp, ImeEvent, ImeOp, KeyEvent, MAX_PASTE_BYTES, MouseEvent, MouseKind,
     NavCommand, NavOp, TouchEvent, Viewport, modifiers,
@@ -23,64 +19,24 @@ pub const MAX_DPR: f64 = 3.0;
 /// Longest URL a `navigate` may carry.
 pub const MAX_URL_LEN: usize = 8 * 1024;
 
-/// Why an input cannot be sent.
-#[derive(Debug, Clone, PartialEq, thiserror::Error)]
-pub enum InputError {
-    /// A coordinate or delta is NaN or infinite.
-    #[error("{field} must be a finite number")]
-    NotFinite {
-        /// The field.
-        field: &'static str,
-    },
-    /// `down` or `up` without a button, or a click count outside 1–3.
-    #[error("mouse {kind} needs a button and a click count of 1 to 3")]
-    MissingButton {
-        /// The event kind.
-        kind: String,
-    },
-    /// Modifier bits the protocol does not define.
-    #[error("modifier bits {bits:#x} are not defined")]
-    UnknownModifiers {
-        /// The undefined bits.
-        bits: u32,
-    },
-    /// A `char` event without text.
-    #[error("a char key event needs text")]
-    MissingText,
-    /// An IME selection or replacement whose end precedes its start.
-    #[error("the IME {field} range ends before it starts")]
-    BadRange {
-        /// The field.
-        field: &'static str,
-    },
-    /// `navigate` without a URL, or with an unusable one.
-    #[error("navigate needs an http(s) or about: URL of at most 8 KiB, not {url:?}")]
-    BadUrl {
-        /// The URL given.
-        url: Option<String>,
-    },
-    /// `paste` without text, or with more than 512 KiB.
-    #[error("paste needs text of at most 512 KiB, not {bytes} bytes")]
-    BadPaste {
-        /// The text's UTF-8 length (0 when absent).
-        bytes: usize,
-    },
-    /// Touch pressure outside 0–1 or a negative radius.
-    #[error("touch {field} is out of range")]
-    BadTouch {
-        /// The field.
-        field: &'static str,
-    },
-    /// A viewport outside 200–3840 px or DPR 1–3.
-    #[error("viewport {w}x{h} at DPR {dpr} is outside 200-3840 px and DPR 1-3")]
-    BadViewport {
-        /// Width.
-        w: u32,
-        /// Height.
-        h: u32,
-        /// Device pixel ratio.
-        dpr: f64,
-    },
+pub_enums! {
+    /// Why an input cannot be sent.
+    #[derive(Debug, Clone, PartialEq, thiserror::Error)]
+    pub enum InputError {
+        #[error("{field} must be a finite number")] NotFinite { field: &'static str => "The field." } => "A coordinate or delta is NaN or infinite.",
+        #[error("mouse {kind} needs a button and a click count of 1 to 3")] MissingButton { kind: String => "The event kind." } => "`down` or `up` without a button, or a click count outside 1–3.",
+        #[error("modifier bits {bits:#x} are not defined")] UnknownModifiers { bits: u32 => "The undefined bits." } => "Modifier bits the protocol does not define.",
+        #[error("a char key event needs text")] MissingText => "A `char` event without text.",
+        #[error("the IME {field} range ends before it starts")] BadRange { field: &'static str => "The field." } => "An IME selection or replacement whose end precedes its start.",
+        #[error("navigate needs an http(s) or about: URL of at most 8 KiB, not {url:?}")] BadUrl { url: Option<String> => "The URL given." } => "`navigate` without a URL, or with an unusable one.",
+        #[error("paste needs text of at most 512 KiB, not {bytes} bytes")] BadPaste { bytes: usize => "The text's UTF-8 length (0 when absent)." } => "`paste` without text, or with more than 512 KiB.",
+        #[error("touch {field} is out of range")] BadTouch { field: &'static str => "The field." } => "Touch pressure outside 0–1 or a negative radius.",
+        #[error("viewport {w}x{h} at DPR {dpr} is outside 200-3840 px and DPR 1-3")] BadViewport {
+            w: u32 => "Width.",
+            h: u32 => "Height.",
+            dpr: f64 => "Device pixel ratio.",
+        } => "A viewport outside 200–3840 px or DPR 1–3.",
+    }
 }
 
 const fn finite(value: f64, field: &'static str) -> Result<(), InputError> {
@@ -101,9 +57,7 @@ const fn known_modifiers(bits: u32) -> Result<(), InputError> {
 }
 
 /// Checks a mouse event against the protocol.
-///
 /// # Errors
-///
 /// [`InputError`].
 pub fn validate_mouse(event: &MouseEvent) -> Result<(), InputError> {
     finite(event.x, "x")?;
@@ -122,9 +76,7 @@ pub fn validate_mouse(event: &MouseEvent) -> Result<(), InputError> {
 }
 
 /// Checks a key event against the protocol.
-///
 /// # Errors
-///
 /// [`InputError`].
 pub fn validate_key(event: &KeyEvent) -> Result<(), InputError> {
     known_modifiers(event.modifiers)?;
@@ -137,9 +89,7 @@ pub fn validate_key(event: &KeyEvent) -> Result<(), InputError> {
 }
 
 /// Checks an IME event against the protocol.
-///
 /// # Errors
-///
 /// [`InputError::BadRange`].
 pub fn validate_ime(event: &ImeEvent) -> Result<(), InputError> {
     for (range, field) in [
@@ -157,9 +107,7 @@ pub fn validate_ime(event: &ImeEvent) -> Result<(), InputError> {
 }
 
 /// Checks a navigation command.
-///
 /// # Errors
-///
 /// [`InputError::BadUrl`] for `navigate` without a usable URL.
 pub fn validate_nav(command: &NavCommand) -> Result<(), InputError> {
     if command.op != NavOp::Navigate {
@@ -181,9 +129,7 @@ pub fn validate_nav(command: &NavCommand) -> Result<(), InputError> {
 }
 
 /// Checks an `edit` command (v1.1).
-///
 /// # Errors
-///
 /// [`InputError::BadPaste`] for a paste without text or with more than 512 KiB.
 pub fn validate_edit(command: &EditCommand) -> Result<(), InputError> {
     if command.op != EditOp::Paste {
@@ -198,9 +144,7 @@ pub fn validate_edit(command: &EditCommand) -> Result<(), InputError> {
 }
 
 /// Checks a `touch` event (v1.1).
-///
 /// # Errors
-///
 /// [`InputError::NotFinite`], [`InputError::BadTouch`] or [`InputError::UnknownModifiers`].
 pub fn validate_touch(event: &TouchEvent) -> Result<(), InputError> {
     finite(event.x, "x")?;
@@ -222,9 +166,7 @@ pub fn validate_touch(event: &TouchEvent) -> Result<(), InputError> {
 }
 
 /// Checks a `resize` request.
-///
 /// # Errors
-///
 /// [`InputError::BadViewport`].
 pub fn validate_viewport(viewport: &Viewport) -> Result<(), InputError> {
     let edge = MIN_VIEWPORT_EDGE..=MAX_VIEWPORT_EDGE;
@@ -242,22 +184,21 @@ pub fn validate_viewport(viewport: &Viewport) -> Result<(), InputError> {
     }
 }
 
-/// The result of feeding the coalescer.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct Coalesced {
-    /// Mouse events to send now, in order.
-    pub send: Vec<MouseEvent>,
-    /// Arm the flush timer for this many ms (no timer is armed already).
-    pub arm_timer_ms: Option<u64>,
-}
-
-/// Coalesces mouse moves and wheel events. Pure: the caller owns the timer.
-#[derive(Debug, Clone)]
-pub struct InputCoalescer {
-    interval_ms: u64,
-    pending: Option<MouseEvent>,
-    last_sent_ms: Option<u64>,
-    timer_armed: bool,
+pub_structs! {
+    /// The result of feeding the coalescer.
+    #[derive(Debug, Clone, Default, PartialEq)]
+    pub struct Coalesced {
+        pub send: Vec<MouseEvent> => "Mouse events to send now, in order.",
+        pub arm_timer_ms: Option<u64> => "Arm the flush timer for this many ms (no timer is armed already).",
+    }
+    /// Coalesces mouse moves and wheel events. Pure: the caller owns the timer.
+    #[derive(Debug, Clone)]
+    pub struct InputCoalescer {
+        interval_ms: u64,
+        pending: Option<MouseEvent>,
+        last_sent_ms: Option<u64>,
+        timer_armed: bool,
+    }
 }
 
 const fn coalescible(kind: &MouseKind) -> bool {
@@ -345,8 +286,6 @@ enum Merge {
     Separate(MouseEvent, MouseEvent),
 }
 
-/// Merges `next` into `pending` when both are the same coalescible kind with the same
-/// modifiers; otherwise returns both.
 fn merge(pending: MouseEvent, next: MouseEvent) -> Merge {
     if pending.kind != next.kind || pending.modifiers != next.modifiers {
         return Merge::Separate(pending, next);

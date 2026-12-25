@@ -1,12 +1,8 @@
 //! User-facing connection-error text and recovery bookkeeping.
-//!
-//! Port of `OmnigentWebView.connectionErrorMessage`, the navigation-failure filter, and
-//! `RecoveryPage` / `RecoveryIntent` from web/ios. Hosts describe platform errors as a
-//! [`PlatformError`] (domain, code, localized text); classification keys on domain and code,
-//! never on the localized text.
 
 use url::Url;
 
+use crate::macros::pub_structs;
 use crate::server_url;
 
 /// Foundation's `NSURLErrorDomain`.
@@ -22,15 +18,14 @@ pub const NS_URL_ERROR_DNS_LOOKUP_FAILED: i64 = -1006;
 pub const JAMF_COMPLIANCE_MESSAGE: &str =
     "Couldn\u{2019}t reach the server. Check your device\u{2019}s compliance status in Jamf.";
 
-/// A platform error as the host reports it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PlatformError {
-    /// The error domain (`NSURLErrorDomain` for URL loading).
-    pub domain: String,
-    /// The domain's code.
-    pub code: i64,
-    /// The platform's localized description, shown verbatim when nothing better applies.
-    pub localized_description: String,
+pub_structs! {
+    /// A platform error as the host reports it.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct PlatformError {
+        pub domain: String => "The error domain (`NSURLErrorDomain` for URL loading).",
+        pub code: i64 => "The domain's code.",
+        pub localized_description: String => "The platform's localized description, shown verbatim when nothing better applies.",
+    }
 }
 
 impl PlatformError {
@@ -51,8 +46,7 @@ impl PlatformError {
     }
 }
 
-/// The message for a failed connection: the Jamf compliance hint for DNS failures when
-/// internal features are enabled, otherwise the platform's own message.
+/// The message for a failed connection: the Jamf compliance hint for DNS failures when internal features are enabled, otherwise the platform's own message.
 #[must_use]
 pub fn connection_error_message(error: &PlatformError, internal_features: bool) -> String {
     if internal_features && error.is_dns_failure() {
@@ -63,10 +57,6 @@ pub fn connection_error_message(error: &PlatformError, internal_features: bool) 
 }
 
 /// What a page-load failure should show, or `None` when it must be ignored.
-///
-/// Ignored are URL loading's own cancellation and a failure for a URL off the pinned server
-/// origin (a subresource or a page the user navigated away to). The flag is read at failure
-/// time, never captured earlier.
 #[must_use]
 pub fn navigation_failure_message(
     error: &PlatformError,
@@ -106,8 +96,7 @@ pub enum ConnectionIntent {
     Connect,
 }
 
-/// A recovery started for one destination. Any other destination connects normally, so a later
-/// explicit Connect is never treated as a silent recovery.
+/// A recovery started for one destination.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecoveryIntent {
     /// The destination the recovery was started for.

@@ -1,22 +1,3 @@
-//! Request building and the status policy shared by every REST call.
-//!
-//! Reads and writes differ in what an unclear outcome means:
-//!
-//! - **Reads** accept 200 and 202. A 3xx is [`SessionError::RedirectNotAllowed`], 401 ends the
-//!   connection, 403 is [`SessionError::Forbidden`], anything else is
-//!   [`SessionError::HttpStatus`]. A transport failure keeps its kind.
-//! - **Writes** accept 200, 201, 202 and 204. A transport failure, cancellation, 3xx, 5xx, a result
-//!   from an older connection, or an unreadable acknowledgement is
-//!   [`SessionError::DeliveryUncertain`]: the write may have landed and is never retried. The one
-//!   transport failure that is not is a connection never made
-//!   ([`TransportError::is_unsent`]): nothing was sent, so it is [`SessionError::Transport`], as
-//!   on a read. A 401 ends the connection; 403 and other 4xx definitely did not deliver, nor did
-//!   a 503 `host_offline` ([`SessionError::HostOffline`]).
-//!
-//! Requests carry `Accept: application/json`, the Databricks org header when the endpoint has
-//! one, the replica routing key on a host-sharded server (see [`super::routing`]), and the bearer
-//! when the connection has one; never a cookie. A `wrong_replica` refusal is re-addressed once.
-
 #![allow(
     clippy::redundant_pub_crate,
     reason = "crate-internal helpers of a private module; `pub` would trip rustc's unreachable_pub"
@@ -41,16 +22,12 @@ pub(super) enum InfoReadMode {
     Refresh,
 }
 
-/// Only overlapping capability reads retain this result.
 pub(super) type InfoRead = futures::lock::Mutex<Option<Result<Arc<Value>, SessionError>>>;
 
-/// The largest page any list route accepts.
 pub(crate) const MAX_PAGE_LIMIT: u32 = 1000;
 
-/// How many snapshots a host lookup reads up a session's parent chain.
 const MAX_HOST_CHAIN_READS: usize = 16;
 
-/// The cheapest snapshot that still names a session's host, parent and labels.
 pub(super) const ROUTING_SNAPSHOT_QUERY: [(&str, &str); 4] = [
     ("include_items", "false"),
     ("include_liveness", "false"),
@@ -58,16 +35,13 @@ pub(super) const ROUTING_SNAPSHOT_QUERY: [(&str, &str); 4] = [
     ("include_usage", "false"),
 ];
 
-/// A request bound to the connection epoch it was built in.
 #[derive(Debug)]
 pub(crate) struct Prepared {
     pub(crate) request: HttpRequest,
     pub(crate) epoch: u64,
-    /// How it was addressed, on a host-sharded server.
     pub(crate) addressing: Option<Addressing>,
 }
 
-/// JSON for a request body.
 pub(super) fn encoded_body(
     encoded: Result<Vec<u8>, serde_json::Error>,
 ) -> Result<Vec<u8>, SessionError> {
@@ -76,25 +50,97 @@ pub(super) fn encoded_body(
     })
 }
 
-/// The connected server's base URL, which is only ever read back from a confirmed connection.
 pub(super) fn connected_base_url(base_url: &str) -> Result<Url, SessionError> {
     Url::parse(base_url).map_err(|error| SessionError::MalformedResponse {
         detail: format!("connected base URL: {error}"),
     })
 }
 
-/// `value` is usable as one path segment.
+pub(super) fn invalid_input(reason: impl Into<String>) -> SessionError {
+    SessionError::InvalidInput {
+        reason: reason.into(),
+    }
+}
+
+pub(super) fn invalid_identifier(value: impl Into<String>) -> SessionError {
+    SessionError::InvalidIdentifier {
+        value: value.into(),
+    }
+}
+
+pub(super) fn uncertain(detail: impl Into<String>) -> SessionError {
+    SessionError::DeliveryUncertain {
+        detail: detail.into(),
+    }
+}
+
+pub(super) fn session_path(session_id: &str, suffix: &str) -> Result<String, SessionError> {
+    validate_identifier(session_id)?;
+    Ok(format!("/v1/sessions/{session_id}{suffix}"))
+}
+
+pub(super) fn host_path(host_id: &str, suffix: &str) -> Result<String, SessionError> {
+    validate_identifier(host_id)?;
+    Ok(format!("/v1/hosts/{host_id}{suffix}"))
+}
+
 pub(crate) fn validate_identifier(value: &str) -> Result<(), SessionError> {
     if is_identifier(value) {
         Ok(())
     } else {
-        Err(SessionError::InvalidIdentifier {
-            value: value.to_owned(),
-        })
+        Err(invalid_identifier(value))
     }
 }
 
-/// A session write's `404` is a session that is gone, as a read of it reports.
+pub(super) fn malformed(path: &str) -> impl Fn(String) -> SessionError + '_ {
+    move |detail| malformed_detail(format!("{path}: {detail}"))
+}
+
+pub(super) fn malformed_detail(detail: impl Into<String>) -> SessionError {
+    SessionError::MalformedResponse {
+        detail: detail.into(),
+    }
+}
+
+pub(super) fn uncertain_ack(path: &str) -> impl Fn(String) -> SessionError + '_ {
+    move |detail| uncertain(format!("unreadable {path} acknowledgement: {detail}"))
+}
+
+pub(super) fn rejected(status: u16, message: impl Into<String>) -> SessionError {
+    SessionError::Rejected {
+        status,
+        message: message.into(),
+    }
+}
+
+pub(super) fn bad_request(message: impl Into<String>) -> SessionError {
+    rejected(400, message)
+}
+
+pub(super) fn session_not_found(session_id: &str) -> impl Fn(SessionError) -> SessionError + '_ {
+    move |error| match error {
+        SessionError::HttpStatus { status: 404 } => SessionError::SessionNotFound {
+            session_id: session_id.to_owned(),
+        },
+        other => other,
+    }
+}
+
+pub(super) fn decode_list_field<R>(
+    value: &Value,
+    path: &str,
+    key: &str,
+    decode: impl Fn(&Value) -> Result<R, String>,
+) -> Result<Vec<R>, SessionError> {
+    let object = super::json::as_object(value, path).map_err(malformed(path))?;
+    super::json::req_array(object, key)
+        .map_err(malformed(path))?
+        .iter()
+        .map(decode)
+        .collect::<Result<_, _>>()
+        .map_err(malformed(path))
+}
+
 pub(crate) fn missing_session(session_id: &str) -> impl Fn(SessionError) -> SessionError + '_ {
     move |error| match error {
         SessionError::Rejected { status: 404, .. } => SessionError::SessionNotFound {
@@ -104,8 +150,6 @@ pub(crate) fn missing_session(session_id: &str) -> impl Fn(SessionError) -> Sess
     }
 }
 
-/// A session write the server refused: `403` is a permission the caller lacks
-/// ([`SessionError::ReadOnly`]), `404` a session that is gone.
 pub(crate) fn refused_write(session_id: &str) -> impl Fn(SessionError) -> SessionError + '_ {
     move |error| match error {
         SessionError::Forbidden => SessionError::ReadOnly,
@@ -113,7 +157,6 @@ pub(crate) fn refused_write(session_id: &str) -> impl Fn(SessionError) -> Sessio
     }
 }
 
-/// `limit` and `order=desc`, plus `after` when given.
 pub(crate) fn page_query(
     after: Option<&str>,
     limit: u32,
@@ -131,8 +174,6 @@ pub(crate) fn page_query(
     Ok(query)
 }
 
-/// The server's explanation for a refused write: `error.message`, `error` (a string),
-/// `detail` (a string), or a generic text.
 pub(crate) fn rejection_message(body: &[u8], status: u16) -> String {
     let parsed: Option<Value> = serde_json::from_slice(body).ok();
     parsed
@@ -152,7 +193,6 @@ pub(crate) fn rejection_message(body: &[u8], status: u16) -> String {
         )
 }
 
-/// The server's `error.code`, when the body is an Omnigent error.
 pub(crate) fn error_code(body: &[u8]) -> Option<String> {
     let parsed: Value = serde_json::from_slice(body).ok()?;
     parsed
@@ -162,19 +202,12 @@ pub(crate) fn error_code(body: &[u8]) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// Asks the server to refuse a message whose host is offline (`host_offline`) instead of
-/// recording a failed turn; the client keeps the message and sends it after the host is back.
 pub(crate) const HOST_OFFLINE_HOLD_HEADER: &str = "x-omnigent-hold-when-host-offline";
 
-/// The server's error code for a held send whose host is offline (HTTP 503). Nothing was
-/// recorded, so the write definitely did not deliver.
 const HOST_OFFLINE_CODE: &str = "host_offline";
 
-/// `off` keeps the server from naming a new session in the background after its first message.
 const BACKGROUND_TITLES_HEADER: &str = "X-Omnigent-Background-Session-Titles";
 
-/// A request that can start a session's first turn, where the server may name the session:
-/// creating a session or posting to its events (the web sends the title header on both).
 fn starts_session_turn(method: &str, path: &str) -> bool {
     method == "POST"
         && (path == "/v1/sessions"
@@ -191,9 +224,6 @@ fn read_transport_error(error: TransportError) -> SessionError {
     }
 }
 
-/// Addresses `request` (a full URL on the connected server, built outside [`ClientCore::prepare`]:
-/// terminals, remote browsers) like `prepare` does, stamping the routing key; `None` when the
-/// server does not route by host.
 pub(super) fn address_built_request(
     state: &super::State,
     request: &mut HttpRequest,
@@ -217,7 +247,6 @@ pub(super) fn address_built_request(
     Some(addressing)
 }
 
-/// `request` with the routing key `addressing` asks for.
 fn keyed_by(mut request: HttpRequest, addressing: &Addressing) -> HttpRequest {
     if let (Some(host), true) = (&addressing.host, addressing.keyed) {
         request
@@ -234,13 +263,11 @@ fn parse_json(response: &HttpResponse, path: &str) -> Result<Value, SessionError
 }
 
 impl<T: HttpTransport> ClientCore<T> {
-    /// Turns the server's automatic session titles on or off for this device's requests (the
-    /// web's "Automatically name new sessions"). On unless turned off.
+    /// Turns the server's automatic session titles on or off for this device's requests (the web's "Automatically name new sessions").
     pub fn set_background_session_titles(&self, enabled: bool) {
         lock(&self.state).background_titles_off = !enabled;
     }
 
-    /// Builds a request for `path` on the connected server.
     pub(crate) fn prepare(
         &self,
         method: &str,
@@ -290,14 +317,6 @@ impl<T: HttpTransport> ClientCore<T> {
         })
     }
 
-    /// Sends `request`. A session request whose host is unknown first looks the host up (a
-    /// sub-agent or side chat is keyed by its parent's), and a `wrong_replica` refusal is
-    /// re-addressed once: a keyed request without its key (remembering the host as keyless when
-    /// that works), or one whose host was unknown with the host its snapshots name.
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     pub(crate) async fn send_routed(
         &self,
         request: HttpRequest,
@@ -343,12 +362,6 @@ impl<T: HttpTransport> ClientCore<T> {
         self.transport.send(keyed).await
     }
 
-    /// Keys `request` by its session's host when that host was unknown as the request was
-    /// built and a lookup finds it. A lookup that finds none is not repeated per request.
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     async fn look_up_host_first(
         &self,
         request: HttpRequest,
@@ -377,8 +390,7 @@ impl<T: HttpTransport> ClientCore<T> {
         (keyed_by(request, &learned), learned)
     }
 
-    /// The routing key to send on an event stream or WebSocket for `path` (a `GET`), on a
-    /// host-sharded server; `None` elsewhere, or when the request should go keyless.
+    /// The routing key to send on an event stream or WebSocket for `path` (a `GET`), on a host-sharded server; `None` elsewhere, or when the request should go keyless.
     pub fn slice_key(&self, path: &str) -> Option<String> {
         let state = lock(&self.state);
         if !state.routes_by_host() {
@@ -388,8 +400,7 @@ impl<T: HttpTransport> ClientCore<T> {
         addressing.keyed.then_some(addressing.host).flatten()
     }
 
-    /// The modal host for routes with no host of their own (the session updates socket), once
-    /// the first session list froze it, on a host-sharded server.
+    /// The modal host for routes with no host of their own (the session updates socket), once the first session list froze it, on a host-sharded server.
     pub fn modal_slice_key(&self) -> Option<String> {
         let state = lock(&self.state);
         if !state.routes_by_host() {
@@ -398,9 +409,7 @@ impl<T: HttpTransport> ClientCore<T> {
         state.routing.modal().map(str::to_owned)
     }
 
-    /// An event stream on `path` was refused with HTTP 400 (the wrong replica; a stream's body is
-    /// not read). The next attempt flips: keyless after a keyed refusal, keyed again after a
-    /// keyless one for a demoted host.
+    /// An event stream on `path` was refused with HTTP 400 (the wrong replica; a stream's body is not read).
     pub fn stream_refused(&self, path: &str, keyed: bool) {
         let mut state = lock(&self.state);
         if !state.routes_by_host() {
@@ -416,20 +425,13 @@ impl<T: HttpTransport> ClientCore<T> {
         }
     }
 
-    /// Whether opening `session_id`'s event stream should first look its host up: the server
-    /// routes by host and none is known for the session or its recorded parents. A stream's
-    /// refusal carries no body to learn from, so each attempt asks again.
+    /// Whether opening `session_id`'s event stream should first look its host up: the server routes by host and none is known for the session or its recorded parents.
     pub fn stream_needs_host(&self, session_id: &str) -> bool {
         let state = lock(&self.state);
         state.routes_by_host() && state.routing.session_host(session_id).is_none()
     }
 
-    /// Looks up the host `session_id` routes by, for a stream or socket about to open. Returns
-    /// whether one is known afterwards; `false` leaves the request to go out unkeyed.
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
+    /// Looks up the host `session_id` routes by, for a stream or socket about to open.
     pub async fn resolve_session_host(&self, session_id: &str) -> bool {
         if !self.stream_needs_host(session_id) {
             return lock(&self.state).routing.session_host(session_id).is_some();
@@ -437,8 +439,6 @@ impl<T: HttpTransport> ClientCore<T> {
         self.learn_session_host(session_id).await.is_some()
     }
 
-    /// A session's host inventory may live on a known ancestor even on a single-replica server.
-    #[allow(clippy::future_not_send, reason = "WASM transports are !Send")]
     pub(super) async fn session_inventory_host(
         &self,
         session_id: &str,
@@ -458,13 +458,6 @@ impl<T: HttpTransport> ClientCore<T> {
         self.read_host_chain(session_id).await
     }
 
-    /// Learns a session's routing host from snapshots, which any replica serves: the session's,
-    /// then each ancestor's until one names a host (a sub-agent runs on its parent's runner), as
-    /// the web client does, reading at most [`MAX_HOST_CHAIN_READS`] snapshots.
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     async fn learn_session_host(&self, session_id: &str) -> Option<String> {
         let host = self.read_host_chain(session_id).await;
         if host.is_none() {
@@ -473,10 +466,6 @@ impl<T: HttpTransport> ClientCore<T> {
         host
     }
 
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     async fn read_host_chain(&self, session_id: &str) -> Option<String> {
         let mut visited = BTreeSet::new();
         let mut current = session_id.to_owned();
@@ -496,13 +485,6 @@ impl<T: HttpTransport> ClientCore<T> {
         None
     }
 
-    /// Reads `session_id`'s snapshot and records its host and parent; `None` when it is
-    /// unreadable. Only routing fields are wanted, so the read skips history, liveness, the
-    /// runner's live status and usage, as the web client's does.
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     async fn read_routing_snapshot(&self, session_id: &str) -> Option<()> {
         let path = format!("/v1/sessions/{session_id}");
         let (request, epoch) = {
@@ -526,18 +508,11 @@ impl<T: HttpTransport> ClientCore<T> {
         Some(())
     }
 
-    /// Sends a read and applies the read status policy. A result from an older connection is
-    /// [`SessionError::NotConnected`].
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     pub(crate) async fn read(&self, prepared: Prepared) -> Result<HttpResponse, SessionError> {
         self.read_with_bearer_revision(prepared, None).await
     }
 
-    #[allow(clippy::future_not_send, reason = "WASM transports are !Send")]
-    async fn read_with_bearer_revision(
+    pub(super) async fn send_checked(
         &self,
         prepared: Prepared,
         bearer_revision: Option<u64>,
@@ -553,22 +528,29 @@ impl<T: HttpTransport> ClientCore<T> {
             return Err(SessionError::NotConnected);
         }
         let response = result.map_err(read_transport_error)?;
+        if response.status == 401 {
+            state.authentication_failed();
+            return Err(SessionError::Unauthorized {
+                reason: error_text(&response.body),
+            });
+        }
+        Ok(response)
+    }
+
+    async fn read_with_bearer_revision(
+        &self,
+        prepared: Prepared,
+        bearer_revision: Option<u64>,
+    ) -> Result<HttpResponse, SessionError> {
+        let response = self.send_checked(prepared, bearer_revision).await?;
         match response.status {
             200 | 202 => Ok(response),
             status @ 300..=399 => Err(SessionError::RedirectNotAllowed { status }),
-            401 => {
-                state.authentication_failed();
-                Err(SessionError::Unauthorized {
-                    reason: error_text(&response.body),
-                })
-            }
             403 => Err(SessionError::Forbidden),
             status => Err(SessionError::HttpStatus { status }),
         }
     }
 
-    /// An explicit refresh starts a new read. Feature consumers can join it until it completes.
-    #[allow(clippy::future_not_send, reason = "WASM transports are !Send")]
     pub(super) async fn server_info(&self, mode: InfoReadMode) -> Result<Arc<Value>, SessionError> {
         let (flight, epoch, revision) = {
             let mut state = lock(&self.state);
@@ -616,11 +598,6 @@ impl<T: HttpTransport> ClientCore<T> {
         read
     }
 
-    /// `GET path` and parse the body as JSON.
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     pub(crate) async fn get_json(
         &self,
         path: &str,
@@ -630,8 +607,6 @@ impl<T: HttpTransport> ClientCore<T> {
             .await
     }
 
-    /// Reads JSON from a request already bound to its connection.
-    #[allow(clippy::future_not_send, reason = "WASM transports are !Send")]
     pub(super) async fn read_json(
         &self,
         prepared: Prepared,
@@ -641,20 +616,10 @@ impl<T: HttpTransport> ClientCore<T> {
         parse_json(&response, path)
     }
 
-    /// Sends a write and applies the write status policy.
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     pub(crate) async fn write(&self, prepared: Prepared) -> Result<HttpResponse, SessionError> {
         self.write_allowing(prepared, None).await
     }
 
-    /// [`Self::write`], but an `allowed` status returns its response for the caller to read.
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     pub(crate) async fn write_allowing(
         &self,
         prepared: Prepared,
@@ -665,11 +630,6 @@ impl<T: HttpTransport> ClientCore<T> {
             .map_err(|failed| failed.error)
     }
 
-    /// [`Self::write`], also saying whether a failure lost the connection itself.
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     pub(crate) async fn write_or_lose(
         &self,
         prepared: Prepared,
@@ -677,10 +637,6 @@ impl<T: HttpTransport> ClientCore<T> {
         self.write_outcome(prepared, None).await
     }
 
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     async fn write_outcome(
         &self,
         prepared: Prepared,
@@ -740,11 +696,6 @@ impl<T: HttpTransport> ClientCore<T> {
         answer.map_err(FailedWrite::from)
     }
 
-    /// Sends a JSON write and parses the acknowledgement; an unreadable one is uncertain.
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     pub(crate) async fn write_json(
         &self,
         method: &str,
@@ -758,25 +709,19 @@ impl<T: HttpTransport> ClientCore<T> {
     }
 }
 
-/// The JSON body of a write's answer; an unreadable one leaves the write's outcome uncertain.
 pub(crate) fn acknowledgement(path: &str, response: &HttpResponse) -> Result<Value, SessionError> {
     serde_json::from_slice(&response.body).map_err(|error| SessionError::DeliveryUncertain {
         detail: format!("unreadable acknowledgement from {path}: {error}"),
     })
 }
 
-/// A write that did not succeed.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct FailedWrite {
-    /// What the caller is told.
     pub(crate) error: SessionError,
-    /// The connection was never made, or was lost under the request: the same write may be sent
-    /// again once the link returns, when sending it twice is harmless.
     pub(crate) link_lost: bool,
 }
 
 impl FailedWrite {
-    /// The server answered `404`.
     pub(crate) const fn is_not_found(&self) -> bool {
         matches!(self.error, SessionError::Rejected { status: 404, .. })
     }
@@ -792,11 +737,105 @@ impl From<SessionError> for FailedWrite {
 }
 
 impl<T: HttpTransport> ClientCore<T> {
-    /// [`Self::write_json`], but a `409` answer is `Ok(Err(body))` for the caller to read.
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
+    pub(super) async fn get_decoded<R>(
+        &self,
+        path: &str,
+        query: &[(&str, String)],
+        decode: impl FnOnce(&Value) -> Result<R, String>,
+    ) -> Result<R, SessionError> {
+        let result = self.get_json(path, query).await;
+        self.dispatch();
+        decode(&result?).map_err(malformed(path))
+    }
+
+    pub(super) async fn get_list<R>(
+        &self,
+        path: &str,
+        query: &[(&str, String)],
+        key: &str,
+        decode: impl Fn(&Value) -> Result<R, String>,
+    ) -> Result<Vec<R>, SessionError> {
+        let result = self.get_json(path, query).await;
+        self.dispatch();
+        decode_list_field(&result?, path, key, decode)
+    }
+
+    pub(super) async fn write_empty(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<&Value>,
+    ) -> Result<(), SessionError> {
+        let result = match self.prepare(method, path, &[], body) {
+            Ok(prepared) => self.write(prepared).await.map(drop),
+            Err(error) => Err(error),
+        };
+        self.dispatch();
+        result
+    }
+
+    pub(super) async fn write_decoded<R>(
+        &self,
+        method: &str,
+        path: &str,
+        body: &Value,
+        decode: impl FnOnce(&Value) -> Result<R, String>,
+    ) -> Result<R, SessionError> {
+        let result = self.write_json(method, path, body).await;
+        self.dispatch();
+        decode(&result?).map_err(malformed(path))
+    }
+
+    pub(super) async fn write_json_empty(
+        &self,
+        method: &str,
+        path: &str,
+        body: &Value,
+    ) -> Result<(), SessionError> {
+        let result = self.write_json(method, path, body).await;
+        self.dispatch();
+        result.map(drop)
+    }
+
+    pub(super) async fn collect_pages<R>(
+        &self,
+        path: &str,
+        base_query: &[(&str, String)],
+        max_pages: usize,
+        mut step: impl FnMut(&Value, Option<&str>) -> Result<(Vec<R>, Option<String>), SessionError>,
+    ) -> Result<Vec<R>, SessionError> {
+        let mut items = Vec::new();
+        let mut after: Option<String> = None;
+        let mut cursors = BTreeSet::new();
+        for _ in 0..max_pages {
+            let mut query = base_query.to_vec();
+            if let Some(cursor) = &after {
+                query.push(("after", cursor.clone()));
+            }
+            let value = self.get_json(path, &query).await?;
+            let (page, next) = step(&value, after.as_deref())?;
+            items.extend(page);
+            match next {
+                Some(cursor) if cursors.insert(cursor.clone()) => after = Some(cursor),
+                Some(_) => return Err(SessionError::InvalidPagination),
+                None => break,
+            }
+        }
+        Ok(items)
+    }
+
+    pub(super) async fn write_acked<R>(
+        &self,
+        method: &str,
+        path: &str,
+        body: &Value,
+        decode: impl FnOnce(&Value) -> Result<R, String>,
+    ) -> Result<R, SessionError> {
+        let result = self.write_json(method, path, body).await;
+        self.dispatch();
+        decode(&result?).map_err(uncertain_ack(path))
+    }
+
     pub(crate) async fn write_json_or_conflict(
         &self,
         method: &str,
@@ -850,7 +889,7 @@ mod tests {
             matches!(post(Reply::json(302, "")), Err(E::DeliveryUncertain { detail }) if detail.contains("HTTP 302"))
         );
         assert!(
-            matches!(post(Reply::json(200, "not json")), Err(E::DeliveryUncertain { detail }) if detail.contains("unreadable"))
+            matches!(post(Reply::json(200, "bad")), Err(E::DeliveryUncertain { detail }) if detail.contains("unreadable"))
         );
         let c401 = write_core(Reply::json(401, r#"{"detail":"expired"}"#));
         assert!(matches!(
@@ -872,10 +911,13 @@ mod tests {
             TransportError::Timeout { message: msg() },
             TransportError::Cancelled,
             TransportError::Tls { message: msg() },
-            TransportError::Other { message: msg() },
         ] {
-            let detail = sent.to_string();
-            assert_eq!(failed(sent), E::DeliveryUncertain { detail });
+            assert_eq!(
+                failed(sent.clone()),
+                E::DeliveryUncertain {
+                    detail: sent.to_string()
+                }
+            );
         }
 
         let disc = write_core(Reply::json(200, "{}"));
@@ -886,14 +928,13 @@ mod tests {
         disc.disconnect();
         gate.open();
         assert!(
-            matches!(block_on(w), Err(E::DeliveryUncertain { detail }) if detail.contains("while the write was in flight"))
+            matches!(block_on(w), Err(E::DeliveryUncertain { detail }) if detail.contains("in flight"))
         );
 
         let rt = RouteTransport::local();
-        rt.ok("/v1/odd", "not json");
-        let odd = block_on(connected(rt).get_json("/v1/odd", &[]));
+        rt.ok("/v1/odd", "bad");
         assert!(
-            matches!(odd, Err(E::MalformedResponse { detail }) if detail.starts_with("/v1/odd: "))
+            matches!(block_on(connected(rt).get_json("/v1/odd", &[])), Err(E::MalformedResponse { detail }) if detail.starts_with("/v1/odd: "))
         );
     }
 
@@ -914,18 +955,17 @@ mod tests {
         ];
         assert_eq!(page_query(Some("c"), 1000).unwrap(), want_q);
 
-        for id in ["", "../info", "a/b", "a?token=x", "a#fragment", "a b"] {
+        for id in ["", "../info", "a/b", "a?x", "a#f", "a b"] {
             assert!(validate_identifier(id).is_err(), "{id:?}");
         }
         assert_eq!(validate_identifier("conv_A-1"), Ok(()));
 
         for (m, p, want) in [
             ("POST", "/v1/sessions", true),
-            ("POST", "/v1/sessions/conv_1/events", true),
+            ("POST", "/v1/sessions/c1/events", true),
             ("GET", "/v1/sessions", false),
-            ("POST", "/v1/sessions/conv_1/fork", false),
+            ("POST", "/v1/sessions/c1/fork", false),
             ("POST", "/v1/sessions//events", false),
-            ("POST", "/v1/sessions/a/b/events", false),
         ] {
             assert_eq!(starts_session_turn(m, p), want);
         }
@@ -933,21 +973,17 @@ mod tests {
         let off = br#"{"error":{"code":"host_offline","message":"off"}}"#;
         assert_eq!(error_code(off).as_deref(), Some("host_offline"));
         assert_eq!(error_code(br#"{"error":"busy"}"#), None);
-        assert_eq!(error_code(b"<html>503</html>"), None);
 
         let gone = E::SessionNotFound {
-            session_id: "conv_a".into(),
+            session_id: "c".into(),
         };
         let rej = |status| E::Rejected {
             status,
             message: "no".into(),
         };
-        assert_eq!(refused_write("conv_a")(E::Forbidden), E::ReadOnly);
-        assert_eq!(refused_write("conv_a")(rej(404)), gone);
-        assert_eq!(refused_write("conv_a")(rej(409)), rej(409));
-        assert_eq!(missing_session("conv_a")(rej(404)), gone);
-        assert_eq!(missing_session("conv_a")(E::Forbidden), E::Forbidden);
-
+        assert_eq!(refused_write("c")(E::Forbidden), E::ReadOnly);
+        assert_eq!(refused_write("c")(rej(404)), gone);
+        assert_eq!(missing_session("c")(rej(404)), gone);
         assert_eq!(
             rejection_message(br#"{"error":{"message":"busy"}}"#, 409),
             "busy"

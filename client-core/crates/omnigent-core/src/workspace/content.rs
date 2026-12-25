@@ -1,17 +1,4 @@
-//! File content: decoding the server's capped JSON envelope, binary and image detection, and
-//! the preview a viewer shows.
-//!
-//! `GET .../filesystem/{path}` answers `{object: "session.environment.filesystem.file_content",
-//! path, content_type, bytes, truncated, encoding, content}`:
-//!
-//! - `encoding: "utf-8"`: `content` is the text;
-//! - `encoding: "base64"`: `content` is the raw bytes, base64 (the file is not UTF-8);
-//! - `bytes` is the size of what was returned, capped at the server's 10 MiB read limit, and
-//!   `truncated` says the file is longer.
-//!
-//! `content_type` comes from Python's `mimetypes` on the runner host, so it is host-dependent
-//! (`.rs` maps to `application/rls-services+xml` on macOS). Images are therefore recognized by
-//! their magic bytes, and syntax by the file extension.
+//! File content: decoding the server's capped JSON envelope, binary and image detection, and the preview a viewer shows.
 
 use base64::Engine as _;
 use serde_json::Value;
@@ -21,6 +8,7 @@ use super::error::WorkspaceError;
 use super::media::{ModelFormat, is_pdf_file, is_video_file, model_format};
 use super::path::WorkspacePath;
 use crate::client::json::{as_object, opt_bool, opt_str, opt_u64, req_str};
+use crate::macros::{enum_table, pub_enums, pub_structs};
 
 /// The server's read cap: larger files arrive truncated.
 pub const SERVER_READ_CAP_BYTES: u64 = 10 * 1024 * 1024;
@@ -34,30 +22,23 @@ pub enum FileBody {
     Binary(Vec<u8>),
 }
 
-/// A file read.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FileContent {
-    /// Environment-root-relative path.
-    pub path: WorkspacePath,
-    /// The runner's MIME guess. Host-dependent; see the module documentation.
-    pub content_type: Option<String>,
-    /// Bytes returned.
-    pub byte_count: u64,
-    /// The file is longer than what was returned.
-    pub truncated: bool,
-    /// The content.
-    pub body: FileBody,
-}
-
-/// Limits for what a viewer renders as text.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PreviewLimits {
-    /// Text beyond this many UTF-8 bytes is clipped at a line boundary.
-    pub max_text_bytes: u64,
-    /// Text beyond this many lines is clipped.
-    pub max_text_lines: u64,
-    /// Lines longer than this many bytes are not syntax highlighted (minified files).
-    pub max_highlight_line_bytes: u64,
+pub_structs! {
+    /// A file read.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct FileContent {
+        pub path: WorkspacePath => "Environment-root-relative path.",
+        pub content_type: Option<String> => "The runner's MIME guess. Host-dependent; see the module documentation.",
+        pub byte_count: u64 => "Bytes returned.",
+        pub truncated: bool => "The file is longer than what was returned.",
+        pub body: FileBody => "The content.",
+    }
+    /// Limits for what a viewer renders as text.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct PreviewLimits {
+        pub max_text_bytes: u64 => "Text beyond this many UTF-8 bytes is clipped at a line boundary.",
+        pub max_text_lines: u64 => "Text beyond this many lines is clipped.",
+        pub max_highlight_line_bytes: u64 => "Lines longer than this many bytes are not syntax highlighted (minified files).",
+    }
 }
 
 impl Default for PreviewLimits {
@@ -70,56 +51,41 @@ impl Default for PreviewLimits {
     }
 }
 
-/// Line terminators found in a text file.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-pub enum LineEnding {
-    /// `\n` only, or no line break at all.
-    Lf,
-    /// `\r\n` only.
-    CrLf,
-    /// Both.
-    Mixed,
+pub_enums! {
+    /// Line terminators found in a text file.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+    #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+    pub enum LineEnding {
+        Lf => "`\\n` only, or no line break at all.",
+        CrLf => "`\\r\\n` only.",
+        Mixed => "Both.",
+    }
+    /// Recognized raster image formats.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+    #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+    pub enum ImageFormat {
+        Png => "PNG.",
+        Jpeg => "JPEG.",
+        Gif => "GIF.",
+        Webp => "WebP.",
+        Bmp => "BMP.",
+        Tiff => "TIFF.",
+        Heic => "HEIC or HEIF.",
+        Ico => "ICO.",
+    }
 }
 
-/// Recognized raster image formats.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-pub enum ImageFormat {
-    /// PNG.
-    Png,
-    /// JPEG.
-    Jpeg,
-    /// GIF.
-    Gif,
-    /// WebP.
-    Webp,
-    /// BMP.
-    Bmp,
-    /// TIFF.
-    Tiff,
-    /// HEIC or HEIF.
-    Heic,
-    /// ICO.
-    Ico,
+enum_table! {
+    impl ImageFormat;
+    /// The MIME type.
+    #[must_use] pub const fn mime_type;
+    {
+        Png => "image/png", Jpeg => "image/jpeg", Gif => "image/gif", Webp => "image/webp",
+        Bmp => "image/bmp", Tiff => "image/tiff", Heic => "image/heic", Ico => "image/x-icon",
+    }
 }
 
 impl ImageFormat {
-    /// The MIME type.
-    #[must_use]
-    pub const fn mime_type(self) -> &'static str {
-        match self {
-            Self::Png => "image/png",
-            Self::Jpeg => "image/jpeg",
-            Self::Gif => "image/gif",
-            Self::Webp => "image/webp",
-            Self::Bmp => "image/bmp",
-            Self::Tiff => "image/tiff",
-            Self::Heic => "image/heic",
-            Self::Ico => "image/x-icon",
-        }
-    }
-
     /// The format of `bytes`, by magic number.
     #[must_use]
     pub fn sniff(bytes: &[u8]) -> Option<Self> {
@@ -227,105 +193,69 @@ impl SyntaxLanguage {
     }
 }
 
-/// Why a file is not shown as text or an image.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-pub enum BinaryReason {
-    /// The bytes are not UTF-8.
-    NotText,
-    /// The text contains NUL bytes, as binary files do.
-    NulBytes,
-    /// An image the server truncated, which cannot be decoded.
-    TruncatedImage,
-}
-
-/// What a viewer shows for a file.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-pub enum FilePreview {
-    /// Text, possibly clipped.
-    Text {
-        /// The text and its facts.
-        preview: TextPreview,
-    },
-    /// A complete image.
-    Image {
-        /// The format, by magic number.
-        format: ImageFormat,
-        /// The image bytes.
-        data: Vec<u8>,
-    },
-    /// A PDF ([`super::media::is_pdf_file`]), as the server returned it.
-    Pdf {
-        /// The bytes returned.
-        data: Vec<u8>,
-        /// The server returned only part of it, which a PDF reader cannot open.
-        truncated: bool,
-    },
-    /// A 3D model ([`super::media::model_format`]), as the server returned it.
-    Model {
-        /// Its format.
-        format: ModelFormat,
-        /// The bytes returned.
-        data: Vec<u8>,
-        /// The server returned only part of it, which no model reader can open.
-        truncated: bool,
-    },
-    /// An Excel workbook or Parquet file ([`spreadsheet_format`]), as the server returned it,
-    /// for the apps to read into tables.
-    Spreadsheet {
-        /// Its format.
-        format: SpreadsheetFormat,
-        /// The bytes returned.
-        data: Vec<u8>,
-        /// The server returned only part of it, which neither format can be read from.
-        truncated: bool,
-    },
-    /// A video ([`super::media::is_video_file`]): the player streams it with ranged downloads
-    /// (`ClientCore::download_workspace_file`) once asked to play.
-    Video,
-    /// None of these; offer to open or download it.
-    Binary {
-        /// Why.
-        reason: BinaryReason,
-        /// Bytes returned.
-        byte_count: u64,
-    },
+pub_enums! {
+    /// Why a file is not shown as text or an image.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+    #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+    pub enum BinaryReason {
+        NotText => "The bytes are not UTF-8.",
+        NulBytes => "The text contains NUL bytes, as binary files do.",
+        TruncatedImage => "An image the server truncated, which cannot be decoded.",
+    }
+    /// What a viewer shows for a file.
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+    #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+    pub enum FilePreview {
+        Text { preview: TextPreview => "The text and its facts." } => "Text, possibly clipped.",
+        Image {
+            format: ImageFormat => "The format, by magic number.",
+            data: Vec<u8> => "The image bytes.",
+        } => "A complete image.",
+        Pdf {
+            data: Vec<u8> => "The bytes returned.",
+            truncated: bool => "The server returned only part of it, which a PDF reader cannot open.",
+        } => "A PDF ([`super::media::is_pdf_file`]), as the server returned it.",
+        Model {
+            format: ModelFormat => "Its format.",
+            data: Vec<u8> => "The bytes returned.",
+            truncated: bool => "The server returned only part of it, which no model reader can open.",
+        } => "A 3D model ([`super::media::model_format`]), as the server returned it.",
+        Spreadsheet {
+            format: SpreadsheetFormat => "Its format.",
+            data: Vec<u8> => "The bytes returned.",
+            truncated: bool => "The server returned only part of it, which neither format can be read from.",
+        } => "An Excel workbook or Parquet file ([`spreadsheet_format`]), as the server returned it, for the apps to read into tables.",
+        Video => "A video ([`super::media::is_video_file`]): the player streams it with ranged downloads (`ClientCore::download_workspace_file`) once asked to play.",
+        Binary {
+            reason: BinaryReason => "Why.",
+            byte_count: u64 => "Bytes returned.",
+        } => "None of these; offer to open or download it.",
+    }
 }
 
 impl FilePreview {
-    /// What a viewer shows for `path` before reading it, when its name alone decides: a video,
-    /// which the web never reads through the capped JSON envelope.
+    /// What a viewer shows for `path` before reading it, when its name alone decides: a video, which the web never reads through the capped JSON envelope.
     #[must_use]
     pub fn before_reading(path: &WorkspacePath) -> Option<Self> {
         is_video_file(path.as_str(), None).then_some(Self::Video)
     }
 }
 
-/// Text ready for a monospaced viewer.
-#[allow(
-    clippy::struct_excessive_bools,
-    reason = "independent facts a viewer shows; mirrored one to one as an FFI record"
-)]
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-pub struct TextPreview {
-    /// The text shown, without a byte-order mark.
-    pub text: String,
-    /// Lines in [`TextPreview::text`].
-    pub line_count: u64,
-    /// Line terminators in the shown text.
-    pub line_ending: LineEnding,
-    /// The file started with a UTF-8 byte-order mark.
-    pub has_bom: bool,
-    /// The highlighting hint.
-    pub language: Option<SyntaxLanguage>,
-    /// Highlighting should be skipped (a line is longer than the limit).
-    pub skip_highlighting: bool,
-    /// This client cut the text at [`PreviewLimits`].
-    pub clipped: bool,
-    /// The server returned only part of the file.
-    pub server_truncated: bool,
+pub_structs! {
+    /// Text ready for a monospaced viewer.
+    #[allow(clippy::struct_excessive_bools, reason = "independent facts a viewer shows; mirrored one to one as an FFI record")]
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+    pub struct TextPreview {
+        pub text: String => "The text shown, without a byte-order mark.",
+        pub line_count: u64 => "Lines in [`TextPreview::text`].",
+        pub line_ending: LineEnding => "Line terminators in the shown text.",
+        pub has_bom: bool => "The file started with a UTF-8 byte-order mark.",
+        pub language: Option<SyntaxLanguage> => "The highlighting hint.",
+        pub skip_highlighting: bool => "Highlighting should be skipped (a line is longer than the limit).",
+        pub clipped: bool => "This client cut the text at [`PreviewLimits`].",
+        pub server_truncated: bool => "The server returned only part of the file.",
+    }
 }
 
 impl FileContent {
@@ -385,7 +315,6 @@ impl FileContent {
         }
     }
 
-    /// The returned bytes, text re-encoded as UTF-8.
     fn bytes(&self) -> Vec<u8> {
         match &self.body {
             FileBody::Text(text) => text.as_bytes().to_vec(),
@@ -414,12 +343,10 @@ impl FileContent {
     }
 }
 
-/// Git's heuristic: a NUL in the first 8000 bytes.
 fn looks_binary(text: &str) -> bool {
     text.bytes().take(8000).any(|byte| byte == 0)
 }
 
-/// `text` cut to the limits at a line boundary (or a character boundary for one huge line).
 fn clip<'a>(text: &'a str, limits: &PreviewLimits) -> (&'a str, bool) {
     let max_bytes = usize::try_from(limits.max_text_bytes).unwrap_or(usize::MAX);
     let max_lines = usize::try_from(limits.max_text_lines).unwrap_or(usize::MAX);

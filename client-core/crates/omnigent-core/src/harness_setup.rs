@@ -1,11 +1,4 @@
 //! Harness setup: what a harness needs on a host, and which steps this app can do for the user.
-//!
-//! Port of the web's `lib/harnessSetup.ts` and the Settings harness inventory
-//! (`pages/settings/SettingsHarnessesSection.tsx`). The steps are the server's
-//! (`GET /v1/harnesses` → `setup_steps`); each is marked done or to do from the host's
-//! `configured_harnesses` value. Installing and writing a credential are flag-gated server
-//! features (`features.harness_install`); without them every step is a command to copy. The
-//! REST calls are [`crate::ClientCore`] methods in `client::harness_setup`.
 
 use std::collections::BTreeMap;
 
@@ -13,28 +6,21 @@ use serde_json::{Map, Value, json};
 
 use crate::client::json::{as_object, opt_array, opt_bool, opt_object, opt_str, req_str};
 use crate::harness_accounts::{HarnessAccount, account_key, account_map, gateway_map};
+use crate::macros::{pub_enums, pub_structs};
 
-/// What a host reports for one harness in `configured_harnesses`.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-pub enum HarnessAvailability {
-    /// `true`.
-    Ready,
-    /// `"needs-auth"`: installed, not signed in.
-    NeedsAuth,
-    /// `"binary-missing"`: not installed.
-    BinaryMissing,
-    /// `"version-too-low"`: installed but outdated.
-    VersionTooLow,
-    /// `false`: not set up.
-    NotConfigured,
-    /// `"tmux-unavailable"`: otherwise ready, but the host has no usable tmux for its terminal.
-    TmuxUnavailable,
-    /// Any other value, as JSON text. Never ready.
-    Other {
-        /// The value as JSON text.
-        value: String,
-    },
+pub_enums! {
+    /// What a host reports for one harness in `configured_harnesses`.
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+    #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+    pub enum HarnessAvailability {
+        Ready => "`true`.",
+        NeedsAuth => "`\"needs-auth\"`: installed, not signed in.",
+        BinaryMissing => "`\"binary-missing\"`: not installed.",
+        VersionTooLow => "`\"version-too-low\"`: installed but outdated.",
+        NotConfigured => "`false`: not set up.",
+        TmuxUnavailable => "`\"tmux-unavailable\"`: otherwise ready, but the host has no usable tmux for its terminal.",
+        Other { value: String => "The value as JSON text." } => "Any other value, as JSON text. Never ready.",
+    }
 }
 
 impl HarnessAvailability {
@@ -59,7 +45,6 @@ impl HarnessAvailability {
         }
     }
 
-    /// Not installed: the install step is still to do.
     const fn is_not_installed(&self) -> bool {
         matches!(
             self,
@@ -83,9 +68,7 @@ impl HarnessAvailability {
 }
 
 /// Decodes a `configured_harnesses` object; `None` when absent or null.
-///
 /// # Errors
-///
 /// A description when it is not an object.
 pub fn availability_map(
     object: &Map<String, Value>,
@@ -100,41 +83,31 @@ pub fn availability_map(
     )
 }
 
-/// One server-authored setup step (`setup_steps[]`).
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-pub struct SetupStep {
-    /// `install`, `auth`, ...
-    pub kind: String,
-    /// Title.
-    pub title: String,
-    /// Detail, future tense ("We'll install ...").
-    pub detail: String,
-    /// `install` (one click), `command` (run on the host) or `setup` (`omni setup`).
-    pub action: String,
-    /// The command to run on the host, when there is one.
-    pub command: Option<String>,
-    /// `installed` or `authed`: what readiness tracks; `None` when the host cannot tell.
-    pub status_key: Option<String>,
-}
-
-/// One `GET /v1/harnesses` row.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-pub struct HarnessDefinition {
-    /// Harness id.
-    pub id: String,
-    /// Display label.
-    pub label: String,
-    /// Ordered setup steps.
-    pub setup_steps: Vec<SetupStep>,
+pub_structs! {
+    /// One server-authored setup step (`setup_steps[]`).
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+    pub struct SetupStep {
+        pub kind: String => "`install`, `auth`, ...",
+        pub title: String => "Title.",
+        pub detail: String => "Detail, future tense (\"We'll install ...\").",
+        pub action: String => "`install` (one click), `command` (run on the host) or `setup` (`omni setup`).",
+        pub command: Option<String> => "The command to run on the host, when there is one.",
+        pub status_key: Option<String> => "`installed` or `authed`: what readiness tracks; `None` when the host cannot tell.",
+    }
+    /// One `GET /v1/harnesses` row.
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+    pub struct HarnessDefinition {
+        pub id: String => "Harness id.",
+        pub label: String => "Display label.",
+        pub setup_steps: Vec<SetupStep> => "Ordered setup steps.",
+    }
 }
 
 impl HarnessDefinition {
     /// Decodes one `/v1/harnesses` row.
-    ///
     /// # Errors
-    ///
     /// A description of the first field with the wrong shape.
     pub fn from_value(value: &Value) -> Result<Self, String> {
         let object = as_object(value, "harness")?;
@@ -151,11 +124,8 @@ impl HarnessDefinition {
     }
 }
 
-/// The definitions in a `GET /v1/harnesses` body: the `data` rows, with the top-level
-/// `setup_steps` map (keyed by every harness spelling) taking precedence over a row's own steps.
-///
+/// The definitions in a `GET /v1/harnesses` body: the `data` rows, with the top-level `setup_steps` map (keyed by every harness spelling) taking precedence over a row's own steps.
 /// # Errors
-///
 /// A description of the first field with the wrong shape.
 pub fn harness_definitions(value: &Value) -> Result<Vec<HarnessDefinition>, String> {
     let object = as_object(value, "/v1/harnesses")?;
@@ -209,9 +179,7 @@ pub struct SetupFeatures {
 
 impl SetupFeatures {
     /// Decodes the setup fields of a `/v1/info` body; missing fields mean unsupported.
-    ///
     /// # Errors
-    ///
     /// A description of the first field with the wrong shape.
     pub fn from_value(value: &Value) -> Result<Self, String> {
         let object = as_object(value, "/v1/info")?;
@@ -234,34 +202,25 @@ impl SetupFeatures {
     }
 }
 
-/// A host as the setup sheet and the Settings inventory see it.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct SetupHost {
-    /// Host id.
-    pub host_id: String,
-    /// Display name.
-    pub name: String,
-    /// `online`, `offline`, ...
-    pub status: String,
-    /// Set for managed sandbox hosts.
-    pub sandbox_provider: Option<String>,
-    /// Per-harness readiness; `None` when the host does not report it.
-    pub harnesses: Option<BTreeMap<String, HarnessAvailability>>,
-    /// The accounts harnesses are signed in with, by account key; `None` when not reported.
-    pub accounts: Option<BTreeMap<String, HarnessAccount>>,
-    /// Whether each harness's inference goes through a gateway; `None` when not reported.
-    pub gateway_inference: Option<BTreeMap<String, bool>>,
-    /// The host signs harnesses in and out from the app (`harness_login_supported`).
-    pub login_supported: bool,
-    /// The host probes its harness accounts on request (`harness_accounts_supported`).
-    pub accounts_supported: bool,
+pub_structs! {
+    /// A host as the setup sheet and the Settings inventory see it.
+    #[derive(Debug, Clone, Default, PartialEq, Eq)]
+    pub struct SetupHost {
+        pub host_id: String => "Host id.",
+        pub name: String => "Display name.",
+        pub status: String => "`online`, `offline`, ...",
+        pub sandbox_provider: Option<String> => "Set for managed sandbox hosts.",
+        pub harnesses: Option<BTreeMap<String, HarnessAvailability>> => "Per-harness readiness; `None` when the host does not report it.",
+        pub accounts: Option<BTreeMap<String, HarnessAccount>> => "The accounts harnesses are signed in with, by account key; `None` when not reported.",
+        pub gateway_inference: Option<BTreeMap<String, bool>> => "Whether each harness's inference goes through a gateway; `None` when not reported.",
+        pub login_supported: bool => "The host signs harnesses in and out from the app (`harness_login_supported`).",
+        pub accounts_supported: bool => "The host probes its harness accounts on request (`harness_accounts_supported`).",
+    }
 }
 
 impl SetupHost {
     /// Decodes one `GET /v1/hosts` row.
-    ///
     /// # Errors
-    ///
     /// A description of the first field with the wrong shape.
     pub fn from_value(value: &Value) -> Result<Self, String> {
         let object = as_object(value, "host")?;
@@ -303,71 +262,49 @@ impl SetupHost {
     }
 }
 
-/// Whether a step is done, still to do, or not something the host can tell.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-pub enum SetupStepStatus {
-    /// Done.
-    Done,
-    /// To do.
-    Todo,
-    /// The host cannot tell; shown as an instruction.
-    Unknown,
+pub_enums! {
+    /// Whether a step is done, still to do, or not something the host can tell.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+    #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+    pub enum SetupStepStatus {
+        Done => "Done.",
+        Todo => "To do.",
+        Unknown => "The host cannot tell; shown as an instruction.",
+    }
+    /// What the sheet offers for a step.
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+    #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+    pub enum SetupStepControl {
+        None => "Nothing (done, or nothing this app can do).",
+        Install => "One-click install.",
+        Credential { enabled: bool => "The install step is done." } => "The credential form; disabled until the harness is installed.",
+        Command { command: String => "The command." } => "A command to copy and run on the host.",
+    }
 }
 
-/// What the sheet offers for a step.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-pub enum SetupStepControl {
-    /// Nothing (done, or nothing this app can do).
-    None,
-    /// One-click install.
-    Install,
-    /// The credential form; disabled until the harness is installed.
-    Credential {
-        /// The install step is done.
-        enabled: bool,
-    },
-    /// A command to copy and run on the host.
-    Command {
-        /// The command.
-        command: String,
-    },
+pub_structs! {
+    /// A step resolved against a host.
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+    pub struct ResolvedSetupStep {
+        pub kind: String => "`install`, `auth`, ...",
+        pub title: String => "Title.",
+        pub detail: String => "The detail; past tense once done.",
+        pub status: SetupStepStatus => "Status.",
+        pub control: SetupStepControl => "What the sheet offers.",
+        pub command: Option<String> => "The login command for the credential form's \"sign in with your subscription\" option.",
+    }
+    /// The setup sheet for one harness on one host.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct HarnessSetupPlan {
+        pub harness: String => "The harness id.",
+        pub steps: Vec<ResolvedSetupStep> => "The steps, in order.",
+        pub all_done: bool => "Every step is done.",
+        pub needs_omni_setup: bool => "No step can be done here: show one \"run `omni setup` on the host\" line instead.",
+    }
 }
 
-/// A step resolved against a host.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-pub struct ResolvedSetupStep {
-    /// `install`, `auth`, ...
-    pub kind: String,
-    /// Title.
-    pub title: String,
-    /// The detail; past tense once done.
-    pub detail: String,
-    /// Status.
-    pub status: SetupStepStatus,
-    /// What the sheet offers.
-    pub control: SetupStepControl,
-    /// The login command for the credential form's "sign in with your subscription" option.
-    pub command: Option<String>,
-}
-
-/// The setup sheet for one harness on one host.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HarnessSetupPlan {
-    /// The harness id.
-    pub harness: String,
-    /// The steps, in order.
-    pub steps: Vec<ResolvedSetupStep>,
-    /// Every step is done.
-    pub all_done: bool,
-    /// No step can be done here: show one "run `omni setup` on the host" line instead.
-    pub needs_omni_setup: bool,
-}
-
-/// The provider family whose credential this app can write for `harness`, or `None` when it
-/// cannot authenticate the harness (Claude → anthropic, Codex → openai, Pi → anthropic).
+/// The provider family whose credential this app can write for `harness`, or `None` when it cannot authenticate the harness (Claude → anthropic, Codex → openai, Pi → anthropic).
 #[must_use]
 pub fn credential_family(harness: &str) -> Option<&'static str> {
     match harness {
@@ -439,13 +376,10 @@ fn done_detail(kind: &str) -> &'static str {
     }
 }
 
-/// Oldest tmux native terminals accept (`MIN_TMUX_VERSION` in `omnigent/util/tmux_compat.py`).
 const MIN_TMUX_VERSION: &str = "3.3";
 
-/// Runs on the host when an install step has no button: the server cannot install there.
 const HOST_SETUP_COMMAND: &str = "omni setup";
 
-/// tmux is a host prerequisite with no server step, so it joins the list while it's the blocker.
 fn tmux_step() -> SetupStep {
     SetupStep {
         kind: "tmux".to_owned(),
@@ -461,9 +395,6 @@ fn tmux_step() -> SetupStep {
 }
 
 /// The setup checklist for `harness` on `host` (the web's `HarnessSetupDialog`).
-///
-/// Steps the host cannot track are dropped when a trackable one exists. The credential form
-/// unlocks once the install step is done, so the checklist runs install, then sign-in.
 #[must_use]
 pub fn setup_plan(
     definition: Option<&HarnessDefinition>,
@@ -551,23 +482,20 @@ pub fn setup_plan(
     }
 }
 
-/// A credential already on a host, offered for one-click adopt (non-secret).
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-pub struct DetectedCredential {
-    /// Provider family, e.g. `anthropic`.
-    pub family: String,
-    /// Where it was found, e.g. `$ANTHROPIC_API_KEY`.
-    pub source: String,
-    /// The environment variable to reference.
-    pub env_var: Option<String>,
+pub_structs! {
+    /// A credential already on a host, offered for one-click adopt (non-secret).
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+    pub struct DetectedCredential {
+        pub family: String => "Provider family, e.g. `anthropic`.",
+        pub source: String => "Where it was found, e.g. `$ANTHROPIC_API_KEY`.",
+        pub env_var: Option<String> => "The environment variable to reference.",
+    }
 }
 
 impl DetectedCredential {
     /// Decodes one `credentials[]` row.
-    ///
     /// # Errors
-    ///
     /// A description of the first field with the wrong shape.
     pub fn from_value(value: &Value) -> Result<Self, String> {
         let object = as_object(value, "credential")?;
@@ -603,35 +531,19 @@ pub fn adoptable_credential(
         .cloned()
 }
 
-/// A credential to write for a harness on a host.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-#[cfg_attr(feature = "uniffi", uniffi(name = "HarnessCredentialInput"))]
-pub enum CredentialInput {
-    /// An API key.
-    Key {
-        /// The key.
-        secret: String,
-    },
-    /// An OpenAI-compatible gateway.
-    Gateway {
-        /// Its base URL.
-        base_url: String,
-        /// Its key.
-        secret: String,
-    },
-    /// A credential already on the host, by environment variable.
-    Adopt {
-        /// The variable.
-        env_var: String,
-    },
+pub_enums! {
+    /// A credential to write for a harness on a host.
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+    #[cfg_attr(feature = "uniffi", derive(uniffi::Enum), uniffi(name = "HarnessCredentialInput"))]
+    pub enum CredentialInput {
+        Key { secret: String => "The key." } => "An API key.",
+        Gateway { base_url: String => "Its base URL.", secret: String => "Its key." } => "An OpenAI-compatible gateway.",
+        Adopt { env_var: String => "The variable." } => "A credential already on the host, by environment variable.",
+    }
 }
 
-/// The `POST .../credential` body; `Err` with the reason when a field is blank or the gateway
-/// URL is not http(s).
-///
+/// The `POST .../credential` body; `Err` with the reason when a field is blank or the gateway URL is not http(s).
 /// # Errors
-///
 /// A user-facing reason; nothing should be sent.
 pub fn credential_body(input: &CredentialInput) -> Result<Value, String> {
     let required = |value: &str, what: &str| {
@@ -665,92 +577,47 @@ pub fn credential_body(input: &CredentialInput) -> Result<Value, String> {
     }
 }
 
-/// A native coding harness the Settings inventory lists, in the web's order.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct InventoryHarness {
-    /// The native harness id, the readiness key.
-    pub harness: &'static str,
-    /// Display name.
-    pub name: &'static str,
-    /// One line.
-    pub description: &'static str,
+pub_structs! {
+    /// A native coding harness the Settings inventory lists, in the web's order.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct InventoryHarness {
+        pub harness: &'static str => "The native harness id, the readiness key.",
+        pub name: &'static str => "Display name.",
+        pub description: &'static str => "One line.",
+    }
+}
+
+macro_rules! inventory_table {
+    ($(($harness:literal, $name:literal, $description:literal)),+ $(,)?) => {
+        [$(InventoryHarness { harness: $harness, name: $name, description: $description }),+]
+    };
 }
 
 /// The harnesses Settings lists (the web's `NATIVE_CODING_AGENTS`, by its sort rank).
-pub const INVENTORY: [InventoryHarness; 12] = [
-    InventoryHarness {
-        harness: "claude-native",
-        name: "Claude Code",
-        description: "Anthropic's coding agent for understanding codebases, editing files, and running development workflows.",
-    },
-    InventoryHarness {
-        harness: "codex-native",
-        name: "Codex",
-        description: "OpenAI's coding agent for building features, fixing bugs, and working across repositories.",
-    },
-    InventoryHarness {
-        harness: "opencode-native",
-        name: "OpenCode",
-        description: "An open-source coding agent for the terminal, IDE, and desktop.",
-    },
-    InventoryHarness {
-        harness: "devin-native",
-        name: "Devin",
-        description: "Cognition's autonomous coding agent for end-to-end software tasks.",
-    },
-    InventoryHarness {
-        harness: "cursor-native",
-        name: "Cursor",
-        description: "An AI code editor with agent workflows for navigating, editing, and shipping code.",
-    },
-    InventoryHarness {
-        harness: "pi-native",
-        name: "Pi",
-        description: "A minimal, extensible coding agent harness built for terminal workflows.",
-    },
-    InventoryHarness {
-        harness: "antigravity-native",
-        name: "Antigravity",
-        description: "Google's agent-first development platform for planning and executing software tasks.",
-    },
-    InventoryHarness {
-        harness: "kiro-native",
-        name: "Kiro",
-        description: "An agentic IDE for spec-driven development, hooks, and production-ready software.",
-    },
-    InventoryHarness {
-        harness: "goose-native",
-        name: "Goose",
-        description: "An open-source local AI agent for coding, automation, and extensible workflows.",
-    },
-    InventoryHarness {
-        harness: "qwen-native",
-        name: "Qwen Code",
-        description: "An open-source terminal coding agent powered by Qwen models.",
-    },
-    InventoryHarness {
-        harness: "kimi-native",
-        name: "Kimi",
-        description: "A terminal coding agent for editing code, running commands, and completing development tasks.",
-    },
-    InventoryHarness {
-        harness: "hermes-native",
-        name: "Hermes",
-        description: "A self-improving AI agent that learns reusable skills from experience.",
-    },
-];
+pub const INVENTORY: [InventoryHarness; 12] = inventory_table! {
+    ("claude-native", "Claude Code", "Anthropic's coding agent for understanding codebases, editing files, and running development workflows."),
+    ("codex-native", "Codex", "OpenAI's coding agent for building features, fixing bugs, and working across repositories."),
+    ("opencode-native", "OpenCode", "An open-source coding agent for the terminal, IDE, and desktop."),
+    ("devin-native", "Devin", "Cognition's autonomous coding agent for end-to-end software tasks."),
+    ("cursor-native", "Cursor", "An AI code editor with agent workflows for navigating, editing, and shipping code."),
+    ("pi-native", "Pi", "A minimal, extensible coding agent harness built for terminal workflows."),
+    ("antigravity-native", "Antigravity", "Google's agent-first development platform for planning and executing software tasks."),
+    ("kiro-native", "Kiro", "An agentic IDE for spec-driven development, hooks, and production-ready software."),
+    ("goose-native", "Goose", "An open-source local AI agent for coding, automation, and extensible workflows."),
+    ("qwen-native", "Qwen Code", "An open-source terminal coding agent powered by Qwen models."),
+    ("kimi-native", "Kimi", "A terminal coding agent for editing code, running commands, and completing development tasks."),
+    ("hermes-native", "Hermes", "A self-improving AI agent that learns reusable skills from experience."),
+};
 
-/// One harness row in Settings for the selected host.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct InventoryRow {
-    /// The harness.
-    pub harness: InventoryHarness,
-    /// Ready on the host.
-    pub ready: bool,
-    /// The status line; `None` when the host does not report this harness.
-    pub status: Option<String>,
-    /// Not ready and something can be fixed: offer Set Up.
-    pub needs_setup: bool,
+pub_structs! {
+    /// One harness row in Settings for the selected host.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct InventoryRow {
+        pub harness: InventoryHarness => "The harness.",
+        pub ready: bool => "Ready on the host.",
+        pub status: Option<String> => "The status line; `None` when the host does not report this harness.",
+        pub needs_setup: bool => "Not ready and something can be fixed: offer Set Up.",
+    }
 }
 
 /// The Settings inventory for `host` (every harness, unreported ones neutral).
@@ -771,15 +638,14 @@ pub fn inventory(host: Option<&SetupHost>) -> Vec<InventoryRow> {
         .collect()
 }
 
-/// What the setup sheet and the Settings inventory read.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct HarnessSetupCatalog {
-    /// Whether the server installs harnesses and writes credentials.
-    pub features: SetupFeatures,
-    /// The server's harnesses and their setup steps; empty on servers without the route.
-    pub harnesses: Vec<HarnessDefinition>,
-    /// The hosts, online first.
-    pub hosts: Vec<SetupHost>,
+pub_structs! {
+    /// What the setup sheet and the Settings inventory read.
+    #[derive(Debug, Clone, Default, PartialEq, Eq)]
+    pub struct HarnessSetupCatalog {
+        pub features: SetupFeatures => "Whether the server installs harnesses and writes credentials.",
+        pub harnesses: Vec<HarnessDefinition> => "The server's harnesses and their setup steps; empty on servers without the route.",
+        pub hosts: Vec<SetupHost> => "The hosts, online first.",
+    }
 }
 
 impl HarnessSetupCatalog {
@@ -806,9 +672,7 @@ pub fn ordered_hosts(mut hosts: Vec<SetupHost>) -> Vec<SetupHost> {
 }
 
 /// The readiness map in an install or credential acknowledgement.
-///
 /// # Errors
-///
 /// A description when `configured_harnesses` is missing or not an object.
 pub fn acknowledged_availability(
     value: &Value,

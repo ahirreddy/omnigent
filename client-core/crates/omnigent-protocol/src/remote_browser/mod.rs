@@ -1,8 +1,4 @@
-//! Remote agent browser protocol v1 (with the v1.1 features of section 16): the binary media
-//! header, the JSON control messages, and the runner ⇄ host socket framing.
-//!
-//! The contract is section 5 of `apps/apple/docs/remote-browser-design.md`; the shared
-//! fixtures are in `client-core/fixtures/remote_browser/`.
+//! Remote agent browser protocol v1 (with the v1.1 features of section 16): the binary media header, the JSON control messages, and the runner ⇄ host socket framing.
 
 pub mod header;
 pub mod messages;

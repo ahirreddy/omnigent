@@ -1,44 +1,33 @@
 //! The plans an automation's runs follow (`GET /v1/scheduled-tasks/{id}/run-steps`).
-//!
-//! The run history shows each: a segment per task, what the agent last wrote, the plan's control
-//! and its graph (`web/src/pages/TaskDetailPage.tsx` `RunRow`, `useScheduledTaskRunSteps`).
 
 use serde_json::Value;
 
 use super::{RunProgress, RunSessionStatus, WorkflowRun, graph_revision};
 use crate::client::json::{as_object, opt_array, opt_bool, opt_str, req_str};
+use crate::macros::pub_structs;
 use crate::session_journal::{
     GraphRevision, JournalEntry, JournalEntryKind, PlanStep, StepStatus, plan_steps,
 };
 
-/// The latest plan one automation run wrote within its invocation, with each step's newest
-/// status.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-pub struct AutomationRunSteps {
-    /// The automation run.
-    pub run_id: String,
-    /// The plan entry that started the run; `None` on older servers, which take no actions.
-    pub plan_id: Option<String>,
-    /// The graph's id or legacy position; `None` on older servers.
-    pub plan_graph_revision: Option<GraphRevision>,
-    /// The plan is its session's current run, so it shows the session's activity and acts.
-    pub is_current: bool,
-    /// The saved workflow the plan runs, when it named one.
-    pub workflow_id: Option<String>,
-    /// The plan's name.
-    pub plan_name: Option<String>,
-    /// The latest plan's steps.
-    pub steps: Vec<PlanStep>,
-    /// Each step's newest status entry.
-    pub statuses: Vec<JournalEntry>,
+pub_structs! {
+    /// The latest plan one automation run wrote within its invocation, with each step's newest status.
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+    pub struct AutomationRunSteps {
+        pub run_id: String => "The automation run.",
+        pub plan_id: Option<String> => "The plan entry that started the run; `None` on older servers, which take no actions.",
+        pub plan_graph_revision: Option<GraphRevision> => "The graph's id or legacy position; `None` on older servers.",
+        pub is_current: bool => "The plan is its session's current run, so it shows the session's activity and acts.",
+        pub workflow_id: Option<String> => "The saved workflow the plan runs, when it named one.",
+        pub plan_name: Option<String> => "The plan's name.",
+        pub steps: Vec<PlanStep> => "The latest plan's steps.",
+        pub statuses: Vec<JournalEntry> => "Each step's newest status entry.",
+    }
 }
 
 impl AutomationRunSteps {
     /// Decodes one run of a `run-steps` page.
-    ///
     /// # Errors
-    ///
     /// A description of the first field with the wrong shape.
     pub fn from_value(value: &Value) -> Result<Self, String> {
         let object = as_object(value, "run steps")?;
@@ -58,15 +47,13 @@ impl AutomationRunSteps {
         })
     }
 
-    /// Only the session's current run with a known plan entry stops, continues or acts on a
-    /// task (`canAct`).
+    /// Only the session's current run with a known plan entry stops, continues or acts on a task (`canAct`).
     #[must_use]
     pub const fn takes_actions(&self) -> bool {
         self.is_current && self.plan_id.is_some()
     }
 
-    /// The run as a workflow run of `session_id`, for its timeline, graph and plan control;
-    /// `session_working` is the session's live activity.
+    /// The run as a workflow run of `session_id`, for its timeline, graph and plan control; `session_working` is the session's live activity.
     #[must_use]
     pub fn as_workflow_run(
         &self,
@@ -121,8 +108,7 @@ impl StatusText {
     }
 }
 
-/// The newest status among `statuses` that gave some words (`latestStatusText`); a status
-/// without text, such as a bare `started`, doesn't count.
+/// The newest status among `statuses` that gave some words (`latestStatusText`); a status without text, such as a bare `started`, doesn't count.
 #[must_use]
 pub fn latest_status_text(statuses: &[JournalEntry]) -> Option<StatusText> {
     statuses
@@ -147,9 +133,7 @@ pub fn latest_status_text(statuses: &[JournalEntry]) -> Option<StatusText> {
 }
 
 /// Decodes a `run-steps` page: its runs and the next page's cursor.
-///
 /// # Errors
-///
 /// A description of the first field with the wrong shape.
 pub fn run_steps_page(value: &Value) -> Result<(Vec<AutomationRunSteps>, Option<String>), String> {
     let object = as_object(value, "run steps page")?;

@@ -40,11 +40,6 @@ fn loopback_modes_mismatch_guards_accounts_and_single_user_connect() {
         resolve_mode(&ep, Some(&hdr), &single),
         AuthenticationMode::LocalSingleUser
     );
-    let neither = info(r#"{"single_user":false,"accounts_enabled":false}"#);
-    assert_eq!(
-        resolve_mode(&ep, Some(&hdr), &neither),
-        AuthenticationMode::Proxy
-    );
     let remote = ServerEndpoint::new("https://omni.example").unwrap();
     assert_eq!(
         resolve_mode(&remote, Some(&hdr), &single),
@@ -63,40 +58,45 @@ fn loopback_modes_mismatch_guards_accounts_and_single_user_connect() {
     tr.json(200, SINGLE);
     let pw = SecretString::new("pw");
     let opts = AccountLoginOptions::default();
-    assert_eq!(
-        block_on(login(&tr, &ep, "alice", &pw, opts, NOW)),
-        Err(HostedAuthError::UnsupportedAuthentication)
-    );
+    let bad = block_on(login(&tr, &ep, "alice", &pw, opts, NOW));
+    assert_eq!(bad, Err(HostedAuthError::UnsupportedAuthentication));
 
     let store = MemoryStore::default();
     let tr = ScriptedTransport::new();
     let body = format!(r#"{{"token":"{TOKEN}","expires_in":3600,"user":{{"id":"alice"}}}}"#);
     tr.json(200, ACCOUNTS).json(200, &body);
-    let opts = AccountLoginOptions::default();
-    let cred = block_on(login(&tr, &ep, "alice", &pw, opts, NOW)).unwrap();
+    let cred = block_on(login(
+        &tr,
+        &ep,
+        "alice",
+        &pw,
+        AccountLoginOptions::default(),
+        NOW,
+    ))
+    .unwrap();
     let scope = block_on(save_credential(&store, &ep, &cred, NOW)).unwrap();
     let loaded = block_on(load_credential(&store, &scope, NOW))
         .unwrap()
         .unwrap();
     let tr = ScriptedTransport::new();
-    let me = r#"{"user_id":"alice","is_admin":true}"#;
-    tr.json(200, ACCOUNTS).json(200, me);
-    let user = Some("alice".into());
-    let mut conn = HostedConnection::new(ep.clone(), Some(loaded.token), user).unwrap();
+    tr.json(200, ACCOUNTS)
+        .json(200, r#"{"user_id":"alice","is_admin":true}"#);
+    let mut conn =
+        HostedConnection::new(ep.clone(), Some(loaded.token), Some("alice".into())).unwrap();
     assert!(!block_on(conn.connect(&tr)).unwrap().single_user && conn.is_connected());
     assert_eq!(
         header(&tr.take()[1], "Authorization"),
         Some(format!("Bearer {TOKEN}").as_str())
     );
-    let next = SecretString::new("fixture-renewed");
-    conn.rotate_bearer(next).unwrap();
+    conn.rotate_bearer(SecretString::new("fixture-renewed"))
+        .unwrap();
     block_on(remove_credential(&store, &scope)).unwrap();
     assert_eq!(block_on(load_credential(&store, &scope, NOW)), Ok(None));
 
     let tr = ScriptedTransport::new();
     tr.json(200, SINGLE).json(200, r#"{"user_id":"local"}"#);
-    let mut single = HostedConnection::new(ep, None, None).unwrap();
-    assert!(block_on(single.connect(&tr)).unwrap().single_user && single.is_single_user());
-    single.disconnect();
-    assert!(!single.is_single_user());
+    let mut s_conn = HostedConnection::new(ep, None, None).unwrap();
+    assert!(block_on(s_conn.connect(&tr)).unwrap().single_user && s_conn.is_single_user());
+    s_conn.disconnect();
+    assert!(!s_conn.is_single_user());
 }

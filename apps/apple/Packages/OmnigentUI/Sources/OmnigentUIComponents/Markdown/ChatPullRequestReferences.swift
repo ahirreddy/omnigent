@@ -2,12 +2,12 @@ public import Foundation
 import Markdown
 public import OmnigentPlatform
 
-/// The links a chat can resolve from its own workspace and associated pull requests.
+/// Pull-request link resolution scope for a chat session.
 nonisolated public struct ChatPullRequestReferences: Hashable, Sendable {
   private var urls: [UInt64: URL] = [:]
   private var githubWorkspace: Bool
 
-  /// Builds the scope from the workspace checkout host and hash-numbered PRs, in server order.
+  /// Builds the scope from the workspace host and hash-numbered PR links.
   public init(workspaceHost: String? = nil, links: [(UInt64, String)] = []) {
     githubWorkspace = workspaceHost == "github.com"
     var identities: [UInt64: String] = [:]
@@ -31,21 +31,18 @@ nonisolated public struct ChatPullRequestReferences: Hashable, Sendable {
     for number in ambiguous { urls.removeValue(forKey: number) }
   }
 
-  /// Markdown with recognized references linked and Plain rendering's links into the unchanged source.
   @MainActor func resolve(_ source: String) -> LinkedChatText? {
     guard githubWorkspace || !urls.isEmpty, source.contains("#") else { return nil }
-    let candidates = ChatPullRequestScanner.references(in: source)
     var markdown = ""
     var previous = source.startIndex
     var spans: [SourceTinting.Span] = []
-    for candidate in candidates {
-      let url: URL?
-      if let repo = candidate.repository {
-        url =
+    for candidate in ChatPullRequestScanner.references(in: source) {
+      let url: URL? =
+        if let repo = candidate.repository {
           githubWorkspace ? URL(string: "https://github.com/\(repo)/pull/\(candidate.number)") : nil
-      } else {
-        url = urls[candidate.number]
-      }
+        } else {
+          urls[candidate.number]
+        }
       guard let url else { continue }
       let utf8 = source.utf8
       let start = utf8.index(utf8.startIndex, offsetBy: candidate.range.lowerBound)
@@ -66,7 +63,6 @@ nonisolated struct LinkedChatText: Hashable, Sendable {
   let spans: [SourceTinting.Span]
 }
 
-/// Scan only source text nodes. Code, authored links, escapes, paths and URLs keep their meaning.
 @MainActor
 private enum ChatPullRequestScanner {
   struct Reference {
@@ -133,8 +129,8 @@ private enum ChatPullRequestScanner {
   private static func matches(_ text: String, base: Int) -> [Reference] {
     guard text.contains("#"), let token else { return [] }
     let addresses = MarkdownAutolink.addresses(in: text)
-    let matches = token.matches(in: text, range: NSRange(text.startIndex..., in: text))
-    return matches.compactMap { match in
+    return token.matches(in: text, range: NSRange(text.startIndex..., in: text)).compactMap {
+      match in
       guard let range = Range(match.range(at: 2), in: text),
         let digits = Range(match.range(at: 5), in: text),
         text[digits].first != "0", text[digits].count <= 10, let number = UInt64(text[digits]),
@@ -169,12 +165,11 @@ private enum ChatPullRequestScanner {
 }
 
 extension NativeViewContext {
-  /// The session scope for a side question's answer.
+  /// Session pull-request reference scope for side-question answers.
   public var chatPullRequestScope: ChatPullRequestReferences {
     get { self[ChatPullRequestScopeOption.self] }
     set { self[ChatPullRequestScopeOption.self] = newValue }
   }
-
   private enum ChatPullRequestScopeOption: NativeContextKey {
     static let defaultValue = ChatPullRequestReferences()
   }

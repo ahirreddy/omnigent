@@ -19,7 +19,6 @@ internal import OmnigentPlatform
     private let profiles: BrowserProfileMenu
     private let pageMenu: BrowserPageMenu
     private let observation = NativeObservation()
-
     init(
       model: BrowserTabModel, environment: BrowserEnvironment,
       sheet: @escaping (BrowserTabSheet) -> Void
@@ -37,12 +36,9 @@ internal import OmnigentPlatform
       zoom.font = .monospacedDigit(size: 11)
       zoom.onPress = model.resetZoom
       mute.onPress = model.toggleMute
-      for button in history { addSubview(button) }
-      for child in [omnibox, design, extensions, mute, zoom, downloads, profiles, pageMenu]
-        as [NSView]
-      {
-        addSubview(child)
-      }
+      addSubviews(
+        (history as [NSView])
+          + [omnibox, design, extensions, mute, zoom, downloads, profiles, pageMenu])
       observation.observe { [weak self] in
         guard let self else { return }
         design.isHidden = !model.offersDesignTools
@@ -58,7 +54,6 @@ internal import OmnigentPlatform
         requestLayout()
       }
     }
-
     override func arrange(in rect: CGRect) {
       let width = max(0, rect.width - 16)
       let button = min(28, max(14, floor(width / 16)))
@@ -78,8 +73,7 @@ internal import OmnigentPlatform
         left += span
       }
       for view in history { position(view, button) }
-      let reserved = trailing.reduce(0) { $0 + $1.1 }
-      position(omnibox, max(0, width - button * 3 - reserved))
+      position(omnibox, max(0, width - button * 3 - trailing.reduce(0) { $0 + $1.1 }))
       for (item, span) in trailing { position(item, span) }
       omnibox.positionSuggestions()
     }
@@ -97,7 +91,6 @@ internal import OmnigentPlatform
     private let menu: BrowserPageMenu
     private let model: BrowserTabModel
     private var editing = false
-
     init(
       model: BrowserTabModel, environment: BrowserEnvironment,
       showSessions: (@MainActor () -> Void)? = nil, tabsButton: UIView? = nil,
@@ -115,12 +108,9 @@ internal import OmnigentPlatform
       identify("browser.addressBar")
       session.onPress = showSessions
       session.setTint(.primaryLabel)
-      for button in history { addSubview(button) }
-      for child in [omnibox, design, share, profiles, menu, session] as [UIView] {
-        addSubview(child)
-      }
+      addSubviews((history as [UIView]) + [omnibox, design, share, profiles, menu, session])
       if let overview { addSubview(overview) }
-      for item in [session, overview].compactMap({ $0 }) {
+      for item in [session, overview].compactMap(\.self) {
         item.backgroundColor = .tertiarySystemFill
         item.cornerConfiguration = .capsule()
       }
@@ -133,15 +123,13 @@ internal import OmnigentPlatform
         }
       }
     }
-
     override func arrange(in rect: CGRect) {
-      let compact = traitCollection.horizontalSizeClass == .compact
+      let compact = isCompactWidth
       let appControls = compact && session.onPress != nil && overview != nil && !editing
       let tablet = !compact && !editing
       session.isHidden = !appControls
       overview?.isHidden = !appControls
-      for item in history { item.isHidden = !tablet }
-      for item in [share, profiles, menu] as [UIView] { item.isHidden = !tablet }
+      for item in (history as [UIView]) + [share, profiles, menu] { item.isHidden = !tablet }
       design.isHidden = !tablet || !model.offersDesignTools
       var offset: CGFloat = compact ? 12 : 16
       let inset = offset
@@ -155,11 +143,9 @@ internal import OmnigentPlatform
       if appControls { item(session) }
       if tablet { for button in history { item(button) } }
       let profileWidth = min(100, profiles.intrinsicContentSize.width)
-      var remaining = appControls ? 44 + gap : 0
-      if tablet {
-        remaining += 88 + profileWidth + 3 * gap
-        if !design.isHidden { remaining += 88 + gap }
-      }
+      let remaining =
+        (appControls ? 44 + gap : 0)
+        + (tablet ? 88 + profileWidth + 3 * gap + (design.isHidden ? 0 : 88 + gap) : 0)
       item(omnibox, width: max(0, rect.width - offset - inset - remaining))
       if appControls, let overview { item(overview) }
       if tablet {
@@ -176,7 +162,6 @@ internal import OmnigentPlatform
     private let glass: UIVisualEffectView
     private let row = NativeStack(
       .horizontal, insets: ContentInsets(horizontal: 6, vertical: 0), alignment: .fill)
-
     init(
       model: BrowserTabModel, environment: BrowserEnvironment,
       sheet: @escaping (BrowserTabSheet) -> Void
@@ -200,7 +185,6 @@ internal import OmnigentPlatform
       glass.contentView.addSubview(row)
       addSubview(glass)
     }
-
     override func arrange(in rect: CGRect) {
       glass.place(in: rect)
       row.place(in: glass.contentView.bounds)
@@ -211,7 +195,6 @@ internal import OmnigentPlatform
     private let action = NativeButton.plain(
       "Share", symbol: "square.and.arrow.up", id: "browser.share")
     private let observation = NativeObservation()
-
     init(model: BrowserTabModel) {
       super.init(frame: .zero)
       action.setTint(.primaryLabel)
@@ -236,28 +219,19 @@ internal import OmnigentPlatform
     let url: URL
     let title: String
     let preview: String
-
     init(url: URL, title: String, preview: String) {
-      self.url = url
-      self.title = title
-      self.preview = preview
+      (self.url, self.title, self.preview) = (url, title, preview)
     }
-
-    func activityViewControllerPlaceholderItem(_ activityViewController: UIActivityViewController)
-      -> Any
-    { url }
-
+    func activityViewControllerPlaceholderItem(_ controller: UIActivityViewController) -> Any {
+      url
+    }
     func activityViewController(
-      _ activityViewController: UIActivityViewController,
-      itemForActivityType activityType: UIActivity.ActivityType?
+      _ controller: UIActivityViewController, itemForActivityType type: UIActivity.ActivityType?
     ) -> Any? { url }
-
     func activityViewController(
-      _ activityViewController: UIActivityViewController,
-      subjectForActivityType activityType: UIActivity.ActivityType?
+      _ controller: UIActivityViewController, subjectForActivityType type: UIActivity.ActivityType?
     ) -> String { title }
-
-    func activityViewControllerLinkMetadata(_ activityViewController: UIActivityViewController)
+    func activityViewControllerLinkMetadata(_ controller: UIActivityViewController)
       -> LPLinkMetadata?
     {
       let metadata = LPLinkMetadata()
@@ -276,8 +250,8 @@ internal import OmnigentPlatform
       config.baseForegroundColor = isEmpty ? .secondaryLabel : .label
       config.contentInsets = .zero
       config.titleLineBreakMode = .byTruncatingMiddle
-      config.titleTextAttributesTransformer = .init { attributes in
-        var result = attributes
+      config.titleTextAttributesTransformer = .init {
+        var result = $0
         result.font = .preferredFont(forTextStyle: collapsed ? .footnote : .headline)
         return result
       }
@@ -285,9 +259,10 @@ internal import OmnigentPlatform
       if isEmpty {
         config.image = UIImage(systemName: "magnifyingglass")
       } else if isSecure {
-        let symbol = UIImage.SymbolConfiguration(textStyle: .caption1)
-        config.image = UIImage(systemName: "lock.fill", withConfiguration: symbol)?
-          .withTintColor(.secondaryLabel, renderingMode: .alwaysOriginal)
+        config.image = UIImage(
+          systemName: "lock.fill",
+          withConfiguration: UIImage.SymbolConfiguration(textStyle: .caption1)
+        )?.withTintColor(.secondaryLabel, renderingMode: .alwaysOriginal)
       }
       return config
     }
@@ -303,10 +278,8 @@ internal import OmnigentPlatform
       isUserInteractionEnabled = false
       isHidden = true
     }
-
     @available(*, unavailable) required init?(coder: NSCoder) { nil }
-
-    /// Show at least a sliver, even before the engine has estimated progress.
+    /// Shows at least a sliver, even before the engine has estimated progress.
     public func update(loading: Bool, progress: Double) {
       let fraction = progress.isFinite ? min(1, max(0, progress)) : 0
       setProgress(
@@ -320,26 +293,18 @@ internal import OmnigentPlatform
 
 final class BrowserNavigationButton: NativeLayoutView {
   enum Action: String {
-    case back, forward, reload, stop
-
-    var label: String {
+    case back
+    case forward
+    case reload
+    case stop
+    var meta: (label: String, symbol: String) {
       switch self {
-      case .back: String(localized: "Back")
-      case .forward: String(localized: "Forward")
-      case .reload: String(localized: "Reload")
-      case .stop: String(localized: "Stop")
+      case .back: (String(localized: "Back"), "chevron.backward")
+      case .forward: (String(localized: "Forward"), "chevron.forward")
+      case .reload: (String(localized: "Reload"), "arrow.clockwise")
+      case .stop: (String(localized: "Stop"), "xmark")
       }
     }
-
-    var symbol: String {
-      switch self {
-      case .back: "chevron.backward"
-      case .forward: "chevron.forward"
-      case .reload: "arrow.clockwise"
-      case .stop: "xmark"
-      }
-    }
-
     func isEnabled(in model: BrowserTabModel) -> Bool {
       switch self {
       case .back: model.canGoBack
@@ -349,19 +314,18 @@ final class BrowserNavigationButton: NativeLayoutView {
       }
     }
   }
-
   private let button: NativeButton
   private let observation = NativeObservation()
   private struct State: Equatable {
     let displayed: Action
     let enabled: Bool
   }
-
   init(model: BrowserTabModel, action: Action) {
-    button = .plain(action.label, symbol: action.symbol, id: "browser.\(action.rawValue)")
+    let info = action.meta
+    button = .plain(info.label, symbol: info.symbol, id: "browser.\(action.rawValue)")
     super.init(frame: .zero)
     addSubview(button)
-    button.setTouchPrimaryTint()
+    button.setTint(.primaryLabel)
     observation.bind {
       let displayed: Action = action == .reload && model.isLoading ? .stop : action
       return State(displayed: displayed, enabled: displayed.isEnabled(in: model))
@@ -369,16 +333,16 @@ final class BrowserNavigationButton: NativeLayoutView {
       self?.apply(state, model: model)
     }
   }
-
   private func apply(_ state: State, model: BrowserTabModel) {
     let action = state.displayed
-    button.update(title: action.label, symbol: action.symbol)
+    let info = action.meta
+    button.update(title: info.label, symbol: info.symbol)
     button.identify("browser.\(action.rawValue)")
     button.isEnabled = state.enabled
-    button.styleNavigationIcon(
-      isHistory: action == .back || action == .forward,
-      tooltip: action == .reload
-        ? String(localized: "Reload (⇧⌘R reloads without the cache)") : action.label)
+    button.setToolTip(
+      action == .reload
+        ? String(localized: "Reload (⇧⌘R reloads without the cache)") : info.label)
+    button.setSymbolTextStyle(action == .back || action == .forward ? .title3 : .body)
     button.onPress = {
       guard action.isEnabled(in: model) else { return }
       switch action {
@@ -399,14 +363,11 @@ final class BrowserBookmarksBar: NativeLayoutView {
   private let open: (URL, Bool) -> Void
   private let store: BrowserBookmarkStore
   private let report: (BrowserError) -> Void
-
   init(
     store: BrowserBookmarkStore, open: @escaping (URL, Bool) -> Void,
     report: @escaping (BrowserError) -> Void
   ) {
-    self.open = open
-    self.store = store
-    self.report = report
+    (self.open, self.store, self.report) = (open, store, report)
     super.init(frame: .zero)
     identify("browser.bookmarksBar")
     scroll.hideHorizontalIndicator()
@@ -417,13 +378,11 @@ final class BrowserBookmarksBar: NativeLayoutView {
       self?.render($0)
     }
   }
-
   override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
     CGSize(
       width: limit.width ?? row.intrinsicContentSize.width,
       height: browserValue(mac: 26, touch: 44))
   }
-
   private func render(_ items: [BrowserBookmark]) {
     row.reset()
     for item in items {
@@ -439,7 +398,6 @@ final class BrowserBookmarksBar: NativeLayoutView {
       }
     }
   }
-
   private func link(_ item: BrowserBookmark, url: URL) -> NativeButton {
     let button = NativeButton.plain(item.title) { [open] in open(url, false) }
     button.attachContextMenu { [open, store, report] in
@@ -454,14 +412,13 @@ final class BrowserBookmarksBar: NativeLayoutView {
     button.styleBookmarkLink()
     return button
   }
-
   private func menuItems(_ items: [BrowserBookmark]) -> [NativeMenuItem] {
     items.compactMap { item in
       if let children = item.children {
         return NativeMenuItem(title: item.title, children: menuItems(children))
       }
-      guard let url = item.url else { return nil }
-      return NativeMenuItem(title: item.title) { [open] in open(url, false) }
+      return item.url.map { url in NativeMenuItem(title: item.title) { [open] in open(url, false) }
+      }
     }
   }
 }
@@ -471,14 +428,11 @@ final class BrowserPageMenu: NativeLayoutView {
   private let environment: BrowserEnvironment
   private let sheet: (BrowserTabSheet) -> Void
   private let popup = NativeMenuButton()
-
   init(
     model: BrowserTabModel, environment: BrowserEnvironment,
     sheet: @escaping (BrowserTabSheet) -> Void
   ) {
-    self.model = model
-    self.environment = environment
-    self.sheet = sheet
+    (self.model, self.environment, self.sheet) = (model, environment, sheet)
     super.init(frame: .zero)
     popup.show("More", symbol: "ellipsis.circle", iconOnly: true)
     popup.identify("browser.tabMenu")
@@ -486,85 +440,42 @@ final class BrowserPageMenu: NativeLayoutView {
     popup.items = { [weak self] in self?.menuItems() ?? [] }
     addSubview(popup)
   }
-
   private func menuItems() -> [NativeMenuItem] {
+    let isMac = browserValue(mac: true, touch: false)
+    let (settings, controller) = (environment.settings, model.controller)
+    func entry(_ title: String, _ perform: @escaping @MainActor () -> Void) -> NativeMenuItem {
+      NativeMenuItem(title: title, perform: perform)
+    }
+    func open(_ title: String, _ target: BrowserTabSheet) -> NativeMenuItem {
+      NativeMenuItem(title: title) { [sheet] in sheet(target) }
+    }
+    var library = [open("History", .history), open("Bookmarks", .bookmarks)]
+    if environment.onOpenTab != nil { library.append(open("Import Tabs…", .importTabs)) }
+    library += [
+      entry(model.isBookmarked ? "Remove Bookmark" : "Bookmark This Page", model.toggleBookmark),
+      NativeMenuItem(title: "Show Bookmarks Bar", isSelected: settings.showsBookmarksBar) {
+        settings.showsBookmarksBar.toggle()
+      },
+    ]
     let pageActions = [
-      NativeMenuItem(title: "Find…", perform: model.findSeedingSelection),
+      entry("Find…", model.findSeedingSelection),
       NativeMenuItem(
         title: "Zoom",
         children: [
-          NativeMenuItem(title: "Zoom In", perform: model.zoomIn),
-          NativeMenuItem(title: "Zoom Out", perform: model.zoomOut),
-          NativeMenuItem(title: "Actual Size", perform: model.resetZoom),
+          entry("Zoom In", model.zoomIn), entry("Zoom Out", model.zoomOut),
+          entry("Actual Size", model.resetZoom),
         ]),
-      NativeMenuItem(
-        title: model.isMuted ? "Unmute Tab" : "Mute Tab", perform: model.toggleMute),
-      NativeMenuItem(title: "Reload Ignoring Cache", perform: model.reloadIgnoringCache),
+      entry(model.isMuted ? "Unmute Tab" : "Mute Tab", model.toggleMute),
+      entry("Reload Ignoring Cache", model.reloadIgnoringCache),
     ]
-    let tools = [
-      NativeMenuItem(title: "Print…", perform: model.printPage),
-      NativeMenuItem(title: "View Source", perform: model.viewSource),
+    var tools = [entry("Print…", model.printPage), entry("View Source", model.viewSource)]
+    if isMac { tools.append(entry("Developer Tools", model.showDevTools)) }
+    var prefs = [
+      open("Downloads", .downloads), open("Site Permissions…", .siteSettings),
+      open("Clear Browsing Data…", .clearData), open("Profiles…", .profiles),
     ]
-    var groups = [bookmarks()]
-    #if os(macOS)
-      groups += [
-        pageActions,
-        tools + [NativeMenuItem(title: "Developer Tools", perform: model.showDevTools)],
-        settings(),
-      ]
-    #else
-      if model.offersDesignTools {
-        let design = model.designTools
-        groups.append(
-          BrowserDesignTool.allCases.map { tool in
-            NativeMenuItem(
-              title: tool.title, symbol: tool.systemImage,
-              identifier: "browser.menu.design.\(tool.rawValue)", isSelected: design.tool == tool
-            ) { design.toggle(tool) }
-          })
-      }
-      groups += [
-        pageActions, tools, settings(),
-        [
-          NativeMenuItem(title: "Close Tab", identifier: "browser.closeTab") {
-            [environment, model] in environment.pageClosed(model)
-          }
-        ],
-      ]
-    #endif
-    return NativeMenuItem.grouped(groups)
-  }
-
-  private func bookmarks() -> [NativeMenuItem] {
-    var items = [
-      NativeMenuItem(title: "History") { [sheet] in sheet(.history) },
-      NativeMenuItem(title: "Bookmarks") { [sheet] in sheet(.bookmarks) },
-    ]
-    if environment.onOpenTab != nil {
-      items.append(NativeMenuItem(title: "Import Tabs…") { [sheet] in sheet(.importTabs) })
-    }
-    items.append(
-      NativeMenuItem(
-        title: model.isBookmarked ? "Remove Bookmark" : "Bookmark This Page",
-        perform: model.toggleBookmark))
-    let settings = environment.settings
-    items.append(
-      NativeMenuItem(title: "Show Bookmarks Bar", isSelected: settings.showsBookmarksBar) {
-        settings.showsBookmarksBar.toggle()
-      })
-    return items
-  }
-
-  private func settings() -> [NativeMenuItem] {
-    var items = [
-      NativeMenuItem(title: "Downloads") { [sheet] in sheet(.downloads) },
-      NativeMenuItem(title: "Site Permissions…") { [sheet] in sheet(.siteSettings) },
-      NativeMenuItem(title: "Clear Browsing Data…") { [sheet] in sheet(.clearData) },
-      NativeMenuItem(title: "Profiles…") { [sheet] in sheet(.profiles) },
-    ]
-    let controller = model.controller
     if controller.offeredEngines.count > 1 {
-      items.append(
+      prefs.append(
         NativeMenuItem(
           title: "Browser Engine",
           children: controller.offeredEngines.map { kind in
@@ -573,7 +484,26 @@ final class BrowserPageMenu: NativeLayoutView {
             }
           }))
     }
-    return items
+    var groups = [library]
+    if !isMac && model.offersDesignTools {
+      groups.append(
+        BrowserDesignTool.allCases.map { tool in
+          NativeMenuItem(
+            title: tool.title, symbol: tool.systemImage,
+            identifier: "browser.menu.design.\(tool.rawValue)",
+            isSelected: model.designTools.tool == tool
+          ) { [model] in model.designTools.toggle(tool) }
+        })
+    }
+    groups += [pageActions, tools, prefs]
+    if !isMac {
+      groups.append([
+        NativeMenuItem(title: "Close Tab", identifier: "browser.closeTab") { [environment, model] in
+          environment.pageClosed(model)
+        }
+      ])
+    }
+    return NativeMenuItem.grouped(groups)
   }
 }
 
@@ -584,15 +514,14 @@ final class BrowserAgentStrip: NativeLayoutView {
   private let handBack = NativeButton.bordered("Hand Back to Agent", id: "browser.agent.handBack")
   private let stop = NativeButton.bordered("Stop", id: "browser.agent.stop")
   private let row = NativeStack(
-    .horizontal, spacing: 8, insets: ContentInsets(horizontal: 12, vertical: 4), alignment: .center)
+    .horizontal, spacing: 8, insets: ContentInsets(horizontal: 12, vertical: 4))
   private let observation = NativeObservation()
-
   init(model: BrowserTabModel) {
     super.init(frame: .zero)
     identify("browser.agent.control")
     stop.setHelp("Take over and stop the agent's turn; the tab stays open")
-    for button in [take, handBack, stop] { button.setCompactSize() }
-    applyTouchSurfaceFill()
+    for button in [take, handBack, stop] { button.applyCompactChrome() }
+    applyTouchBackground(.surface)
     row.append(icon, fixed: 18)
     row.append(message, share: 1)
     for button in [take, handBack, stop] { row.append(button) }
@@ -606,7 +535,6 @@ final class BrowserAgentStrip: NativeLayoutView {
       self?.show($0)
     }
   }
-
   private func show(_ control: BrowserAgentControl?) {
     isHidden = control == nil
     invalidateMeasurement()
@@ -614,40 +542,27 @@ final class BrowserAgentStrip: NativeLayoutView {
     icon.show(
       symbol: control == .user ? "person.fill" : "cursorarrow.rays",
       tintColor: control == .active ? .controlAccent : .secondaryLabel)
-    message.value = Self.message(control)
+    message.value =
+      control == .user
+      ? "You're in control · the agent is waiting" : "Agent is controlling this tab"
     for button in [take, stop] { button.isHidden = control == .user }
     handBack.isHidden = control != .user
     row.requestLayout()
   }
-
-  static func message(_ control: BrowserAgentControl) -> String {
-    switch control {
-    case .active, .idle: "Agent is controlling this tab"
-    case .user: "You're in control · the agent is waiting"
-    }
-  }
-
   override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
     CGSize(width: limit.width ?? 420, height: isHidden ? 0 : browserValue(mac: 32, touch: 52))
   }
 }
 
-final class BrowserAgentActivityBorder: NativeLayoutView {
+final class BrowserAgentActivityBorder: BrowserTintAwareView {
   override init(frame: CGRect) {
     super.init(frame: frame)
     hitTestBehavior = .ignoreAll
     applyBorder()
     onAppearanceChange { [weak self] in self?.applyBorder() }
+    onTintChange = { [weak self] in self?.applyBorder() }
   }
-
   private func applyBorder() {
     setSurface(border: .controlAccent, borderWidth: 2, continuous: false)
   }
-
-  #if os(iOS)
-    override func tintColorDidChange() {
-      super.tintColorDidChange()
-      applyBorder()
-    }
-  #endif
 }

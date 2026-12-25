@@ -336,26 +336,21 @@ enum QueuedMessageAction: Hashable {
   }
 }
 
-struct QueuedMessageButton {
+struct QueuedMessageButton: NativeControlConfiguration {
   let kind: QueuedMessageAction
   let messageID: String
   let running: Bool
   let press: () -> Void
 
-  final class Coordinator: NSObject {
-    var press: (() -> Void)?
-    var kind: QueuedMessageAction?
-    var fontSize: CGFloat?
-    @objc func activate() { press?() }
-  }
-
-  func makeCoordinator() -> Coordinator { Coordinator() }
-}
-
-#if os(macOS)
-  extension QueuedMessageButton: NativeControlConfiguration {
+  typealias Coordinator = Void
+  #if os(macOS)
     typealias Control = MacDecisionButton
-    func makeControl(context: Context) -> MacDecisionButton {
+  #else
+    typealias Control = NativeButton
+  #endif
+
+  func makeControl(context: Context) -> Control {
+    #if os(macOS)
       let button = MacDecisionButton(frame: .zero)
       button.secondary = true
       button.controlSize = .small
@@ -363,92 +358,55 @@ struct QueuedMessageButton {
       button.imageScaling = .scaleProportionallyDown
       button.contentTintColor = .secondaryLabelColor
       return button
-    }
-
-    func refresh(_ button: MacDecisionButton, context: Context) {
-      let locale = context.environment.locale
-      let title = kind.title(in: locale)
-      let help = kind.help(running: running, locale: locale)
-      button.onPress = { _ in press() }
-      button.identify(kind.identifier(for: messageID), title: title)
-      if context.coordinator.kind != kind {
-        context.coordinator.kind = kind
-        button.imagePosition = kind.symbol == nil ? .noImage : .imageLeading
-        button.image = kind.symbol.flatMap { symbol in
-          NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
-            .withSymbolConfiguration(.init(pointSize: NSFont.smallSystemFontSize, weight: .regular))
-        }
-      }
-      if button.isEnabled != context.environment.isEnabled {
-        button.isEnabled = context.environment.isEnabled
-      }
-      if button.toolTip != help {
-        button.toolTip = help
-        button.setAccessibilityHelp(help)
-      }
-      if button.accessibilityLabel() != title { button.setAccessibilityLabel(title) }
-    }
-
-    func measure(_ proposal: ControlSizeLimit, control nsView: MacDecisionButton, context: Context)
-      -> CGSize?
-    {
-      let size = nsView.intrinsicContentSize
-      return CGSize(
-        width: min(size.width + 4, proposal.width ?? .infinity), height: max(22, size.height))
-    }
-  }
-#else
-  extension QueuedMessageButton: NativeControlConfiguration {
-    typealias Control = UIButton
-    func makeControl(context: Context) -> UIButton {
-      let button = UIButton(type: .system)
-      button.tintColor = .secondaryLabel
-      button.addTarget(
-        context.coordinator, action: #selector(Coordinator.activate), for: .primaryActionTriggered)
+    #else
+      let button = NativeButton("")
+      button.setSymbolTint(.secondaryLabel)
       return button
-    }
+    #endif
+  }
 
-    func refresh(_ button: UIButton, context: Context) {
-      let locale = context.environment.locale
-      let title = kind.title(in: locale)
-      let coordinator = context.coordinator
-      coordinator.press = press
+  func refresh(_ button: Control, context: Context) {
+    let locale = context.environment.locale
+    let title = kind.title(in: locale)
+    let help = kind.help(running: running, locale: locale)
+    let id = kind.identifier(for: messageID)
+    #if os(macOS)
+      button.onPress = { _ in press() }
+      button.identify(id, title: title)
+      button.imagePosition = kind.symbol == nil ? .noImage : .imageLeading
+      button.image = kind.symbol.flatMap {
+        NativeImage.symbol($0, pointSize: NSFont.smallSystemFontSize)
+      }
+    #else
+      button.onPress = press
       let size = context.environment.font(.subheadline).pointSize
-      if coordinator.kind != kind || coordinator.fontSize != size
-        || button.configuration?.title != title
-      {
-        var config = UIButton.Configuration.plain()
-        config.title = title
-        config.image = kind.symbol.flatMap { UIImage(systemName: $0) }
-        config.imagePadding = Theme.Spacing.extraSmall
-        config.contentInsets = .zero
-        config.preferredSymbolConfigurationForImage = .init(pointSize: size, weight: .regular)
-        config.titleTextAttributesTransformer = .init { incoming in
-          var attributes = incoming
-          attributes.font = .systemFont(ofSize: size)
-          return attributes
-        }
-        button.configuration = config
-        coordinator.kind = kind
-        coordinator.fontSize = size
+      var config = UIButton.Configuration.plain()
+      config.title = title
+      config.image = kind.symbol.flatMap { UIImage(systemName: $0) }
+      config.imagePadding = Theme.Spacing.extraSmall
+      config.contentInsets = .zero
+      config.preferredSymbolConfigurationForImage = .init(pointSize: size, weight: .regular)
+      config.titleTextAttributesTransformer = .init { incoming in
+        var attributes = incoming
+        attributes.font = .systemFont(ofSize: size)
+        return attributes
       }
-      let hint = kind.help(running: running, locale: locale)
-      button.configureAccessibility(id: kind.identifier(for: messageID), label: title, help: hint)
-      button.setToolTip(hint)
-      if button.isEnabled != context.environment.isEnabled {
-        button.isEnabled = context.environment.isEnabled
-      }
-    }
-
-    func measure(_ proposal: ControlSizeLimit, control uiView: UIButton, context: Context)
-      -> CGSize?
-    {
-      let size = uiView.intrinsicContentSize
-      return CGSize(
-        width: min(size.width + 4, proposal.width ?? .infinity), height: max(44, size.height))
+      button.configuration = config
+    #endif
+    button.configureAccessibility(id: id, label: title, help: help)
+    button.setToolTip(help)
+    if button.isEnabled != context.environment.isEnabled {
+      button.isEnabled = context.environment.isEnabled
     }
   }
-#endif
+
+  func measure(_ proposal: ControlSizeLimit, control view: Control, context: Context) -> CGSize? {
+    let size = view.intrinsicContentSize
+    return CGSize(
+      width: min(size.width + 4, proposal.width ?? .infinity),
+      height: max(ComposerPlatform.queueButtonMinHeight, size.height))
+  }
+}
 
 /// A local gesture keeps queued text and attachments inside their conversation.
 final class QueuedMessageHandle: NativeSlot {

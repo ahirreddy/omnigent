@@ -11,26 +11,15 @@ import OmnigentUIComponents
   import OmnigentDesktopUpdate
 #endif
 
-/// A window's Settings page: the desktop tabs, plus Appearance (theme, under the web's keys),
-/// Terminal, Phone and Servers, as the categories of a sidebar, with the composer's send
-/// shortcut and this edition's browser engines on General.
 @MainActor struct AppSettingsView {
   let services: AppServices
   #if OMNIGENT_CHROMIUM
-    /// Backs General › Updates; a window without one leaves the section out.
     var updater: SparkleUpdater?
   #endif
-  /// The window's navigator: its links and menus open Settings at a tab or server pane, and
-  /// Back leaves, through it.
   let navigator: SettingsNavigator
 
-  func makeView(in context: NativeViewContext = .init()) -> NSView {
-    page.makeView(in: context)
-  }
-
-  func update(_ view: NSView, in context: NativeViewContext) {
-    page.update(view, in: context)
-  }
+  func makeView(in context: NativeViewContext = .init()) -> NSView { page.makeView(in: context) }
+  func update(_ view: NSView, in context: NativeViewContext) { page.update(view, in: context) }
 
   private var page: SettingsPage {
     let selection = NativeValue.constant(navigator).tab
@@ -45,9 +34,9 @@ import OmnigentUIComponents
           update: { appearance.update($0, in: appearanceContext($1)) }),
         SettingsTabItem(
           SettingsNavigator.terminalTab, systemImage: "apple.terminal",
-          content: { context in
+          content: {
             let pane = TerminalSettingsView()
-            pane.update(in: context)
+            pane.update(in: $0)
             return pane
           }, update: { ($0 as? TerminalSettingsView)?.update(in: $1) }),
         SettingsTabItem(
@@ -68,21 +57,17 @@ import OmnigentUIComponents
       categories: tabs.map(Self.category), selection: selection, search: search(tabs),
       back: { navigator.close() })
   }
-
   private func appearanceContext(_ base: NativeViewContext) -> NativeViewContext {
     var context = base
     context.pickerVisibilitySource = PickerVisibilityAdapter.source()
     return context
   }
-
   private func generalSections() -> [DesktopSettingsSection] {
-    let browser = services.browser
-    let preferences = services.browserPreferences
-    let footer = BrowserSettingsSections.engineFooter(preferences: preferences)
+    let (browser, preferences) = (services.browser, services.browserPreferences)
     var sections = [
       DesktopSettingsSection(content: MacGeneralPreferenceSections().content),
       DesktopSettingsSection(
-        "Browser", footer: "\(footer)",
+        "Browser", footer: "\(BrowserSettingsSections.engineFooter(preferences: preferences))",
         rows: [
           BrowserSettingsSections.engine(
             preferences: preferences, provider: services.browserProvider)
@@ -95,10 +80,7 @@ import OmnigentUIComponents
     if browser.extensions != nil {
       sections.append(
         DesktopSettingsSection(
-          "Extensions",
-          rows: [
-            BrowserSettingsSections.extensions(environment: browser)
-          ]))
+          "Extensions", rows: [BrowserSettingsSections.extensions(environment: browser)]))
     }
     sections.append(
       DesktopSettingsSection(
@@ -109,39 +91,33 @@ import OmnigentUIComponents
         ]))
     #if OMNIGENT_CHROMIUM
       if let updater {
-        let updates = NativeSettingsContent(
-          makeView: { UpdateSettingsSection(updater: updater, issue: services.updaterIssue) },
-          update: { view, context in view.isEnabled = context.isEnabled },
-          height: { view, width in view.height(at: width) })
-        sections.append(DesktopSettingsSection(content: updates))
+        sections.append(
+          DesktopSettingsSection(
+            content: NativeSettingsContent(
+              makeView: { UpdateSettingsSection(updater: updater, issue: services.updaterIssue) },
+              update: { $0.isEnabled = $1.isEnabled }, height: { $0.height(at: $1) })))
       }
     #endif
     return sections
   }
-
-  /// Settings search over the tabs shown and the server panes offered.
   private func search(_ tabs: [SettingsTabItem]) -> SettingsSearchConfiguration {
-    let categories = tabs.map(\.title)
-    return SettingsSearchConfiguration(
+    SettingsSearchConfiguration(
       entries: SettingsSearchIndex.entries(
         SettingsSearchScope(
-          categories: categories,
-          serverPanes: ServerSettingsContainer.searchablePanes(navigator: self.navigator),
+          categories: tabs.map(\.title),
+          serverPanes: ServerSettingsContainer.searchablePanes(navigator: navigator),
           serversCategory: SettingsNavigator.serversTab, isMac: true)),
       focusRequest: NativeValue.constant(navigator).focusesSearch,
       loadServerPanes: { await ServerSettingsContainer.loadSearchPanes(navigator: navigator) },
       openServerPane: { pane in
-        guard let server = ServerSettingsContainer.searchServerURL(navigator: navigator) else {
-          return
+        if let server = ServerSettingsContainer.searchServerURL(navigator: navigator) {
+          navigator.show(.server(url: server, pane: pane))
         }
-        navigator.show(.server(url: server, pane: pane))
       })
   }
-
-  /// A tab as a category of the page.
   static func category(_ tab: SettingsTabItem) -> SettingsPageCategory {
     SettingsPageCategory(
-      tab.title, systemImage: tab.systemImage, isWide: tab.isWide,
-      make: tab.makeView, update: tab.update)
+      tab.title, systemImage: tab.systemImage, isWide: tab.isWide, make: tab.makeView,
+      update: tab.update)
   }
 }

@@ -1,7 +1,4 @@
 //! The Pinned section's order (the web's `orderByPinnedTimestamp` and `pinOrderWrites`).
-//!
-//! Each pin's `omnigent.pinned` label is its sort key: the epoch milliseconds it was pinned, or a
-//! value between two neighbours once the user drags it. Ascending, so a new pin lands last.
 
 use std::cmp::Ordering;
 
@@ -10,8 +7,6 @@ use super::{ClientCore, SessionError, lock};
 use crate::http::HttpTransport;
 use crate::session_families::pinned_units;
 
-/// The largest integer a JavaScript number holds exactly (`Number.MAX_SAFE_INTEGER`), so the
-/// web reads every key written here.
 const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
 
 /// A finite pin sort key, written as the label value.
@@ -32,14 +27,12 @@ impl PinStamp {
     }
 }
 
-/// The stamp for a computed pin key; a key that isn't finite stops the reorder partway.
 fn pin_stamp(key: f64) -> Result<PinStamp, SessionError> {
     PinStamp::new(key).ok_or_else(|| SessionError::DeliveryUncertain {
         detail: format!("pin key {key} is not finite"),
     })
 }
 
-/// A session's pin key, `NaN` when unpinned or unreadable (the web's `Number(label)`).
 fn key(session: &SessionSummary) -> f64 {
     session
         .pin_stamp
@@ -65,11 +58,6 @@ pub struct PinOrderWrite {
 }
 
 /// The writes that move `from_id` into `to_id`'s slot of `pinned` (already in pin order).
-///
-/// An unpinned `from_id` is inserted at that slot. Normally only the moved session is rewritten,
-/// to a key between its new neighbours; when there is no room every pin is renumbered from the
-/// lowest key (or from just below `now_ms` when that is too large to count up from), skipping
-/// sessions already at their new key. Empty for a no-op.
 #[must_use]
 pub fn pin_order_writes(
     pinned: &[SessionSummary],
@@ -115,9 +103,6 @@ pub fn pin_order_writes(
     renumbered(pinned, moved, now_ms)
 }
 
-/// The writes that number `ordered` (each pin with its current key) upward from the lowest key
-/// of `pinned`, or from just below `now_ms` when that is too large to count up from. Pins
-/// already at their new key are skipped.
 fn renumbered(
     pinned: &[SessionSummary],
     ordered: Vec<(String, f64)>,
@@ -150,12 +135,7 @@ fn renumbered(
         .collect()
 }
 
-/// The writes that put the pins named in `order` into that order, in the slots they hold in
-/// `pinned` (already in pin order). Pins that are not named keep their place, and ids that are
-/// not pinned are ignored.
-///
-/// One moved pin is rewritten between its new neighbours, as a drag is; any other change
-/// renumbers every pin, skipping those already at their new key. Empty for a no-op.
+/// The writes that put the pins named in `order` into that order, in the slots they hold in `pinned` (already in pin order).
 #[must_use]
 pub fn pin_sequence_writes(
     pinned: &[SessionSummary],
@@ -213,7 +193,6 @@ pub fn pin_sequence_writes(
     renumbered(pinned, ordered, now_ms)
 }
 
-/// `value` as a float; list lengths and epoch milliseconds are far below 2^53, so it is exact.
 #[allow(
     clippy::as_conversions,
     clippy::cast_precision_loss,
@@ -223,48 +202,44 @@ const fn exact(value: u64) -> f64 {
     value as f64
 }
 
-/// `count` as a float (see [`exact`]).
 fn exact_count(count: usize) -> f64 {
     exact(u64::try_from(count).unwrap_or(u64::MAX))
 }
 
 impl<T: HttpTransport> ClientCore<T> {
-    /// Moves `session_id` into `target_id`'s slot of the Pinned section, pinning it there when
-    /// it is not pinned yet (the web's drag onto a pinned row). The moved session is written
-    /// first, so a refused pin changes nothing else. A pinned family takes one slot, its
-    /// representative's.
+    /// Moves `session_id` into `target_id`'s slot of the Pinned section, pinning it there when it is not pinned yet (the web's drag onto a pinned row).
     ///
     /// # Errors
-    ///
-    /// [`SessionError::ReadOnly`] without view permission; [`SessionError::InvalidInput`] for a
-    /// nested family member, which moves with its family; the write errors. Writes made before a
-    /// failure stay.
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
+    /// [`SessionError::ReadOnly`] without view permission; [`SessionError::InvalidInput`] for a nested family member, which moves with its family; the write errors.
     pub async fn move_pin(
         &self,
         session_id: &str,
         target_id: &str,
         now_ms: u64,
     ) -> Result<(), SessionError> {
-        let result = self.move_pin_rows(session_id, target_id, now_ms).await;
-        self.dispatch();
-        result
+        dispatched!(self, {
+            if self
+                .cached_summary(session_id)
+                .is_some_and(|session| session.is_nested_member())
+            {
+                return Err(super::families::nested_member_refusal());
+            }
+            let mut writes = pin_order_writes(&self.shown_pins(), session_id, target_id, now_ms);
+            if let Some(index) = writes
+                .iter()
+                .position(|write| write.session_id == session_id)
+            {
+                let moved = writes.remove(index);
+                writes.insert(0, moved);
+            }
+            self.write_pin_keys(writes).await
+        })
     }
 
-    /// Puts the pins named in `order` into that order, in the slots they hold now in the Pinned
-    /// section; pins that are not named keep their place (see [`pin_sequence_writes`]).
+    /// Puts the pins named in `order` into that order, in the slots they hold now in the Pinned section; pins that are not named keep their place (see [`pin_sequence_writes`]).
     ///
     /// # Errors
-    ///
-    /// [`SessionError::ReadOnly`] without view permission; the write errors. Writes made
-    /// before a failure stay.
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
+    /// [`SessionError::ReadOnly`] without view permission; the write errors.
     pub async fn set_pin_order(&self, order: &[String], now_ms: u64) -> Result<(), SessionError> {
         let writes = pin_sequence_writes(&self.shown_pins(), order, now_ms);
         let result = self.write_pin_keys(writes).await;
@@ -272,35 +247,6 @@ impl<T: HttpTransport> ClientCore<T> {
         result
     }
 
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
-    async fn move_pin_rows(
-        &self,
-        session_id: &str,
-        target_id: &str,
-        now_ms: u64,
-    ) -> Result<(), SessionError> {
-        if self
-            .cached_summary(session_id)
-            .is_some_and(|session| session.is_nested_member())
-        {
-            return Err(super::families::nested_member_refusal());
-        }
-        let mut writes = pin_order_writes(&self.shown_pins(), session_id, target_id, now_ms);
-        if let Some(index) = writes
-            .iter()
-            .position(|write| write.session_id == session_id)
-        {
-            let moved = writes.remove(index);
-            writes.insert(0, moved);
-        }
-        self.write_pin_keys(writes).await
-    }
-
-    /// The pins in the order the list shows, edits that have not settled included: standalone
-    /// sessions and family representatives only, since a family moves as one pin.
     fn shown_pins(&self) -> Vec<SessionSummary> {
         let shown: Vec<SessionSummary> = {
             let state = lock(&self.state);
@@ -311,12 +257,6 @@ impl<T: HttpTransport> ClientCore<T> {
         pinned
     }
 
-    /// Writes each pin's new key. The whole new order shows at once; the writes then leave one
-    /// after another, and a failure puts back the rows whose writes had not left.
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     async fn write_pin_keys(&self, writes: Vec<PinOrderWrite>) -> Result<(), SessionError> {
         let edits = writes
             .into_iter()

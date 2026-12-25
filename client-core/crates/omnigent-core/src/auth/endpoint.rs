@@ -1,18 +1,4 @@
 //! The direct API root a native client talks to, and the requests it builds.
-//!
-//! Port of `NativeLab`'s `ServerEndpoint` (`ServerConnection.swift`). This is the API root including
-//! any deployment mount (`https://host/api/2.0/omnigent`), not a web UI URL. Accepted roots are:
-//!
-//! - `https://` URLs with an optional mount path;
-//! - literal loopback `http://127.0.0.1[:port]` or `http://[::1][:port]` roots. These only
-//!   relax the TLS requirement for a server on this machine; they say nothing about how it signs
-//!   in. A loopback server may run accounts, OIDC or single-user mode, and the server's own
-//!   answer (`/v1/info` and the manifest, see [`super::mode::resolve_mode`]) decides which;
-//! - on a Databricks workspace host only, exactly one numeric `?o=<workspace-id>` selector, which
-//!   becomes the `X-Databricks-Org-Id` header and never a request query parameter.
-//!
-//! Userinfo, fragments, other queries, encoded or dot path segments, empty segments and
-//! backslashes are rejected at construction, before any request.
 
 use url::Url;
 
@@ -26,8 +12,7 @@ const DATABRICKS_SUFFIXES: [&str; 2] = [".databricks.com", ".azuredatabricks.net
 /// The org header Databricks routes workspace requests by.
 pub const DATABRICKS_ORG_HEADER: &str = "X-Databricks-Org-Id";
 
-/// The cookie an admin sends to use their normal session access (`AdminViewMiddleware`); the
-/// server reads it on every request, the session stream and update socket included.
+/// The cookie an admin sends to use their normal session access (`AdminViewMiddleware`); the server reads it on every request, the session stream and update socket included.
 pub const ADMIN_VIEW_OFF_COOKIE: &str = "omnigent_admin_view=off";
 
 /// A validated, canonical API root.
@@ -42,11 +27,8 @@ pub struct ServerEndpoint {
 }
 
 impl ServerEndpoint {
-    /// Validates and canonicalizes `raw`: lower-case scheme and host, no default port, no trailing
-    /// slash.
-    ///
+    /// Validates and canonicalizes `raw`: lower-case scheme and host, no default port, no trailing slash.
     /// # Errors
-    ///
     /// [`HostedAuthError::InvalidBaseUrl`] for anything outside the accepted shapes.
     pub fn new(raw: &str) -> Result<Self, HostedAuthError> {
         let invalid = || HostedAuthError::InvalidBaseUrl;
@@ -100,8 +82,7 @@ impl ServerEndpoint {
         })
     }
 
-    /// This root with the admin view on (the server's default) or off. Off, every request
-    /// carries [`ADMIN_VIEW_OFF_COOKIE`], so an admin gets only their own session access.
+    /// This root with the admin view on (the server's default) or off.
     #[must_use]
     pub const fn with_admin_view(mut self, enabled: bool) -> Self {
         self.admin_view_off = !enabled;
@@ -140,18 +121,12 @@ impl ServerEndpoint {
     }
 
     /// A literal `http://` loopback root (`127.0.0.1` or `[::1]`, no mount).
-    ///
-    /// This is only about transport: it is the one shape allowed without TLS. It does not mean
-    /// single-user. Whether the server needs credentials comes from its auth mode
-    /// ([`super::mode::resolve_mode`]), and a connection records what it confirmed
-    /// ([`super::hosted::HostedConnection::is_single_user`]).
     #[must_use]
     pub const fn is_loopback_http(&self) -> bool {
         self.loopback_http
     }
 
-    /// Whether this is a Databricks workspace, whose replicas are sharded by host: requests for a
-    /// session or host carry the routing key (see `client::SLICE_KEY_HEADER`).
+    /// Whether this is a Databricks workspace, whose replicas are sharded by host: requests for a session or host carry the routing key (see `client::SLICE_KEY_HEADER`).
     #[must_use]
     pub fn routes_by_host(&self) -> bool {
         self.origin.strip_prefix("https://").is_some_and(|host| {
@@ -166,11 +141,8 @@ impl ServerEndpoint {
     }
 
     /// The absolute URL of `path` under the mount, with `query` and no `o=` selector.
-    ///
     /// # Errors
-    ///
-    /// [`HostedAuthError::InvalidBaseUrl`] for a path that is not a plain absolute route, or a
-    /// query that would override the saved workspace selector.
+    /// [`HostedAuthError::InvalidBaseUrl`] for a path that is not a plain absolute route, or a query that would override the saved workspace selector.
     pub fn url(&self, path: &str, query: &[(&str, &str)]) -> Result<String, HostedAuthError> {
         if !path.starts_with('/')
             || ['?', '#', '%', '\\'].iter().any(|c| path.contains(*c))
@@ -188,9 +160,7 @@ impl ServerEndpoint {
     }
 
     /// The WebSocket URL of `path`: `ws://` for a loopback `http://` root, `wss://` otherwise.
-    ///
     /// # Errors
-    ///
     /// See [`ServerEndpoint::url`].
     pub fn websocket_url(
         &self,
@@ -209,9 +179,7 @@ impl ServerEndpoint {
     }
 
     /// A `GET` of `path` accepting JSON, carrying the org header and, when given, the bearer.
-    ///
     /// # Errors
-    ///
     /// See [`ServerEndpoint::request_with`].
     pub fn request(
         &self,
@@ -223,11 +191,8 @@ impl ServerEndpoint {
     }
 
     /// A request for `path` with explicit method and `Accept`.
-    ///
     /// # Errors
-    ///
-    /// [`HostedAuthError::InvalidBaseUrl`] (see [`ServerEndpoint::url`]) and
-    /// [`HostedAuthError::Unauthorized`] for a bearer [`validate_bearer`] rejects.
+    /// [`HostedAuthError::InvalidBaseUrl`] (see [`ServerEndpoint::url`]) and [`HostedAuthError::Unauthorized`] for a bearer [`validate_bearer`] rejects.
     pub fn request_with(
         &self,
         method: &str,
@@ -268,7 +233,6 @@ impl ServerEndpoint {
 }
 
 /// A server account: what per-account state (drafts, notifications, credentials) is keyed by.
-/// Two Databricks workspaces on one host are different scopes.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ServerIdentityScope {
     /// The canonical API root.
@@ -286,9 +250,7 @@ impl ServerIdentityScope {
 }
 
 /// A bearer token: non-empty, only `A-Z a-z 0-9 - . _ ~ + / =` (RFC 6750 `b64token`).
-///
 /// # Errors
-///
 /// [`HostedAuthError::Unauthorized`] for anything else, so a CR/LF can never inject a header.
 pub fn validate_bearer(token: &str) -> Result<(), HostedAuthError> {
     let valid = !token.is_empty()
@@ -303,7 +265,6 @@ pub fn validate_bearer(token: &str) -> Result<(), HostedAuthError> {
     }
 }
 
-/// The part of `raw` between the authority and the query or fragment, as typed.
 fn raw_path(raw: &str) -> &str {
     let after_scheme = raw.split_once("://").map_or(raw, |(_, rest)| rest);
     let end = after_scheme.find(['?', '#']).unwrap_or(after_scheme.len());
@@ -313,8 +274,6 @@ fn raw_path(raw: &str) -> &str {
         .map_or("", |start| before.split_at(start).1)
 }
 
-/// No percent escapes, empty segments, or dot segments: the `url` crate would decode or resolve
-/// them silently, so they are checked before parsing.
 fn validate_raw_path(path: &str) -> Result<(), ()> {
     if path.contains('%') || path.contains("//") {
         return Err(());
@@ -334,8 +293,7 @@ fn org_selector(query: &str) -> Option<String> {
         .then(|| digits.to_owned())
 }
 
-/// A documented Databricks workspace host: a subdomain of `databricks.com` or
-/// `azuredatabricks.net` whose labels are LDH and do not start or end with `-`.
+/// A documented Databricks workspace host: a subdomain of `databricks.com` or `azuredatabricks.net` whose labels are LDH and do not start or end with `-`.
 #[must_use]
 pub fn is_databricks_workspace_host(host: &str) -> bool {
     let host = host.to_ascii_lowercase();

@@ -11,26 +11,16 @@ nonisolated public struct BrowserBookmark: Codable, Hashable, Identifiable, Send
   public var url: URL?
   /// A folder's contents, in order; nil for bookmarks (the shape `OutlineGroup` expects).
   public var children: [Self]?  // swiftlint:disable:this discouraged_optional_collection
-
   /// A bookmark.
   public init(id: UUID = UUID(), title: String, url: URL) {
-    self.id = id
-    self.title = title
-    self.url = url
-    children = nil
+    (self.id, self.title, self.url, children) = (id, title, url, nil)
   }
-
   /// A folder.
   public init(id: UUID = UUID(), folder title: String, children: [Self] = []) {
-    self.id = id
-    self.title = title
-    url = nil
-    self.children = children
+    (self.id, self.title, url, self.children) = (id, title, nil, children)
   }
-
   /// Whether this is a folder.
   public var isFolder: Bool { children != nil }
-
   /// This item and everything under it, depth first.
   public var flattened: [Self] { [self] + (children ?? []).flatMap(\.flattened) }
 }
@@ -40,48 +30,36 @@ nonisolated public struct BrowserBookmark: Codable, Hashable, Identifiable, Send
 public final class BrowserBookmarkStore {
   /// The file format version.
   public static let fileVersion = 1
-
   /// The bookmarks bar folder.
   public private(set) var bar: BrowserBookmark
   /// The "Other Bookmarks" folder.
   public private(set) var other: BrowserBookmark
   /// The most recent load or save failure.
   public private(set) var lastError: BrowserError?
-
   @ObservationIgnored private let file: BrowserPersistentFile<Snapshot>?
-
   struct Snapshot: Codable {
     var bar: BrowserBookmark
     var other: BrowserBookmark
   }
-
   /// Loads bookmarks from `fileURL`, or keeps them in memory when nil.
   public init(fileURL: URL?) {
-    file = fileURL.map {
-      BrowserPersistentFile(url: $0, version: Self.fileVersion, debounce: .zero)
-    }
-    let (loaded, error) = file?.loadMovingAsideIfDamaged() ?? (nil, nil)
-    bar = loaded?.bar ?? BrowserBookmark(folder: "Bookmarks Bar")
-    other = loaded?.other ?? BrowserBookmark(folder: "Other Bookmarks")
-    lastError = error
+    let opened = BrowserPersistentFile<Snapshot>.open(
+      url: fileURL, version: Self.fileVersion, debounce: .zero)
+    file = opened.file
+    bar = opened.value?.bar ?? BrowserBookmark(folder: "Bookmarks Bar")
+    other = opened.value?.other ?? BrowserBookmark(folder: "Other Bookmarks")
+    lastError = opened.error
   }
-
   /// Every bookmark (not folders), bar first.
   public var allBookmarks: [BrowserBookmark] {
     (bar.flattened + other.flattened).filter { !$0.isFolder }
   }
-
   /// Every folder, for "add to" pickers.
   public var allFolders: [BrowserBookmark] { (bar.flattened + other.flattened).filter(\.isFolder) }
-
   /// The first bookmark for `url`.
-  public func bookmark(for url: URL) -> BrowserBookmark? {
-    allBookmarks.first { $0.url == url }
-  }
-
+  public func bookmark(for url: URL) -> BrowserBookmark? { allBookmarks.first { $0.url == url } }
   /// Whether `url` is bookmarked.
   public func isBookmarked(_ url: URL) -> Bool { bookmark(for: url) != nil }
-
   /// Bookmarks whose title or URL contains every word of `text`.
   public func search(_ text: String, limit: Int = 5) -> [BrowserBookmark] {
     let words = text.lowercased().split(whereSeparator: \.isWhitespace).map(String.init)
@@ -90,10 +68,8 @@ public final class BrowserBookmarkStore {
       allBookmarks.filter { bookmark in
         let haystack = "\(bookmark.title) \(bookmark.url?.absoluteString ?? "")".lowercased()
         return words.allSatisfy(haystack.contains)
-      }
-      .prefix(limit))
+      }.prefix(limit))
   }
-
   /// Adds a bookmark to a folder (the bar by default).
   @discardableResult
   public func add(url: URL, title: String, to folderID: UUID? = nil) throws(BrowserError)
@@ -103,7 +79,6 @@ public final class BrowserBookmarkStore {
     try insert(bookmark, into: folderID ?? bar.id)
     return bookmark
   }
-
   /// Adds a folder.
   @discardableResult
   public func addFolder(title: String, to folderID: UUID? = nil) throws(BrowserError)
@@ -113,7 +88,6 @@ public final class BrowserBookmarkStore {
     try insert(folder, into: folderID ?? bar.id)
     return folder
   }
-
   /// Bookmarks `url` in the bar, or removes every bookmark of it.
   @discardableResult
   public func toggle(url: URL, title: String) throws(BrowserError) -> Bool {
@@ -122,89 +96,73 @@ public final class BrowserBookmarkStore {
       try add(url: url, title: title)
       return true
     }
-    for bookmark in existing {
-      try remove(id: bookmark.id)
-    }
+    for bookmark in existing { try remove(id: bookmark.id) }
     return false
   }
-
   /// Renames an item or changes a bookmark's URL.
   public func update(id: UUID, title: String, url: URL? = nil) throws(BrowserError) {
-    try mutate { root in
+    try mutate(missing: "No bookmark has that ID.") { root in
       Self.modify(&root, id: id) { item in
         item.title = title
         if let url, !item.isFolder { item.url = url }
       }
     }
   }
-
   /// Removes an item (a folder with its contents).
   public func remove(id: UUID) throws(BrowserError) {
     guard id != bar.id, id != other.id else {
       throw .notAllowed("The bookmarks bar and Other Bookmarks cannot be removed.")
     }
-    try mutate { root in Self.extract(&root, id: id) != nil }
+    try mutate(missing: "No bookmark has that ID.") { Self.extract(&$0, id: id) != nil }
   }
-
   /// Moves an item into a folder at `index` (the end when nil).
   public func move(id: UUID, to folderID: UUID, index: Int? = nil) throws(BrowserError) {
     guard id != folderID else { throw .notAllowed("A folder cannot contain itself.") }
-    var bar = self.bar
-    var other = self.other
-    guard let item = Self.extract(&bar, id: id) ?? Self.extract(&other, id: id) else {
+    var (nextBar, nextOther) = (bar, other)
+    guard let item = Self.extract(&nextBar, id: id) ?? Self.extract(&nextOther, id: id) else {
       throw .notAllowed("No bookmark has that ID.")
     }
     guard !item.flattened.contains(where: { $0.id == folderID }) else {
       throw .notAllowed("A folder cannot move into itself.")
     }
-    let inserted =
-      Self.modify(&bar, id: folderID) { Self.append(item, to: &$0, at: index) }
-      || Self.modify(&other, id: folderID) { Self.append(item, to: &$0, at: index) }
-    guard inserted else { throw .notAllowed("No folder has that ID.") }
-    try commit(bar: bar, other: other)
+    guard
+      Self.modify(&nextBar, id: folderID, { Self.append(item, to: &$0, at: index) })
+        || Self.modify(&nextOther, id: folderID, { Self.append(item, to: &$0, at: index) })
+    else { throw .notAllowed("No folder has that ID.") }
+    try commit(bar: nextBar, other: nextOther)
   }
-
   /// Removes every bookmark.
   public func removeAll() throws(BrowserError) {
     try commit(
       bar: BrowserBookmark(id: bar.id, folder: bar.title),
       other: BrowserBookmark(id: other.id, folder: other.title))
   }
-
   /// Imports a Netscape bookmark file, as Chrome, Safari and Firefox export.
   @discardableResult
   public func importHTML(_ data: Data) throws(BrowserError) -> Int {
     let parsed = try BrowserBookmarkHTML.parse(data)
-    var bar = self.bar
-    var other = self.other
-    bar.children?.append(contentsOf: parsed.toolbar)
+    var (nextBar, nextOther) = (bar, other)
+    nextBar.children?.append(contentsOf: parsed.toolbar)
     if !parsed.other.isEmpty {
-      other.children?.append(BrowserBookmark(folder: "Imported", children: parsed.other))
+      nextOther.children?.append(BrowserBookmark(folder: "Imported", children: parsed.other))
     }
-    try commit(bar: bar, other: other)
+    try commit(bar: nextBar, other: nextOther)
     return (parsed.toolbar + parsed.other).flatMap(\.flattened).filter { !$0.isFolder }.count
   }
-
   private func insert(_ item: BrowserBookmark, into folderID: UUID) throws(BrowserError) {
-    var bar = self.bar
-    var other = self.other
-    let inserted =
-      Self.modify(&bar, id: folderID) { Self.append(item, to: &$0, at: nil) }
-      || Self.modify(&other, id: folderID) { Self.append(item, to: &$0, at: nil) }
-    guard inserted else { throw .notAllowed("No folder has that ID.") }
-    try commit(bar: bar, other: other)
+    try mutate(missing: "No folder has that ID.") { root in
+      Self.modify(&root, id: folderID) { Self.append(item, to: &$0, at: nil) }
+    }
   }
-
-  private func mutate(_ change: (inout BrowserBookmark) -> Bool) throws(BrowserError) {
-    var bar = self.bar
-    var other = self.other
-    guard change(&bar) || change(&other) else { throw .notAllowed("No bookmark has that ID.") }
-    try commit(bar: bar, other: other)
+  private func mutate(missing: String, _ change: (inout BrowserBookmark) -> Bool)
+    throws(BrowserError)
+  {
+    var (nextBar, nextOther) = (bar, other)
+    guard change(&nextBar) || change(&nextOther) else { throw .notAllowed(missing) }
+    try commit(bar: nextBar, other: nextOther)
   }
-
   private func commit(bar: BrowserBookmark, other: BrowserBookmark) throws(BrowserError) {
-    self.bar = bar
-    self.other = other
+    (self.bar, self.other) = (bar, other)
     do {
       try file?.write(Snapshot(bar: bar, other: other))
       lastError = nil
@@ -213,7 +171,6 @@ public final class BrowserBookmarkStore {
       throw error
     }
   }
-
   private static func append(
     _ item: BrowserBookmark, to folder: inout BrowserBookmark, at index: Int?
   ) {
@@ -221,7 +178,6 @@ public final class BrowserBookmarkStore {
     let count = folder.children?.count ?? 0
     folder.children?.insert(item, at: min(max(0, index ?? count), count))
   }
-
   @discardableResult
   private static func modify(
     _ root: inout BrowserBookmark, id: UUID, _ change: (inout BrowserBookmark) -> Void
@@ -237,7 +193,6 @@ public final class BrowserBookmarkStore {
     }
     return false
   }
-
   private static func extract(_ root: inout BrowserBookmark, id: UUID) -> BrowserBookmark? {
     guard var children = root.children else { return nil }
     if let index = children.firstIndex(where: { $0.id == id }) {
@@ -260,21 +215,18 @@ nonisolated enum BrowserBookmarkHTML {
     var toolbar: [BrowserBookmark]
     var other: [BrowserBookmark]
   }
-
   enum Token {
     case folder(String, isToolbar: Bool)
     case listStart
     case listEnd
     case link(String, URL)
   }
-
   private struct Builder {
     var stack: [(folder: BrowserBookmark, isToolbar: Bool)] = [
       (BrowserBookmark(folder: "root"), false)
     ]
     var pendingFolder: (title: String, isToolbar: Bool)?
     var toolbar: [BrowserBookmark] = []
-
     mutating func apply(_ token: Token) {
       switch token {
       case .folder(let title, let isToolbar): pendingFolder = (title, isToolbar)
@@ -290,7 +242,6 @@ nonisolated enum BrowserBookmarkHTML {
         stack[stack.count - 1].folder.children?.append(BrowserBookmark(title: title, url: url))
       }
     }
-
     mutating func closeFolder() {
       guard stack.count > 1 else { return }
       let (folder, isToolbar) = stack.removeLast()
@@ -301,26 +252,18 @@ nonisolated enum BrowserBookmarkHTML {
       }
     }
   }
-
   static func parse(_ data: Data) throws(BrowserError) -> Result {
-    // Any bytes read as Latin-1.
     let html =
       String(bytes: data, encoding: .utf8) ?? String(data.map { Character(Unicode.Scalar($0)) })
     guard html.range(of: "<DL", options: .caseInsensitive) != nil else {
       throw .storageFailed("The file is not a bookmarks export (no <DL> list).")
     }
     var builder = Builder()
-    for token in try tokenize(html) {
-      builder.apply(token)
-    }
-    while builder.stack.count > 1 {
-      builder.closeFolder()
-    }
+    for token in try tokenize(html) { builder.apply(token) }
+    while builder.stack.count > 1 { builder.closeFolder() }
     return Result(toolbar: builder.toolbar, other: builder.stack[0].folder.children ?? [])
   }
-
   static let tokenPattern = #"<H3([^>]*)>(.*?)</H3>|<DL[^>]*>|</DL>|<A\s([^>]*)>(.*?)</A>"#
-
   static func tokenize(_ html: String, pattern: String = tokenPattern) throws(BrowserError)
     -> [Token]
   {
@@ -328,20 +271,17 @@ nonisolated enum BrowserBookmarkHTML {
     do {
       regex = try NSRegularExpression(
         pattern: pattern, options: [.caseInsensitive, .dotMatchesLineSeparators])
-    } catch {
-      throw .storageFailed("Bookmark parser: \(error.localizedDescription)")
+    } catch { throw .storageFailed("Bookmark parser: \(error.localizedDescription)") }
+    return regex.matches(in: html, range: NSRange(html.startIndex..., in: html)).compactMap {
+      token(for: $0, in: html)
     }
-    let matches = regex.matches(in: html, range: NSRange(html.startIndex..., in: html))
-    return matches.compactMap { token(for: $0, in: html) }
   }
-
   private static func token(for match: NSTextCheckingResult, in html: String) -> Token? {
     func group(_ index: Int) -> String? {
       Range(match.range(at: index), in: html).map { String(html[$0]) }
     }
     if let folderTitle = group(2) {
       let title = unescape(folderTitle)
-      // Chrome and Firefox flag the toolbar folder; Safari exports it as "Favorites".
       let isToolbar =
         (group(1) ?? "").uppercased().contains("PERSONAL_TOOLBAR_FOLDER") || title == "Favorites"
         || title == "Favourites"
@@ -356,22 +296,15 @@ nonisolated enum BrowserBookmarkHTML {
     }
     return (group(0) ?? "").hasPrefix("</") ? .listEnd : .listStart
   }
-
   static func attribute(_ name: String, in attributes: String) -> String? {
-    let pattern = "\(name)\\s*=\\s*\"([^\"]*)\""
     guard
-      let range = attributes.range(of: pattern, options: [.regularExpression, .caseInsensitive])
+      let range = attributes.range(
+        of: "\(name)\\s*=\\s*\"([^\"]*)\"", options: [.regularExpression, .caseInsensitive]),
+      let open = attributes[range].firstIndex(of: "\""),
+      let close = attributes[range].lastIndex(of: "\""), open < close
     else { return nil }
-    return quotedValue(in: attributes[range]).map(unescape)
+    return unescape(String(attributes[range][attributes.index(after: open)..<close]))
   }
-
-  static func quotedValue(in match: Substring) -> String? {
-    guard let open = match.firstIndex(of: "\""), let close = match.lastIndex(of: "\""),
-      open < close
-    else { return nil }
-    return String(match[match.index(after: open)..<close])
-  }
-
   static func unescape(_ text: String) -> String {
     var result = text.trimmingCharacters(in: .whitespacesAndNewlines)
     for (entity, character) in [
@@ -394,14 +327,9 @@ nonisolated public struct BrowserHistoryVisit: Codable, Hashable, Identifiable, 
   public let date: Date
   /// Whether the user typed or pasted the URL.
   public var typed: Bool
-
   /// Creates a visit.
   public init(id: UUID = UUID(), url: URL, title: String, date: Date, typed: Bool = false) {
-    self.id = id
-    self.url = url
-    self.title = title
-    self.date = date
-    self.typed = typed
+    (self.id, self.url, self.title, self.date, self.typed) = (id, url, title, date, typed)
   }
 }
 
@@ -419,11 +347,10 @@ nonisolated public struct BrowserHistoryEntry: Hashable, Identifiable, Sendable 
   public var typedCount: Int
   /// The latest visit.
   public var lastVisit: Date
-
   /// Ranking by frequency and recency (higher is better).
   public func frecency(now: Date) -> Double {
-    let days = max(0, now.timeIntervalSince(lastVisit) / 86_400)
-    return Double(visitCount + typedCount * 2) / (1 + days / 7)
+    Double(visitCount + typedCount * 2)
+      / (1 + max(0, now.timeIntervalSince(lastVisit) / 86_400) / 7)
   }
 }
 
@@ -434,33 +361,24 @@ public final class BrowserHistoryStore {
   public static let maximumVisits = 20_000
   /// The file format version.
   public static let fileVersion = 1
-
   /// Every visit, newest first.
   public private(set) var visits: [BrowserHistoryVisit] = []
   /// The most recent load or save failure.
   public private(set) var lastError: BrowserError?
-
   @ObservationIgnored private let file: BrowserPersistentFile<[BrowserHistoryVisit]>?
   @ObservationIgnored private var entriesByURL: [URL: BrowserHistoryEntry] = [:]
-
   /// Loads history from `fileURL`, or keeps it in memory when nil.
   public init(fileURL: URL?) {
-    file = fileURL.map { BrowserPersistentFile(url: $0, version: Self.fileVersion) }
-    if let file {
-      let (loaded, error) = file.loadMovingAsideIfDamaged()
-      visits = loaded ?? []
-      lastError = error
-      file.onError = { [weak self] error in self?.lastError = error }
-    }
+    let opened = BrowserPersistentFile<[BrowserHistoryVisit]>.open(
+      url: fileURL, version: Self.fileVersion)
+    (file, visits, lastError) = (opened.file, opened.value ?? [], opened.error)
+    file?.onError = { [weak self] in self?.lastError = $0 }
     rebuildEntries()
   }
-
   /// Whether `url` belongs in history.
   nonisolated public static func isRecordable(_ url: URL) -> Bool {
-    guard let scheme = url.scheme?.lowercased() else { return false }
-    return ["http", "https", "file"].contains(scheme)
+    url.scheme.map { ["http", "https", "file"].contains($0.lowercased()) } ?? false
   }
-
   /// Records a visit.
   public func recordVisit(url: URL, title: String, typed: Bool = false, at date: Date = Date()) {
     guard Self.isRecordable(url) else { return }
@@ -472,9 +390,8 @@ public final class BrowserHistoryStore {
       if visits.count > Self.maximumVisits { visits.removeLast(visits.count - Self.maximumVisits) }
       accumulateEntry(url: url, title: title, typed: typed, date: date)
     }
-    save()
+    file?.schedule(visits)
   }
-
   /// Sets the title of the newest visit to `url`, once the page reports it.
   public func updateTitle(_ title: String, for url: URL) {
     guard !title.isEmpty, let index = visits.firstIndex(where: { $0.url == url }),
@@ -482,24 +399,19 @@ public final class BrowserHistoryStore {
     else { return }
     visits[index].title = title
     entriesByURL[url]?.title = title
-    save()
+    file?.schedule(visits)
   }
-
   /// Pages whose URL or title contains every word of `text`, best first.
   public func search(_ text: String, limit: Int = 8, now: Date = Date()) -> [BrowserHistoryEntry] {
     let words = text.lowercased().split(whereSeparator: \.isWhitespace).map(String.init)
     guard !words.isEmpty else { return [] }
-    let scored = entriesByURL.values.compactMap { entry -> (BrowserHistoryEntry, Double)? in
-      let address = Self.displayAddress(entry.url).lowercased()
-      let title = entry.title.lowercased()
+    return entriesByURL.values.compactMap { entry -> (BrowserHistoryEntry, Double)? in
+      let (address, title) = (Self.displayAddress(entry.url).lowercased(), entry.title.lowercased())
       guard words.allSatisfy({ address.contains($0) || title.contains($0) }) else { return nil }
-      let prefix =
-        address.hasPrefix(words[0]) || address.hasPrefix("www.\(words[0])") ? 3.0 : 1.0
+      let prefix = address.hasPrefix(words[0]) || address.hasPrefix("www.\(words[0])") ? 3.0 : 1.0
       return (entry, entry.frecency(now: now) * prefix)
-    }
-    return scored.sorted { $0.1 > $1.1 }.prefix(limit).map(\.0)
+    }.sorted { $0.1 > $1.1 }.prefix(limit).map(\.0)
   }
-
   /// Visits whose URL or title contains `query` (all when empty), newest first.
   public func visits(matching query: String) -> [BrowserHistoryVisit] {
     let needle = query.trimmingCharacters(in: .whitespaces).lowercased()
@@ -508,7 +420,6 @@ public final class BrowserHistoryStore {
       $0.url.absoluteString.lowercased().contains(needle) || $0.title.lowercased().contains(needle)
     }
   }
-
   static func visitsByDay(_ visits: [BrowserHistoryVisit], calendar: Calendar)
     -> [(day: Date, visits: [BrowserHistoryVisit])]
   {
@@ -526,42 +437,29 @@ public final class BrowserHistoryStore {
     }
     return groups.sorted { $0.key > $1.key }.map { (day: $0.key, visits: $0.value) }
   }
-
   /// Removes visits.
   public func remove(visitIDs: Set<UUID>) {
     visits.removeAll { visitIDs.contains($0.id) }
     rebuildEntries()
-    save()
+    file?.schedule(visits)
   }
-
   /// Removes every visit since `date`, or all history when nil.
   public func removeAll(since date: Date?) {
-    if let date {
-      visits.removeAll { $0.date >= date }
-    } else {
-      visits.removeAll()
-    }
+    if let date { visits.removeAll { $0.date >= date } } else { visits.removeAll() }
     rebuildEntries()
-    save()
+    file?.schedule(visits)
   }
-
   /// Distinct `scheme://host[:port]` origins in history, for clearing site data per site.
   public var origins: [URL] {
     var seen: Set<String> = []
-    var result: [URL] = []
-    for url in entriesByURL.keys {
-      guard let scheme = url.scheme, let host = url.host(percentEncoded: false) else { continue }
+    return entriesByURL.keys.compactMap { url in
+      guard let scheme = url.scheme, let host = url.host(percentEncoded: false) else { return nil }
       let origin = "\(scheme)://\(host)\(url.port.map { ":\($0)" } ?? "")"
-      if seen.insert(origin).inserted, let originURL = URL(string: origin) {
-        result.append(originURL)
-      }
+      return seen.insert(origin).inserted ? URL(string: origin) : nil
     }
-    return result
   }
-
   /// Writes pending changes now.
   public func flush() throws(BrowserError) { try file?.flush() }
-
   /// `host/path` without the scheme or a trailing slash.
   nonisolated public static func displayAddress(_ url: URL) -> String {
     var text = url.absoluteString
@@ -571,25 +469,20 @@ public final class BrowserHistoryStore {
     if text.hasSuffix("/") { text.removeLast() }
     return text
   }
-
   private func accumulateEntry(url: URL, title: String, typed: Bool, date: Date) {
     var entry =
       entriesByURL[url]
-      ?? BrowserHistoryEntry(
-        url: url, title: title, visitCount: 0, typedCount: 0, lastVisit: date)
+      ?? BrowserHistoryEntry(url: url, title: title, visitCount: 0, typedCount: 0, lastVisit: date)
     entry.visitCount += 1
     entry.typedCount += typed ? 1 : 0
     entry.lastVisit = date
     if !title.isEmpty { entry.title = title }
     entriesByURL[url] = entry
   }
-
   private func rebuildEntries() {
     entriesByURL = [:]
     for visit in visits.reversed() {
       accumulateEntry(url: visit.url, title: visit.title, typed: visit.typed, date: visit.date)
     }
   }
-
-  private func save() { file?.schedule(visits) }
 }

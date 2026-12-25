@@ -2,38 +2,24 @@
 
 use std::fmt;
 
+use crate::wire_enum::pub_enums;
 use serde_json::{Map, Value};
 
-/// Why a wire payload could not be decoded.
-///
-/// Unknown discriminators are not errors (they decode to an `Unknown` variant); this is only for
-/// payloads that are not JSON, have the wrong shape, or break a field contract of a known type.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum DecodeError {
-    /// The bytes are not valid JSON.
-    Syntax {
-        /// The parser's message.
-        message: String,
-    },
-    /// A value that must be a JSON object is something else.
-    NotAnObject {
-        /// What was being decoded, for example `item` or `event`.
-        context: String,
-    },
-    /// A required field is missing, empty, blank or not a string.
-    MissingField {
-        /// What was being decoded, for example ``item `error` ``.
-        context: String,
-        /// The field name.
-        field: String,
-    },
-    /// A known shape failed to decode.
-    Invalid {
-        /// What was being decoded, for example ``event `session.status` ``.
-        context: String,
-        /// The decoder's message.
-        message: String,
-    },
+pub_enums! {
+    /// Why a wire payload could not be decoded.
+    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+    pub enum DecodeError {
+        #[error("not valid JSON: {message}")] Syntax { message: String => "The parser's message." } => "The bytes are not valid JSON.",
+        #[error("{context} is not a JSON object")] NotAnObject { context: String => "What was being decoded, for example `item` or `event`." } => "A value that must be a JSON object is something else.",
+        #[error("{context} has no usable `{field}`")] MissingField {
+            context: String => "What was being decoded, for example ``item `error` ``.",
+            field: String => "The field name.",
+        } => "A required field is missing, empty, blank or not a string.",
+        #[error("invalid {context}: {message}")] Invalid {
+            context: String => "What was being decoded, for example ``event `session.status` ``.",
+            message: String => "The decoder's message.",
+        } => "A known shape failed to decode.",
+    }
 }
 
 impl DecodeError {
@@ -52,34 +38,15 @@ impl DecodeError {
     }
 }
 
-impl fmt::Display for DecodeError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Syntax { message } => write!(f, "not valid JSON: {message}"),
-            Self::NotAnObject { context } => write!(f, "{context} is not a JSON object"),
-            Self::MissingField { context, field } => {
-                write!(f, "{context} has no usable `{field}`")
-            }
-            Self::Invalid { context, message } => write!(f, "invalid {context}: {message}"),
-        }
-    }
-}
-
-impl std::error::Error for DecodeError {}
-
 /// A wire model decoded from a JSON value, with typed errors.
 pub trait FromWire: Sized {
     /// Decodes an already-parsed JSON value.
-    ///
     /// # Errors
-    ///
     /// The value does not have this model's shape.
     fn from_value(value: Value) -> Result<Self, DecodeError>;
 
     /// Decodes a JSON body.
-    ///
     /// # Errors
-    ///
     /// The bytes are not JSON, or do not have this model's shape.
     fn from_json(bytes: &[u8]) -> Result<Self, DecodeError> {
         let value = serde_json::from_slice(bytes).map_err(|error| DecodeError::Syntax {
@@ -89,8 +56,6 @@ pub trait FromWire: Sized {
     }
 }
 
-/// Decodes a serde-derived model, labelling failures with `context`.
-/// The fields of a value that must serialize as an object.
 pub(crate) fn serialized_object<E: serde::ser::Error>(
     value: Value,
     what: &str,

@@ -12,7 +12,6 @@ import OmnigentWorkspaceUI
 nonisolated public enum DesignTokens {
   /// Corner radius for cards and controls.
   public static let radius: CGFloat = 8
-
   /// Light-mode page background.
   public static let lightBackground = NativeColor.white
   /// Light-mode primary text.
@@ -22,7 +21,6 @@ nonisolated public enum DesignTokens {
     red: 0.435, green: 0.435, blue: 0.435, alpha: 1)
   /// Light-mode hairline borders.
   public static let lightBorder = NativeColor(red: 0.910, green: 0.925, blue: 0.941, alpha: 1)
-
   /// Dark-mode page background.
   public static let darkBackground = NativeColor(red: 0.118, green: 0.098, blue: 0.153, alpha: 1)
   /// Dark-mode primary text.
@@ -37,17 +35,14 @@ nonisolated public enum DesignTokens {
   public static func background(_ scheme: InterfaceScheme) -> NativeColor {
     scheme == .dark ? darkBackground : lightBackground
   }
-
   /// Primary text color for the active color scheme.
   public static func foreground(_ scheme: InterfaceScheme) -> NativeColor {
     scheme == .dark ? darkForeground : lightForeground
   }
-
   /// Secondary text color for the active color scheme.
   public static func mutedForeground(_ scheme: InterfaceScheme) -> NativeColor {
     scheme == .dark ? darkMutedForeground : lightMutedForeground
   }
-
   /// Hairline border color for the active color scheme.
   public static func border(_ scheme: InterfaceScheme) -> NativeColor {
     scheme == .dark ? darkBorder : lightBorder
@@ -61,9 +56,9 @@ extension NativeViewContext {
 
 /// Layout width class derived from horizontal size class (iOS) or container width (macOS).
 nonisolated public enum LayoutWidth: Hashable, Sendable {
-  /// iPhone, folded dual-screen, slide-over, and narrow Mac windows.
+  /// Compact layout (iPhone, folded dual-screen, slide-over, narrow Mac windows).
   case compact
-  /// iPad, unfolded dual-screen, and standard Mac windows.
+  /// Regular layout (iPad, unfolded dual-screen, standard Mac windows).
   case regular
 }
 
@@ -84,8 +79,7 @@ enum Theme {
     static let bubbleVertical: CGFloat = 10
 
     static func chatGutter(_ layoutWidth: LayoutWidth, hasHinge: Bool) -> CGFloat {
-      if layoutWidth == .compact { return hasHinge ? small : compactGutter }
-      return hasHinge ? large : gutter
+      layoutWidth == .compact ? (hasHinge ? small : compactGutter) : (hasHinge ? large : gutter)
     }
 
     static func bubbleHorizontal(hasHinge: Bool) -> CGFloat { hasHinge ? medium : large }
@@ -112,12 +106,12 @@ enum Theme {
     static var code: NativeFont { Theme.codeFont }
     static let leading: CGFloat = 5
     static let editorLineHeight = proseSize + leading
-    static let title = NativeFont.systemFont(
-      ofSize: NativeFont.preferredFont(forTextStyle: .title2).pointSize, weight: .semibold)
-    static let label = NativeFont.systemFont(
-      ofSize: NativeFont.preferredFont(forTextStyle: .callout).pointSize, weight: .medium)
-    static let section = NativeFont.systemFont(
-      ofSize: NativeFont.preferredFont(forTextStyle: .caption1).pointSize, weight: .medium)
+    private static func style(_ style: NativeFont.TextStyle, _ weight: NativeFont.Weight)
+      -> NativeFont
+    { .systemFont(ofSize: NativeFont.preferredFont(forTextStyle: style).pointSize, weight: weight) }
+    static let title = style(.title2, .semibold)
+    static let label = style(.callout, .medium)
+    static let section = style(.caption1, .medium)
   }
 
   enum Control {
@@ -201,11 +195,9 @@ enum Theme {
     let formatter = DateFormatter()
     formatter.calendar = calendar
     formatter.timeZone = calendar.timeZone
-    if let days = calendar.dateComponents([.day], from: date, to: now).day, (0..<7).contains(days) {
-      formatter.setLocalizedDateFormatFromTemplate("EEE")
-    } else {
-      formatter.setLocalizedDateFormatFromTemplate("MMMd")
-    }
+    let days = calendar.dateComponents([.day], from: date, to: now).day
+    formatter.setLocalizedDateFormatFromTemplate(
+      days.map { (0..<7).contains($0) } == true ? "EEE" : "MMMd")
     return formatter.string(from: date)
   }
 }
@@ -244,6 +236,19 @@ nonisolated public struct ThemePalette: Hashable, Sendable {
     self.sidebarTint = sidebarTint
     self.sidebarWash = sidebarWash
   }
+
+  fileprivate static func make(
+    accent: UInt32, brand: UInt32? = nil, link: UInt32? = nil, selection: UInt32? = nil,
+    selectionAlpha: Double, canvas: UInt32? = nil, glow: Bool = false, sidebar: UInt32? = nil,
+    sidebarAlpha: Double = 1, wash: NativeColor? = nil
+  ) -> Self {
+    Self(
+      accent: NativeColor(hex: accent), brandAccent: brand.map { NativeColor(hex: $0) },
+      link: NativeColor(hex: link ?? accent),
+      selection: NativeColor(hex: selection ?? accent, alpha: selectionAlpha),
+      canvas: canvas.map { NativeColor(hex: $0) }, canvasGlow: glow,
+      sidebarTint: sidebar.map { NativeColor(hex: $0, alpha: sidebarAlpha) }, sidebarWash: wash)
+  }
 }
 
 /// Selectable color theme with light and dark variants sharing web palette IDs.
@@ -280,161 +285,125 @@ nonisolated public struct OmnigentTheme: Hashable, Sendable, Identifiable {
   ]
 
   /// Returns the built-in theme with `id`, falling back to ``omni``.
-  public static func named(_ id: String) -> Self {
-    builtIn.first { $0.id == id } ?? .omni
-  }
+  public static func named(_ id: String) -> Self { builtIn.first { $0.id == id } ?? .omni }
 }
 
 nonisolated extension OmnigentTheme {
   /// Default signature pink Omnigent theme.
   public static let omni = Self(
     id: "omni", name: "Omnigent", blurb: "The signature pink brand look.",
-    light: ThemePalette(
-      accent: NativeColor(hex: 0xDF3C85), link: NativeColor(hex: 0x1967B5),
-      selection: NativeColor(hex: 0xDF3C85, alpha: 0.10), canvas: nil),
-    dark: ThemePalette(
-      accent: NativeColor(hex: 0xDF3C85), link: NativeColor(hex: 0x72B7F5),
-      selection: NativeColor(hex: 0xDF3C85, alpha: 0.15), canvas: NativeColor(hex: 0x0E0B19),
-      canvasGlow: true, sidebarTint: NativeColor(hex: 0x0E0B19),
-      sidebarWash: NativeColor(red: 92 / 255, green: 48 / 255, blue: 108 / 255, alpha: 0.2)))
+    light: .make(accent: 0xDF3C85, link: 0x1967B5, selectionAlpha: 0.10),
+    dark: .make(
+      accent: 0xDF3C85, link: 0x72B7F5, selectionAlpha: 0.15, canvas: 0x0E0B19, glow: true,
+      sidebar: 0x0E0B19,
+      wash: NativeColor(red: 92 / 255, green: 48 / 255, blue: 108 / 255, alpha: 0.2)))
 
   /// Moody purple Dracula theme with pink accents.
   public static let dracula = Self(
     id: "dracula", name: "Dracula", blurb: "Moody purple with a pink pop.",
-    light: ThemePalette(
-      accent: NativeColor(hex: 0x7C3AED), brandAccent: NativeColor(hex: 0xD6409F),
-      link: NativeColor(hex: 0x7C3AED), selection: NativeColor(hex: 0x7C3AED, alpha: 0.15),
-      canvas: NativeColor(hex: 0xF7F5FD), sidebarTint: NativeColor(hex: 0xF3F0FA)),
-    dark: ThemePalette(
-      accent: NativeColor(hex: 0xBD93F9), brandAccent: NativeColor(hex: 0xFF79C6),
-      link: NativeColor(hex: 0xBE95F9), selection: NativeColor(hex: 0xBD93F9, alpha: 0.33),
-      canvas: NativeColor(hex: 0x282A36), canvasGlow: true,
-      sidebarTint: NativeColor(hex: 0x21222C, alpha: 0.8)))
+    light: .make(
+      accent: 0x7C3AED, brand: 0xD6409F, selectionAlpha: 0.15, canvas: 0xF7F5FD, sidebar: 0xF3F0FA),
+    dark: .make(
+      accent: 0xBD93F9, brand: 0xFF79C6, link: 0xBE95F9, selectionAlpha: 0.33, canvas: 0x282A36,
+      glow: true, sidebar: 0x21222C, sidebarAlpha: 0.8))
 
   /// Neutral GitHub theme with signal blue accents.
   public static let github = Self(
     id: "github", name: "GitHub", blurb: "Clean neutrals with a signal blue.",
-    light: ThemePalette(
-      accent: NativeColor(hex: 0x0969DA), link: NativeColor(hex: 0x0968D9),
-      selection: NativeColor(hex: 0x0969DA, alpha: 0.15), canvas: NativeColor(hex: 0xF6F8FA),
-      sidebarTint: NativeColor(hex: 0xF6F8FA)),
-    dark: ThemePalette(
-      accent: NativeColor(hex: 0x58A6FF), link: NativeColor(hex: 0x58A6FF),
-      selection: NativeColor(hex: 0x58A6FF, alpha: 0.39), canvas: NativeColor(hex: 0x0D1117),
-      canvasGlow: true, sidebarTint: NativeColor(hex: 0x0D1117, alpha: 0.75)))
+    light: .make(
+      accent: 0x0969DA, link: 0x0968D9, selectionAlpha: 0.15, canvas: 0xF6F8FA, sidebar: 0xF6F8FA),
+    dark: .make(
+      accent: 0x58A6FF, selectionAlpha: 0.39, canvas: 0x0D1117, glow: true, sidebar: 0x0D1117,
+      sidebarAlpha: 0.75))
 
   /// Soft pastel Catppuccin Latte & Mocha theme.
   public static let catppuccin = Self(
     id: "catppuccin", name: "Catppuccin", blurb: "Soft pastels \u{2014} Latte & Mocha.",
-    light: ThemePalette(
-      accent: NativeColor(hex: 0x8839EF), brandAccent: NativeColor(hex: 0xEA76CB),
-      link: NativeColor(hex: 0x8739EC), selection: NativeColor(hex: 0x8839EF, alpha: 0.15),
-      canvas: NativeColor(hex: 0xEFF1F5), sidebarTint: NativeColor(hex: 0xE6E9EF)),
-    dark: ThemePalette(
-      accent: NativeColor(hex: 0xCBA6F7), link: NativeColor(hex: 0xCBA6F7),
-      selection: NativeColor(hex: 0xCBA6F7, alpha: 0.26), canvas: NativeColor(hex: 0x1E1E2E),
-      canvasGlow: true, sidebarTint: NativeColor(hex: 0x181825, alpha: 0.8)))
+    light: .make(
+      accent: 0x8839EF, brand: 0xEA76CB, link: 0x8739EC, selectionAlpha: 0.15, canvas: 0xEFF1F5,
+      sidebar: 0xE6E9EF),
+    dark: .make(
+      accent: 0xCBA6F7, selectionAlpha: 0.26, canvas: 0x1E1E2E, glow: true, sidebar: 0x181825,
+      sidebarAlpha: 0.8))
 
   /// Warm retro Gruvbox theme.
   public static let gruvbox = Self(
     id: "gruvbox", name: "Gruvbox", blurb: "Warm retro earth tones.",
-    light: ThemePalette(
-      accent: NativeColor(hex: 0xD65D0E), link: NativeColor(hex: 0x9D360A),
-      selection: NativeColor(hex: 0xD65D0E, alpha: 0.18), canvas: NativeColor(hex: 0xFBF1C7),
-      sidebarTint: NativeColor(hex: 0xF4E8BC)),
-    dark: ThemePalette(
-      accent: NativeColor(hex: 0xFE8019), link: NativeColor(hex: 0xFE8019),
-      selection: NativeColor(hex: 0xFE8019, alpha: 0.34), canvas: NativeColor(hex: 0x282828),
-      canvasGlow: true, sidebarTint: NativeColor(hex: 0x1D2021, alpha: 0.8)))
+    light: .make(
+      accent: 0xD65D0E, link: 0x9D360A, selectionAlpha: 0.18, canvas: 0xFBF1C7, sidebar: 0xF4E8BC),
+    dark: .make(
+      accent: 0xFE8019, selectionAlpha: 0.34, canvas: 0x282828, glow: true, sidebar: 0x1D2021,
+      sidebarAlpha: 0.8))
 
   /// Solarized Light & Dark theme.
   public static let solarized = Self(
     id: "solarized", name: "Solarized", blurb: "Precision colors in Solarized Light & Dark.",
-    light: ThemePalette(
-      accent: NativeColor(hex: 0x268BD2), brandAccent: NativeColor(hex: 0x6C71C4),
-      link: NativeColor(hex: 0x026287), selection: NativeColor(hex: 0x268BD2, alpha: 0.15),
-      canvas: NativeColor(hex: 0xFDF6E3), sidebarTint: NativeColor(hex: 0xEEE8D5)),
-    dark: ThemePalette(
-      accent: NativeColor(hex: 0x268BD2), brandAccent: NativeColor(hex: 0x6C71C4),
-      link: NativeColor(hex: 0x6AB8D0), selection: NativeColor(hex: 0x268BD2, alpha: 0.42),
-      canvas: NativeColor(hex: 0x002B36), canvasGlow: true,
-      sidebarTint: NativeColor(hex: 0x073642)))
+    light: .make(
+      accent: 0x268BD2, brand: 0x6C71C4, link: 0x026287, selectionAlpha: 0.15, canvas: 0xFDF6E3,
+      sidebar: 0xEEE8D5),
+    dark: .make(
+      accent: 0x268BD2, brand: 0x6C71C4, link: 0x6AB8D0, selectionAlpha: 0.42, canvas: 0x002B36,
+      glow: true, sidebar: 0x073642))
 
   /// Arctic frost Nord theme.
   public static let nord = Self(
     id: "nord", name: "Nord", blurb: "Arctic frost blues over polar-night neutrals.",
-    light: ThemePalette(
-      accent: NativeColor(hex: 0x5E81AC), link: NativeColor(hex: 0x355E86),
-      selection: NativeColor(hex: 0x5E81AC, alpha: 0.25), canvas: NativeColor(hex: 0xECEFF4),
-      sidebarTint: NativeColor(hex: 0xE5E9F0)),
-    dark: ThemePalette(
-      accent: NativeColor(hex: 0x88C0D0), link: NativeColor(hex: 0x8FC4D3),
-      selection: NativeColor(hex: 0x88C0D0, alpha: 0.25), canvas: NativeColor(hex: 0x2E3440),
-      canvasGlow: true, sidebarTint: NativeColor(hex: 0x2E3440, alpha: 0.8)))
+    light: .make(
+      accent: 0x5E81AC, link: 0x355E86, selectionAlpha: 0.25, canvas: 0xECEFF4, sidebar: 0xE5E9F0),
+    dark: .make(
+      accent: 0x88C0D0, link: 0x8FC4D3, selectionAlpha: 0.25, canvas: 0x2E3440, glow: true,
+      sidebar: 0x2E3440, sidebarAlpha: 0.8))
 
   /// Native-only flat neutral grey Graphite theme.
   public static let graphite = Self(
     id: "graphite", name: "Graphite", blurb: "Flat neutral greys with a quiet blue link.",
-    light: ThemePalette(
-      accent: NativeColor(hex: 0x171717), brandAccent: NativeColor(hex: 0xC2410C),
-      link: NativeColor(hex: 0x2563C4), selection: NativeColor(hex: 0x2563C4, alpha: 0.18),
-      canvas: nil, sidebarTint: NativeColor(hex: 0xF9F9F9)),
-    dark: ThemePalette(
-      accent: NativeColor(hex: 0xECECEC), brandAccent: NativeColor(hex: 0xE8762D),
-      link: NativeColor(hex: 0x6585CC), selection: NativeColor(hex: 0x6585CC, alpha: 0.35),
-      canvas: NativeColor(hex: 0x181818), sidebarTint: NativeColor(hex: 0x1D1D1D)))
+    light: .make(
+      accent: 0x171717, brand: 0xC2410C, link: 0x2563C4, selection: 0x2563C4, selectionAlpha: 0.18,
+      sidebar: 0xF9F9F9),
+    dark: .make(
+      accent: 0xECECEC, brand: 0xE8762D, link: 0x6585CC, selection: 0x6585CC, selectionAlpha: 0.35,
+      canvas: 0x181818, sidebar: 0x1D1D1D))
 }
 
 /// Theme-invariant status colors keyed only by light or dark scheme.
 nonisolated public enum StatusColors {
+  private static func pair(_ light: UInt32, _ dark: UInt32? = nil) -> (
+    light: NativeColor, dark: NativeColor
+  ) {
+    (NativeColor(hex: light), NativeColor(hex: dark ?? light))
+  }
   /// Success token (`--success`).
-  public static let success = (light: NativeColor(hex: 0x2EA65C), dark: NativeColor(hex: 0x2EA65C))
+  public static let success = pair(0x2EA65C)
   /// Warning token (`--warning`).
-  public static let warning = (light: NativeColor(hex: 0xD4972A), dark: NativeColor(hex: 0xD4972A))
+  public static let warning = pair(0xD4972A)
   /// Info token (`--info`).
-  public static let info = (light: NativeColor(hex: 0x3B8FF5), dark: NativeColor(hex: 0x3B8FF5))
+  public static let info = pair(0x3B8FF5)
   /// Destructive token (`--destructive`).
-  public static let destructive = (
-    light: NativeColor(hex: 0xC8324C), dark: NativeColor(hex: 0xE65B77)
-  )
+  public static let destructive = pair(0xC8324C, 0xE65B77)
   /// Active session token (`--session-active`).
-  public static let sessionActive = (
-    light: NativeColor(hex: 0x2F7FD4), dark: NativeColor(hex: 0x5CA4F5)
-  )
+  public static let sessionActive = pair(0x2F7FD4, 0x5CA4F5)
   /// Diff added lines.
-  public static let diffAdded = (
-    light: NativeColor(hex: 0x16A34A), dark: NativeColor(hex: 0x4ADE80)
-  )
+  public static let diffAdded = pair(0x16A34A, 0x4ADE80)
   /// Diff removed lines.
-  public static let diffRemoved = (
-    light: NativeColor(hex: 0xDC2626), dark: NativeColor(hex: 0xF87171)
-  )
+  public static let diffRemoved = pair(0xDC2626, 0xF87171)
   /// Approval card icon.
-  public static let approval = (light: NativeColor(hex: 0xCA8A04), dark: NativeColor(hex: 0xFACC15))
+  public static let approval = pair(0xCA8A04, 0xFACC15)
   /// Pull request open or ready.
-  public static let prGreen = (light: NativeColor(hex: 0x15803D), dark: NativeColor(hex: 0x4ADE80))
+  public static let prGreen = pair(0x15803D, 0x4ADE80)
   /// Pull request conflicts, failing, or closed.
-  public static let prRed = (light: NativeColor(hex: 0xB91C1C), dark: NativeColor(hex: 0xF87171))
+  public static let prRed = pair(0xB91C1C, 0xF87171)
   /// Pull request checks running.
-  public static let prAmber = (light: NativeColor(hex: 0xB45309), dark: NativeColor(hex: 0xFBBF24))
+  public static let prAmber = pair(0xB45309, 0xFBBF24)
   /// Pull request merged.
-  public static let prPurple = (light: NativeColor(hex: 0x7E22CE), dark: NativeColor(hex: 0xC084FC))
+  public static let prPurple = pair(0x7E22CE, 0xC084FC)
 }
 
 /// Appearance mode preference (`web-theme`).
-nonisolated public enum AppearancePreference: String, Hashable, Sendable, CaseIterable,
-  Identifiable
+nonisolated public enum AppearancePreference: String, Hashable, Sendable, CaseIterable, Identifiable
 {
-  /// Follow system appearance.
-  case system
-  /// Always light.
-  case light
-  /// Always dark.
-  case dark
-
+  case system, light, dark
   /// Stable identity.
   public var id: Self { self }
-
   /// Display title.
   public var title: String {
     switch self {
@@ -443,7 +412,6 @@ nonisolated public enum AppearancePreference: String, Hashable, Sendable, CaseIt
     case .dark: "Dark"
     }
   }
-
   /// Forced color scheme, or `nil` to follow the system.
   public var colorScheme: InterfaceScheme? {
     switch self {
@@ -501,31 +469,22 @@ nonisolated struct TypeRamp: Hashable, Sendable {
   #if os(macOS)
     static let grid: CGFloat = 2
     static let defaultBody: CGFloat = 14
+    private static let codeLeading: CGFloat = 1.6
   #else
     static let grid: CGFloat = 4
     static let defaultBody: CGFloat = 17
+    private static let codeLeading: CGFloat = 1.5
   #endif
 
   func heading(_ level: Int) -> CGFloat {
-    let scale = Self.headingScales[min(max(level, 1), Self.headingScales.count) - 1]
-    return body * scale
+    body * Self.headingScales[min(max(level, 1), Self.headingScales.count) - 1]
   }
-
   var code: CGFloat { body * Self.codeScale }
   var bodyLineHeight: CGFloat { body * (usesCompactLeading ? 1.4 : 1.6) }
   func headingLineHeight(_ level: Int) -> CGFloat { heading(level) * 1.35 }
+  var codeLineHeight: CGFloat { Self.snapped(code * Self.codeLeading) }
 
-  var codeLineHeight: CGFloat {
-    #if os(macOS)
-      Self.snapped(code * 1.6)
-    #else
-      Self.snapped(code * 1.5)
-    #endif
-  }
-
-  static func snapped(_ value: CGFloat) -> CGFloat {
-    max(grid, (value / grid).rounded() * grid)
-  }
+  static func snapped(_ value: CGFloat) -> CGFloat { max(grid, (value / grid).rounded() * grid) }
 }
 
 extension NativeViewContext {
@@ -560,7 +519,6 @@ extension NativeViewContext {
 nonisolated public struct AppBranding: Hashable, Sendable {
   /// Default product name when unbranded.
   public static let defaultAppName = "Omnigent"
-
   /// Operator-supplied app name, if configured.
   public var appName: String?
   /// Operator-supplied logo image bytes.
@@ -577,7 +535,6 @@ nonisolated public struct AppBranding: Hashable, Sendable {
 
   /// Display name, defaulting to ``defaultAppName``.
   public var name: String { appName ?? Self.defaultAppName }
-
   /// Decoded operator logo image, or `nil` when absent or undecodable.
   public var logoImage: NativeImage? { logo.flatMap(NativeImage.init(data:)) }
 }
@@ -594,15 +551,16 @@ extension NativeViewContext {
 
 struct PoweredByFooter {
   func makeView(in context: NativeViewContext) -> NativeView {
-    let footer = NativeStack(.horizontal, spacing: Theme.Spacing.extraSmall, alignment: .center)
-    footer.append(context.formDetail("Powered by"))
     let mark = OttoView().makeView(in: context)
     mark.configureAccessibility(isElement: false)
-    footer.append(SizedContent(mark, width: 16, height: 16))
-    footer.append(
-      contentLabel(
-        AppBranding.defaultAppName, font: context.font(.caption1, weight: .medium),
-        color: .secondaryText))
-    return footer.named("new-session-powered-by")
+    return NativeStack(
+      .horizontal, spacing: Theme.Spacing.extraSmall, alignment: .center,
+      views: [
+        context.formDetail("Powered by"), SizedContent(mark, width: 16, height: 16),
+        contentLabel(
+          AppBranding.defaultAppName, font: context.font(.caption1, weight: .medium),
+          color: .secondaryText),
+      ]
+    ).named("new-session-powered-by")
   }
 }

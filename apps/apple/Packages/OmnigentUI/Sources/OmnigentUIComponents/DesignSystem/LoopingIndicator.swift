@@ -75,13 +75,8 @@ final class LoopingLayerHost: NativeView {
 
   init() {
     super.init(frame: .zero)
-    #if os(macOS)
-      wantsLayer = true
-      layer?.addSublayer(content)
-    #else
-      isUserInteractionEnabled = false
-      layer.addSublayer(content)
-    #endif
+    setInteractionEnabled(false)
+    addSublayer(content)
   }
 
   @available(*, unavailable)
@@ -128,11 +123,7 @@ final class LoopingLayerHost: NativeView {
     }
 
     @objc private func occlusionChanged() { updateAnimation(restart: false) }
-
-    private var isOnScreen: Bool {
-      guard let window = unsafe window else { return false }
-      return window.occlusionState.contains(.visible)
-    }
+    private var isOnScreen: Bool { unsafe window?.occlusionState.contains(.visible) == true }
   #else
     override func layoutSubviews() {
       super.layoutSubviews()
@@ -149,14 +140,14 @@ final class LoopingLayerHost: NativeView {
 
   private func buildParts() {
     for part in parts { part.removeFromSuperlayer() }
-    parts = []
-    switch shape {
-    case .dot: parts = [CAShapeLayer()]
-    case .dots(let count, _, _): parts = (0..<max(count, 0)).map { _ in CAShapeLayer() }
-    case .glyph: parts = [CATextLayer()]
-    case .otto: parts = OttoArt.parts.map { _ in CAShapeLayer() }
-    case nil: break
-    }
+    parts =
+      switch shape {
+      case .dot: [CAShapeLayer()]
+      case .dots(let count, _, _): (0..<max(count, 0)).map { _ in CAShapeLayer() }
+      case .glyph: [CATextLayer()]
+      case .otto: OttoArt.parts.map { _ in CAShapeLayer() }
+      case nil: []
+      }
     for part in parts { content.addSublayer(part) }
   }
 
@@ -215,8 +206,7 @@ final class LoopingLayerHost: NativeView {
         }
         (part as? CAShapeLayer)?.path = unsafe OttoPaths.shared.path(index).copy(using: &placement)
       }
-    case nil:
-      break
+    case nil: break
     }
   }
 

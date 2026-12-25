@@ -9,7 +9,6 @@ import OmnigentUIComponents
 #endif
 
 extension ServerWindowRoot {
-  /// The window's Settings page, over everything else the window shows.
   func settingsPage(_ settings: SettingsNavigator) -> AppSettingsView {
     #if OMNIGENT_CHROMIUM
       AppSettingsView(services: services, updater: updater, navigator: settings)
@@ -17,33 +16,21 @@ extension ServerWindowRoot {
       AppSettingsView(services: services, navigator: settings)
     #endif
   }
-
-  /// How Omnigent > Settings and the menu bar show and leave a window's Settings page.
   static func windowPage(_ settings: SettingsNavigator) -> WindowSettingsPage {
     WindowSettingsPage(
       isShown: { settings.isPresented },
-      setShown: { isShown in
-        if isShown { settings.open() } else { settings.close() }
-      })
+      setShown: { if $0 { settings.open() } else { settings.close() } })
   }
-
-  /// A link or a notification that takes the window somewhere shows it there, not Settings.
   static func leavesSettings(_ route: OmnigentDesktop.DeepLinkRoute) -> Bool {
     if case .settings = route { return false }
     return true
   }
-
-  /// Follows a link or a notification in this window, leaving Settings unless it leads there.
   func follow(
     _ route: OmnigentDesktop.DeepLinkRoute, in session: ServerSession, settings: SettingsNavigator
   ) {
     if Self.leavesSettings(route) { settings.close() }
     apply(route, in: session, openSettingsAt: .settingsPage(settings))
   }
-}
-
-extension ServerWindowRoot {
-  /// The page of a link to one automation, workflow or Canvas board, asked to show it.
   static func itemPage(_ route: OmnigentDesktop.DeepLinkRoute, in session: ServerSession)
     -> SidebarDestination?
   {

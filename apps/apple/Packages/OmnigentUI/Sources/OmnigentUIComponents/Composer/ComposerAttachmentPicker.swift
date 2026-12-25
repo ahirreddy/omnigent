@@ -74,6 +74,7 @@ extension ComposerAttachmentPickerPresenter {
 
     override init(frame: CGRect) {
       super.init(frame: frame)
+      hitTestBehavior = .ignoreAll
       attachmentDidChange = { [weak self] attached in if attached { self?.schedule() } }
     }
 
@@ -92,10 +93,6 @@ extension ComposerAttachmentPickerPresenter {
     func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
       finishPhotos(picker, providers: results.map(\.itemProvider))
     }
-
-    #if os(macOS)
-      override func hitTest(_ point: NSPoint) -> NSView? { nil }
-    #endif
   }
 }
 

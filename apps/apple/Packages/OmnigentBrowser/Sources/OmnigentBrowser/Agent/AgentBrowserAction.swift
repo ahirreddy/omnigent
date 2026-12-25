@@ -2,26 +2,18 @@ public import Foundation
 
 /// A JSON value: action arguments as the server sent them, and result data as it expects them.
 nonisolated public enum AgentJSONValue: Sendable, Hashable, Codable {
-  /// `null`.
   case null
-  /// A boolean.
   case bool(Bool)
-  /// A number.
   case number(Double)
-  /// A string.
   case string(String)
-  /// An array.
   case array([Self])
-  /// An object.
   case object([String: Self])
-
   /// Decodes any JSON value.
   public init(from decoder: any Decoder) throws {
     let container = try decoder.singleValueContainer()
     if container.decodeNil() {
       self = .null
     } else if let bool = try? container.decode(Bool.self) {
-      // `try?` probes the JSON type; a mismatch is not an error, the next type is tried.
       self = .bool(bool)
     } else if let number = try? container.decode(Double.self) {
       self = .number(number)
@@ -33,7 +25,6 @@ nonisolated public enum AgentJSONValue: Sendable, Hashable, Codable {
       self = .object(try container.decode([String: Self].self))
     }
   }
-
   /// Encodes the value.
   public func encode(to encoder: any Encoder) throws {
     var container = encoder.singleValueContainer()
@@ -46,19 +37,10 @@ nonisolated public enum AgentJSONValue: Sendable, Hashable, Codable {
     case .object(let value): try container.encode(value)
     }
   }
-
   /// The string, if this is one.
-  public var stringValue: String? {
-    if case .string(let value) = self { return value }
-    return nil
-  }
-
+  public var stringValue: String? { if case .string(let value) = self { value } else { nil } }
   /// The number, if this is one.
-  public var numberValue: Double? {
-    if case .number(let value) = self { return value }
-    return nil
-  }
-
+  public var numberValue: Double? { if case .number(let value) = self { value } else { nil } }
   /// A script result as JSON. `undefined`, `NaN` and infinities become `null`.
   public init(_ value: BrowserScriptValue) {
     switch value {
@@ -87,23 +69,18 @@ nonisolated public struct AgentBrowserActionRequest: Sendable, Hashable {
   public let args: [String: AgentJSONValue]
   /// The session whose stream delivered the event; it owns the action.
   public let conversationID: String
-
   /// Creates a request.
   public init(
     actionID: String, action: String, args: [String: AgentJSONValue], conversationID: String
   ) {
-    self.actionID = actionID
-    self.action = action
-    self.args = args
-    self.conversationID = conversationID
+    (self.actionID, self.action, self.args, self.conversationID) = (
+      actionID, action, args, conversationID
+    )
   }
-
   /// Decodes a raw `browser.action_request` event payload into a request value.
   public init(eventJSON: Data, conversationID: String) throws(BrowserError) {
     let event: ActionRequestEvent
-    do {
-      event = try JSONDecoder().decode(ActionRequestEvent.self, from: eventJSON)
-    } catch {
+    do { event = try JSONDecoder().decode(ActionRequestEvent.self, from: eventJSON) } catch {
       throw .agentActionFailed("Malformed browser.action_request event: \(error)")
     }
     if let type = event.type, type != "browser.action_request" {
@@ -123,14 +100,12 @@ nonisolated private struct ActionRequestEvent: Decodable {
   let actionID: String
   let action: String
   let args: [String: AgentJSONValue]
-
   enum CodingKeys: String, CodingKey {
     case type
     case actionID = "action_id"
     case action
     case args
   }
-
   init(from decoder: any Decoder) throws {
     let container = try decoder.container(keyedBy: CodingKeys.self)
     type = try container.decodeIfPresent(String.self, forKey: .type)
@@ -150,34 +125,21 @@ nonisolated public struct AgentBrowserActionResult: Sendable, Hashable, Encodabl
   public let data: [String: AgentJSONValue]
   /// `screenshot` only: "data:image/png;base64,...".
   public let dataURL: String?
-
   enum CodingKeys: String, CodingKey {
     case ok
     case error
     case data
     case dataURL = "data_url"
   }
-
   /// Creates a result.
   public init(
     ok: Bool, error: String? = nil, data: [String: AgentJSONValue] = [:], dataURL: String? = nil
-  ) {
-    self.ok = ok
-    self.error = error
-    self.data = data
-    self.dataURL = dataURL
-  }
-
+  ) { (self.ok, self.error, self.data, self.dataURL) = (ok, error, data, dataURL) }
   /// A success, with optional data.
-  public static func success(_ data: [String: AgentJSONValue] = [:], dataURL: String? = nil)
-    -> Self
-  {
-    Self(ok: true, data: data, dataURL: dataURL)
-  }
-
+  public static func success(_ data: [String: AgentJSONValue] = [:], dataURL: String? = nil) -> Self
+  { Self(ok: true, data: data, dataURL: dataURL) }
   /// A failure.
   public static func failure(_ message: String) -> Self { Self(ok: false, error: message) }
-
   /// Omits absent keys, as the Electron relay does.
   public func encode(to encoder: any Encoder) throws {
     var container = encoder.container(keyedBy: CodingKeys.self)
@@ -186,23 +148,18 @@ nonisolated public struct AgentBrowserActionResult: Sendable, Hashable, Encodabl
     if !data.isEmpty { try container.encode(data, forKey: .data) }
     try container.encodeIfPresent(dataURL, forKey: .dataURL)
   }
-
   /// The JSON body to post.
   public func jsonData() throws(BrowserError) -> Data {
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-    do {
-      return try encoder.encode(self)
-    } catch {
+    do { return try encoder.encode(self) } catch {
       throw .agentActionFailed("Encoding the action result failed: \(error)")
     }
   }
-
   func merging(_ extra: [String: AgentJSONValue]) -> Self {
-    guard !extra.isEmpty else { return self }
-    var merged = data
-    merged.merge(extra) { _, new in new }
-    return Self(ok: ok, error: error, data: merged, dataURL: dataURL)
+    extra.isEmpty
+      ? self
+      : Self(ok: ok, error: error, data: data.merging(extra) { _, new in new }, dataURL: dataURL)
   }
 }
 
@@ -220,9 +177,10 @@ nonisolated enum AdvancedBrowserAction: Sendable, Hashable {
   }
   enum Direction: String {
     case upwards = "up"
-    case down, left, right
+    case down
+    case left
+    case right
   }
-
   case history(History)
   case tabs(Tabs)
   case click(AgentElementTarget, BrowserAgentButton, count: Int)
@@ -232,17 +190,15 @@ nonisolated enum AdvancedBrowserAction: Sendable, Hashable {
   case press(BrowserAgentKey, BrowserAgentModifiers, AgentElementTarget?)
   case select(AgentElementTarget, values: [String])
   case check(AgentElementTarget, checked: Bool)
-
   typealias Args = AgentAction.Args
   typealias Parser = @Sendable (Args) throws(BrowserError) -> Self
-
   static func parse(action: String, args: Args) throws(BrowserError) -> Self? {
     if let history = History(rawValue: action) {
-      try validate(args, allowed: [])
+      try AgentAction.validate(args, allowed: [])
       return .history(history)
     }
     if action == "click" && (args["button"] != nil || args["double_click"] != nil) {
-      try validate(args, allowed: AgentAction.targetKeys + ["button", "double_click"])
+      try AgentAction.validate(args, allowed: AgentAction.targetKeys + ["button", "double_click"])
       let name = try AgentAction.string(args, "button", maxLength: 6, required: false) ?? "left"
       guard let button = BrowserAgentButton(rawValue: name) else {
         throw .agentActionFailed("button must be left, right or middle.")
@@ -253,17 +209,14 @@ nonisolated enum AdvancedBrowserAction: Sendable, Hashable {
     }
     if action == "scroll", args["direction"] == nil && args["amount"] == nil { return nil }
     guard let entry = grammar[action] else { return nil }
-    try validate(args, allowed: entry.0)
+    try AgentAction.validate(args, allowed: entry.0)
     return try entry.1(args)
   }
-
   private static let grammar: [String: ([String], Parser)] = [
     "tabs": (["action", "tab_id", "url"], tabsAction),
     "hover": (
       AgentAction.targetKeys,
-      { args throws(BrowserError) in
-        .hover(try AgentAction.requiredTarget(args))
-      }
+      { args throws(BrowserError) in .hover(try AgentAction.requiredTarget(args)) }
     ),
     "drag": (
       ["start_ref", "start_selector", "end_ref", "end_selector", "snapshot_id"], dragAction
@@ -279,13 +232,6 @@ nonisolated enum AdvancedBrowserAction: Sendable, Hashable {
       }
     ),
   ]
-
-  private static func validate(_ args: Args, allowed: [String]) throws(BrowserError) {
-    if let unknown = args.keys.sorted().first(where: { !allowed.contains($0) }) {
-      throw .agentActionFailed("Unsupported browser action argument \(unknown).")
-    }
-  }
-
   private static func flag(_ args: Args, _ key: String, default fallback: Bool) throws(BrowserError)
     -> Bool
   {
@@ -295,7 +241,6 @@ nonisolated enum AdvancedBrowserAction: Sendable, Hashable {
     }
     return enabled
   }
-
   private static func tabsAction(_ args: Args) throws(BrowserError) -> Self {
     let id = try AgentAction.string(args, "tab_id", maxLength: 256, required: false)
     switch args["action"]?.stringValue {
@@ -310,18 +255,16 @@ nonisolated enum AdvancedBrowserAction: Sendable, Hashable {
     default: throw .agentActionFailed("action must be list, new, select or close.")
     }
   }
-
   private static func dragAction(_ args: Args) throws(BrowserError) -> Self {
     func target(_ prefix: String) throws(BrowserError) -> AgentElementTarget {
       var fields: Args = [:]
-      fields["ref"] = args[prefix + "ref"]
-      fields["selector"] = args[prefix + "selector"]
-      fields["snapshot_id"] = args["snapshot_id"]
+      (fields["ref"], fields["selector"], fields["snapshot_id"]) = (
+        args[prefix + "ref"], args[prefix + "selector"], args["snapshot_id"]
+      )
       return try AgentAction.requiredTarget(fields)
     }
     return .drag(try target("start_"), try target("end_"))
   }
-
   private static func keyAction(_ args: Args) throws(BrowserError) -> Self {
     let combo = try AgentAction.string(args, "key", maxLength: 64, required: true) ?? ""
     var parts = combo.components(separatedBy: "+")
@@ -335,7 +278,6 @@ nonisolated enum AdvancedBrowserAction: Sendable, Hashable {
     else { throw .agentActionFailed("Unknown key combination \(combo).") }
     return .press(key, modifiers, try AgentAction.target(args))
   }
-
   private static func scrollAction(_ args: Args) throws(BrowserError) -> Self {
     guard let raw = args["direction"]?.stringValue, let direction = Direction(rawValue: raw) else {
       throw .agentActionFailed("direction must be up, down, left or right.")
@@ -349,7 +291,6 @@ nonisolated enum AdvancedBrowserAction: Sendable, Hashable {
     }
     return .scroll(try AgentAction.target(args), direction, amount: amount)
   }
-
   private static func selectAction(_ args: Args) throws(BrowserError) -> Self {
     guard case .array(let items) = args["values"], (1...100).contains(items.count) else {
       throw .agentActionFailed("values must contain between 1 and 100 options.")
@@ -374,24 +315,16 @@ nonisolated enum AgentBrowserScripts {
   static func literal(_ value: String) throws(BrowserError) -> String {
     try jsonText(value, of: "a script's text")
   }
-
   static func jsonText(_ value: some Encodable, of subject: String) throws(BrowserError) -> String {
     let data: Data
-    do {
-      data = try JSONEncoder().encode(value)
-    } catch {
+    do { data = try JSONEncoder().encode(value) } catch {
       throw .storageFailed("Encoding \(subject) failed: \(error.localizedDescription)")
     }
-    return try utf8Text(data, of: subject)
-  }
-
-  static func utf8Text(_ data: Data, of subject: String) throws(BrowserError) -> String {
     guard let text = String(bytes: data, encoding: .utf8) else {
       throw .storageFailed("Encoding \(subject) did not produce UTF-8.")
     }
     return text
   }
-
   static let snapshot = #"""
     (() => {
       const snapshotId = (crypto && crypto.randomUUID) ? crypto.randomUUID()
@@ -408,10 +341,8 @@ nonisolated enum AgentBrowserScripts {
         table: 'table', tr: 'row', td: 'cell', th: 'columnheader',
         dialog: 'dialog', summary: 'button', details: 'group',
       };
-      const isInteractiveTag = (tag) => tag === 'a' || tag === 'button' || tag === 'input' ||
-        tag === 'textarea' || tag === 'select' || tag === 'label' || tag === 'summary';
-      const isHeading = (tag) => tag && tag.length === 2 && tag[0] === 'h' && tag[1] >= '1' &&
-        tag[1] <= '6';
+      const isInteractiveTag = (tag) => ['a','button','input','textarea','select','label','summary'].includes(tag);
+      const isHeading = (tag) => tag && tag.length === 2 && tag[0] === 'h' && tag[1] >= '1' && tag[1] <= '6';
       function getRole(el) {
         const explicit = el.getAttribute && el.getAttribute('role');
         if (explicit) return explicit;
@@ -420,18 +351,13 @@ nonisolated enum AgentBrowserScripts {
         if (tag === 'input') {
           const t = (el.type || 'text').toLowerCase();
           if (t === 'submit' || t === 'button' || t === 'reset') return 'button';
-          if (t === 'checkbox') return 'checkbox';
-          if (t === 'radio') return 'radio';
+          if (t === 'checkbox' || t === 'radio') return t;
           if (t === 'range') return 'slider';
-          if (t === 'hidden') return null;
-          return 'textbox';
+          return t === 'hidden' ? null : 'textbox';
         }
         if (isHeading(tag)) return 'heading';
         if (TAG_ROLE[tag]) return TAG_ROLE[tag];
-        if (el.hasAttribute && (el.hasAttribute('tabindex') || el.hasAttribute('onclick'))) {
-          return 'generic';
-        }
-        return null;
+        return el.hasAttribute && (el.hasAttribute('tabindex') || el.hasAttribute('onclick')) ? 'generic' : null;
       }
       function getName(el, depth = 0) {
         if (depth > 4) return '';
@@ -442,9 +368,7 @@ nonisolated enum AgentBrowserScripts {
           }
         }
         const tag = el.tagName && el.tagName.toLowerCase();
-        if (tag === 'input' && el.value && el.type !== 'password') {
-          return String(el.value).slice(0, 80);
-        }
+        if (tag === 'input' && el.value && el.type !== 'password') return String(el.value).slice(0, 80);
         let text = '';
         for (const node of el.childNodes) {
           if (node.nodeType === 3) text += node.textContent;
@@ -460,36 +384,27 @@ nonisolated enum AgentBrowserScripts {
       function isVisible(el) {
         if (!el.getBoundingClientRect) return false;
         const style = window.getComputedStyle(el);
-        if (style.display === 'none' || style.visibility === 'hidden') return false;
-        if (style.opacity === '0') return false;
+        if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') return false;
         const rect = el.getBoundingClientRect();
         return rect.width > 0 && rect.height > 0;
       }
       function walk(el, depth) {
-        if (!(el instanceof Element)) return;
-        if (!isVisible(el)) return;
+        if (!(el instanceof Element) || !isVisible(el)) return;
         const role = getRole(el);
         let childDepth = depth;
         if (role !== null && role !== 'generic') {
           const ref = ++nextRef;
           window.__omni_refs__.set(ref, new WeakRef(el));
           const name = getName(el);
-          let line = '  '.repeat(depth) + '- ' + role;
-          if (name) line += ' ' + JSON.stringify(name);
-          line += ' [ref=' + ref + ']';
-          lines.push(line);
+          lines.push('  '.repeat(depth) + '- ' + role + (name ? ' ' + JSON.stringify(name) : '') + ' [ref=' + ref + ']');
           childDepth = depth + 1;
         }
         for (const child of el.children) walk(child, childDepth);
       }
       if (document.body) walk(document.body, 0);
-      return JSON.stringify({
-        snapshot_id: snapshotId, url: window.location.href, title: document.title,
-        tree: lines.join('\n'),
-      });
+      return JSON.stringify({ snapshot_id: snapshotId, url: window.location.href, title: document.title, tree: lines.join('\n') });
     })()
     """#
-
   static func findElement(_ target: AgentElementTarget) throws(BrowserError) -> String {
     switch target {
     case .ref(let ref, let snapshotID):
@@ -497,78 +412,57 @@ nonisolated enum AgentBrowserScripts {
       if let snapshotID {
         let id = try literal(snapshotID)
         idCheck =
-          "if (window.__omni_snapshot_id__ !== \(id)) throw new Error('snapshot ' + "
-          + "\(id) + ' was superseded by ' + (window.__omni_snapshot_id__ || '(none)') "
-          + "+ ' — call browser_snapshot again'); "
+          "if (window.__omni_snapshot_id__ !== \(id)) throw new Error('snapshot ' + \(id)"
+          + " + ' was superseded by ' + (window.__omni_snapshot_id__ || '(none)') + ' — call browser_snapshot again'); "
       }
       return idCheck
-        + "if (!window.__omni_refs__) throw new Error('no snapshot in this page — call "
-        + "browser_snapshot first'); "
-        + "if (!window.__omni_refs__.has(\(ref))) throw new Error('ref ' + \(ref) + ' not in "
-        + "snapshot — call browser_snapshot again'); "
+        + "if (!window.__omni_refs__) throw new Error('no snapshot in this page — call browser_snapshot first'); "
+        + "if (!window.__omni_refs__.has(\(ref))) throw new Error('ref ' + \(ref) + ' not in snapshot — call browser_snapshot again'); "
         + "const el = window.__omni_refs__.get(\(ref)).deref(); "
-        + "if (!el) throw new Error('ref ' + \(ref) + ' was garbage-collected — call "
-        + "browser_snapshot again'); "
+        + "if (!el) throw new Error('ref ' + \(ref) + ' was garbage-collected — call browser_snapshot again'); "
     case .selector(let selector):
       let quoted = try literal(selector)
-      return "const el = document.querySelector(\(quoted)); "
-        + "if (!el) throw new Error('selector not found: ' + \(quoted)); "
+      return
+        "const el = document.querySelector(\(quoted)); if (!el) throw new Error('selector not found: ' + \(quoted)); "
     }
   }
-
   static func guarded(_ body: String) -> String {
-    "(() => { try { \(body) } catch (e) { return JSON.stringify({ error: String(e && "
-      + "e.message || e) }); } })()"
+    "(() => { try { \(body) } catch (e) { return JSON.stringify({ error: String(e && e.message || e) }); } })()"
   }
-
   static func locate(_ target: AgentElementTarget) throws(BrowserError) -> String {
     try guarded(
       findElement(target)
         + "el.scrollIntoView({ block: 'center', inline: 'center' }); "
         + "const r = el.getBoundingClientRect(); const tag = el.tagName.toLowerCase(); "
-        + "const nonText = ['button', 'submit', 'reset', 'checkbox', 'radio', 'file', 'image', "
-        + "'range', 'color', 'hidden']; "
-        + "const editable = el.isContentEditable || tag === 'textarea' || (tag === 'input' && "
-        + "!nonText.includes((el.type || 'text').toLowerCase())); "
-        + "return JSON.stringify({ x: r.x + r.width / 2, y: r.y + r.height / 2, width: r.width, "
-        + "height: r.height, editable, tag, inputType: el.type || null });")
+        + "const nonText = ['button','submit','reset','checkbox','radio','file','image','range','color','hidden']; "
+        + "const editable = el.isContentEditable || tag === 'textarea' || (tag === 'input' && !nonText.includes((el.type || 'text').toLowerCase())); "
+        + "return JSON.stringify({ centerX: r.x + r.width / 2, centerY: r.y + r.height / 2, width: r.width, height: r.height, editable, tag, inputType: el.type || null });"
+    )
   }
-
   static func focusAndSelect(_ target: AgentElementTarget) throws(BrowserError) -> String {
     try guarded(
       findElement(target)
         + "if (document.activeElement !== el && typeof el.focus === 'function') el.focus(); "
-        + "if ((el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') && "
-        + "typeof el.select === 'function') { el.select(); } "
-        + "else if (el.isContentEditable) { const range = document.createRange(); "
-        + "range.selectNodeContents(el); const selection = getSelection(); "
-        + "selection.removeAllRanges(); selection.addRange(range); } "
+        + "if ((el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') && typeof el.select === 'function') { el.select(); } "
+        + "else if (el.isContentEditable) { const range = document.createRange(); range.selectNodeContents(el); const s = getSelection(); s.removeAllRanges(); s.addRange(range); } "
         + "return JSON.stringify({ focused: document.activeElement === el });")
   }
-
   static func focus(_ target: AgentElementTarget) throws(BrowserError) -> String {
     try guarded(
       findElement(target)
-        + "if (typeof el.focus === 'function') el.focus(); "
-        + "return JSON.stringify({ focused: document.activeElement === el });")
+        + "if (typeof el.focus === 'function') el.focus(); return JSON.stringify({ focused: document.activeElement === el });"
+    )
   }
-
   static func value(_ target: AgentElementTarget) throws(BrowserError) -> String {
     try guarded(
       findElement(target)
-        + "const value = ('value' in el) ? String(el.value) : String(el.textContent || ''); "
-        + "return JSON.stringify({ value, hasValue: 'value' in el });")
+        + "const value = ('value' in el) ? String(el.value) : String(el.textContent || ''); return JSON.stringify({ value, hasValue: 'value' in el });"
+    )
   }
-
   static let viewportCenter =
-    "JSON.stringify({ x: window.innerWidth / 2, y: window.innerHeight / 2 })"
-
+    "JSON.stringify({ centerX: window.innerWidth / 2, centerY: window.innerHeight / 2 })"
   static let documentState =
-    "JSON.stringify({ href: location.href, readyState: document.readyState, "
-    + "title: document.title })"
-}
-
-extension AgentBrowserScripts {
+    "JSON.stringify({ href: location.href, readyState: document.readyState, title: document.title })"
   static func dragPoints(from: AgentElementTarget, to: AgentElementTarget) throws(BrowserError)
     -> String
   {
@@ -588,7 +482,6 @@ extension AgentBrowserScripts {
       return JSON.stringify({startX,startY,endX,endY});
       """)
   }
-
   static func dropPoint(_ target: AgentElementTarget) throws(BrowserError) -> String {
     try guarded(
       """
@@ -599,7 +492,6 @@ extension AgentBrowserScripts {
       return JSON.stringify({centerX:x, centerY:y});
       """)
   }
-
   static func setFieldValue(_ target: AgentElementTarget, text: String) throws(BrowserError)
     -> String
   {
@@ -613,7 +505,6 @@ extension AgentBrowserScripts {
         return JSON.stringify({value:el.value,hasValue:true});
         """)
   }
-
   static func select(_ target: AgentElementTarget, values: [String]) throws(BrowserError) -> String
   {
     try guarded(
@@ -632,7 +523,6 @@ extension AgentBrowserScripts {
         return JSON.stringify({selected:[...el.selectedOptions].map(option => option.value)});
         """)
   }
-
   static func checkState(_ target: AgentElementTarget) throws(BrowserError) -> String {
     try guarded(
       findElement(target) + """
@@ -645,16 +535,11 @@ extension AgentBrowserScripts {
           radio: native ? node.type === 'radio' : node.getAttribute('role') === 'radio'});
         """)
   }
-
   static func scrollState(_ target: AgentElementTarget?, direction: AdvancedBrowserAction.Direction)
     throws(BrowserError) -> String
   {
-    let start: String
-    if let target {
-      start = try findElement(target)
-    } else {
-      start = "const el = document.scrollingElement;"
-    }
+    let start =
+      if let target { try findElement(target) } else { "const el = document.scrollingElement;" }
     let vertical = direction == .upwards || direction == .down
     let forward = direction == .right || direction == .down
     return guarded(

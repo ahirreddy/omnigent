@@ -6,47 +6,28 @@ import Foundation
   import QuartzCore
 #endif
 
-/// A collapsed sidebar peeking over the content, as in Arc: resting the pointer on the window's
-/// leading edge reveals it, and moving out of it hides it again. Pinning the sidebar ends the
-/// peek (``reset()``).
-///
-/// The pointer is read as its distance from the leading edge. Each delay is a ``Timer`` the
-/// caller runs while it is pending and reports back, so a later move supersedes it.
 nonisolated struct SidebarPeek: Equatable {
-  /// Where the peek is.
   enum Phase: Equatable {
-    /// Not showing.
     case hidden
-    /// The pointer rests on the edge; the panel shows when the timer with this token fires.
     case revealing(Int)
-    /// Showing over the content.
     case shown
-    /// The pointer left the panel; it hides when the timer with this token fires.
     case hiding(Int)
   }
 
-  /// A delay the caller runs, then reports with ``timerFired(_:)``.
   struct Timer: Equatable {
     let token: Int
     let delay: Duration
   }
 
-  /// How far from the leading edge the pointer reveals the panel.
   static let edgeWidth: CGFloat = 6
-  /// How long the pointer rests on the edge first, so passing over it does not flash the panel.
   static let revealDelay = Duration.milliseconds(120)
-  /// How long the panel stays after the pointer leaves it.
   static let hideDelay = Duration.milliseconds(350)
 
   private(set) var phase: Phase
   private var lastToken = 0
 
-  /// Creates a peek state.
-  init(isShown: Bool = false) {
-    phase = isShown ? .shown : .hidden
-  }
+  init(isShown: Bool = false) { phase = isShown ? .shown : .hidden }
 
-  /// Whether the panel shows.
   var isShown: Bool {
     switch phase {
     case .shown, .hiding: true
@@ -54,7 +35,6 @@ nonisolated struct SidebarPeek: Equatable {
     }
   }
 
-  /// The delay to run now, if one is pending.
   var pendingTimer: Timer? {
     switch phase {
     case .revealing(let token): Timer(token: token, delay: Self.revealDelay)
@@ -63,23 +43,17 @@ nonisolated struct SidebarPeek: Equatable {
     }
   }
 
-  /// Updates peek state when the pointer moves within or leaves the window.
   mutating func pointerMoved(to offset: CGFloat?, panelWidth: CGFloat, isBlocked: Bool) {
     let onEdge = offset.map { $0 <= Self.edgeWidth } ?? false
     let onPanel = offset.map { $0 <= panelWidth } ?? false
     switch phase {
-    case .hidden:
-      if onEdge, !isBlocked { phase = .revealing(nextToken()) }
-    case .revealing:
-      if !onEdge || isBlocked { phase = .hidden }
-    case .shown:
-      if !onPanel, !isBlocked { phase = .hiding(nextToken()) }
-    case .hiding:
-      if onPanel || isBlocked { phase = .shown }
+    case .hidden: if onEdge, !isBlocked { phase = .revealing(nextToken()) }
+    case .revealing: if !onEdge || isBlocked { phase = .hidden }
+    case .shown: if !onPanel, !isBlocked { phase = .hiding(nextToken()) }
+    case .hiding: if onPanel || isBlocked { phase = .shown }
     }
   }
 
-  /// Completes a pending timer from ``pendingTimer`` if its token is still current.
   mutating func timerFired(_ token: Int) {
     switch phase {
     case .revealing(token): phase = .shown
@@ -88,10 +62,7 @@ nonisolated struct SidebarPeek: Equatable {
     }
   }
 
-  /// Ends the peek at once, as when the sidebar is pinned.
-  mutating func reset() {
-    phase = .hidden
-  }
+  mutating func reset() { phase = .hidden }
 
   private mutating func nextToken() -> Int {
     lastToken += 1
@@ -119,7 +90,6 @@ nonisolated struct SidebarPeek: Equatable {
     }
   }
 
-  /// Maintains stable item views while the window changes selection, width or column visibility.
   final class WorkspaceToolbar: NSObject, NSToolbarDelegate {
     typealias ID = NSToolbarItem.Identifier
     private static let sidebar = ID("workspace.sidebar")
@@ -180,7 +150,6 @@ nonisolated struct SidebarPeek: Equatable {
       var hidden: Bool
     }
 
-    /// Reserve the returning sidebar before AppKit decides which toolbar items to fold.
     func prepareForSidebar(span: CGFloat) {
       guard showsStrip else { return }
       let target = TitlebarMetrics.stripWidth(
@@ -349,14 +318,18 @@ nonisolated struct SidebarPeek: Equatable {
     override var fittingSize: NSSize { intrinsicContentSize }
   }
 
-  /// Observes the window edge without intercepting the detail's events.
-  final class LeadingEdgePointerTracker: NSView {
+  final class LeadingEdgePointerTracker: NativeLayoutView {
     var visibility: NativeValue<Bool>?
     var panelWidth: CGFloat = 0
     var peek = SidebarPeek()
     var isRightToLeft = false
     private var area: NSTrackingArea?
     private var delay: Task<Void, Never>?
+
+    override init(frame: CGRect) {
+      super.init(frame: frame)
+      hitTestBehavior = .ignoreAll
+    }
 
     override func updateTrackingAreas() {
       super.updateTrackingAreas()
@@ -368,8 +341,6 @@ nonisolated struct SidebarPeek: Equatable {
       addTrackingArea(area)
       self.area = area
     }
-
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
     override func viewWillMove(toWindow newWindow: NSWindow?) {
       super.viewWillMove(toWindow: newWindow)
@@ -397,9 +368,7 @@ nonisolated struct SidebarPeek: Equatable {
       delay = Task { [weak self] in
         do {
           try await Task.sleep(for: Theme.Timing.pause(timer.delay))
-        } catch {
-          return  // Superseded by another move or detached from the window.
-        }
+        } catch { return }
         guard !Task.isCancelled, let self, peek.pendingTimer == timer else { return }
         delay = nil
         if isBlocked {
@@ -411,21 +380,15 @@ nonisolated struct SidebarPeek: Equatable {
       }
     }
 
-    /// A button is down (a tab, divider or selection drag) or a sheet or modal is up.
     private var isBlocked: Bool {
-      // AppKit declares `window` unowned(unsafe); it is only read here, never retained.
       let hasSheet = unsafe window?.attachedSheet != nil
       return NSEvent.pressedMouseButtons != 0 || hasSheet || NSApp.modalWindow != nil
     }
   }
 
-  /// How the Mac sidebar shows and hides (`omnigent:sidebar-slide`, read at launch).
   enum SidebarSlideMode: String {
-    /// AppKit's animation: the detail column takes a new width, and lays out, every frame.
     case animated
-    /// One layout at the final width, with no motion.
     case instant
-    /// One layout at the final width with a render-server transition between column arrangements.
     case prerendered
 
     static let launchValue = read(.standard)
@@ -439,7 +402,6 @@ nonisolated struct SidebarPeek: Equatable {
   @MainActor
   final class SidebarSlide {
     static let duration: CFTimeInterval = 0.25
-    /// A collapse that takes no time, which AppKit reads from the item's animations.
     static let collapse: CAAnimation = {
       let animation = CABasicAnimation()
       animation.duration = 0
@@ -460,8 +422,6 @@ nonisolated struct SidebarPeek: Equatable {
     private var clipped: [(layer: CALayer, wasMasking: Bool)] = []
     private var clicks: Any?
     private var generation = 0
-    /// The animation group a collapse runs in, and its settings before ``holdAnimationGroup()``;
-    /// kept by the type, so they come back should the slide go before the collapse is laid out.
     private static var heldGroup: HeldGroup?
 
     private struct HeldGroup {
@@ -469,17 +429,14 @@ nonisolated struct SidebarPeek: Equatable {
       let duration: TimeInterval
       let allowsImplicitAnimation: Bool
     }
-    /// Whether a slide is moving now.
     private(set) var isSliding = false
 
-    /// The detail column's frame before the sidebar changes.
     private struct Start {
       let hides: Bool
       let detail: NSRect
       let distance: CGFloat
       let centeredWidth: CGFloat?
 
-      /// A narrow chat is already flush with its gutter. Only move its spare margin.
       func detailOffset(to end: NSRect) -> CGFloat {
         let shift = detail.midX - end.midX
         guard let centeredWidth else { return shift }
@@ -508,7 +465,6 @@ nonisolated struct SidebarPeek: Equatable {
       watch = sidebar.observe(\.isCollapsed, options: options) { [weak self] _, change in
         let isPrior = change.isPrior
         let changed = change.oldValue != change.newValue
-        // AppKit collapses on the main thread.
         MainActor.assumeIsolated {
           if isPrior {
             self?.willSlide()
@@ -521,12 +477,10 @@ nonisolated struct SidebarPeek: Equatable {
       }
     }
 
-    /// Whether `item` collapses in one step, so what is beside it takes one new width.
     nonisolated static func collapsesAtOnce(_ item: NSSplitViewItem) -> Bool {
       (item.animations["collapsed"] as? CAAnimation)?.duration == 0
     }
 
-    /// A session handoff or a divider drag changes the inspector without playing a toggle.
     func setInspectorCollapsed(
       _ collapsed: Bool, animated: Bool, centeredWidth: CGFloat, panel: NSView?, in host: NSView
     ) {
@@ -535,7 +489,6 @@ nonisolated struct SidebarPeek: Equatable {
       guard sidebarItem.isCollapsed != collapsed else { return }
       if animated {
         willSlide(centeredWidth: centeredWidth)
-        // The split removes its column immediately. Keep the live panel above it for the exit.
         if collapsed, start != nil, let panel,
           panel.isDescendant(of: sidebarItem.viewController.view)
         {
@@ -555,12 +508,9 @@ nonisolated struct SidebarPeek: Equatable {
       controller?.splitViewItems.last { $0.behavior == .default && $0 !== sidebarItem }
     }
 
-    /// The sidebar is about to collapse or expand: what the window shows now, where the slide
-    /// starts from.
     private func willSlide(centeredWidth: CGFloat? = nil) {
       let distance = isInspector ? remainingInspectorTravel() : 1
       finish()
-      // Animating individual views would lay out the window every frame of the slide.
       if !isInspector {
         Self.holdsAnimations = true
         Self.holdAnimationGroup()
@@ -574,7 +524,6 @@ nonisolated struct SidebarPeek: Equatable {
         hides: !sidebar.isCollapsed, detail: detail.convert(detail.bounds, to: nil),
         distance: distance, centeredWidth: centeredWidth)
       guard !isInspector else { return }
-      // Capture the old composition on the render server before AppKit changes the model layers.
       let titlebar = Self.titlebar(in: window)?.layer
       for layer in [controller.splitView.layer, titlebar].compactMap({ $0 }) {
         let transition = CATransition()
@@ -586,7 +535,6 @@ nonisolated struct SidebarPeek: Equatable {
       }
     }
 
-    /// Reversing a toggle travels only as far as the previous animation has gone.
     private func remainingInspectorTravel() -> CGFloat {
       if let start { return 1 - start.distance }
       guard isSliding, let view = outgoingInspector ?? sidebarItem?.viewController.view,
@@ -598,8 +546,6 @@ nonisolated struct SidebarPeek: Equatable {
       return outgoingInspector == nil ? 1 - hidden : hidden
     }
 
-    /// The sidebar collapsed or expanded, in no time. Once the window is laid out at its new
-    /// widths, before that frame is drawn, the columns start moving.
     private func didSlide() {
       let revision = generation
       let inspector = isInspector
@@ -611,7 +557,6 @@ nonisolated struct SidebarPeek: Equatable {
       }
     }
 
-    /// The collapse is laid out: animations run again as they did.
     private static func settle() {
       holdsAnimations = false
       if let held = heldGroup {
@@ -621,9 +566,6 @@ nonisolated struct SidebarPeek: Equatable {
       heldGroup = nil
     }
 
-    /// AppKit's toggle collapses inside an animation group that animates every frame changed
-    /// in it: the toolbar's items and the hosting views would lay out again at every frame. At
-    /// no duration the window takes its new layout at once.
     private static func holdAnimationGroup() {
       let group = NSAnimationContext.current
       if heldGroup == nil {
@@ -635,7 +577,6 @@ nonisolated struct SidebarPeek: Equatable {
       group.allowsImplicitAnimation = false
     }
 
-    /// Layout changes stay unanimated inside a sidebar collapse.
     static var holdsAnimations = false
 
     private func animate() {
@@ -666,9 +607,7 @@ nonisolated struct SidebarPeek: Equatable {
         }
       }
       CATransaction.setCompletionBlock(ends)
-      // Should the animations go without completing, the clicks come back all the same.
       MainRunLoop.perform(after: duration + 0.25, ends)
-      // Let the conversation cross the final divider position while the panel is moving.
       if isInspector { clip(split.layer) }
       if let parent = unsafe detail.superview, !isInspector || parent !== split {
         clip(parent.layer, toBounds: !isInspector)
@@ -689,7 +628,6 @@ nonisolated struct SidebarPeek: Equatable {
   }
 
   extension SidebarSlide {
-    /// Moves `layer` sideways from `from` points to `to`, on top of where its view lays it.
     private func slide(
       _ layer: CALayer, from: CGFloat, to: CGFloat = 0, duration: CFTimeInterval,
       timing: CAMediaTimingFunction
@@ -711,7 +649,6 @@ nonisolated struct SidebarPeek: Equatable {
       layer.masksToBounds = toBounds
     }
 
-    /// Only block clicks on moving controls. The toolbar can reverse the inspector slide.
     private func holdClicks(in window: NSWindow, inside area: NSRect?) {
       guard clicks == nil else { return }
       let mask: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown, .otherMouseDown]
@@ -724,7 +661,6 @@ nonisolated struct SidebarPeek: Equatable {
       }
     }
 
-    /// Removes presentation animations and restores input at the final column positions.
     func finish() {
       start = nil
       generation += 1
@@ -741,13 +677,10 @@ nonisolated struct SidebarPeek: Equatable {
       isSliding = false
       panel?.removeFromSuperview()
     }
-
   }
 
   extension SidebarSlide {
-    /// The nearest split view controller whose split view holds `view`.
     static func controller(holding view: NSView) -> NSSplitViewController? {
-      // AppKit declares `superview` unowned(unsafe); the chain is only walked here.
       var ancestor = unsafe view.superview
       while let current = ancestor {
         if let split = current as? NSSplitView,
@@ -760,16 +693,12 @@ nonisolated struct SidebarPeek: Equatable {
       return nil
     }
 
-    /// The view holding the titlebar's controls and toolbar: the traffic lights' ancestor as
-    /// wide as the window.
     static func titlebar(in window: NSWindow) -> NSView? {
-      // AppKit declares `superview` unowned(unsafe); the chain is only walked here.
       var view = unsafe window.standardWindowButton(.closeButton)?.superview
       while let current = view, current.frame.width < window.frame.width - 1 {
         view = unsafe current.superview
       }
       return view
     }
-
   }
 #endif

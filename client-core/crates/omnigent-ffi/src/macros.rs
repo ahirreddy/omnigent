@@ -1,11 +1,21 @@
 //! Crate-internal macros and conversion helpers for the `UniFFI` surface.
 
+use std::collections::BTreeMap;
+
 pub(crate) fn map_vec<T, U: From<T>>(items: Vec<T>) -> Vec<U> {
     items.into_iter().map(Into::into).collect()
 }
 
 pub(crate) fn map_opt<T, U: From<T>>(value: Option<T>) -> Option<U> {
     value.map(Into::into)
+}
+
+pub(crate) fn to_entries<K, V, E>(map: BTreeMap<K, V>, f: impl Fn(K, V) -> E) -> Vec<E> {
+    map.into_iter().map(|(k, v)| f(k, v)).collect()
+}
+
+pub(crate) fn from_entries<K: Ord, V, E>(items: Vec<E>, f: impl Fn(E) -> (K, V)) -> BTreeMap<K, V> {
+    items.into_iter().map(f).collect()
 }
 
 macro_rules! debug_name {
@@ -46,6 +56,28 @@ macro_rules! ffi_records {
     };
 }
 pub(crate) use ffi_records;
+
+macro_rules! ffi_enums {
+    (@one $(#[$meta:meta])* [ $( $d:path ),* $(,)? ] pub enum $Name:ident { $($body:tt)* }) => {
+        $(#[$meta])*
+        #[derive(Debug, $( $d, )* uniffi::Enum)]
+        #[allow(missing_docs, reason = "variants mirror the core or wire contract")]
+        pub enum $Name { $($body)* }
+    };
+    (@one $(#[$meta:meta])* pub enum $Name:ident { $($body:tt)* }) => {
+        $(#[$meta])*
+        #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+        #[allow(missing_docs, reason = "variants mirror the core or wire contract")]
+        pub enum $Name { $($body)* }
+    };
+    ($(
+        $(#[$meta:meta])* $( [ $( $d:path ),* $(,)? ] )?
+        pub enum $Name:ident { $($body:tt)* }
+    )+) => {
+        $($crate::macros::ffi_enums!(@one $(#[$meta])* $( [ $( $d ),* ] )? pub enum $Name { $($body)* });)+
+    };
+}
+pub(crate) use ffi_enums;
 
 macro_rules! map_struct {
     (
@@ -172,20 +204,16 @@ pub(crate) use mirror_enum;
 
 macro_rules! export_fns {
     () => {};
-    ($(#[$meta:meta])* const fn $name:ident ( $($arg:ident : $ty:ty),* $(,)? ) -> $ret:ty => $body:expr; $($rest:tt)*) => {
+    ($(#[$meta:meta])* const fn $name:ident($($arg:ident : $ty:ty),* $(,)?) -> $ret:ty => $body:expr; $($rest:tt)*) => {
         $(#[$meta])* #[uniffi::export] pub const fn $name($($arg: $ty),*) -> $ret { $body }
         $crate::macros::export_fns! { $($rest)* }
     };
-    ($(#[$meta:meta])* fn $name:ident ( $($arg:ident : $ty:ty),* $(,)? ) -> Result<$ok:ty, $err:ty> => $body:expr; $($rest:tt)*) => {
-        $(#[$meta])*
-        ///
-        /// # Errors
-        ///
-        /// Returns an error when the input or operation fails.
+    ($(#[$meta:meta])* fn $name:ident($($arg:ident : $ty:ty),* $(,)?) -> Result<$ok:ty, $err:ty> => $body:expr; $($rest:tt)*) => {
+        $(#[$meta])* #[doc = "\n# Errors\n\nReturns an error when the input or operation fails."]
         #[uniffi::export] pub fn $name($($arg: $ty),*) -> Result<$ok, $err> { $body }
         $crate::macros::export_fns! { $($rest)* }
     };
-    ($(#[$meta:meta])* fn $name:ident ( $($arg:ident : $ty:ty),* $(,)? ) -> $ret:ty => $body:expr; $($rest:tt)*) => {
+    ($(#[$meta:meta])* fn $name:ident($($arg:ident : $ty:ty),* $(,)?) -> $ret:ty => $body:expr; $($rest:tt)*) => {
         $(#[$meta])* #[uniffi::export] pub fn $name($($arg: $ty),*) -> $ret { $body }
         $crate::macros::export_fns! { $($rest)* }
     };
@@ -210,180 +238,127 @@ macro_rules! session_methods {
     (@finish ($res:expr) err($err:expr) into) => { $res.map(Into::into).map_err($err) };
     (@finish ($res:expr) err($err:expr) vec) => { $res.map($crate::macros::map_vec).map_err($err) };
     (@finish ($res:expr) err($err:expr) opt) => { $res.map($crate::macros::map_opt).map_err($err) };
-    (@munch [ $( $out:tt )* ]) => {
-        #[uniffi::export]
-        impl ClientCore { $( $out )* }
-    };
-    (@munch [ $( $out:tt )* ]
-        $(#[$meta:meta])* fwd $name:ident $( = $target:ident )? ( $($arg:ident : $ty:ty $( = $pass:ident )?),* $(,)? ) -> $ret:ty => publish $( $mode:ident )?;
-        $( $rest:tt )*
-    ) => {
-        $crate::macros::session_methods!(@munch [
-            $( $out )*
-            $(#[$meta])*
-            ///
-            /// # Errors
-            ///
-            /// Returns [`crate::errors::CoreError`] when the request fails.
-            pub async fn $name(&self, $($arg: $ty),*) -> Result<$ret, crate::errors::CoreError> {
-                let result = $crate::macros::session_methods!(@call self $name $( $target )? (
-                    $( $crate::macros::session_methods!(@pass $arg $( $pass )?) ),*
-                )).await;
+    (@munch [$($out:tt)*]) => { #[uniffi::export] impl ClientCore { $($out)* } };
+    (@munch [$($out:tt)*] $(#[$m:meta])* fwd $n:ident $(= $t:ident)? ($($a:ident : $ty:ty $(= $p:ident)?),* $(,)?) -> $r:ty => publish $($mode:ident)?; $($rest:tt)*) => {
+        $crate::macros::session_methods!(@munch [$($out)* $(#[$m])* #[doc = "\n# Errors\n\nReturns [`crate::errors::CoreError`] when the request fails."]
+            pub async fn $n(&self, $($a: $ty),*) -> Result<$r, crate::errors::CoreError> {
+                let res = $crate::macros::session_methods!(@call self $n $($t)? ($($crate::macros::session_methods!(@pass $a $($p)?)),*)).await;
                 self.events_published().await;
-                $crate::macros::session_methods!(@finish (result) $( $mode )?)
+                $crate::macros::session_methods!(@finish (res) $($mode)?)
             }
         ] $($rest)*);
     };
-    (@munch [ $( $out:tt )* ]
-        $(#[$meta:meta])* fwd $name:ident $( = $target:ident )? ( $($arg:ident : $ty:ty $( = $pass:ident )?),* $(,)? ) -> $ret:ty => err($err:expr) $( $mode:ident )?;
-        $( $rest:tt )*
-    ) => {
-        $crate::macros::session_methods!(@munch [
-            $( $out )*
-            $(#[$meta])*
-            ///
-            /// # Errors
-            ///
-            /// Returns [`crate::errors::CoreError`] when the request fails.
-            pub async fn $name(&self, $($arg: $ty),*) -> Result<$ret, crate::errors::CoreError> {
-                let result = $crate::macros::session_methods!(@call self $name $( $target )? (
-                    $( $crate::macros::session_methods!(@pass $arg $( $pass )?) ),*
-                )).await;
-                $crate::macros::session_methods!(@finish (result) err($err) $( $mode )?)
+    (@munch [$($out:tt)*] $(#[$m:meta])* fwd $n:ident $(= $t:ident)? ($($a:ident : $ty:ty $(= $p:ident)?),* $(,)?) -> $r:ty => err($e:expr) $($mode:ident)?; $($rest:tt)*) => {
+        $crate::macros::session_methods!(@munch [$($out)* $(#[$m])* #[doc = "\n# Errors\n\nReturns [`crate::errors::CoreError`] when the request fails."]
+            pub async fn $n(&self, $($a: $ty),*) -> Result<$r, crate::errors::CoreError> {
+                let res = $crate::macros::session_methods!(@call self $n $($t)? ($($crate::macros::session_methods!(@pass $a $($p)?)),*)).await;
+                $crate::macros::session_methods!(@finish (res) err($e) $($mode)?)
             }
         ] $($rest)*);
     };
-    (@munch [ $( $out:tt )* ]
-        $(#[$meta:meta])* fwd $name:ident $( = $target:ident )? ( $($arg:ident : $ty:ty $( = $pass:ident )?),* $(,)? ) -> $ret:ty $( => $mode:ident )?;
-        $( $rest:tt )*
-    ) => {
-        $crate::macros::session_methods!(@munch [
-            $( $out )*
-            $(#[$meta])*
-            ///
-            /// # Errors
-            ///
-            /// Returns [`crate::errors::CoreError`] when the request fails.
-            pub async fn $name(&self, $($arg: $ty),*) -> Result<$ret, crate::errors::CoreError> {
-                let result = $crate::macros::session_methods!(@call self $name $( $target )? (
-                    $( $crate::macros::session_methods!(@pass $arg $( $pass )?) ),*
-                )).await;
-                $crate::macros::session_methods!(@finish (result) $( $mode )?)
+    (@munch [$($out:tt)*] $(#[$m:meta])* fwd $n:ident $(= $t:ident)? ($($a:ident : $ty:ty $(= $p:ident)?),* $(,)?) -> $r:ty $(=> $mode:ident)?; $($rest:tt)*) => {
+        $crate::macros::session_methods!(@munch [$($out)* $(#[$m])* #[doc = "\n# Errors\n\nReturns [`crate::errors::CoreError`] when the request fails."]
+            pub async fn $n(&self, $($a: $ty),*) -> Result<$r, crate::errors::CoreError> {
+                let res = $crate::macros::session_methods!(@call self $n $($t)? ($($crate::macros::session_methods!(@pass $a $($p)?)),*)).await;
+                $crate::macros::session_methods!(@finish (res) $($mode)?)
             }
         ] $($rest)*);
     };
-    (@munch [ $( $out:tt )* ]
-        $(#[$meta:meta])* post $name:ident ( $($arg:ident : $ty:ty),* $(,)? ) => $msg:expr;
-        $( $rest:tt )*
-    ) => {
-        $crate::macros::session_methods!(@munch [
-            $( $out )*
-            $(#[$meta])*
-            pub fn $name(&self, $($arg: $ty),*) { self.inner.post($msg); }
-        ] $( $rest )*);
+    (@munch [$($out:tt)*] $(#[$m:meta])* post $n:ident($($a:ident : $ty:ty),* $(,)?) => $msg:expr; $($rest:tt)*) => {
+        $crate::macros::session_methods!(@munch [$($out)* $(#[$m])* pub fn $n(&self, $($a: $ty),*) { self.inner.post($msg); }] $($rest)*);
     };
-    (@munch [ $( $out:tt )* ]
-        $(#[$meta:meta])* async fn $name:ident( $($arg:ident : $ty:ty),* $(,)? ) -> $ret:ty => raw |$this:ident| $body:expr;
-        $( $rest:tt )*
-    ) => {
-        $crate::macros::session_methods!(@munch [
-            $( $out )*
-            $(#[$meta])*
-            ///
-            /// # Errors
-            ///
-            /// Returns [`crate::errors::CoreError`] when the request fails.
-            pub async fn $name(&self, $($arg: $ty),*) -> Result<$ret, crate::errors::CoreError> {
-                let $this = self;
-                $body
-            }
-        ] $( $rest )*);
+    (@munch [$($out:tt)*] $(#[$m:meta])* async fn $n:ident($($a:ident : $ty:ty),* $(,)?) -> Result<$r:ty, $e:ty> => raw |$this:ident| $b:expr; $($rest:tt)*) => {
+        $crate::macros::session_methods!(@munch [$($out)* $(#[$m])* #[doc = "\n# Errors\n\nReturns an error when the request fails."]
+            pub async fn $n(&self, $($a: $ty),*) -> Result<$r, $e> { let $this = self; $b }
+        ] $($rest)*);
     };
-    (@munch [ $( $out:tt )* ]
-        $(#[$meta:meta])* async fn $name:ident( $($arg:ident : $ty:ty),* $(,)? ) -> $ret:ty => publish $( $mode:ident )? |$this:ident, $s:ident| $body:expr;
-        $( $rest:tt )*
-    ) => {
-        $crate::macros::session_methods!(@munch [
-            $( $out )*
-            $(#[$meta])*
-            ///
-            /// # Errors
-            ///
-            /// Returns [`crate::errors::CoreError`] when the request fails.
-            pub async fn $name(&self, $($arg: $ty),*) -> Result<$ret, crate::errors::CoreError> {
+    (@munch [$($out:tt)*] $(#[$m:meta])* async fn $n:ident($($a:ident : $ty:ty),* $(,)?) -> plain $r:ty => raw |$this:ident| $b:expr; $($rest:tt)*) => {
+        $crate::macros::session_methods!(@munch [$($out)* $(#[$m])*
+            pub async fn $n(&self, $($a: $ty),*) -> $r { let $this = self; $b }
+        ] $($rest)*);
+    };
+    (@munch [$($out:tt)*] $(#[$m:meta])* async fn $n:ident($($a:ident : $ty:ty),* $(,)?) -> $r:ty => raw |$this:ident| $b:expr; $($rest:tt)*) => {
+        $crate::macros::session_methods!(@munch [$($out)* $(#[$m])* #[doc = "\n# Errors\n\nReturns [`crate::errors::CoreError`] when the request fails."]
+            pub async fn $n(&self, $($a: $ty),*) -> Result<$r, crate::errors::CoreError> { let $this = self; $b }
+        ] $($rest)*);
+    };
+    (@munch [$($out:tt)*] $(#[$m:meta])* async fn $n:ident($($a:ident : $ty:ty),* $(,)?) -> $r:ty => publish $($mode:ident)? |$this:ident, $s:ident| $b:expr; $($rest:tt)*) => {
+        $crate::macros::session_methods!(@munch [$($out)* $(#[$m])* #[doc = "\n# Errors\n\nReturns [`crate::errors::CoreError`] when the request fails."]
+            pub async fn $n(&self, $($a: $ty),*) -> Result<$r, crate::errors::CoreError> {
                 let ($this, $s) = (self, self.sessions());
-                let result = $body.await;
+                let res = $b.await;
                 self.events_published().await;
-                $crate::macros::session_methods!(@finish (result) $( $mode )?)
+                $crate::macros::session_methods!(@finish (res) $($mode)?)
             }
-        ] $( $rest )*);
+        ] $($rest)*);
     };
-    (@munch [ $( $out:tt )* ]
-        $(#[$meta:meta])* async fn $name:ident( $($arg:ident : $ty:ty),* $(,)? ) -> $ret:ty => err($err:expr) $( $mode:ident )? |$s:ident| $body:expr;
-        $( $rest:tt )*
-    ) => {
-        $crate::macros::session_methods!(@munch [
-            $( $out )*
-            $(#[$meta])*
-            ///
-            /// # Errors
-            ///
-            /// Returns [`crate::errors::CoreError`] when the request fails.
-            pub async fn $name(&self, $($arg: $ty),*) -> Result<$ret, crate::errors::CoreError> {
+    (@munch [$($out:tt)*] $(#[$m:meta])* async fn $n:ident($($a:ident : $ty:ty),* $(,)?) -> $r:ty => err($e:expr) $($mode:ident)? |$s:ident| $b:expr; $($rest:tt)*) => {
+        $crate::macros::session_methods!(@munch [$($out)* $(#[$m])* #[doc = "\n# Errors\n\nReturns [`crate::errors::CoreError`] when the request fails."]
+            pub async fn $n(&self, $($a: $ty),*) -> Result<$r, crate::errors::CoreError> {
                 let $s = self.sessions();
-                let result = $body.await;
-                $crate::macros::session_methods!(@finish (result) err($err) $( $mode )?)
+                let res = $b.await;
+                $crate::macros::session_methods!(@finish (res) err($e) $($mode)?)
             }
-        ] $( $rest )*);
+        ] $($rest)*);
     };
-    (@munch [ $( $out:tt )* ]
-        $(#[$meta:meta])* async fn $name:ident( $($arg:ident : $ty:ty),* $(,)? ) -> $ret:ty => $( $mode:ident )? |$s:ident| $body:expr;
-        $( $rest:tt )*
-    ) => {
-        $crate::macros::session_methods!(@munch [
-            $( $out )*
-            $(#[$meta])*
-            ///
-            /// # Errors
-            ///
-            /// Returns [`crate::errors::CoreError`] when the request fails.
-            pub async fn $name(&self, $($arg: $ty),*) -> Result<$ret, crate::errors::CoreError> {
+    (@munch [$($out:tt)*] $(#[$m:meta])* async fn $n:ident($($a:ident : $ty:ty),* $(,)?) -> $r:ty => $($mode:ident)? |$s:ident| $b:expr; $($rest:tt)*) => {
+        $crate::macros::session_methods!(@munch [$($out)* $(#[$m])* #[doc = "\n# Errors\n\nReturns [`crate::errors::CoreError`] when the request fails."]
+            pub async fn $n(&self, $($a: $ty),*) -> Result<$r, crate::errors::CoreError> {
                 let $s = self.sessions();
-                let result = $body.await;
-                $crate::macros::session_methods!(@finish (result) $( $mode )?)
+                let res = $b.await;
+                $crate::macros::session_methods!(@finish (res) $($mode)?)
             }
-        ] $( $rest )*);
+        ] $($rest)*);
     };
-    (@munch [ $( $out:tt )* ]
-        $(#[$meta:meta])* fn $name:ident( $($arg:ident : $ty:ty),* $(,)? ) -> Result<$ret:ty> => |$s:ident| $body:expr;
-        $( $rest:tt )*
-    ) => {
-        $crate::macros::session_methods!(@munch [
-            $( $out )*
-            $(#[$meta])*
-            ///
-            /// # Errors
-            ///
-            /// Returns [`crate::errors::CoreError`] when the call fails.
-            pub fn $name(&self, $($arg: $ty),*) -> Result<$ret, crate::errors::CoreError> {
-                let $s = self.sessions();
-                $body.map_err(crate::errors::CoreError::from)
-            }
-        ] $( $rest )*);
+    (@munch [$($out:tt)*] $(#[$m:meta])* fn $n:ident($($a:ident : $ty:ty),* $(,)?) -> Result<$r:ty> => raw |$this:ident| $b:expr; $($rest:tt)*) => {
+        $crate::macros::session_methods!(@munch [$($out)* $(#[$m])* #[doc = "\n# Errors\n\nReturns [`crate::errors::CoreError`] when the call fails."]
+            pub fn $n(&self, $($a: $ty),*) -> Result<$r, crate::errors::CoreError> { let $this = self; $b }
+        ] $($rest)*);
     };
-    (@munch [ $( $out:tt )* ]
-        $(#[$meta:meta])* fn $name:ident( $($arg:ident : $ty:ty),* $(,)? ) -> $ret:ty => |$s:ident| $body:expr;
-        $( $rest:tt )*
-    ) => {
-        $crate::macros::session_methods!(@munch [
-            $( $out )*
-            $(#[$meta])*
-            pub fn $name(&self, $($arg: $ty),*) -> $ret {
-                let $s = self.sessions();
-                $body
-            }
-        ] $( $rest )*);
+    (@munch [$($out:tt)*] $(#[$m:meta])* fn $n:ident($($a:ident : $ty:ty),* $(,)?) -> Result<$r:ty> => |$s:ident| $b:expr; $($rest:tt)*) => {
+        $crate::macros::session_methods!(@munch [$($out)* $(#[$m])* #[doc = "\n# Errors\n\nReturns [`crate::errors::CoreError`] when the call fails."]
+            pub fn $n(&self, $($a: $ty),*) -> Result<$r, crate::errors::CoreError> { let $s = self.sessions(); $b.map_err(crate::errors::CoreError::from) }
+        ] $($rest)*);
     };
-    ( $( $item:tt )* ) => { $crate::macros::session_methods!(@munch [] $( $item )*); };
+    (@munch [$($out:tt)*] $(#[$m:meta])* fn $n:ident($($a:ident : $ty:ty),* $(,)?) -> $r:ty => raw |$this:ident| $b:expr; $($rest:tt)*) => {
+        $crate::macros::session_methods!(@munch [$($out)* $(#[$m])* pub fn $n(&self, $($a: $ty),*) -> $r { let $this = self; $b }] $($rest)*);
+    };
+    (@munch [$($out:tt)*] $(#[$m:meta])* fn $n:ident($($a:ident : $ty:ty),* $(,)?) -> $r:ty => |$s:ident| $b:expr; $($rest:tt)*) => {
+        $crate::macros::session_methods!(@munch [$($out)* $(#[$m])* pub fn $n(&self, $($a: $ty),*) -> $r { let $s = self.sessions(); $b }] $($rest)*);
+    };
+    ($($item:tt)*) => { $crate::macros::session_methods!(@munch [] $($item)*); };
 }
 pub(crate) use session_methods;
+
+macro_rules! export_impl {
+    (@munch $Ty:ident [$($out:tt)*]) => { #[uniffi::export] impl $Ty { $($out)* } };
+    (@munch $Ty:ident [$($out:tt)*] $(#[$m:meta])* new fn $n:ident($($a:ident : $ty:ty),* $(,)?) -> Result<$ok:ty, $e:ty> => $b:expr; $($rest:tt)*) => {
+        $crate::macros::export_impl!(@munch $Ty [$($out)* $(#[$m])* #[doc = "\n# Errors\n\nReturns an error when initialization fails."]
+            #[uniffi::constructor] pub fn $n($($a: $ty),*) -> Result<$ok, $e> { $b }
+        ] $($rest)*);
+    };
+    (@munch $Ty:ident [$($out:tt)*] $(#[$m:meta])* new fn $n:ident($($a:ident : $ty:ty),* $(,)?) -> $r:ty => $b:expr; $($rest:tt)*) => {
+        $crate::macros::export_impl!(@munch $Ty [$($out)* $(#[$m])* #[uniffi::constructor] pub fn $n($($a: $ty),*) -> $r { $b }] $($rest)*);
+    };
+    (@munch $Ty:ident [$($out:tt)*] $(#[$m:meta])* async fn $n:ident($($a:ident : $ty:ty),* $(,)?) -> Result<$ok:ty, $e:ty> => |$this:ident| $b:expr; $($rest:tt)*) => {
+        $crate::macros::export_impl!(@munch $Ty [$($out)* $(#[$m])* #[doc = "\n# Errors\n\nReturns an error when the call fails."]
+            pub async fn $n(&self, $($a: $ty),*) -> Result<$ok, $e> { let $this = self; $b }
+        ] $($rest)*);
+    };
+    (@munch $Ty:ident [$($out:tt)*] $(#[$m:meta])* async fn $n:ident($($a:ident : $ty:ty),* $(,)?) -> $r:ty => |$this:ident| $b:expr; $($rest:tt)*) => {
+        $crate::macros::export_impl!(@munch $Ty [$($out)* $(#[$m])* pub async fn $n(&self, $($a: $ty),*) -> $r { let $this = self; $b }] $($rest)*);
+    };
+    (@munch $Ty:ident [$($out:tt)*] $(#[$m:meta])* const fn $n:ident($($a:ident : $ty:ty),* $(,)?) -> $r:ty => |$this:ident| $b:expr; $($rest:tt)*) => {
+        $crate::macros::export_impl!(@munch $Ty [$($out)* $(#[$m])* pub const fn $n(&self, $($a: $ty),*) -> $r { let $this = self; $b }] $($rest)*);
+    };
+    (@munch $Ty:ident [$($out:tt)*] $(#[$m:meta])* fn $n:ident($($a:ident : $ty:ty),* $(,)?) -> Result<$ok:ty, $e:ty> => |$this:ident| $b:expr; $($rest:tt)*) => {
+        $crate::macros::export_impl!(@munch $Ty [$($out)* $(#[$m])* #[doc = "\n# Errors\n\nReturns an error when the call fails."]
+            pub fn $n(&self, $($a: $ty),*) -> Result<$ok, $e> { let $this = self; $b }
+        ] $($rest)*);
+    };
+    (@munch $Ty:ident [$($out:tt)*] $(#[$m:meta])* fn $n:ident($($a:ident : $ty:ty),* $(,)?) -> $r:ty => |$this:ident| $b:expr; $($rest:tt)*) => {
+        $crate::macros::export_impl!(@munch $Ty [$($out)* $(#[$m])* pub fn $n(&self, $($a: $ty),*) -> $r { let $this = self; $b }] $($rest)*);
+    };
+    ($Ty:ident { $($item:tt)* }) => { $crate::macros::export_impl!(@munch $Ty [] $($item)*); };
+}
+pub(crate) use export_impl;

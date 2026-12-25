@@ -161,59 +161,62 @@ impl MessageCache {
         }
     }
 
+    fn read_decoded<T>(
+        &self,
+        path: String,
+        role: &'static str,
+        failure: impl FnOnce() -> CacheFailureScope,
+        decode: impl FnOnce(&[u8]) -> Result<T, CacheError>,
+    ) -> Result<Option<T>, CacheError> {
+        let Some(bytes) = self.read(&path, role)? else {
+            return Ok(None);
+        };
+        decode(&bytes)
+            .map(Some)
+            .inspect_err(|_| self.discard(path, failure(), role))
+    }
+
     pub(crate) fn read_conversation(
         &self,
         scope: &CacheScope,
         session_id: &str,
     ) -> Result<Option<SavedConversation>, CacheError> {
-        let path = scope.conversation_path(session_id);
-        let Some(bytes) = self.read(&path, cache::CONVERSATION_ROLE)? else {
-            return Ok(None);
-        };
-        cache::decode_conversation(&bytes, session_id)
-            .map(Some)
-            .inspect_err(|_| {
-                self.discard(
-                    path,
-                    CacheFailureScope::Session(session_id.to_owned()),
-                    cache::CONVERSATION_ROLE,
-                );
-            })
+        self.read_decoded(
+            scope.conversation_path(session_id),
+            cache::CONVERSATION_ROLE,
+            || CacheFailureScope::Session(session_id.to_owned()),
+            |bytes| cache::decode_conversation(bytes, session_id),
+        )
     }
 
     pub(crate) fn read_list(
         &self,
         scope: &CacheScope,
     ) -> Result<Option<SavedSessionList>, CacheError> {
-        let path = scope.list_path();
-        let Some(bytes) = self.read(&path, cache::LIST_ROLE)? else {
-            return Ok(None);
-        };
-        cache::decode_list(&bytes).map(Some).inspect_err(|_| {
-            self.discard(path, CacheFailureScope::List, cache::LIST_ROLE);
-        })
+        self.read_decoded(
+            scope.list_path(),
+            cache::LIST_ROLE,
+            || CacheFailureScope::List,
+            cache::decode_list,
+        )
     }
 
     pub(crate) fn read_last_account(&self, server_key: &str) -> Result<Option<String>, CacheError> {
-        let path = cache::last_account_path(server_key);
-        let Some(bytes) = self.read(&path, cache::ACCOUNT_ROLE)? else {
-            return Ok(None);
-        };
-        cache::decode_last_account(&bytes)
-            .map(Some)
-            .inspect_err(|_| {
-                self.discard(path, CacheFailureScope::Connection, cache::ACCOUNT_ROLE);
-            })
+        self.read_decoded(
+            cache::last_account_path(server_key),
+            cache::ACCOUNT_ROLE,
+            || CacheFailureScope::Connection,
+            cache::decode_last_account,
+        )
     }
 
     pub(crate) fn read_endpoint(&self, server_key: &str) -> Result<Option<String>, CacheError> {
-        let path = cache::endpoint_path(server_key);
-        let Some(bytes) = self.read(&path, cache::ENDPOINT_ROLE)? else {
-            return Ok(None);
-        };
-        cache::decode_endpoint(&bytes).map(Some).inspect_err(|_| {
-            self.discard(path, CacheFailureScope::Connection, cache::ENDPOINT_ROLE);
-        })
+        self.read_decoded(
+            cache::endpoint_path(server_key),
+            cache::ENDPOINT_ROLE,
+            || CacheFailureScope::Connection,
+            cache::decode_endpoint,
+        )
     }
 
     pub(crate) fn save_endpoint(&self, server_key: &str, base_url: &str, at_ms: u64) {
@@ -425,6 +428,18 @@ impl Writer {
         self.disk_generation = *generation;
     }
 
+    fn write_encoded(
+        &mut self,
+        path: &str,
+        at_ms: u64,
+        role: &str,
+        scope: CacheFailureScope,
+        encoded: Result<Vec<u8>, CacheError>,
+    ) {
+        let result = encoded.and_then(|bytes| self.write(path, &bytes, at_ms, role).map(|_| ()));
+        self.outcome(scope, result);
+    }
+
     fn handle_locked(&mut self, job: Job) {
         match job {
             Job::Marks { scope, job } => self.handle_marks(&scope, job),
@@ -432,40 +447,34 @@ impl Writer {
                 scope,
                 session_id,
                 saved,
-            } => self.write_conversation(&scope, &session_id, *saved),
-            Job::List { scope, list } => {
-                let result = cache::encode_list(&list).and_then(|bytes| {
-                    self.write(
-                        &scope.list_path(),
-                        &bytes,
-                        list.saved_at_ms,
-                        cache::LIST_ROLE,
-                    )
-                    .map(|_| ())
-                });
-                self.outcome(CacheFailureScope::List, result);
+            } => {
+                self.write_conversation(&scope, &session_id, *saved);
             }
-            Job::LastAccount { scope, at_ms } => {
-                let path = cache::last_account_path(scope.server_key());
-                let result =
-                    cache::encode_last_account(scope.account_key(), at_ms).and_then(|bytes| {
-                        self.write(&path, &bytes, at_ms, cache::ACCOUNT_ROLE)
-                            .map(|_| ())
-                    });
-                self.outcome(CacheFailureScope::Connection, result);
-            }
+            Job::List { scope, list } => self.write_encoded(
+                &scope.list_path(),
+                list.saved_at_ms,
+                cache::LIST_ROLE,
+                CacheFailureScope::List,
+                cache::encode_list(&list),
+            ),
+            Job::LastAccount { scope, at_ms } => self.write_encoded(
+                &cache::last_account_path(scope.server_key()),
+                at_ms,
+                cache::ACCOUNT_ROLE,
+                CacheFailureScope::Connection,
+                cache::encode_last_account(scope.account_key(), at_ms),
+            ),
             Job::Endpoint {
                 server_key,
                 base_url,
                 at_ms,
-            } => {
-                let path = cache::endpoint_path(&server_key);
-                let result = cache::encode_endpoint(&base_url, at_ms).and_then(|bytes| {
-                    self.write(&path, &bytes, at_ms, cache::ENDPOINT_ROLE)
-                        .map(|_| ())
-                });
-                self.outcome(CacheFailureScope::Connection, result);
-            }
+            } => self.write_encoded(
+                &cache::endpoint_path(&server_key),
+                at_ms,
+                cache::ENDPOINT_ROLE,
+                CacheFailureScope::Connection,
+                cache::encode_endpoint(&base_url, at_ms),
+            ),
             Job::Touch {
                 scope,
                 session_id,
@@ -479,8 +488,7 @@ impl Writer {
                 failure,
                 what,
             } => {
-                let result =
-                    remove_file(&self.root.join(path)).map_err(|error| write_error(what, &error));
+                let result = remove_file(&self.root.join(path)).map_err(|e| write_error(what, &e));
                 self.total = None;
                 self.outcome(failure, result);
             }
@@ -491,7 +499,7 @@ impl Writer {
             }
             Job::ForgetServer { server_key } => {
                 let result = remove_dir(&self.root.join(&server_key))
-                    .map_err(|error| write_error("this server's sessions", &error));
+                    .map_err(|e| write_error("this server's sessions", &e));
                 self.total = None;
                 self.outcome(CacheFailureScope::Connection, result);
             }

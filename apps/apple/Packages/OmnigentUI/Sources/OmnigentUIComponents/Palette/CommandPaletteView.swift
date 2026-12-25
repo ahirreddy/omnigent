@@ -7,8 +7,7 @@ import OmnigentPlatform
   import UIKit
 #endif
 
-/// Cross-platform command palette body backed by ``NativeSearchField`` and ``NativeListView``.
-final class CommandPaletteView: NativeLayoutView {
+final class CommandPaletteView: NativeSlot {
   private var surface: PaletteSurface?
   private let searchField = NativeSearchField("", id: "palette-search")
   private let results = PaletteResultsList()
@@ -43,14 +42,7 @@ final class CommandPaletteView: NativeLayoutView {
     resultArea = PaletteResultArea(resultsView: results.view, emptyView: emptyStack)
     super.init(frame: frame)
     configureAccessibility(id: "command-palette", role: .group, isElement: true)
-    #if os(macOS)
-      searchField.searchField.controlSize = .large
-      actions.font = help.font
-      actions.keyEquivalent = "\r"
-      actions.keyEquivalentModifierMask = .command
-    #else
-      actions.titleLabel?.font = help.font
-    #endif
+    configurePlatformControls()
     searchField.onChange = { [weak self] in self?.surface?.onQueryChange($0) }
     searchField.onSubmit = { [weak self] in self?.surface?.onSubmit() }
     searchField.onEscape = { [weak self] in _ = self?.surface?.onEscape() }
@@ -59,8 +51,9 @@ final class CommandPaletteView: NativeLayoutView {
     close.onPress = { [weak self] in self?.surface?.dismiss() }
     actions.onPress = { [weak self] in self?.surface?.showActions?() }
     scope.onSelect = { [weak self] index in
-      guard PaletteScope.allCases.indices.contains(index) else { return }
-      self?.surface?.changeScope(PaletteScope.allCases[index])
+      if PaletteScope.allCases.indices.contains(index) {
+        self?.surface?.changeScope(PaletteScope.allCases[index])
+      }
     }
 
     let inset = Theme.Spacing.large
@@ -75,8 +68,7 @@ final class CommandPaletteView: NativeLayoutView {
     let contextBar = NativeStack(
       .horizontal, spacing: Theme.Spacing.small,
       insets: .init(
-        top: Theme.Spacing.extraSmall, leading: inset,
-        bottom: Theme.Spacing.small, trailing: inset),
+        top: Theme.Spacing.extraSmall, leading: inset, bottom: Theme.Spacing.small, trailing: inset),
       alignment: .center, views: [scope, unavailable])
     contextBar.appendSpace()
     contextBar.append(location)
@@ -92,23 +84,14 @@ final class CommandPaletteView: NativeLayoutView {
     rootStack.append(resultArea, share: 1)
     rootStack.append(NativeRule(.horizontal))
     rootStack.append(footer)
-    addSubview(rootStack)
-    attachmentDidChange = { [weak self] attached in
-      if attached { self?.focusSearchIfNeeded() }
-    }
+    content = rootStack
+    attachmentDidChange = { [weak self] attached in if attached { self?.focusSearchIfNeeded() } }
   }
-
-  override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
-    rootStack.preferredSize(in: limit)
-  }
-
-  override func arrange(in rect: CGRect) { rootStack.place(in: rect) }
 
   func update(_ next: PaletteSurface, environment: NativeViewContext) {
     let previous = surface
     surface = next
     let enabled = environment.isEnabled
-
     if searchField.placeholder != next.placeholder { searchField.placeholder = next.placeholder }
     if searchField.value != next.query { searchField.value = next.query }
     if searchField.isEnabled != enabled { searchField.isEnabled = enabled }
@@ -116,7 +99,6 @@ final class CommandPaletteView: NativeLayoutView {
       needsSearchFocus = true
       focusSearchIfNeeded()
     }
-
     if lastLocale != next.locale {
       lastLocale = next.locale
       back.setTitle(String(localized: "Back", locale: next.locale))
@@ -125,7 +107,6 @@ final class CommandPaletteView: NativeLayoutView {
       actions.setTitle(next.actionsTitle)
       shortcut.value = next.shortcut
     }
-
     if previous == nil || (previous?.back == nil) != (next.back == nil)
       || previous?.locale != next.locale
     {
@@ -150,9 +131,7 @@ final class CommandPaletteView: NativeLayoutView {
       button.isEnabled = enabled
     }
     if scope.isEnabled != enabled { scope.isEnabled = enabled }
-
     results.update(next.list, color: ThemeColor.selection.resolve(in: environment))
-
     if emptyState != next.empty {
       emptyState = next.empty
       emptyStack.isHidden = next.empty == nil
@@ -169,12 +148,7 @@ final class CommandPaletteView: NativeLayoutView {
 
   private func focusSearchIfNeeded() {
     guard needsSearchFocus, isAttachedToWindow else { return }
-    #if os(macOS)
-      let alreadyFocused = searchField.searchField.currentEditor() != nil
-    #else
-      let alreadyFocused = searchField.searchField.isFirstResponder
-    #endif
-    guard !alreadyFocused else {
+    guard !isSearchFocused else {
       needsSearchFocus = false
       return
     }
@@ -188,20 +162,31 @@ final class CommandPaletteView: NativeLayoutView {
   }
 
   #if os(macOS)
+    private var isSearchFocused: Bool { searchField.searchField.currentEditor() != nil }
+
+    private func configurePlatformControls() {
+      searchField.searchField.controlSize = .large
+      actions.font = help.font
+      actions.keyEquivalent = "\r"
+      actions.keyEquivalentModifierMask = .command
+    }
+
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
       if let editor = unsafe window?.firstResponder as? NSTextView, editor.hasMarkedText() {
         return super.performKeyEquivalent(with: event)
       }
       if let input = event.charactersIgnoringModifiers, let surface,
         surface.handle(
-          input,
-          modifiers: event.modifierFlags.intersection([.command, .control, .option, .shift]))
+          input, modifiers: event.modifierFlags.intersection([.command, .control, .option, .shift]))
       {
         return true
       }
       return super.performKeyEquivalent(with: event)
     }
   #else
+    private var isSearchFocused: Bool { searchField.searchField.isFirstResponder }
+    private func configurePlatformControls() { actions.titleLabel?.font = help.font }
+
     override var keyCommands: [UIKeyCommand]? {
       guard let surface else { return nil }
       var shortcuts: [AppShortcut] = [
@@ -254,9 +239,6 @@ private final class PaletteResultArea: NativeLayoutView {
   }
 }
 
-// MARK: - PaletteResultRowView
-
-/// Cross-platform palette result row showing symbol, highlighted title/detail, breadcrumb, and shortcut.
 final class PaletteResultRowView: NativeLayoutView {
   private let icon = NativeIcon(pointSize: 16, tintColor: .primaryLabel)
   private let name = NativeLabel(lines: 0)
@@ -286,15 +268,8 @@ final class PaletteResultRowView: NativeLayoutView {
 
   override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
     let measured = line.preferredSize(in: limit)
-    #if os(iOS)
-      let minimum = Theme.Control.target
-    #else
-      let minimum: CGFloat = 32
-    #endif
-    return CGSize(width: measured.width, height: max(minimum, measured.height))
+    return CGSize(width: measured.width, height: max(32, Theme.Control.target, measured.height))
   }
-
-  override func arrange(in rect: CGRect) { line.place(in: rect) }
 
   func show(
     _ next: PaletteEntry, highlighted: (title: AttributedString, detail: AttributedString),
@@ -322,13 +297,7 @@ final class PaletteResultRowView: NativeLayoutView {
     configureAccessibility(
       id: "palette-result-\(next.id)", label: next.accessibilityLabel, role: .button,
       isElement: true, selected: selected)
-    #if os(iOS)
-      if next.isEnabled {
-        accessibilityTraits.remove(.notEnabled)
-      } else {
-        accessibilityTraits.insert(.notEnabled)
-      }
-    #endif
+    updateEnabledAccessibility(next.isEnabled)
     mark(selected, color: selectionColor)
     entry = next
     invalidateMeasurement()
@@ -340,21 +309,25 @@ final class PaletteResultRowView: NativeLayoutView {
   }
 
   #if os(macOS)
+    private func updateEnabledAccessibility(_ enabled: Bool) {}
     override func accessibilityPerformPress() -> Bool { activate?() ?? false }
   #else
+    private func updateEnabledAccessibility(_ enabled: Bool) {
+      if enabled {
+        accessibilityTraits.remove(.notEnabled)
+      } else {
+        accessibilityTraits.insert(.notEnabled)
+      }
+    }
     override func accessibilityActivate() -> Bool { activate?() ?? false }
   #endif
 }
 
-// MARK: - PaletteStatusRowView
-
-/// Cross-platform palette search status row showing spinner, failure message + Retry, or Show more.
 final class PaletteStatusRowView: NativeLayoutView {
   private let spinner = NativeSpinner(size: .small, spinning: false)
   private let warning = NativeIcon(
     symbol: "exclamationmark.triangle", pointSize: 16, tintColor: .secondaryLabel)
-  private let message = NativeLabel(
-    font: .preferredFont(forTextStyle: .callout), secondary: true)
+  private let message = NativeLabel(font: .preferredFont(forTextStyle: .callout), secondary: true)
   private let detail = NativeLabel(
     font: .preferredFont(forTextStyle: .caption1), secondary: true, lines: 2)
   private let button = NativeButton("", role: .link)
@@ -381,8 +354,6 @@ final class PaletteStatusRowView: NativeLayoutView {
     let measured = line.preferredSize(in: limit)
     return CGSize(width: measured.width, height: max(36, measured.height))
   }
-
-  override func arrange(in rect: CGRect) { line.place(in: rect) }
 
   func show(_ status: PaletteSearchStatus) {
     button.onPress = status.action

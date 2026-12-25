@@ -27,7 +27,7 @@ use serde_json::Value;
 use crate::client::ClientCore;
 use crate::errors::{CoreError, error_kind_map};
 use crate::host::{HttpRequest, MessageSink, TransportError, WebSocketHandle};
-use crate::macros::{export_fns, ffi_records, mirror_enum, session_methods};
+use crate::macros::{export_fns, ffi_enums, ffi_records, mirror_enum, session_methods};
 
 #[path = "remote_browser_driver.rs"]
 pub(crate) mod driver;
@@ -127,88 +127,36 @@ fn mode_of(mode: &wire::AttachMode) -> RemoteBrowserMode {
     }
 }
 
-/// Which connection holds user control relative to this attach.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
-#[allow(
-    missing_docs,
-    reason = "variants mirror remote browser control holder states"
-)]
-pub enum ControlHolder {
-    Nobody,
-    This,
-    Other,
-}
-
-/// Activity state of an agent driving a remote tab.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
-#[allow(missing_docs, reason = "variants mirror remote browser agent activity")]
-pub enum RemoteBrowserAgentActivity {
-    Active,
-    Idle,
-}
-
-/// Whose viewport is currently applied.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
-#[allow(missing_docs, reason = "variants mirror viewport scope")]
-pub enum RemoteViewportScope {
-    Tab,
-    Control,
-}
-
-/// Fatal failure stopping a remote browser attach until restarted.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
-#[allow(missing_docs, reason = "variants mirror core AttachFailure")]
-pub enum RemoteBrowserFailure {
-    AuthenticationRequired {
-        detail: String,
-    },
-    AccessDenied {
-        detail: String,
-        mode: RemoteBrowserMode,
-    },
-    ServerError {
-        reason: String,
-    },
-    WrongReplica,
-    ProtocolUnsupported {
-        detail: String,
-    },
-    ProtocolViolation {
-        code: u16,
-        reason: String,
-    },
-    ReconnectBudgetExhausted {
-        last: CoreError,
-        attempts: u32,
-    },
-    Unrecoverable {
-        error: CoreError,
-    },
-}
-
-/// Remote browser attach connection state.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
-#[allow(missing_docs, reason = "variants mirror core ConnectionState")]
-pub enum RemoteBrowserConnection {
-    Idle,
-    Connecting,
-    Attached {
-        mode: RemoteBrowserMode,
-    },
-    Reconnecting {
-        reason: CoreError,
-        failures: u32,
-        delay_ms: u64,
-    },
-    Closed {
-        reason: RemoteBrowserClosedReason,
-    },
-    Stopped,
-    Failed {
-        failure: RemoteBrowserFailure,
-        message: String,
-        requires_sign_in: bool,
-    },
+ffi_enums! {
+    /// Which connection holds user control relative to this attach.
+    [Clone, Copy, PartialEq, Eq, Hash]
+    pub enum ControlHolder { Nobody, This, Other }
+    /// Activity state of an agent driving a remote tab.
+    [Clone, Copy, PartialEq, Eq, Hash]
+    pub enum RemoteBrowserAgentActivity { Active, Idle }
+    /// Whose viewport is currently applied.
+    [Clone, Copy, PartialEq, Eq, Hash]
+    pub enum RemoteViewportScope { Tab, Control }
+    /// Fatal failure stopping a remote browser attach until restarted.
+    pub enum RemoteBrowserFailure {
+        AuthenticationRequired { detail: String },
+        AccessDenied { detail: String, mode: RemoteBrowserMode },
+        ServerError { reason: String },
+        WrongReplica,
+        ProtocolUnsupported { detail: String },
+        ProtocolViolation { code: u16, reason: String },
+        ReconnectBudgetExhausted { last: CoreError, attempts: u32 },
+        Unrecoverable { error: CoreError },
+    }
+    /// Remote browser attach connection state.
+    pub enum RemoteBrowserConnection {
+        Idle, Connecting,
+        Attached { mode: RemoteBrowserMode },
+        Reconnecting { reason: CoreError, failures: u32, delay_ms: u64 },
+        Closed { reason: RemoteBrowserClosedReason },
+        Stopped,
+        Failed { failure: RemoteBrowserFailure, message: String, requires_sign_in: bool },
+    }
 }
 
 ffi_records! {
@@ -471,14 +419,9 @@ session_methods! {
     /// Lists remote browser tabs for `session_id`.
     fwd list_remote_browsers(session_id: String = r) -> Vec<RemoteBrowserTab> => err(remote_browser_error);
     /// Opens a remote browser tab in `session_id`.
-    fwd create_remote_browser(
-        session_id: String = r,
-        url: Option<String> = d,
-        profile: Option<String> = d,
-    ) -> RemoteBrowserTab => err(remote_browser_error);
+    fwd create_remote_browser(session_id: String = r, url: Option<String> = d, profile: Option<String> = d) -> RemoteBrowserTab => err(remote_browser_error);
     /// Lists browser profiles available on `session_id`'s host.
-    fwd list_remote_browser_profiles(session_id: String = r) -> Vec<RemoteBrowserProfile>
-        => err(remote_browser_error);
+    fwd list_remote_browser_profiles(session_id: String = r) -> Vec<RemoteBrowserProfile> => err(remote_browser_error);
     /// Returns whether the server offers remote browser tabs.
     fwd remote_browsers_offered() -> bool;
     /// Returns the server's preferred remote browser backend.
@@ -486,11 +429,7 @@ session_methods! {
     /// Lists online managed host ids for Sandbox Chrome.
     fwd sandbox_chrome_host_ids(provider: String = r) -> Vec<String>;
     /// Resolves the Sandbox Chrome host for `session_id`.
-    fwd sandbox_chrome_host(
-        session_id: String = r,
-        account_id: String = r,
-        provider: String = r,
-    ) -> Option<String>;
+    fwd sandbox_chrome_host(session_id: String = r, account_id: String = r, provider: String = r) -> Option<String>;
     /// Claims an agent browser action for `session_id`.
     fwd claim_browser_action(session_id: String = r, action_id: String = r) -> BrowserActionClaim;
     /// Configures legacy native browser relay advertisement.
@@ -499,129 +438,34 @@ session_methods! {
     fwd browser_target(session_id: String = r) -> BrowserTarget;
     /// Sets the browser target of `session_id`.
     fwd set_browser_target(session_id: String = r, target: BrowserTarget) -> ();
-}
-
-#[uniffi::export]
-impl ClientCore {
     /// Closes a remote browser tab; returns `false` if already gone.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`CoreError::RemoteBrowser`].
-    pub async fn delete_remote_browser(
-        &self,
-        session_id: String,
-        tab_id: String,
-    ) -> Result<bool, CoreError> {
-        self.sessions()
-            .delete_remote_browser(&session_id, &tab_id)
-            .await
-            .map(|outcome| outcome == core::DeleteOutcome::Deleted)
-            .map_err(remote_browser_error)
-    }
-
+    async fn delete_remote_browser(session_id: String, tab_id: String) -> bool
+        => err(remote_browser_error) |s| async move { s.delete_remote_browser(&session_id, &tab_id).await.map(|o| o == core::DeleteOutcome::Deleted) };
     /// Creates a private Sandbox Chrome attach driver.
-    pub fn sandbox_chrome_attach(
-        &self,
-        session_id: String,
-        transport: Arc<dyn SandboxChromeTransport>,
-        listener: Arc<dyn RemoteBrowserListener>,
-    ) -> Arc<RemoteBrowserDriver> {
-        self.browser_driver(
-            session_id,
-            None,
-            RemoteBrowserMode::Control,
-            None,
-            Some(transport),
-            listener,
-        )
-    }
-
+    fn sandbox_chrome_attach(session_id: String, transport: Arc<dyn SandboxChromeTransport>, listener: Arc<dyn RemoteBrowserListener>) -> Arc<RemoteBrowserDriver> => raw |this|
+        this.browser_driver(session_id, None, RemoteBrowserMode::Control, None, Some(transport), listener);
     /// Creates a session-scoped Chrome attach driver.
-    pub fn chrome_browser_attach(
-        &self,
-        session_id: String,
-        mode: RemoteBrowserMode,
-        host_id: Option<String>,
-        listener: Arc<dyn RemoteBrowserListener>,
-    ) -> Arc<RemoteBrowserDriver> {
-        self.browser_driver(session_id, None, mode, host_id, None, listener)
-    }
-
+    fn chrome_browser_attach(session_id: String, mode: RemoteBrowserMode, host_id: Option<String>, listener: Arc<dyn RemoteBrowserListener>) -> Arc<RemoteBrowserDriver> => raw |this|
+        this.browser_driver(session_id, None, mode, host_id, None, listener);
     /// Creates a tab-scoped remote browser attach driver.
-    pub fn remote_browser_attach(
-        &self,
-        session_id: String,
-        tab_id: String,
-        mode: RemoteBrowserMode,
-        host_id: Option<String>,
-        listener: Arc<dyn RemoteBrowserListener>,
-    ) -> Arc<RemoteBrowserDriver> {
-        self.browser_driver(session_id, Some(tab_id), mode, host_id, None, listener)
-    }
-
+    fn remote_browser_attach(session_id: String, tab_id: String, mode: RemoteBrowserMode, host_id: Option<String>, listener: Arc<dyn RemoteBrowserListener>) -> Arc<RemoteBrowserDriver> => raw |this|
+        this.browser_driver(session_id, Some(tab_id), mode, host_id, None, listener);
     /// Returns why an advanced browser relay tool is refused, if blocked.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`CoreError::Decode`] or [`CoreError::Session`].
-    pub async fn browser_relay_refusal(
-        &self,
-        session_id: String,
-        action: String,
-        args_json: String,
-        advanced_enabled: bool,
-    ) -> Result<Option<String>, CoreError> {
-        let args = serde_json::from_str(&args_json).map_err(|error| CoreError::Decode {
-            message: error.to_string(),
-        })?;
-        self.sessions()
-            .browser_relay_refusal(&session_id, &action, &args, advanced_enabled)
-            .await
-            .map_err(CoreError::from)
-    }
-
+    async fn browser_relay_refusal(session_id: String, action: String, args_json: String, advanced_enabled: bool) -> Option<String> => raw |this| {
+        let args = serde_json::from_str(&args_json).map_err(|e| CoreError::Decode { message: e.to_string() })?;
+        this.sessions().browser_relay_refusal(&session_id, &action, &args, advanced_enabled).await.map_err(CoreError::from)
+    };
     /// Posts the JSON result object for a claimed browser action.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`CoreError::Decode`] or [`CoreError::Session`].
-    pub async fn post_browser_action_result(
-        &self,
-        session_id: String,
-        action_id: String,
-        claim_token: String,
-        result_json: String,
-    ) -> Result<BrowserActionDelivery, CoreError> {
-        let result: Value =
-            serde_json::from_str(&result_json).map_err(|error| CoreError::Decode {
-                message: format!("browser action result: {error}"),
-            })?;
+    async fn post_browser_action_result(session_id: String, action_id: String, claim_token: String, result_json: String) -> BrowserActionDelivery => raw |this| {
+        let result: Value = serde_json::from_str(&result_json).map_err(|e| CoreError::Decode { message: format!("browser action result: {e}") })?;
         if !result.is_object() {
-            return Err(CoreError::Decode {
-                message: "browser action result: not a JSON object".to_owned(),
-            });
+            return Err(CoreError::Decode { message: "browser action result: not a JSON object".to_owned() });
         }
-        self.sessions()
-            .post_browser_action_result(&session_id, &action_id, &claim_token, result)
-            .await
-            .map_err(CoreError::from)
-    }
-
+        this.sessions().post_browser_action_result(&session_id, &action_id, &claim_token, result).await.map_err(CoreError::from)
+    };
     /// Builds the WebSocket upgrade request for the agent `DevTools` tunnel.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`CoreError::RemoteBrowser`].
-    pub fn browser_devtools_tunnel_request(
-        &self,
-        session_id: String,
-        ticket: String,
-    ) -> Result<HttpRequest, CoreError> {
-        self.sessions()
-            .browser_devtools_tunnel_request(&session_id, &ticket)
-            .map_err(remote_browser_error)
-    }
+    fn browser_devtools_tunnel_request(session_id: String, ticket: String) -> Result<HttpRequest> => raw |this|
+        this.sessions().browser_devtools_tunnel_request(&session_id, &ticket).map_err(remote_browser_error);
 }
 
 impl ClientCore {

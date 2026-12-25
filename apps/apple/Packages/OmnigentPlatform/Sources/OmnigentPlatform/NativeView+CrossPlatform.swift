@@ -82,8 +82,8 @@ public final class NativeHoverTracker: NSObject {
   }
 
   #if os(macOS)
-    @objc private func mouseEntered(with event: NSEvent) { setHovered(true) }
-    @objc private func mouseExited(with event: NSEvent) { setHovered(false) }
+    @objc(mouseEntered:) private func mouseEntered(with event: NSEvent) { setHovered(true) }
+    @objc(mouseExited:) private func mouseExited(with event: NSEvent) { setHovered(false) }
   #else
     @objc private func handleHover(_ gesture: UIHoverGestureRecognizer) {
       setHovered(gesture.state == .began || gesture.state == .changed)

@@ -1,21 +1,15 @@
-//! The checks each host method's parameters pass, and the results it answers with, as the web's
-//! `services/useExtensionHostServices.ts`, `projects.ts` and `storage.ts` make them.
+//! The checks each host method's parameters pass, and the results it answers with, as the web's `services/useExtensionHostServices.ts`, `projects.ts` and `storage.ts` make them.
 
 use serde_json::{Map, Value, json};
 
 use super::{ExtensionHostError, ExtensionPage, bounded};
+use crate::macros::pub_structs;
 
-/// The longest session or project id a method takes.
 const MAX_ID_CHARS: usize = 256;
-/// The longest project name.
 const MAX_PROJECT_NAME_CHARS: usize = 100;
-/// The longest project icon.
 const MAX_PROJECT_ICON_CHARS: usize = 16;
-/// The longest PR title answered.
 const MAX_PULL_REQUEST_TITLE_CHARS: usize = 256;
-/// The longest storage key.
 const MAX_STORAGE_KEY_CHARS: usize = 128;
-/// The largest stored value, as JSON text.
 const MAX_STORAGE_VALUE_BYTES: usize = 32 * 1024;
 
 fn object(params: Option<&Value>) -> Result<&Map<String, Value>, ExtensionHostError> {
@@ -37,13 +31,9 @@ fn id_param(
     }
 }
 
-/// `navigation.openPage`: the route of the extension's page `pageId`. Its `params` must be
-/// strings, numbers or booleans; a native page has no query, so they go no further.
-///
+/// `navigation.openPage`: the route of the extension's page `pageId`.
 /// # Errors
-///
-/// `InvalidParams` for a missing page id or a bad parameter; `PermissionDenied` for a page the
-/// extension does not own.
+/// `InvalidParams` for a missing page id or a bad parameter; `PermissionDenied` for a page the extension does not own.
 pub fn page_route_param(
     params: Option<&Value>,
     pages: &[ExtensionPage],
@@ -75,18 +65,14 @@ pub fn page_route_param(
 }
 
 /// `navigation.openSession` and `sessions.pullRequest`: the session id.
-///
 /// # Errors
-///
 /// `InvalidParams` for a missing, empty or over-long id.
 pub fn session_id_param(params: Option<&Value>) -> Result<String, ExtensionHostError> {
     id_param(params, "sessionId", "sessionId is invalid")
 }
 
 /// `navigation.openNewSession`: the project to start in, if any.
-///
 /// # Errors
-///
 /// `InvalidParams` for a project id that is not a non-empty string.
 pub fn new_session_project_param(
     params: Option<&Value>,
@@ -100,10 +86,8 @@ pub fn new_session_project_param(
     }
 }
 
-/// `navigation.openExternal`: the URL. The host then opens it only if it handed it out.
-///
+/// `navigation.openExternal`: the URL.
 /// # Errors
-///
 /// `PermissionDenied` for anything but a string, as no other value was handed out.
 pub fn external_url_param(params: Option<&Value>) -> Result<String, ExtensionHostError> {
     match object(params)?.get("url") {
@@ -116,9 +100,7 @@ pub fn external_url_param(params: Option<&Value>) -> Result<String, ExtensionHos
 }
 
 /// `projects.create`: the trimmed name.
-///
 /// # Errors
-///
 /// `InvalidParams` for a missing name or one outside 1 to 100 characters once trimmed.
 pub fn project_name_param(params: Option<&Value>) -> Result<String, ExtensionHostError> {
     let Some(Value::String(name)) = object(params)?.get("name") else {
@@ -134,11 +116,8 @@ pub fn project_name_param(params: Option<&Value>) -> Result<String, ExtensionHos
     Ok(trimmed.to_owned())
 }
 
-/// `storage.user.get` and `storage.user.delete`: the key, 1 to 128 characters of letters,
-/// digits, `.`, `_` and `-`, starting with a letter or digit.
-///
+/// `storage.user.get` and `storage.user.delete`: the key, 1 to 128 characters of letters, digits, `.`, `_` and `-`, starting with a letter or digit.
 /// # Errors
-///
 /// `InvalidParams` for parameters that are not an object; `InvalidKey` for a bad key.
 pub fn storage_key_param(params: Option<&Value>) -> Result<String, ExtensionHostError> {
     let input = object(params)?;
@@ -158,25 +137,20 @@ pub fn storage_key_param(params: Option<&Value>) -> Result<String, ExtensionHost
     Ok(key.clone())
 }
 
-/// A value to store under a key.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-#[cfg_attr(feature = "uniffi", uniffi(name = "ExtensionStorageWrite"))]
-pub struct StorageWrite {
-    /// The key.
-    pub key: String,
-    /// The value as JSON text.
-    pub json: String,
-    /// Its size in UTF-8 bytes, which the quota counts.
-    pub size: u64,
+pub_structs! {
+    /// A value to store under a key.
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+    #[cfg_attr(feature = "uniffi", derive(uniffi::Record), uniffi(name = "ExtensionStorageWrite"))]
+    pub struct StorageWrite {
+        pub key: String => "The key.",
+        pub json: String => "The value as JSON text.",
+        pub size: u64 => "Its size in UTF-8 bytes, which the quota counts.",
+    }
 }
 
 /// `storage.user.set`: the key and the value as JSON text.
-///
 /// # Errors
-///
-/// As [`storage_key_param`]; `InvalidValue` without a value; `QuotaExceeded` for a value over
-/// 32 KB.
+/// As [`storage_key_param`]; `InvalidValue` without a value; `QuotaExceeded` for a value over 32 KB.
 pub fn storage_write_param(params: Option<&Value>) -> Result<StorageWrite, ExtensionHostError> {
     let key = storage_key_param(params)?;
     let value = object(params)?.get("value").ok_or_else(|| {
@@ -197,9 +171,7 @@ pub fn storage_write_param(params: Option<&Value>) -> Result<StorageWrite, Exten
 }
 
 /// A project as an extension sees it: id, name (cut to 100 characters) and icon (cut to 16).
-///
 /// # Errors
-///
 /// `HostError` for a project without a usable id.
 pub fn project_result(
     id: Option<&str>,

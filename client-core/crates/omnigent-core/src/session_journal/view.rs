@@ -1,7 +1,4 @@
 //! What the Tasks tab shows, row by row (`web/src/shell/TasksPanel.tsx`).
-//!
-//! The header's plan name and summary, each task's line, its menu action and its history. Times
-//! stay epoch seconds; the app formats them, as the web does with the viewer's clock and locale.
 
 use std::collections::BTreeSet;
 
@@ -11,22 +8,20 @@ use super::tasks::{
     task_preview_text,
 };
 use super::{JournalEntry, JournalEntryKind, StepStatus, plan_graph_revision, plan_workflow_id};
+use crate::macros::{pub_enums, pub_structs};
 use crate::markdown_preview::markdown_preview_text;
 
-/// What a task's menu asks for (`taskMenuAction`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-pub enum TaskAction {
-    /// Run a ready task.
-    Run,
-    /// Continue a stopped task.
-    Continue,
-    /// Go ahead with a task waiting for the user.
-    Proceed,
-    /// Retry a failed task.
-    Retry,
-    /// Stop the workflow and its workers while a task runs.
-    Stop,
+pub_enums! {
+    /// What a task's menu asks for (`taskMenuAction`).
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+    #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+    pub enum TaskAction {
+        Run => "Run a ready task.",
+        Continue => "Continue a stopped task.",
+        Proceed => "Go ahead with a task waiting for the user.",
+        Retry => "Retry a failed task.",
+        Stop => "Stop the workflow and its workers while a task runs.",
+    }
 }
 
 impl TaskAction {
@@ -42,151 +37,82 @@ impl TaskAction {
     }
 }
 
-/// The line under a task's name (`stepDetail`).
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-pub enum TaskDetail {
-    /// Plain text: the start of the goal, the newest status text, or what the agent says it is
-    /// doing.
-    Text {
-        /// The text.
-        text: String,
-    },
-    /// "Can't start · A and B failed".
-    CantStart {
-        /// The failed tasks it waits on, joined ("A and B").
-        failed: String,
-    },
-    /// "Ready · goal".
-    Ready {
-        /// The start of the goal, as plain text.
-        goal: Option<String>,
-    },
-    /// "Waiting for you · text".
-    WaitingForYou {
-        /// The status text, else "Respond in the chat".
-        text: String,
-    },
-    /// "Started 3m ago · text", for a stopped task.
-    Started {
-        /// When it started, in epoch seconds.
-        at: i64,
-        /// The status text.
-        text: Option<String>,
-    },
+pub_enums! {
+    /// The line under a task's name (`stepDetail`).
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+    #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+    pub enum TaskDetail {
+        Text { text: String => "The text." } => "Plain text: the start of the goal, the newest status text, or what the agent says it is doing.",
+        CantStart { failed: String => "The failed tasks it waits on, joined (\"A and B\")." } => "\"Can't start · A and B failed\".",
+        Ready { goal: Option<String> => "The start of the goal, as plain text." } => "\"Ready · goal\".",
+        WaitingForYou { text: String => "The status text, else \"Respond in the chat\"." } => "\"Waiting for you · text\".",
+        Started {
+            at: i64 => "When it started, in epoch seconds.",
+            text: Option<String> => "The status text.",
+        } => "\"Started 3m ago · text\", for a stopped task.",
+    }
 }
 
-/// One status in a task's history.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TaskHistoryEntry {
-    /// The entry.
-    pub id: String,
-    /// The status.
-    pub status: StepStatus,
-    /// The text the agent gave.
-    pub text: Option<String>,
-    /// When, in epoch seconds.
-    pub created_at: i64,
-    /// A start after the task was done or failed: a line marks the new attempt.
-    pub restarted: bool,
-}
-
-/// One task's row.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TaskRow {
-    /// The step or task id.
-    pub id: String,
-    /// Its place, from 1.
-    pub number: u32,
-    /// Its name.
-    pub name: String,
-    /// Where it stands.
-    pub state: StepState,
-    /// An item of the agent's own list, which has no history.
-    pub native: bool,
-    /// The line under its name; `None` for none.
-    pub detail: Option<TaskDetail>,
-    /// Its whole goal, in Markdown, for its history.
-    pub goal: Option<String>,
-    /// When a done or failed task ended, in epoch seconds.
-    pub ended_at: Option<i64>,
-    /// When its current attempt started, in epoch seconds.
-    pub started_at: Option<i64>,
-    /// A running task's time counts up from `started_at`.
-    pub counts_up: bool,
-    /// What its menu offers; `None` for no menu.
-    pub action: Option<TaskAction>,
-    /// The chat marker it links to; `None` when there is none to show.
-    pub marker_id: Option<String>,
-    /// The failed tasks it waits on, by name, when that is why it cannot start.
-    pub failed_names: Vec<String>,
-    /// The tasks it waits on, by name.
-    pub depends_on_names: Vec<String>,
-    /// The tasks it waits on that are not done, by name.
-    pub pending_names: Vec<String>,
-    /// Its statuses, oldest first.
-    pub history: Vec<TaskHistoryEntry>,
-}
-
-/// What the viewer can do from the tab.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-#[allow(
-    clippy::struct_excessive_bools,
-    reason = "independent facts the app knows about the session"
-)]
-pub struct TasksContext {
-    /// The session's work is in flight: its turn, a background task or a worker agent.
-    pub session_working: bool,
-    /// A question or permission prompt waits for the user (not a workflow question).
-    pub awaiting_user: bool,
-    /// The viewer can send to the session, so the menus and plan controls show.
-    pub can_send: bool,
-    /// The journal could be read; without it only the agent's own list shows.
-    pub journal_read: bool,
-    /// The user's Stop was taken and the session hasn't stopped yet.
-    #[cfg_attr(feature = "uniffi", uniffi(default))]
-    pub stopping: bool,
-}
-
-/// The Tasks tab.
-#[allow(
-    clippy::struct_excessive_bools,
-    reason = "independent facts the tab shows; mirrored one to one as an FFI record"
-)]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TasksView {
-    /// The plan's name, the tab's heading.
-    pub plan_name: Option<String>,
-    /// The saved workflow the plan came from.
-    pub workflow_id: Option<String>,
-    /// The tasks come from a plan, the only tasks that say what they wait on.
-    pub from_plan: bool,
-    /// The tasks are the agent's own list.
-    pub native: bool,
-    /// When the plan or a status last changed, in epoch seconds.
-    pub updated_at: Option<i64>,
-    /// "2 of 5 finished", "All 5 tasks done".
-    pub summary: String,
-    /// How many tasks finished, done or failed, for the chat's "Tasks 3/7".
-    pub finished: usize,
-    /// The chat's one-line preview after the count: the task waiting, running or next.
-    pub preview: Option<String>,
-    /// Counts after the summary: "1 waiting for you", "2 running", "1 failed".
-    pub counts: Vec<(StepState, String)>,
-    /// What an idle list says: "Stopped" or "Run ended".
-    pub paused: Option<String>,
-    /// The plan's stop control shows: the session works, the plan is not complete and the
-    /// run isn't already stopping.
-    pub can_stop: bool,
-    /// A disabled "Stopping…" shows in the stop control's place, from Stop until the session
-    /// stops.
-    pub stopping: bool,
-    /// The plan's play control shows: the list is paused, the viewer can send and the run
-    /// isn't stopping.
-    pub can_continue: bool,
-    /// The tasks, in order.
-    pub rows: Vec<TaskRow>,
+pub_structs! {
+    /// One status in a task's history.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct TaskHistoryEntry {
+        pub id: String => "The entry.",
+        pub status: StepStatus => "The status.",
+        pub text: Option<String> => "The text the agent gave.",
+        pub created_at: i64 => "When, in epoch seconds.",
+        pub restarted: bool => "A start after the task was done or failed: a line marks the new attempt.",
+    }
+    /// One task's row.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct TaskRow {
+        pub id: String => "The step or task id.",
+        pub number: u32 => "Its place, from 1.",
+        pub name: String => "Its name.",
+        pub state: StepState => "Where it stands.",
+        pub native: bool => "An item of the agent's own list, which has no history.",
+        pub detail: Option<TaskDetail> => "The line under its name; `None` for none.",
+        pub goal: Option<String> => "Its whole goal, in Markdown, for its history.",
+        pub ended_at: Option<i64> => "When a done or failed task ended, in epoch seconds.",
+        pub started_at: Option<i64> => "When its current attempt started, in epoch seconds.",
+        pub counts_up: bool => "A running task's time counts up from `started_at`.",
+        pub action: Option<TaskAction> => "What its menu offers; `None` for no menu.",
+        pub marker_id: Option<String> => "The chat marker it links to; `None` when there is none to show.",
+        pub failed_names: Vec<String> => "The failed tasks it waits on, by name, when that is why it cannot start.",
+        pub depends_on_names: Vec<String> => "The tasks it waits on, by name.",
+        pub pending_names: Vec<String> => "The tasks it waits on that are not done, by name.",
+        pub history: Vec<TaskHistoryEntry> => "Its statuses, oldest first.",
+    }
+    /// What the viewer can do from the tab.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+    #[allow(clippy::struct_excessive_bools, reason = "independent facts the app knows about the session")]
+    pub struct TasksContext {
+        pub session_working: bool => "The session's work is in flight: its turn, a background task or a worker agent.",
+        pub awaiting_user: bool => "A question or permission prompt waits for the user (not a workflow question).",
+        pub can_send: bool => "The viewer can send to the session, so the menus and plan controls show.",
+        pub journal_read: bool => "The journal could be read; without it only the agent's own list shows.",
+        #[cfg_attr(feature = "uniffi", uniffi(default))] pub stopping: bool => "The user's Stop was taken and the session hasn't stopped yet.",
+    }
+    /// The Tasks tab.
+    #[allow(clippy::struct_excessive_bools, reason = "independent facts the tab shows; mirrored one to one as an FFI record")]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct TasksView {
+        pub plan_name: Option<String> => "The plan's name, the tab's heading.",
+        pub workflow_id: Option<String> => "The saved workflow the plan came from.",
+        pub from_plan: bool => "The tasks come from a plan, the only tasks that say what they wait on.",
+        pub native: bool => "The tasks are the agent's own list.",
+        pub updated_at: Option<i64> => "When the plan or a status last changed, in epoch seconds.",
+        pub summary: String => "\"2 of 5 finished\", \"All 5 tasks done\".",
+        pub finished: usize => "How many tasks finished, done or failed, for the chat's \"Tasks 3/7\".",
+        pub preview: Option<String> => "The chat's one-line preview after the count: the task waiting, running or next.",
+        pub counts: Vec<(StepState, String)> => "Counts after the summary: \"1 waiting for you\", \"2 running\", \"1 failed\".",
+        pub paused: Option<String> => "What an idle list says: \"Stopped\" or \"Run ended\".",
+        pub can_stop: bool => "The plan's stop control shows: the session works, the plan is not complete and the run isn't already stopping.",
+        pub stopping: bool => "A disabled \"Stopping…\" shows in the stop control's place, from Stop until the session stops.",
+        pub can_continue: bool => "The plan's play control shows: the list is paused, the viewer can send and the run isn't stopping.",
+        pub rows: Vec<TaskRow> => "The tasks, in order.",
+    }
 }
 
 /// "A", "A and B", "A, B and C" (`listNames`).
@@ -199,8 +125,6 @@ pub fn list_names(names: &[String]) -> String {
     }
 }
 
-/// The start of a step's Markdown goal as one line of plain text, for a row that shows only
-/// that; `None` without a goal or when no text remains.
 fn goal_preview(item: &StepProgress) -> Option<String> {
     let preview = markdown_preview_text(item.step.goal.as_deref()?);
     (!preview.is_empty()).then_some(preview)
@@ -263,7 +187,6 @@ fn history(item: &StepProgress, entries: &[JournalEntry]) -> Vec<TaskHistoryEntr
         .collect()
 }
 
-/// The menu action a task's state offers the viewer (`taskMenuAction`).
 pub(crate) fn task_action(item: &StepProgress, context: TasksContext) -> Option<TaskAction> {
     if !context.can_send {
         return None;
@@ -282,9 +205,6 @@ pub(crate) fn task_action(item: &StepProgress, context: TasksContext) -> Option<
 }
 
 /// The Tasks tab for a session.
-///
-/// `native_markers` are the agent's own task markers in the chat: a task of its own list links
-/// to the chat only where its marker is there.
 #[must_use]
 pub fn tasks_view(
     entries: &[JournalEntry],

@@ -8,7 +8,6 @@ import OmnigentPlatform
   import UIKit
 #endif
 
-/// Unified Arrange Panes editor shared by macOS sheet and iOS/iPadOS modal presentations.
 final class PaneEditorView: NativeLayoutView {
   private static let swapOptionID = "\u{0}swap"
   private static let newTabOptionID = "\u{0}new-tab"
@@ -77,24 +76,15 @@ final class PaneEditorView: NativeLayoutView {
         ? nil : (source?.available.contains(where: { $0.id == chosen }) == true ? chosen : partner)
       refresh()
     }
-
     let presets: [NativeButton] = PaneArrangement.allCases.map { preset in
-      let button = NativeButton(
-        "", symbol: preset.symbol, id: "arrange-preset-\(preset.rawValue)"
-      ) { [weak self] in self?.applyPreset(preset) }
+      let button = NativeButton("", symbol: preset.symbol, id: "arrange-preset-\(preset.rawValue)")
+      {
+        [weak self] in self?.applyPreset(preset)
+      }
       presetButtons[preset] = button
       return button
     }
-    #if os(iOS)
-      for button in presets + [move, hide, close, cancel, right, down] {
-        var config = button.configuration ?? .plain()
-        config.background.backgroundColor = .tertiarySystemFill
-        config.background.cornerRadius = 8
-        config.imagePadding = 6
-        config.contentInsets = .init(top: 8, leading: 12, bottom: 8, trailing: 12)
-        button.configuration = config
-      }
-    #endif
+    TabPlatform.stylePaneEditorActionButtons(presets + [move, hide, close, cancel, right, down])
     presetsRow.setViews(presets)
     operationsRow.setViews([move, hide, close])
     splitRow.setViews([right, down])
@@ -109,7 +99,6 @@ final class PaneEditorView: NativeLayoutView {
     selectionStack.setViews([selected, operationsRow])
     partnerRow.setViews([partnerLabel, partnerPicker])
     partnerRow.appendSpace()
-
     rootStack.setViews([header, presetsRow])
     rootStack.append(PanePreviewSlot(preview: preview), share: 1)
     for row in [moveRow as NativeView, cancelRow, selectionStack, separator, partnerRow, splitRow] {
@@ -121,7 +110,6 @@ final class PaneEditorView: NativeLayoutView {
   override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
     rootStack.preferredSize(in: limit)
   }
-
   override func arrange(in rect: CGRect) { rootStack.place(in: rect) }
 
   private func text(_ resource: LocalizedStringResource) -> String {
@@ -144,17 +132,14 @@ final class PaneEditorView: NativeLayoutView {
     guard let source else { return }
     let count = source.layout.keys.count
     let isMoving = moveSource != nil
-
     heading.value = text("Arrange Panes")
     setWindowTitle(heading.value)
     done.setTitle(text("Done"))
-
     presetsRow.isHidden = count < 2
     for (preset, button) in presetButtons {
       button.setTitle(text(LocalizedStringResource(stringLiteral: preset.rawValue)))
       button.isHidden = preset == .grid && count < 3
     }
-
     selectionStack.isHidden = isMoving
     let focusedTitle = source.title(source.focused)
     selected.value = focusedTitle
@@ -168,7 +153,6 @@ final class PaneEditorView: NativeLayoutView {
     close.setHelp(focusedTitle)
     close.isHidden = closeOverride == nil && source.closeTab == nil
     operationsRow.isHidden = move.isHidden && hide.isHidden && close.isHidden
-
     moveRow.isHidden = !isMoving
     cancelRow.isHidden = !isMoving
     if let moveSource {
@@ -185,7 +169,6 @@ final class PaneEditorView: NativeLayoutView {
     }
     instruction.value = text("Choose a destination pane in the layout.")
     cancel.setTitle(text("Cancel Move"))
-
     let hideSplits = isMoving || source.split == nil
     splitRow.isHidden = hideSplits
     separator.isHidden = hideSplits
@@ -196,14 +179,12 @@ final class PaneEditorView: NativeLayoutView {
     partnerLabel.value = openInSplit
     if !partnerRow.isHidden {
       let options =
-        [(Self.newTabOptionID, text("New Tab"))]
-        + source.available.map { ($0.id, $0.displayTitle) }
+        [(Self.newTabOptionID, text("New Tab"))] + source.available.map { ($0.id, $0.displayTitle) }
       syncPicker(
         partnerPicker, signature: &partnerSignature, options: options,
         selected: partner ?? Self.newTabOptionID, label: openInSplit)
       partnerPicker.isEnabled = environment.isEnabled
     }
-
     preview.show(
       PaneArrangementPreview(
         layout: source.layout, focused: moveSource ?? source.focused, title: source.title,
@@ -305,10 +286,7 @@ private final class PanePreviewSlot: NativeLayoutView {
   override func arrange(in rect: CGRect) { preview.place(in: rect) }
 }
 
-// MARK: - Platform Sheet Entrypoints
-
 #if os(macOS)
-  /// Presents the workspace editor on the initiating workspace window.
   struct MacPaneEditorSheet {
     let source: PaneArrangerButton
     let dismissed: () -> Void
@@ -400,7 +378,6 @@ private final class PanePreviewSlot: NativeLayoutView {
     }
 
     @objc private func dismissFromKey(_ command: UIKeyCommand) { configuration?.dismiss() }
-
     override func accessibilityPerformEscape() -> Bool {
       configuration?.dismiss()
       return true

@@ -1,12 +1,6 @@
 //! Submission ledger for sends whose outcome is uncertain.
-//!
-//! Ambiguous writes are never replayed automatically. Each session can have one send in flight
-//! or awaiting confirmation. A matching server receipt or an explicit review releases the gate.
-//!
-//! Delivery state belongs to the scope and session, not to a view or a connection generation:
-//! reconnecting to the same scope keeps a pending send blocking, and the same session id on
-//! another server or account is independent.
 
+use crate::macros::pub_enums;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Identifies one [`SubmissionOperation`]. Ids are unique within one ledger.
@@ -56,56 +50,34 @@ impl SubmissionOperation {
     }
 }
 
-/// How a send ended.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum SubmissionOutcome {
-    /// The server acknowledged the send.
-    Accepted,
-    /// The server definitely did not take the send (for example a denied acknowledgement or a
-    /// 4xx). The draft stays and the user may resend it by hand.
-    Rejected,
-    /// The outcome is unknown (connection lost, cancelled, malformed acknowledgement). The send may
-    /// have been delivered, so it must not be retried automatically.
-    Uncertain,
+pub_enums! {
+    /// How a send ended.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+    pub enum SubmissionOutcome {
+        Accepted => "The server acknowledged the send.",
+        Rejected => "The server definitely did not take the send (for example a denied acknowledgement or a 4xx).",
+        Uncertain => "The outcome is unknown (connection lost, cancelled, malformed acknowledgement).",
+    }
 }
 
 /// What the composer should show after [`SubmissionLedger::complete`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SubmissionResolution {
-    /// The draft to keep in the composer: cleared after an accepted send of an unedited draft,
-    /// otherwise the current draft unchanged.
+    /// The draft to keep in the composer: cleared after an accepted send of an unedited draft, otherwise the current draft unchanged.
     pub draft: String,
     /// The session is blocked by an uncertain send until the user acknowledges it.
     pub is_uncertain: bool,
 }
 
-/// Why the ledger refused a request.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum LedgerError {
-    /// A send for this scope and session is already in flight.
-    #[error("a message to session {session_id} is already being sent")]
-    SendInFlight {
-        /// The blocked session.
-        session_id: String,
-    },
-    /// A previous send's outcome is uncertain and has not been reviewed.
-    #[error(
-        "the last message to session {session_id} may already have been delivered; review it before sending again"
-    )]
-    DeliveryUncertain {
-        /// The blocked session.
-        session_id: String,
-    },
-    /// The completion is for an operation that is no longer the one in flight (a duplicate or
-    /// late completion). The ledger is unchanged.
-    #[error("operation {} is not the send in flight", operation.get())]
-    StaleOperation {
-        /// The operation that was completed.
-        operation: OperationId,
-    },
-    /// The ledger has issued every possible operation id.
-    #[error("submission ledger operation ids are exhausted")]
-    IdsExhausted,
+pub_enums! {
+    /// Why the ledger refused a request.
+    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+    pub enum LedgerError {
+        #[error("a message to session {session_id} is already being sent")] SendInFlight { session_id: String => "The blocked session." } => "A send for this scope and session is already in flight.",
+        #[error("the last message to session {session_id} may already have been delivered; review it before sending again")] DeliveryUncertain { session_id: String => "The blocked session." } => "A previous send's outcome is uncertain and has not been reviewed.",
+        #[error("operation {} is not the send in flight", operation.get())] StaleOperation { operation: OperationId => "The operation that was completed." } => "The completion is for an operation that is no longer the one in flight (a duplicate or late completion).",
+        #[error("submission ledger operation ids are exhausted")] IdsExhausted => "The ledger has issued every possible operation id.",
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -139,11 +111,8 @@ impl SubmissionLedger {
     }
 
     /// Admits a send of `draft` to `session_id` in `scope`.
-    ///
     /// # Errors
-    ///
-    /// [`LedgerError::SendInFlight`] or [`LedgerError::DeliveryUncertain`] when the session is
-    /// blocked; [`LedgerError::IdsExhausted`] if no id is left.
+    /// [`LedgerError::SendInFlight`] or [`LedgerError::DeliveryUncertain`] when the session is blocked; [`LedgerError::IdsExhausted`] if no id is left.
     pub fn begin(
         &mut self,
         scope: &str,
@@ -176,13 +145,9 @@ impl SubmissionLedger {
         Ok(operation)
     }
 
-    /// Records how `operation` ended. `current_draft` is what the composer holds now; it is
-    /// cleared only when the send was accepted and the user has not edited the draft since.
-    ///
+    /// Records how `operation` ended.
     /// # Errors
-    ///
-    /// [`LedgerError::StaleOperation`] when `operation` is not the send in flight for its session
-    /// (an old or duplicate completion). Nothing changes in that case.
+    /// [`LedgerError::StaleOperation`] when `operation` is not the send in flight for its session (an old or duplicate completion).
     pub fn complete(
         &mut self,
         operation: &SubmissionOperation,
@@ -237,8 +202,7 @@ impl SubmissionLedger {
         self.pending.contains_key(&key) || self.uncertain.contains(&key)
     }
 
-    /// Records that the user has reviewed the uncertain send to `session_id` in `scope`, which
-    /// unblocks it. Returns whether the session was uncertain.
+    /// Records that the user has reviewed the uncertain send to `session_id` in `scope`, which unblocks it.
     pub fn acknowledge_uncertainty(&mut self, scope: &str, session_id: &str) -> bool {
         self.uncertain.remove(&Key::new(scope, session_id))
     }

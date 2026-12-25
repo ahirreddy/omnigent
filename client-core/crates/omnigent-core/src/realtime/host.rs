@@ -1,7 +1,4 @@
 //! Host traits for long-lived connections, clocks and timers.
-//!
-//! The contract is described in the [module docs](super). Implementations live in the host
-//! (Swift `OmnigentServices`, later TS). The core implements the sinks.
 
 use std::fmt;
 use std::future::Future;
@@ -11,7 +8,7 @@ use crate::http::{HttpHeader, HttpRequest, TransportError};
 /// Status and headers of an event-stream response.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StreamResponseHead {
-    /// HTTP status code. Every status is reported, including 3xx.
+    /// HTTP status code.
     pub status: u16,
     /// Response headers, in order.
     pub headers: Vec<HttpHeader>,
@@ -31,10 +28,9 @@ impl StreamResponseHead {
 /// A connection that failed with no HTTP response to show for it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConnectionFailure {
-    /// The transport failed. The kinds and their meaning are the same as for HTTP.
+    /// The transport failed.
     Transport(TransportError),
-    /// The platform demanded credentials the core never supplies, for example an HTTP auth
-    /// challenge (`URLError.userAuthenticationRequired` or `.userCancelledAuthentication`).
+    /// The platform demanded credentials the core never supplies, for example an HTTP auth challenge (`URLError.userAuthenticationRequired` or `.userCancelledAuthentication`).
     AuthenticationRequired {
         /// Host-provided detail.
         message: String,
@@ -54,18 +50,17 @@ impl fmt::Display for ConnectionFailure {
 
 /// Receives one event-stream response, in order: `response`, then `chunk`*, then `finish`.
 pub trait ByteSink {
-    /// The response head. Called at most once, before any chunk.
+    /// The response head.
     fn response(&self, head: StreamResponseHead);
     /// Body bytes exactly as received.
     fn chunk(&self, bytes: Vec<u8>);
-    /// The end of the stream: `Ok(())` at EOF, `Err` when the connection failed. Called exactly
-    /// once, last.
+    /// The end of the stream: `Ok(())` at EOF, `Err` when the connection failed.
     fn finish(&self, result: Result<(), ConnectionFailure>);
 }
 
 /// A running request the core can cancel.
 pub trait StreamHandle {
-    /// Stops the request. Delivering a late callback after this is harmless.
+    /// Stops the request.
     fn cancel(&self);
 }
 
@@ -74,8 +69,7 @@ pub trait EventStreamTransport {
     /// The handle used to cancel one stream.
     type Handle: StreamHandle;
 
-    /// Starts `request` and resolves once it is in flight. `Err` means it could not be started;
-    /// once this resolves `Ok`, every later outcome arrives through `sink`.
+    /// Starts `request` and resolves once it is in flight.
     fn open(
         &self,
         request: HttpRequest,
@@ -112,26 +106,23 @@ pub enum SocketEnd {
     Failed(ConnectionFailure),
 }
 
-/// Receives one WebSocket connection's events, in order: `opened`, then `message`*, then
-/// `ended`.
+/// Receives one WebSocket connection's events, in order: `opened`, then `message`*, then `ended`.
 pub trait MessageSink {
-    /// The 101 handshake completed. Called at most once, before any message.
+    /// The 101 handshake completed.
     fn opened(&self);
     /// One inbound data frame.
     fn message(&self, message: SocketMessage);
-    /// The connection is over. Called exactly once, last.
+    /// The connection is over.
     fn ended(&self, end: SocketEnd);
 }
 
 /// An open WebSocket the core can write to or close.
 pub trait WebSocketHandle {
-    /// Sends one text frame. Resolves once the frame was handed to the network.
+    /// Sends one text frame.
     fn send_text(&self, text: String) -> impl Future<Output = Result<(), TransportError>>;
-    /// Sends one binary frame (terminal input). Resolves once the frame was handed to the
-    /// network.
+    /// Sends one binary frame (terminal input).
     fn send_binary(&self, bytes: Vec<u8>) -> impl Future<Output = Result<(), TransportError>>;
-    /// Starts the closing handshake with `code` and `reason`. Delivering a late callback after
-    /// this is harmless.
+    /// Starts the closing handshake with `code` and `reason`.
     fn close(&self, code: u16, reason: String);
 }
 
@@ -140,9 +131,7 @@ pub trait WebSocketTransport {
     /// The handle for one socket.
     type Socket: WebSocketHandle;
 
-    /// Starts the upgrade `request` (its URL uses `ws` or `wss`) and resolves once it is in
-    /// flight. `Err` means it could not be started; once this resolves `Ok`, every later outcome
-    /// arrives through `sink`.
+    /// Starts the upgrade `request` (its URL uses `ws` or `wss`) and resolves once it is in flight.
     fn connect(
         &self,
         request: HttpRequest,
@@ -152,13 +141,12 @@ pub trait WebSocketTransport {
 
 /// Monotonic time.
 pub trait Clock {
-    /// Milliseconds since an arbitrary fixed origin. Never decreases, and it is not wall-clock
-    /// time.
+    /// Milliseconds since an arbitrary fixed origin.
     fn now_ms(&self) -> u64;
 }
 
 /// Timers.
 pub trait Scheduler {
-    /// Resolves after at least `delay_ms`. Dropping the future cancels the timer.
+    /// Resolves after at least `delay_ms`.
     fn sleep(&self, delay_ms: u64) -> impl Future<Output = ()>;
 }

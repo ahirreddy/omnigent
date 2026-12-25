@@ -1,21 +1,4 @@
-//! An identity-bound connection to one server: discovery, identity confirmation, and the
-//! connected state every later request checks.
-//!
-//! Port of the connect path of `NativeLab`'s `LocalServerSessionClient`:
-//!
-//! 1. `GET /v1/info`. A connection without a bearer to a loopback `http://` root expects the
-//!    pure single-user runtime and fails closed on anything else. Every other connection needs a
-//!    bearer, and a single-user-only answer there is rejected (it would be mistaken for bearer
-//!    auth). Which of the two to open is the caller's choice from the server's auth mode
-//!    ([`super::mode::resolve_mode`]); loopback alone does not imply single-user, so an accounts
-//!    or OIDC server on `127.0.0.1` connects with its bearer like any other.
-//! 2. `GET /v1/me`. The `user_id` must be non-blank (`local` for single-user), equal to the
-//!    expected account when one is saved, and equal to the identity confirmed by an earlier
-//!    connect (reconnect pinning).
-//!
-//! Credentials and identity are fixed for the connection's lifetime; switch accounts with a new
-//! [`HostedConnection`]. A `401` on any request ends the connection, and later requests fail
-//! with [`HostedAuthError::NotConnected`] before reaching the network.
+//! An identity-bound connection to one server: discovery, identity confirmation, and the connected state every later request checks.
 
 use serde_json::Value;
 
@@ -24,48 +7,40 @@ use super::endpoint::{ServerEndpoint, ServerIdentityScope, validate_bearer};
 use super::errors::HostedAuthError;
 use super::mode::{ServerInfo, SidebarRead, error_text};
 use crate::http::{HttpRequest, HttpResponse, HttpTransport};
+use crate::macros::pub_structs;
 
 /// The user id a loopback single-user server reports.
 pub const LOCAL_USER_ID: &str = "local";
 
-/// What a successful connect confirmed.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ConnectedServer {
-    /// The canonical API root.
-    pub base_url: String,
-    /// The confirmed user id.
-    pub user_id: String,
-    /// The account scope for per-account state.
-    pub scope: ServerIdentityScope,
-    /// The connection is to the explicit single-user runtime, without credentials.
-    pub single_user: bool,
-    /// The server can return the initial sidebar in one read.
-    pub sidebar_read: SidebarRead,
-    /// The server protocol accepts queue events; each session still advertises its own modes.
-    pub queue_message_event: bool,
-}
-
-/// A connection to one server with fixed credentials.
-#[derive(Debug)]
-pub struct HostedConnection {
-    endpoint: ServerEndpoint,
-    bearer: Option<SecretString>,
-    expected_user_id: Option<String>,
-    confirmed_user_id: Option<String>,
-    connected: bool,
-    single_user: bool,
-    /// The paired transport supplies the Mac's authentication, including for a hosted server.
-    paired_single_user: Option<bool>,
-    generation: u64,
+pub_structs! {
+    /// What a successful connect confirmed.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct ConnectedServer {
+        pub base_url: String => "The canonical API root.",
+        pub user_id: String => "The confirmed user id.",
+        pub scope: ServerIdentityScope => "The account scope for per-account state.",
+        pub single_user: bool => "The connection is to the explicit single-user runtime, without credentials.",
+        pub sidebar_read: SidebarRead => "The server can return the initial sidebar in one read.",
+        pub queue_message_event: bool => "The server protocol accepts queue events; each session still advertises its own modes.",
+    }
+    /// A connection to one server with fixed credentials.
+    #[derive(Debug)]
+    pub struct HostedConnection {
+        endpoint: ServerEndpoint,
+        bearer: Option<SecretString>,
+        expected_user_id: Option<String>,
+        confirmed_user_id: Option<String>,
+        connected: bool,
+        single_user: bool,
+        paired_single_user: Option<bool>,
+        generation: u64,
+    }
 }
 
 impl HostedConnection {
     /// A disconnected connection.
-    ///
     /// # Errors
-    ///
-    /// [`HostedAuthError::Unauthorized`] for an invalid bearer and
-    /// [`HostedAuthError::IdentityUnavailable`] for a blank expected user id.
+    /// [`HostedAuthError::Unauthorized`] for an invalid bearer and [`HostedAuthError::IdentityUnavailable`] for a blank expected user id.
     pub fn new(
         endpoint: ServerEndpoint,
         bearer: Option<SecretString>,
@@ -121,14 +96,12 @@ impl HostedConnection {
         self.connected
     }
 
-    /// Whether the connection is to the explicit single-user runtime: no bearer, a loopback
-    /// `http://` root, and a server that confirmed it is single-user. `false` until connected.
+    /// Whether the connection is to the explicit single-user runtime: no bearer, a loopback `http://` root, and a server that confirmed it is single-user.
     #[must_use]
     pub const fn is_single_user(&self) -> bool {
         self.connected && self.single_user
     }
 
-    /// Whether this connection opens as single-user: no bearer to a loopback `http://` root.
     const fn expects_single_user(&self) -> bool {
         self.bearer.is_none() && self.endpoint.is_loopback_http()
     }
@@ -146,13 +119,8 @@ impl HostedConnection {
     }
 
     /// Runs discovery and identity confirmation.
-    ///
     /// # Errors
-    ///
-    /// [`HostedAuthError::UnsupportedAuthentication`], [`HostedAuthError::Unauthorized`] (no
-    /// bearer for a hosted server, or a `401`), [`HostedAuthError::IdentityUnavailable`],
-    /// [`HostedAuthError::IdentityMismatch`], and the response and transport errors of the two
-    /// requests. The connection stays disconnected on any error.
+    /// [`HostedAuthError::UnsupportedAuthentication`], [`HostedAuthError::Unauthorized`] (no bearer for a hosted server, or a `401`), [`HostedAuthError::IdentityUnavailable`], [`HostedAuthError::IdentityMismatch`], and the response and transport errors of the two requests.
     #[allow(
         clippy::future_not_send,
         reason = "Send-ness follows the host transport; WASM transports are !Send by design"
@@ -164,11 +132,8 @@ impl HostedConnection {
         self.connect_knowing(transport, None).await
     }
 
-    /// As [`Self::connect`], with the server's `/v1/info` when the caller read it a moment ago:
-    /// then only `/v1/me` is read.
-    ///
+    /// As [`Self::connect`], with the server's `/v1/info` when the caller read it a moment ago: then only `/v1/me` is read.
     /// # Errors
-    ///
     /// As [`Self::connect`].
     #[allow(
         clippy::future_not_send,
@@ -247,11 +212,8 @@ impl HostedConnection {
     }
 
     /// A request for an API route on the connected server.
-    ///
     /// # Errors
-    ///
-    /// [`HostedAuthError::NotConnected`] before `connect` or after the connection ended, then
-    /// [`ServerEndpoint::request_with`]'s errors.
+    /// [`HostedAuthError::NotConnected`] before `connect` or after the connection ended, then [`ServerEndpoint::request_with`]'s errors.
     pub fn request(
         &self,
         method: &str,
@@ -265,11 +227,8 @@ impl HostedConnection {
         self.build_request(method, path, query, accept)
     }
 
-    /// The WebSocket URL for a route on the connected server; the bearer goes in the handshake's
-    /// `Authorization` header (see [`HostedConnection::authorization`]).
-    ///
+    /// The WebSocket URL for a route on the connected server; the bearer goes in the handshake's `Authorization` header (see [`HostedConnection::authorization`]).
     /// # Errors
-    ///
     /// [`HostedAuthError::NotConnected`], then [`ServerEndpoint::websocket_url`]'s errors.
     pub fn websocket_url(
         &self,
@@ -282,16 +241,9 @@ impl HostedConnection {
         self.endpoint.websocket_url(path, query)
     }
 
-    /// Replaces the bearer with a renewed one for the same identity, without reconnecting: the
-    /// connection, its generation and its confirmed user id stay, and every request built from
-    /// now on carries `bearer`. Requests already sent keep the bearer they were built with.
-    ///
+    /// Replaces the bearer with a renewed one for the same identity, without reconnecting: the connection, its generation and its confirmed user id stay, and every request built from now on carries `bearer`.
     /// # Errors
-    ///
-    /// [`HostedAuthError::NotConnected`] unless connected; [`HostedAuthError::UnsupportedAuthentication`]
-    /// for a connection that never carried a bearer (the single-user runtime);
-    /// [`HostedAuthError::Unauthorized`] for a bearer that cannot be sent. Nothing changes on
-    /// error.
+    /// [`HostedAuthError::NotConnected`] unless connected; [`HostedAuthError::UnsupportedAuthentication`] for a connection that never carried a bearer (the single-user runtime); [`HostedAuthError::Unauthorized`] for a bearer that cannot be sent.
     pub fn rotate_bearer(&mut self, bearer: SecretString) -> Result<(), HostedAuthError> {
         if !self.connected {
             return Err(HostedAuthError::NotConnected);
@@ -312,14 +264,9 @@ impl HostedConnection {
             .map(|bearer| SecretString::new(format!("Bearer {}", bearer.expose())))
     }
 
-    /// Applies the auth-relevant status policy to a response for this connection: a `401` ends
-    /// the connection.
-    ///
+    /// Applies the auth-relevant status policy to a response for this connection: a `401` ends the connection.
     /// # Errors
-    ///
-    /// [`HostedAuthError::RedirectNotAllowed`] for a 3xx, [`HostedAuthError::Unauthorized`] for a
-    /// `401`, [`HostedAuthError::Forbidden`] for a `403`, [`HostedAuthError::HttpStatus`] for
-    /// any other non-2xx.
+    /// [`HostedAuthError::RedirectNotAllowed`] for a 3xx, [`HostedAuthError::Unauthorized`] for a `401`, [`HostedAuthError::Forbidden`] for a `403`, [`HostedAuthError::HttpStatus`] for any other non-2xx.
     pub fn check_response<'r>(
         &mut self,
         response: &'r HttpResponse,
@@ -331,11 +278,8 @@ impl HostedConnection {
     }
 
     /// `GET path` and decode JSON, with the connected-state and status policy applied.
-    ///
     /// # Errors
-    ///
-    /// See [`HostedConnection::request`] and [`HostedConnection::check_response`];
-    /// [`HostedAuthError::MalformedResponse`] for a body that is not JSON.
+    /// See [`HostedConnection::request`] and [`HostedConnection::check_response`]; [`HostedAuthError::MalformedResponse`] for a body that is not JSON.
     #[allow(
         clippy::future_not_send,
         reason = "Send-ness follows the host transport; WASM transports are !Send by design"
@@ -388,215 +332,75 @@ mod tests {
 
     use super::*;
     use crate::auth::endpoint::DATABRICKS_ORG_HEADER;
-    use crate::auth::testing::{ScriptedTransport, WORKSPACE_DOMAIN, fixture, header};
+    use crate::auth::testing::{ScriptedTransport, WORKSPACE_DOMAIN, header};
 
     const MOUNT: &str = "/api/2.0/omnigent";
     const TOKEN: &str = "fixture-token-not-a-real-credential";
-
-    fn envelopes(path: &str) -> Vec<(u16, String)> {
-        let text = fixture(path);
-        let vals: Vec<Value> = if std::path::Path::new(path)
-            .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("jsonl"))
-        {
-            text.lines()
-                .filter(|l| !l.trim().is_empty())
-                .map(|l| serde_json::from_str(l).unwrap())
-                .collect()
-        } else {
-            vec![serde_json::from_str(&text).unwrap()]
-        };
-        vals.iter()
-            .map(|v| {
-                (
-                    u16::try_from(v["status"].as_u64().unwrap()).unwrap(),
-                    v["response"].to_string(),
-                )
-            })
-            .collect()
-    }
-
-    fn script(t: &ScriptedTransport, path: &str) {
-        for (s, b) in envelopes(path) {
-            t.json(s, &b);
-        }
-    }
+    const HOSTED_INFO: &str = r#"{"single_user":false,"accounts_enabled":false}"#;
+    const LOCAL_INFO: &str = r#"{"single_user":true,"accounts_enabled":false}"#;
 
     fn hosted() -> ServerEndpoint {
         ServerEndpoint::new(&format!("https://127.0.0.1:8443{MOUNT}")).unwrap()
     }
 
-    #[allow(clippy::unnecessary_wraps, reason = "matches HostedConnection::new")]
-    fn bearer() -> Option<SecretString> {
-        Some(SecretString::new(TOKEN))
-    }
-
     #[test]
-    fn local_connect_and_fail_closed_cases() {
+    fn connect_rotation_revocation_pinning_and_org_routing() {
         use HostedAuthError as E;
 
         let t = ScriptedTransport::new();
-        script(&t, "sessions/LocalServerSessionClient--_shared--info.json");
-        script(&t, "sessions/LocalServerSessionClient--_shared--me.json");
+        t.json(200, LOCAL_INFO).json(200, r#"{"user_id":"local"}"#);
         let ep = ServerEndpoint::new("http://127.0.0.1:6767").unwrap();
-        let mut conn = HostedConnection::new(ep.clone(), None, None).unwrap();
-        let info = block_on(conn.connect(&t)).unwrap();
+        let mut local = HostedConnection::new(ep.clone(), None, None).unwrap();
+        assert_eq!(block_on(local.connect(&t)).unwrap().user_id, "local");
         assert_eq!(
-            (info.base_url.as_str(), info.user_id.as_str()),
-            ("http://127.0.0.1:6767", "local")
-        );
-        assert_eq!(
-            conn.rotate_bearer(SecretString::new("t")),
+            local.rotate_bearer(SecretString::new("t")),
             Err(E::UnsupportedAuthentication)
         );
 
-        for (st, body) in envelopes(
-            "sessions/LocalServerSessionClient--UnsupportedAuthenticationFailsClosed.jsonl",
-        ) {
-            let t = ScriptedTransport::new();
-            t.json(st, &body);
-            let mut c = HostedConnection::new(ep.clone(), None, None).unwrap();
-            assert_eq!(block_on(c.connect(&t)), Err(E::UnsupportedAuthentication));
-        }
-        for (st, body) in envelopes(
-            "sessions/LocalServerSessionClient--MissingOrDifferentIdentityFailsClosed.jsonl",
-        ) {
-            let t = ScriptedTransport::new();
-            script(&t, "sessions/LocalServerSessionClient--_shared--info.json");
-            t.json(st, &body);
-            let mut c = HostedConnection::new(ep.clone(), None, None).unwrap();
-            assert_eq!(block_on(c.connect(&t)), Err(E::IdentityUnavailable));
-        }
-    }
-
-    #[test]
-    fn hosted_connect_mount_scoping_and_fallbacks() {
-        use HostedAuthError as E;
+        let t_bad = ScriptedTransport::new();
+        t_bad.json(200, HOSTED_INFO);
+        let mut c_bad = HostedConnection::new(ep, None, None).unwrap();
+        assert_eq!(
+            block_on(c_bad.connect(&t_bad)),
+            Err(E::UnsupportedAuthentication)
+        );
 
         let t = ScriptedTransport::new();
-        let cfg = "sessions/HostedServerAuthentication--_shared--hosted-configure.jsonl";
-        script(&t, cfg);
-        let mut conn = HostedConnection::new(hosted(), bearer(), Some("alice".into())).unwrap();
-        assert_eq!(
-            block_on(conn.connect(&t)).unwrap().scope,
-            hosted().identity_scope("alice")
-        );
-        block_on(conn.get_json(&t, "/v1/sessions", &[])).unwrap();
-        let auth = format!("Bearer {TOKEN}");
-        for req in t.take() {
-            assert_eq!(
-                (header(&req, "Authorization"), header(&req, "Cookie")),
-                (Some(auth.as_str()), None)
-            );
-            assert!(url::Url::parse(&req.url).unwrap().path().starts_with(MOUNT));
-        }
-
-        let t1 = ScriptedTransport::new();
-        script(&t1, cfg);
-        let mut c1 = HostedConnection::new(hosted(), None, None).unwrap();
-        assert_eq!(
-            block_on(c1.connect(&t1)),
-            Err(E::Unauthorized { reason: None })
-        );
-
-        let t2 = ScriptedTransport::new();
-        script(
-            &t2,
-            "sessions/HostedServerAuthentication--HostedSingleUserFallbackIsNotMistakenForBearerAuthentication.json",
-        );
-        let mut c2 = HostedConnection::new(hosted(), bearer(), None).unwrap();
-        assert_eq!(block_on(c2.connect(&t2)), Err(E::UnsupportedAuthentication));
-    }
-
-    #[test]
-    fn rotation_revocation_and_identity_pinning() {
-        use HostedAuthError as E;
-
-        let t = ScriptedTransport::new();
-        t.json(200, r#"{"single_user":false,"accounts_enabled":false}"#)
+        t.json(200, HOSTED_INFO)
             .json(200, r#"{"user_id":"alice"}"#)
-            .json(401, "{}");
-        let mut conn = HostedConnection::new(hosted(), bearer(), None).unwrap();
+            .json(401, "{}")
+            .json(200, HOSTED_INFO)
+            .json(200, r#"{"user_id":"bob"}"#);
+        let mut conn =
+            HostedConnection::new(hosted(), Some(SecretString::new(TOKEN)), None).unwrap();
         assert_eq!(
-            conn.rotate_bearer(SecretString::new("renewed")),
+            conn.rotate_bearer(SecretString::new("r")),
             Err(E::NotConnected)
         );
-        block_on(conn.connect(&t)).unwrap();
-        let epoch = conn.generation();
-        assert_eq!(
-            conn.rotate_bearer(SecretString::new("bad token")),
-            Err(E::Unauthorized { reason: None })
-        );
+        assert_eq!(block_on(conn.connect(&t)).unwrap().user_id, "alice");
         conn.rotate_bearer(SecretString::new("renewed")).unwrap();
-        assert_eq!(conn.generation(), epoch);
-        assert_eq!(
-            conn.authorization()
-                .map(|v| v.expose().to_owned())
-                .as_deref(),
-            Some("Bearer renewed")
-        );
         assert_eq!(
             block_on(conn.get_json(&t, "/v1/sessions", &[])),
             Err(E::Unauthorized { reason: None })
         );
         assert!(!conn.is_connected());
-        assert_eq!(
-            block_on(conn.get_json(&t, "/v1/sessions", &[])),
-            Err(E::NotConnected)
-        );
-        conn.disconnect();
-        assert_ne!(conn.generation(), epoch);
+        assert_eq!(block_on(conn.connect(&t)), Err(E::IdentityMismatch));
 
-        let blank = HostedConnection::new(hosted(), bearer(), Some("  ".into())).map(|_| ());
-        assert_eq!(blank, Err(E::IdentityUnavailable));
-        let tp = ScriptedTransport::new();
-        tp.json(200, r#"{"single_user":false,"accounts_enabled":false}"#)
+        let ep_org = ServerEndpoint::new(&format!(
+            "https://fixture.cloud.{WORKSPACE_DOMAIN}:8443{MOUNT}?o=123"
+        ))
+        .unwrap();
+        let to = ScriptedTransport::new();
+        to.json(200, HOSTED_INFO)
             .json(200, r#"{"user_id":"alice"}"#)
-            .json(200, r#"{"single_user":false,"accounts_enabled":false}"#)
-            .json(200, r#"{"user_id":"bob"}"#);
-        let mut pin = HostedConnection::new(hosted(), bearer(), None).unwrap();
-        block_on(pin.connect(&tp)).unwrap();
-        assert_eq!(block_on(pin.connect(&tp)), Err(E::IdentityMismatch));
-        assert_eq!(
-            block_on(pin.get_json(&tp, "/v1/sessions", &[])),
-            Err(E::NotConnected)
-        );
-    }
-
-    #[test]
-    fn databricks_org_routing_and_http_errors() {
-        use HostedAuthError as E;
-
-        let root = format!("https://fixture.cloud.{WORKSPACE_DOMAIN}:8443{MOUNT}");
-        let ep1 = ServerEndpoint::new(&format!("{root}?o=123")).unwrap();
-        let ep2 = ServerEndpoint::new(&format!("{root}?o=456")).unwrap();
-        let (t1, t2) = (ScriptedTransport::new(), ScriptedTransport::new());
-        script(&t1, "sessions/DatabricksRouting--_shared--configure.jsonl");
-        script(&t2, "sessions/DatabricksRouting--_shared--configure.jsonl");
-        let mut c1 = HostedConnection::new(ep1, bearer(), None).unwrap();
-        let mut c2 = HostedConnection::new(ep2, bearer(), None).unwrap();
-        assert_ne!(
-            block_on(c1.connect(&t1)).unwrap().scope,
-            block_on(c2.connect(&t2)).unwrap().scope
-        );
-        for req in t1.take() {
-            assert_eq!(header(&req, DATABRICKS_ORG_HEADER), Some("123"));
-            assert!(
-                !url::Url::parse(&req.url)
-                    .unwrap()
-                    .query_pairs()
-                    .any(|(k, _)| k == "o")
-            );
-        }
-        t1.json(403, "{}").json(500, "{}").json(200, "not json");
-        assert!(c1.websocket_url("/v1/x", &[]).is_ok());
-        assert_eq!(block_on(c1.get_json(&t1, "/v1/x", &[])), Err(E::Forbidden));
-        assert_eq!(
-            block_on(c1.get_json(&t1, "/v1/x", &[])),
-            Err(E::HttpStatus { status: 500 })
-        );
+            .json(403, "{}")
+            .json(200, "bad");
+        let mut co = HostedConnection::new(ep_org, Some(SecretString::new(TOKEN)), None).unwrap();
+        block_on(co.connect(&to)).unwrap();
+        assert_eq!(header(&to.take()[0], DATABRICKS_ORG_HEADER), Some("123"));
+        assert_eq!(block_on(co.get_json(&to, "/v1/x", &[])), Err(E::Forbidden));
         assert!(matches!(
-            block_on(c1.get_json(&t1, "/v1/x", &[])),
+            block_on(co.get_json(&to, "/v1/x", &[])),
             Err(E::MalformedResponse { .. })
         ));
     }

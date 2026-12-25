@@ -1,13 +1,4 @@
 //! Attachment drafts and upload validation.
-//!
-//! - [`policy`]: which files may be attached (filename, media type, size caps) and bounded reads.
-//! - [`draft`]: per-session drafts, upload state and send batches.
-//! - [`upload`]: the multipart upload request and its response mapping.
-//! - [`preview`]: resolving attachment references and reading attachments back.
-//!
-//! Everything is sans-IO: requests come back as [`crate::http::HttpRequest`] values and responses
-//! go in as [`crate::http::HttpResponse`] values. Authentication and scope headers are the session
-//! client's job.
 
 pub mod draft;
 pub mod policy;
@@ -16,6 +7,7 @@ pub mod upload;
 
 use url::Url;
 
+use crate::macros::pub_enums;
 pub use draft::{
     AttachmentDraft, AttachmentDraftStore, AttachmentSubmission, DraftError, DraftItem,
     DraftItemId, DraftKey, HoldId, UploadAttempt, UploadState,
@@ -30,39 +22,24 @@ pub use preview::{
 };
 pub use upload::{UploadError, UploadTarget, UploadUncertainty, UploadedAttachment};
 
-/// Why a file cannot be attached.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum AttachmentError {
-    /// Not a type the server takes (an image, PDF, text/code file, or one its filesystem policy
-    /// delivers as a file), or the declared media type is unsafe.
-    #[error("\"{filename}\" can't be attached: only {supported} are supported.")]
-    UnsupportedType {
-        /// The file's name.
-        filename: String,
-        /// The types the server takes ([`policy::FilesystemAttachments::supported_types`]).
-        supported: String,
-    },
-    /// Empty, over-long, path-like, or containing control or format characters.
-    #[error("this file needs a valid filename before it can be attached")]
-    InvalidFilename,
-    /// A folder, link or other non-regular file.
-    #[error("choose a file rather than a folder or link")]
-    NotRegularFile,
-    /// Over the media type's cap.
-    #[error("this file exceeds the {} MB upload limit", limit / 1024 / 1024)]
-    TooLarge {
-        /// The cap in bytes.
-        limit: usize,
-    },
+pub_enums! {
+    /// Why a file cannot be attached.
+    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+    pub enum AttachmentError {
+        #[error("\"{filename}\" can't be attached: only {supported} are supported.")] UnsupportedType {
+            filename: String => "The file's name.",
+            supported: String => "The types the server takes ([`policy::FilesystemAttachments::supported_types`]).",
+        } => "Not a type the server takes (an image, PDF, text/code file, or one its filesystem policy delivers as a file), or the declared media type is unsafe.",
+        #[error("this file needs a valid filename before it can be attached")] InvalidFilename => "Empty, over-long, path-like, or containing control or format characters.",
+        #[error("choose a file rather than a folder or link")] NotRegularFile => "A folder, link or other non-regular file.",
+        #[error("this file exceeds the {} MB upload limit", limit / 1024 / 1024)] TooLarge { limit: usize => "The cap in bytes." } => "Over the media type's cap.",
+    }
 }
 
-/// `<scheme>://<host>[:port]` of `url` (default port omitted), or `None` without a host.
 fn origin_of(url: &Url) -> Option<String> {
     url.has_host().then(|| url.origin().ascii_serialization())
 }
 
-/// `<base>/v1/sessions/<session_id>/<segments...>`, keeping the base's mount path and dropping its
-/// query and fragment. Callers validate every segment as an identifier first.
 fn session_resource_url(base: &Url, session_id: &str, segments: &[&str]) -> Url {
     let mut url = base.clone();
     let mut path = format!(

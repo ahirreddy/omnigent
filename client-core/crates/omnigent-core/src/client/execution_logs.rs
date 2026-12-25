@@ -1,14 +1,12 @@
-//! Execution logs: a session's items as raw JSON, oldest first, as the web's
-//! `ExecutionLogsPanel` lists them (`GET /v1/sessions/{id}/items?order=asc`).
+//! Execution logs: a session's items as raw JSON, oldest first, as the web's `ExecutionLogsPanel` lists them (`GET /v1/sessions/{id}/items?order=asc`).
 
 use serde_json::Value;
 
-use super::json::{as_object, opt_array, opt_bool, opt_str};
+use super::json::{as_object, opt_bool, opt_str_non_empty, req_array};
 use super::requests::validate_identifier;
 use super::{ClientCore, SessionError};
 use crate::http::HttpTransport;
 
-/// Items read per page, as the web.
 const PAGE_SIZE: &str = "50";
 
 /// One item as the server stores it.
@@ -39,40 +37,25 @@ impl<T: HttpTransport> ClientCore<T> {
     /// A page of `session_id`'s items as raw JSON, oldest first, starting after `after`.
     ///
     /// # Errors
-    ///
-    /// [`SessionError::InvalidIdentifier`] before any request; the read errors;
-    /// [`SessionError::MalformedResponse`].
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
+    /// [`SessionError::InvalidIdentifier`] before any request; the read errors; [`SessionError::MalformedResponse`].
     pub async fn raw_session_items(
         &self,
         session_id: &str,
         after: Option<&str>,
     ) -> Result<RawItemsPage, SessionError> {
-        let result = async {
-            validate_identifier(session_id)?;
-            let path = format!("/v1/sessions/{session_id}/items");
-            let mut query = vec![("limit", PAGE_SIZE.to_owned()), ("order", "asc".to_owned())];
-            if let Some(after) = after {
-                query.push(("after", after.to_owned()));
-            }
-            let value = self.get_json(&path, &query).await?;
-            raw_items_page(&value).map_err(|detail| SessionError::MalformedResponse {
-                detail: format!("{path}: {detail}"),
-            })
+        validate_identifier(session_id)?;
+        let path = format!("/v1/sessions/{session_id}/items");
+        let mut query = vec![("limit", PAGE_SIZE.to_owned()), ("order", "asc".to_owned())];
+        if let Some(after) = after {
+            query.push(("after", after.to_owned()));
         }
-        .await;
-        self.dispatch();
-        result
+        self.get_decoded(&path, &query, raw_items_page).await
     }
 }
 
 fn raw_items_page(value: &Value) -> Result<RawItemsPage, String> {
     let object = as_object(value, "items")?;
-    let items = opt_array(object, "data")?
-        .ok_or("`data` is missing")?
+    let items = req_array(object, "data")?
         .iter()
         .map(|item| RawItem {
             id: item
@@ -86,7 +69,7 @@ fn raw_items_page(value: &Value) -> Result<RawItemsPage, String> {
         .collect();
     // `has_more` says more exist; `last_id` is where they start.
     let next = if opt_bool(object, "has_more")? == Some(true) {
-        opt_str(object, "last_id")?.filter(|id| !id.is_empty())
+        opt_str_non_empty(object, "last_id")?
     } else {
         None
     };

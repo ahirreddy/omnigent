@@ -9,21 +9,16 @@ import WebKit
   import UIKit
 #endif
 
-/// What ``RichBlockRenderer`` draws.
 nonisolated enum RichBlockKind: Hashable, Sendable {
-  /// TeX typeset by KaTeX in black on clear, so the view can tint it; `size` is the font size.
   case math(display: Bool, size: Double)
-  /// A Mermaid diagram in the light or dark Mermaid theme, as the web picks it.
   case mermaid(dark: Bool)
 }
 
-/// One block to draw.
 nonisolated struct RichBlockRequest: Hashable, Sendable {
   var kind: RichBlockKind
   var source: String
 }
 
-/// A drawn block: its snapshot and size in points, and its baseline from the top (inline math).
 nonisolated struct RenderedRichBlock: Sendable {
   let image: CGImage
   let scale: CGFloat
@@ -31,15 +26,10 @@ nonisolated struct RenderedRichBlock: Sendable {
   let baseline: CGFloat
 }
 
-/// Why a block could not be drawn.
 nonisolated enum RichBlockError: LocalizedError, Equatable {
-  /// The bundled page or a library is missing from the app.
   case unavailable(String)
-  /// KaTeX or Mermaid rejected the source; the library's message.
   case invalidSource(String)
-  /// The page answered with something other than a size.
   case malformedResult
-  /// The page did not load.
   case loadFailed(String)
 
   var errorDescription: String? {
@@ -52,20 +42,12 @@ nonisolated enum RichBlockError: LocalizedError, Equatable {
   }
 }
 
-/// Typesets math (KaTeX) and draws Mermaid diagrams in one offscreen WebKit view, and hands
-/// back snapshots the transcript shows as native images. KaTeX and Mermaid are package
-/// resources (never a CDN), the view has a non-persistent data store and never navigates, and
-/// requests run one at a time, deduplicated and cached, so scrolling redraws nothing.
 @MainActor
 final class RichBlockRenderer: NSObject {
   static let shared = RichBlockRenderer()
-
-  /// Layout width of the page; wider diagrams are drawn at this width.
   private static let pageWidth: CGFloat = 4096
-  /// Tallest block drawn.
   private static let maxHeight: CGFloat = 8192
 
-  /// Holds the page and libraries.
   private let resources: Bundle
   private var page: Task<WKWebView, any Error>?
   private var pageLoad: CheckedContinuation<Void, any Error>?
@@ -74,24 +56,18 @@ final class RichBlockRenderer: NSObject {
   private var inFlight: [RichBlockRequest: Task<RenderedRichBlock, any Error>] = [:]
   private var cache = BoundedCache<RichBlockRequest, RenderedRichBlock>(limit: 160)
 
-  /// A renderer drawing with the page and libraries in `resources`.
   init(resources: Bundle = .module) {
     self.resources = resources
     super.init()
   }
 
-  /// The drawn block, when it is already cached.
-  func cached(_ request: RichBlockRequest) -> RenderedRichBlock? {
-    cache.cached(request)
-  }
+  func cached(_ request: RichBlockRequest) -> RenderedRichBlock? { cache.cached(request) }
 
-  /// Draws `request`, waiting behind earlier requests.
   func render(_ request: RichBlockRequest) async throws -> RenderedRichBlock {
     if let hit = cache.cached(request) { return hit }
     if let running = inFlight[request] { return try await running.value }
     let previous = queue
     let task = Task { @MainActor in
-      // The previous request's outcome belongs to its own caller; this one only waits its turn.
       _ = await previous?.value
       return try await self.draw(request)
     }
@@ -110,8 +86,8 @@ final class RichBlockRenderer: NSObject {
     case .math(let display, let size):
       result = try await view.callAsyncJavaScript(
         "return await omnigentRender.math(source, display, size)",
-        arguments: ["source": request.source, "display": display, "size": size],
-        contentWorld: .page)
+        arguments: ["source": request.source, "display": display, "size": size], contentWorld: .page
+      )
     case .mermaid(let dark):
       try await loadMermaid(into: view)
       result = try await view.callAsyncJavaScript(
@@ -129,17 +105,16 @@ final class RichBlockRenderer: NSObject {
     configuration.rect = CGRect(origin: .zero, size: size)
     let snapshot = try await view.takeSnapshot(configuration: configuration)
     let (image, scale) = try Self.cgImage(snapshot, points: size)
-    let baseline = fields["baseline"] as? Double ?? size.height
-    return RenderedRichBlock(image: image, scale: scale, size: size, baseline: baseline)
+    return RenderedRichBlock(
+      image: image, scale: scale, size: size, baseline: fields["baseline"] as? Double ?? size.height
+    )
   }
 
   private func loadedPage() async throws -> WKWebView {
     if let page { return try await page.value }
     let task = Task { @MainActor in try await self.makePage() }
     page = task
-    do {
-      return try await task.value
-    } catch {
+    do { return try await task.value } catch {
       page = nil
       throw error
     }
@@ -164,7 +139,6 @@ final class RichBlockRenderer: NSObject {
     return view
   }
 
-  /// Evaluates the bundled Mermaid once per page; most transcripts never need it.
   private func loadMermaid(into view: WKWebView) async throws {
     if let mermaidLoad {
       try await mermaidLoad.value
@@ -181,17 +155,13 @@ final class RichBlockRenderer: NSObject {
       _ = try await view.evaluateJavaScript(source + "\n;true")
     }
     mermaidLoad = task
-    do {
-      try await task.value
-    } catch {
+    do { try await task.value } catch {
       mermaidLoad = nil
       throw error
     }
   }
 
-  /// The script in the bundled Mermaid archive.
   nonisolated static func unpackMermaid(_ packed: Data) throws -> String {
-    // Foundation's LZMA decoder exists only on NSData.
     // swiftlint:disable:next legacy_objc_type
     let script = try (packed as NSData).decompressed(using: .lzma) as Data
     guard let source = String(bytes: script, encoding: .utf8) else {
@@ -200,35 +170,9 @@ final class RichBlockRenderer: NSObject {
     return source
   }
 
-  /// Drops the page so the next request loads a fresh one.
   private func reset() {
     page = nil
     mermaidLoad = nil
-  }
-
-  private static func makeTransparent(_ view: WKWebView) {
-    #if os(macOS)
-      // WKWebView has no public transparency switch on macOS; without it snapshots are opaque.
-      // Key-value coding reaches its `_setDrawsBackground:`; check first so a removal can't raise.
-      if view.responds(to: NSSelectorFromString("_setDrawsBackground:")) {
-        view.setValue(false, forKey: "drawsBackground")
-      }
-    #else
-      view.isOpaque = false
-      view.backgroundColor = .clear
-      view.scrollView.backgroundColor = .clear
-    #endif
-  }
-
-  static func cgImage(_ snapshot: NativeImage, points: CGSize) throws -> (CGImage, CGFloat) {
-    #if os(macOS)
-      // A nil proposed rect is the whole image; no pointer is dereferenced.
-      let image = unsafe snapshot.cgImage(forProposedRect: nil, context: nil, hints: nil)
-    #else
-      let image = snapshot.cgImage
-    #endif
-    guard let image else { throw RichBlockError.malformedResult }
-    return (image, CGFloat(image.width) / max(points.width, 1))
   }
 }
 
@@ -237,7 +181,6 @@ extension RichBlockRenderer: WKNavigationDelegate {
     _ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
     decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void
   ) {
-    // Only the bundled page itself loads; links in diagrams never navigate.
     decisionHandler(
       navigationAction.request.url?.isFileURL == true && pageLoad != nil ? .allow : .cancel)
   }
@@ -247,9 +190,8 @@ extension RichBlockRenderer: WKNavigationDelegate {
     pageLoad = nil
   }
 
-  func webView(
-    _ webView: WKWebView, didFail navigation: WKNavigation?, withError error: any Error
-  ) {
+  func webView(_ webView: WKWebView, didFail navigation: WKNavigation?, withError error: any Error)
+  {
     failLoad(error)
   }
 
@@ -286,7 +228,6 @@ struct MathBlockView {
   }
 }
 
-/// Displays source while streaming and cancels a pending render when the row is recycled.
 final class RichBlockContent: NativeSlot {
   private var pending: Task<Void, Never>?
   isolated deinit { pending?.cancel() }
@@ -327,17 +268,7 @@ private final class EquationView: NativeLayoutView {
     self.tex = tex
     if let image {
       size = image.size
-      #if os(macOS)
-        let pixels = NSImage(cgImage: image.image, size: image.size)
-        pixels.isTemplate = true
-        let view = NSImageView(image: pixels)
-        view.contentTintColor = .labelColor
-      #else
-        let pixels = UIImage(cgImage: image.image, scale: image.scale, orientation: .up)
-        let view = UIImageView(image: pixels.withRenderingMode(.alwaysTemplate))
-        view.tintColor = .label
-      #endif
-      equation = view
+      equation = Self.makeImageView(image)
     } else {
       let text = contentLabel(
         MathText.unicode(tex), font: .systemFont(ofSize: context.typeRamp.body * 1.1),
@@ -353,16 +284,7 @@ private final class EquationView: NativeLayoutView {
     attachContextMenu {
       [NativeMenuItem(title: "Copy TeX", symbol: "doc.on.doc") { Pasteboard.copy(tex) }]
     }
-    #if os(macOS)
-      equation.menu = menu
-    #else
-      accessibilityCustomActions = [
-        UIAccessibilityCustomAction(name: "Copy TeX") { _ in
-          Pasteboard.copy(tex)
-          return true
-        }
-      ]
-    #endif
+    configureCopyAction(equation: equation, tex: tex)
   }
 
   override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
@@ -374,9 +296,6 @@ private final class EquationView: NativeLayoutView {
   }
 }
 
-/// A ```` ```mermaid ```` block drawn as its diagram (``RichBlockRenderer``), with copy, show
-/// code and full-size actions, as the web shows it. While the block streams or draws it is code;
-/// when Mermaid rejects it, the code follows a note that says why.
 struct MermaidBlockView {
   struct Presentation {
     let key: String
@@ -387,6 +306,7 @@ struct MermaidBlockView {
 
   let source: String
   var presentation: Presentation?
+
   func makeView(in context: NativeViewContext) -> NativeView {
     let request = RichBlockRequest(kind: .mermaid(dark: context.isDark), source: source)
     let result = RichBlockContent(frame: .zero)
@@ -446,6 +366,34 @@ private final class DiagramContent: NativeSlot {
 }
 
 #if os(macOS)
+  extension RichBlockRenderer {
+    fileprivate static func makeTransparent(_ view: WKWebView) {
+      if view.responds(to: NSSelectorFromString("_setDrawsBackground:")) {
+        view.setValue(false, forKey: "drawsBackground")
+      }
+    }
+
+    static func cgImage(_ snapshot: NativeImage, points: CGSize) throws -> (CGImage, CGFloat) {
+      let image = unsafe snapshot.cgImage(forProposedRect: nil, context: nil, hints: nil)
+      guard let image else { throw RichBlockError.malformedResult }
+      return (image, CGFloat(image.width) / max(points.width, 1))
+    }
+  }
+
+  extension EquationView {
+    fileprivate static func makeImageView(_ image: RenderedRichBlock) -> NativeView {
+      let pixels = NSImage(cgImage: image.image, size: image.size)
+      pixels.isTemplate = true
+      let view = NSImageView(image: pixels)
+      view.contentTintColor = .labelColor
+      return view
+    }
+
+    fileprivate func configureCopyAction(equation: NativeView, tex _: String) {
+      equation.menu = menu
+    }
+  }
+
   extension DiagramContent {
     fileprivate func diagramCard(
       _ diagram: RenderedRichBlock, source: String, context: NativeViewContext,
@@ -484,9 +432,7 @@ private final class DiagramContent: NativeSlot {
     }
 
     static func sourceKey(rowID: String, piece: Int) -> String { "mermaid-\(rowID)-\(piece)" }
-
     func makeControl(context: Context) -> Card { Card(frame: .zero) }
-
     func refresh(_ view: Card, context: Context) { view.show(self, in: context.environment) }
 
     func measure(_ proposal: ControlSizeLimit, control nsView: Card, context: Context) -> CGSize? {
@@ -597,7 +543,6 @@ private final class DiagramContent: NativeSlot {
         let cap = min(640, natural.height)
         let ideal = ChatImageZoom.fitted(
           natural, in: CGSize(width: max(0, width - 2 * Theme.Spacing.large), height: cap))
-        // A flexible diagram fills the offered height up to its cap; a history row asks for the fit.
         let imageHeight =
           proposedHeight.map { min(cap, max(0, $0 - verticalChrome)) } ?? ideal.height
         return CGSize(width: width, height: verticalChrome + imageHeight)
@@ -636,15 +581,16 @@ private final class DiagramContent: NativeSlot {
           in: CGRect(
             x: 0, y: height + border, width: fullWidth,
             height: max(0, rect.height - height - border)))
-        picture.place(
-          in: preview.frame.insetBy(dx: Theme.Spacing.large, dy: Theme.Spacing.large))
+        picture.place(in: preview.frame.insetBy(dx: Theme.Spacing.large, dy: Theme.Spacing.large))
       }
 
       @objc private func showSource() { card?.showCode() }
 
       @objc private func showPreview() {
         guard let image = picture.image, let parent = unsafe window, parent.attachedSheet == nil
-        else { return }
+        else {
+          return
+        }
         let panel = MacChatImagePanel(
           image: image, natural: image.size, title: String(localized: "Diagram"), document: nil,
           owner: parent)
@@ -664,6 +610,37 @@ private final class DiagramContent: NativeSlot {
     }
   }
 #else
+  extension RichBlockRenderer {
+    fileprivate static func makeTransparent(_ view: WKWebView) {
+      view.isOpaque = false
+      view.backgroundColor = .clear
+      view.scrollView.backgroundColor = .clear
+    }
+
+    static func cgImage(_ snapshot: NativeImage, points: CGSize) throws -> (CGImage, CGFloat) {
+      guard let image = snapshot.cgImage else { throw RichBlockError.malformedResult }
+      return (image, CGFloat(image.width) / max(points.width, 1))
+    }
+  }
+
+  extension EquationView {
+    fileprivate static func makeImageView(_ image: RenderedRichBlock) -> NativeView {
+      let pixels = UIImage(cgImage: image.image, scale: image.scale, orientation: .up)
+      let view = UIImageView(image: pixels.withRenderingMode(.alwaysTemplate))
+      view.tintColor = .label
+      return view
+    }
+
+    fileprivate func configureCopyAction(equation _: NativeView, tex: String) {
+      accessibilityCustomActions = [
+        UIAccessibilityCustomAction(name: "Copy TeX") { _ in
+          Pasteboard.copy(tex)
+          return true
+        }
+      ]
+    }
+  }
+
   extension DiagramContent {
     fileprivate func diagramCard(
       _ diagram: RenderedRichBlock, source: String, context: NativeViewContext,

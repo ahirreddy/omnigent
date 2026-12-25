@@ -11,28 +11,17 @@ nonisolated extension AgentActivity: @retroactive CaseIterable {
   public static let allCases: [AgentActivity] = [
     .launching, .working, .needsYou, .done, .failed, .disconnected, .idle, .other,
   ]
-  private var metadata: (raw: String, title: String) {
-    switch self {
-    case .launching: ("launching", "Launching")
-    case .working: ("working", "Working")
-    case .needsYou: ("needs_you", "Needs you")
-    case .done: ("done", "Done")
-    case .failed: ("failed", "Failed")
-    case .disconnected: ("disconnected", "Disconnected")
-    case .idle: ("idle", "Idle")
-    case .other: ("other", "Other")
-    }
-  }
+  private static let info: [Self: (raw: String, title: String)] = [
+    .launching: ("launching", "Launching"), .working: ("working", "Working"),
+    .needsYou: ("needs_you", "Needs you"), .done: ("done", "Done"), .failed: ("failed", "Failed"),
+    .disconnected: ("disconnected", "Disconnected"), .idle: ("idle", "Idle"),
+    .other: ("other", "Other"),
+  ]
   /// Wire key carried by a `child-<id>` section's `state` detail.
-  public var rawValue: String { metadata.raw }
+  public var rawValue: String { Self.info[self]?.raw ?? "other" }
   /// Display title when the core supplies none.
-  public var title: String { metadata.title }
-  var isTallied: Bool {
-    switch self {
-    case .launching, .working, .needsYou, .disconnected, .failed: true
-    case .done, .idle, .other: false
-    }
-  }
+  public var title: String { Self.info[self]?.title ?? "Other" }
+  var isTallied: Bool { self != .done && self != .idle && self != .other }
   /// Creates an activity from a `child-<id>` section's `state` wire key.
   public init?(rawValue: String) {
     guard let match = Self.allCases.first(where: { $0.rawValue == rawValue }) else { return nil }
@@ -44,19 +33,13 @@ nonisolated extension AgentRole: @retroactive CaseIterable {
   public static let allCases: [AgentRole] = [
     .explore, .research, .plan, .review, .test, .docs, .code, .generic,
   ]
+  private static let symbols: [Self: String] = [
+    .explore: "magnifyingglass", .research: "book", .plan: "safari",
+    .review: "doc.text.magnifyingglass", .test: "flask", .docs: "doc.text",
+    .code: "chevron.left.forwardslash.chevron.right", .generic: "cpu",
+  ]
   /// SF Symbol for the role.
-  public var systemImage: String {
-    switch self {
-    case .explore: "magnifyingglass"
-    case .research: "book"
-    case .plan: "safari"
-    case .review: "doc.text.magnifyingglass"
-    case .test: "flask"
-    case .docs: "doc.text"
-    case .code: "chevron.left.forwardslash.chevron.right"
-    case .generic: "cpu"
-    }
-  }
+  public var systemImage: String { Self.symbols[self] ?? "cpu" }
 }
 /// One agent node in the spawn tree, wrapping ``AgentNode`` with an optional cost tag.
 @dynamicMemberLookup
@@ -83,20 +66,14 @@ nonisolated public struct AgentTreeNode: Hashable, Sendable, Identifiable, CoreR
     (self.core, self.costLabel) = (core, costLabel)
   }
   var knownHarness: HarnessAppearance? {
-    core.harness.flatMap { harness in
-      let appearance = HarnessAppearance(harness: harness)
-      return appearance.identifier == "fallback" ? nil : appearance
-    }
+    let appearance = core.harness.map { HarnessAppearance(harness: $0) }
+    return appearance?.identifier == "fallback" ? nil : appearance
   }
   var accessibilityLabel: String {
-    if let label = knownHarness?.label, label != core.name {
-      return "\(core.name), \(label), \(core.statusLabel)"
-    }
-    return "\(core.name), \(core.statusLabel)"
+    let label = knownHarness.flatMap { $0.label == core.name ? nil : $0.label }
+    return [core.name, label, core.statusLabel].joinedNonNil(", ")
   }
-  var statusHelp: String {
-    core.statusDetail.map { "\(core.statusLabel): \($0)" } ?? core.statusLabel
-  }
+  var statusHelp: String { "\(core.statusLabel)\(core.statusDetail.map { ": \($0)" } ?? "")" }
 }
 /// Agents tab spawn tree state.
 nonisolated public struct AgentTreeState: Hashable, Sendable {
@@ -110,8 +87,7 @@ nonisolated public struct AgentTreeState: Hashable, Sendable {
   public var errorMessage: String?
   /// Creates agent tree state.
   public init(
-    nodes: [AgentTreeNode], currentID: String, isLoading: Bool = false,
-    errorMessage: String? = nil
+    nodes: [AgentTreeNode], currentID: String, isLoading: Bool = false, errorMessage: String? = nil
   ) {
     (self.nodes, self.currentID, self.isLoading) = (nodes, currentID, isLoading)
     self.errorMessage = errorMessage
@@ -120,12 +96,10 @@ nonisolated public struct AgentTreeState: Hashable, Sendable {
   public func visible(collapsed: Set<String>) -> [AgentTreeNode] {
     var hidden = Set<String>()
     return nodes.filter { node in
-      guard let parent = node.parentID else { return true }
-      if hidden.contains(parent) || collapsed.contains(parent) {
-        hidden.insert(node.id)
-        return false
-      }
-      return true
+      guard let parent = node.parentID, hidden.contains(parent) || collapsed.contains(parent)
+      else { return true }
+      hidden.insert(node.id)
+      return false
     }
   }
 }
@@ -142,48 +116,42 @@ public struct AgentTreeActions {
 }
 nonisolated enum AgentTreeLayout {
   static let nodeSize = CGSize(width: 180, height: 64)
-  static let horizontalGap: CGFloat = 32
-  static let verticalGap: CGFloat = 36
   static func layout(_ nodes: [AgentTreeNode]) -> (centers: [String: CGPoint], size: CGSize) {
     guard let root = nodes.first else { return ([:], .zero) }
-    var children: [String: [String]] = [:]
-    var placed: Set<String> = [root.id]
+    let (gapX, gapY): (CGFloat, CGFloat) = (32, 36)
+    var (children, placed): ([String: [String]], Set<String>) = ([:], [root.id])
     for node in nodes.dropFirst() {
-      guard let parent = node.parentID, placed.contains(parent), placed.insert(node.id).inserted
-      else { continue }
-      children[parent, default: []].append(node.id)
+      if let parent = node.parentID, placed.contains(parent), placed.insert(node.id).inserted {
+        children[parent, default: []].append(node.id)
+      }
+    }
+    func span(_ kids: [String], measure: (String) -> CGFloat) -> CGFloat {
+      kids.reduce(0) { $0 + measure($1) } + CGFloat(max(kids.count - 1, 0)) * gapX
     }
     var widths: [String: CGFloat] = [:]
     func width(_ id: String) -> CGFloat {
-      let kids = children[id] ?? []
-      let total =
-        kids.reduce(0) { $0 + width($1) } + CGFloat(max(kids.count - 1, 0)) * horizontalGap
-      let result = max(nodeSize.width, total)
+      let result = max(nodeSize.width, span(children[id] ?? [], measure: width))
       widths[id] = result
       return result
     }
     let totalWidth = width(root.id)
-    var centers: [String: CGPoint] = [:]
-    var bottom: CGFloat = 0
+    var (centers, bottom): ([String: CGPoint], CGFloat) = ([:], 0)
     func place(_ id: String, center centerX: CGFloat, top: CGFloat) {
-      centers[id] = CGPoint(x: centerX, y: top + nodeSize.height / 2)
-      bottom = max(bottom, top + nodeSize.height)
+      (centers[id], bottom) = (
+        CGPoint(x: centerX, y: top + nodeSize.height / 2), max(bottom, top + nodeSize.height)
+      )
       let kids = children[id] ?? []
-      let span =
-        kids.reduce(0) { $0 + (widths[$1] ?? 0) } + CGFloat(max(kids.count - 1, 0)) * horizontalGap
-      var left = centerX - span / 2
+      var left = centerX - span(kids) { widths[$0] ?? 0 } / 2
       for kid in kids {
         let kidWidth = widths[kid] ?? nodeSize.width
-        place(kid, center: left + kidWidth / 2, top: top + nodeSize.height + verticalGap)
-        left += kidWidth + horizontalGap
+        place(kid, center: left + kidWidth / 2, top: top + nodeSize.height + gapY)
+        left += kidWidth + gapX
       }
     }
     place(root.id, center: totalWidth / 2, top: 0)
     return (centers, CGSize(width: totalWidth, height: bottom))
   }
 }
-
-// MARK: - AgentGraphGeometry
 nonisolated struct AgentGraphGeometry {
   struct Edge {
     let nodeIndex: Int
@@ -194,27 +162,25 @@ nonisolated struct AgentGraphGeometry {
   let frames: [String: CGRect]
   let edges: [Edge]
   init(_ nodes: [AgentTreeNode]) {
-    let layout = AgentTreeLayout.layout(nodes)
-    let nodeSize = AgentTreeLayout.nodeSize
-    let padding: CGFloat = 24
-    size = CGSize(width: layout.size.width + 2 * padding, height: layout.size.height + 2 * padding)
-    let frames = layout.centers.mapValues { center in
+    let (layout, box, pad): (_, _, CGFloat) = (
+      AgentTreeLayout.layout(nodes), AgentTreeLayout.nodeSize, 24
+    )
+    size = CGSize(width: layout.size.width + 2 * pad, height: layout.size.height + 2 * pad)
+    let frames = layout.centers.mapValues {
       CGRect(
-        x: center.x + padding - nodeSize.width / 2, y: center.y + padding - nodeSize.height / 2,
-        width: nodeSize.width, height: nodeSize.height)
+        x: $0.x + pad - box.width / 2, y: $0.y + pad - box.height / 2, width: box.width,
+        height: box.height)
     }
     self.frames = frames
     edges = nodes.enumerated().compactMap { index, node in
-      guard let parent = node.parentID, let from = frames[parent], let to = frames[node.id] else {
-        return nil
-      }
-      let start = CGPoint(x: from.midX, y: from.maxY)
-      let end = CGPoint(x: to.midX, y: to.minY)
-      let middle = (start.y + end.y) / 2
+      guard let parent = node.parentID, let from = frames[parent], let to = frames[node.id]
+      else { return nil }
+      let (start, end) = (CGPoint(x: from.midX, y: from.maxY), CGPoint(x: to.midX, y: to.minY))
+      let mid = (start.y + end.y) / 2
       let path = CGMutablePath()
       path.move(to: start)
       path.addCurve(
-        to: end, control1: CGPoint(x: start.x, y: middle), control2: CGPoint(x: end.x, y: middle))
+        to: end, control1: CGPoint(x: start.x, y: mid), control2: CGPoint(x: end.x, y: mid))
       return Edge(
         nodeIndex: index, path: path, bounds: path.boundingBoxOfPath.insetBy(dx: -1, dy: -1))
     }
@@ -241,8 +207,6 @@ nonisolated struct AgentGraphGeometry {
     static func smaller(_ scale: CGFloat) -> CGFloat { max(scale / 1.25, minimum) }
   }
 }
-
-// MARK: - SubagentState
 /// One sub-agent derived from a parent's `child-<id>` section.
 nonisolated public struct SubagentChild: Hashable, Sendable, Identifiable {
   /// Child session id.
@@ -271,12 +235,9 @@ nonisolated public struct SubagentChild: Hashable, Sendable, Identifiable {
     goal: String? = nil, activity: String? = nil, error: String? = nil,
     status: AgentTreeActivity, statusLabel: String? = nil, startedAt: Date? = nil
   ) {
-    self.id = id
-    self.sectionID = sectionID ?? "child-\(id)"
+    (self.id, self.sectionID, self.startedAt) = (id, sectionID ?? "child-\(id)", startedAt)
     (self.title, self.agent, self.goal, self.activity) = (title, agent, goal, activity)
-    (self.error, self.status) = (error, status)
-    self.statusLabel = statusLabel ?? status.title
-    self.startedAt = startedAt
+    (self.error, self.status, self.statusLabel) = (error, status, statusLabel ?? status.title)
   }
   /// Display name (goal if set, otherwise title).
   public var name: String { goal ?? title }
@@ -287,11 +248,7 @@ extension SubagentChild {
   var composerAccessibilityLabel: String { "\(name), \(statusLabel)" }
   var composerAccessibilityID: String { "composer-subagent-\(id)" }
   var composerStatusTint: ThemeColor {
-    switch status {
-    case .needsYou: .attention
-    case .failed: .failure
-    default: .secondary
-    }
+    status == .needsYou ? .attention : status == .failed ? .failure : .secondary
   }
 }
 /// Parent session's sub-agents derived from `child-<id>` sections.
@@ -304,21 +261,17 @@ nonisolated public struct SubagentGroup: Hashable, Sendable {
   public init?(state: ConversationViewState) {
     let children: [SubagentChild] = state.sections.compactMap { section in
       guard section.id.hasPrefix("child-"), let id = section.sessionId else { return nil }
-      let detail = { (key: String) -> String? in
-        section.details.first { $0.id == key }?.text.nilIfEmpty
+      let detail = { (key: String) in section.details.first { $0.id == key }?.text.nilIfEmpty }
+      let waiting = state.decisions.contains {
+        $0.isMirrored && $0.targetSessionId == id && !state.phase(of: $0).isAnswered
       }
-      let waiting = state.decisions.contains { card in
-        guard card.isMirrored, card.targetSessionId == id else { return false }
-        if case .answered = state.phase(of: card) { return false }
-        return true
-      }
-      let reported = detail("state").flatMap(AgentTreeActivity.init(rawValue:)) ?? .idle
-      let status = waiting ? .needsYou : reported
-      let label = waiting || section.summary.isEmpty ? status.title : section.summary
+      let status =
+        waiting ? .needsYou : (detail("state").flatMap(AgentTreeActivity.init(rawValue:)) ?? .idle)
       return SubagentChild(
         id: id, sectionID: section.id, title: section.title, agent: detail("agent"),
         goal: detail("goal"), activity: detail("activity"), error: detail("error"),
-        status: status, statusLabel: label,
+        status: status,
+        statusLabel: waiting || section.summary.isEmpty ? status.title : section.summary,
         startedAt: detail("started").flatMap(TimeInterval.init).map(
           Date.init(timeIntervalSince1970:)))
     }
@@ -332,10 +285,9 @@ nonisolated public struct SubagentGroup: Hashable, Sendable {
     guard card.isMirrored else { return nil }
     let title =
       card.requesterName
-      ?? state.sections.first {
-        $0.id.hasPrefix("child-") && $0.sessionId == card.targetSessionId
-      }?.title
-    return ["Subagent", title].compactMap(\.self).joined(separator: " \u{00B7} ")
+      ?? state.sections.first { $0.id.hasPrefix("child-") && $0.sessionId == card.targetSessionId }?
+      .title
+    return ["Subagent", title].joinedNonNil()
   }
 }
 nonisolated extension DecisionCard {
@@ -345,8 +297,6 @@ nonisolated extension DecisionCard {
       && core.targetSessionId != core.carryingSessionId
   }
 }
-
-// MARK: - AdvisorViewState
 /// Omni Advisor settings view state.
 nonisolated public struct AdvisorViewState: Hashable, Sendable {
   /// Load state of advisor settings.
@@ -385,14 +335,12 @@ nonisolated public struct AdvisorViewState: Hashable, Sendable {
     prompt: Prompt? = nil, isSavingPrompt: Bool = false, promptError: String? = nil,
     isRunning: Bool = false, runSummary: String? = nil, runError: String? = nil
   ) {
-    (self.settings, self.isSavingSwitch) = (settings, isSavingSwitch)
+    (self.settings, self.isSavingSwitch, self.runError) = (settings, isSavingSwitch, runError)
     (self.switchError, self.prompt, self.isSavingPrompt) = (switchError, prompt, isSavingPrompt)
     (self.promptError, self.isRunning, self.runSummary) = (promptError, isRunning, runSummary)
-    self.runError = runError
   }
   var showsAdminControls: Bool {
-    if case .ready(let record) = settings { return record.canManageWorkspace }
-    return true
+    if case .ready(let record) = settings { record.canManageWorkspace } else { true }
   }
 }
 /// Actions for Omni Advisor controls.

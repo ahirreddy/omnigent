@@ -4,6 +4,7 @@
 use serde_json::json;
 
 use super::*;
+use crate::Field;
 use crate::elicitation::{ElicitationAction, ElicitationResolution};
 use crate::items::ItemData;
 use crate::test_support::{all_fixtures, fixture_lines, parse_json};

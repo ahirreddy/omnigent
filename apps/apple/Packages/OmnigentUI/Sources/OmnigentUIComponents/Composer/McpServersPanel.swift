@@ -1,5 +1,5 @@
-import OmnigentCoreFFI
 import Foundation
+import OmnigentCoreFFI
 import OmnigentPlatform
 
 #if os(macOS)

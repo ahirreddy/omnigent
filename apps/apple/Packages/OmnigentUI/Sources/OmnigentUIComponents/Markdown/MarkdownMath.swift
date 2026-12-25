@@ -1,18 +1,8 @@
 import Foundation
 
-/// TeX math in agent markdown, as the web renders it: `$$…$$` and `\[…\]` on their own lines
-/// are display math, `\(…\)` and `$$…$$` inside a line are inline math, and a single `$` stays
-/// prose (currency, shell variables). Code is never touched.
-///
-/// Before parsing, ``delimited(_:)`` rewrites display math to a ```` ```math ```` fence and inline
-/// math to inline code tagged with ``inlineMarker``, so the markdown parser keeps the TeX
-/// verbatim. ``unicode(_:)`` then draws the TeX natively with Unicode symbols, superscripts
-/// and subscripts; no web view is involved.
 nonisolated enum MarkdownMath {
-  /// Starts the inline code that holds inline math.
   static let inlineMarker: Character = "\u{E000}"
 
-  /// `text` with its math rewritten for the parser, or `text` itself when it has none.
   static func delimited(_ text: String) -> String {
     guard mayContainMath(text) else { return text }
     let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
@@ -39,9 +29,7 @@ nonisolated enum MarkdownMath {
       {
         let indent = String(line.prefix(while: { $0 == " " }))
         output.append(indent + "```math")
-        output += tex.split(separator: "\n", omittingEmptySubsequences: false).map {
-          indent + $0
-        }
+        output += tex.split(separator: "\n", omittingEmptySubsequences: false).map { indent + $0 }
         output.append(indent + "```")
         index = end + 1
         continue
@@ -52,10 +40,8 @@ nonisolated enum MarkdownMath {
     return output.joined(separator: "\n")
   }
 
-  /// The TeX of inline code that ``delimited(_:)`` made from inline math.
   static func inlineSource(_ code: String) -> String? {
-    guard code.first == inlineMarker else { return nil }
-    return String(code.dropFirst())
+    code.first == inlineMarker ? String(code.dropFirst()) : nil
   }
 
   private static func mayContainMath(_ text: some StringProtocol) -> Bool {
@@ -76,7 +62,6 @@ nonisolated enum MarkdownMath {
     return marker.count >= 3 ? marker : nil
   }
 
-  /// Display math starting on line `start`: the TeX and the line it closes on.
   private static func displayMath(_ lines: [Substring], from start: Int) -> (String, Int)? {
     let first = lines[start].trimmingCharacters(in: .whitespaces)
     let (open, close) =
@@ -84,7 +69,6 @@ nonisolated enum MarkdownMath {
     guard !open.isEmpty else { return nil }
     let rest = first.dropFirst(open.count)
     if rest.count >= close.count, rest.hasSuffix(close), !rest.dropLast(close.count).isEmpty {
-      // `$$x$$` alone on its line.
       let tex = rest.dropLast(close.count)
       return tex.contains(close) ? nil : (tex.trimmingCharacters(in: .whitespaces), start)
     }
@@ -102,8 +86,6 @@ nonisolated enum MarkdownMath {
     return nil
   }
 
-  /// `line` with `\(…\)`, `\[…\]` and `$$…$$` turned into tagged inline code, outside inline
-  /// code.
   private static func inlineMath(_ line: String) -> String {
     let characters = Array(line)
     var output = ""
@@ -111,7 +93,6 @@ nonisolated enum MarkdownMath {
     while index < characters.count {
       let character = characters[index]
       if character == "`" {
-        // Copy an inline code span whole.
         let run = characters[index...].prefix(while: { $0 == "`" }).count
         let closing = codeSpanEnd(characters, from: index + run, run: run)
         output += String(characters[index..<closing])
@@ -157,8 +138,7 @@ nonisolated enum MarkdownMath {
     return characters.count
   }
 
-  private static func find(_ pair: [Character], in characters: [Character], from start: Int)
-    -> Int?
+  private static func find(_ pair: [Character], in characters: [Character], from start: Int) -> Int?
   {
     var index = start
     while index + 1 < characters.count {
@@ -168,7 +148,6 @@ nonisolated enum MarkdownMath {
     return nil
   }
 
-  /// Inline code holding `tex`, fenced with more backticks than it contains.
   private static func code(_ tex: String) -> String {
     var longest = 0
     var current = 0
@@ -178,34 +157,25 @@ nonisolated enum MarkdownMath {
     }
     let fence = String(repeating: "`", count: longest + 1)
     let padding = tex.hasSuffix("`") ? " " : ""
-    return fence + String(inlineMarker) + tex.trimmingCharacters(in: .whitespaces) + padding
-      + fence
+    return fence + String(inlineMarker) + tex.trimmingCharacters(in: .whitespaces) + padding + fence
   }
 }
 
-/// Draws TeX as plain Unicode text: Greek letters and operators as symbols, `^`/`_` as
-/// superscript and subscript characters where Unicode has them, `\frac{a}{b}` as `a/b`,
-/// `\sqrt{x}` as `√x`. Commands it does not know stay as written.
 nonisolated struct MathText {
   private let characters: [Character]
   private var index = 0
 
-  /// `tex` as Unicode text.
   static func unicode(_ tex: String) -> String {
     var parser = Self(characters: Array(tex))
     return parser.sequence(until: nil).trimmingCharacters(in: .whitespacesAndNewlines)
   }
 
-  private init(characters: [Character]) {
-    self.characters = characters
-  }
+  private init(characters: [Character]) { self.characters = characters }
 
-  /// Text until `closer` (consumed) or the end.
   private mutating func sequence(until closer: Character?) -> String {
     var output = ""
     while index < characters.count {
-      let character = characters[index]
-      if character == closer {
+      if characters[index] == closer {
         index += 1
         return output
       }
@@ -214,7 +184,6 @@ nonisolated struct MathText {
     return output
   }
 
-  /// One element: a group, command, script or character.
   private mutating func element() -> String {
     let character = characters[index]
     index += 1
@@ -229,11 +198,9 @@ nonisolated struct MathText {
     }
   }
 
-  /// The next element as an argument (a group or one character or command).
   private mutating func argument() -> String {
     while index < characters.count, characters[index] == " " { index += 1 }
-    guard index < characters.count else { return "" }
-    return element()
+    return index < characters.count ? element() : ""
   }
 
   private mutating func command() -> String {
@@ -250,9 +217,7 @@ nonisolated struct MathText {
     }
     switch name {
     case "frac", "dfrac", "tfrac":
-      let numerator = argument()
-      let denominator = argument()
-      return Self.grouped(numerator) + "/" + Self.grouped(denominator)
+      return Self.grouped(argument()) + "/" + Self.grouped(argument())
     case "sqrt": return "√" + Self.grouped(argument())
     case "text", "textrm", "mathrm", "mathbf", "mathit", "mathsf", "mathtt", "operatorname",
       "boldsymbol", "mathcal", "textbf", "textit", "mathbb":
@@ -272,12 +237,11 @@ nonisolated struct MathText {
     text.count > 1 && text.contains(where: { "+-−*/ =".contains($0) }) ? "(\(text))" : text
   }
 
-  private static func script(_ text: String, map: [Character: Character], marker: String)
-    -> String
+  private static func script(_ text: String, map: [Character: Character], marker: String) -> String
   {
     let mapped = text.compactMap { map[$0] }
-    if mapped.count == text.count { return String(mapped) }
-    return marker + (text.count == 1 ? text : "(\(text))")
+    return mapped.count == text.count
+      ? String(mapped) : marker + (text.count == 1 ? text : "(\(text))")
   }
 
   private static let spacing: [Character: String] = [
@@ -304,7 +268,6 @@ nonisolated struct MathText {
     "R": "ℝ", "N": "ℕ", "Z": "ℤ", "Q": "ℚ", "C": "ℂ", "P": "ℙ", "E": "𝔼",
   ]
 
-  // A symbol table reads best as one literal.
   // swiftlint:disable:next closure_body_length
   private static let symbols: [String: String] = {
     let greek: [String: String] = [
@@ -338,7 +301,6 @@ nonisolated struct MathText {
   }()
 }
 
-/// Marks inline math with its TeX: typeset when it is ready, else drawn in the serif math face.
 nonisolated enum MathSpanAttribute: AttributedStringKey {
   typealias Value = String
   static let name = "omnigent.math"

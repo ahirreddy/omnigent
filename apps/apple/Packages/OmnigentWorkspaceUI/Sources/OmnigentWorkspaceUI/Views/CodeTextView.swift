@@ -9,7 +9,7 @@ public import OmnigentPlatform
   public import UIKit
 #endif
 
-struct CodeTextView: WorkspaceScreen {
+struct CodeTextView: SurfaceScreen {
   let preview: TextPreview
   let markedLine: UInt64?
   var path = ""
@@ -24,26 +24,19 @@ struct CodeTextView: WorkspaceScreen {
     if preview.text.unicodeScalars.last == "\n" { lines.removeLast() }
     return lines
   }
-
-  func makeView() -> NativeView { makeBoundView(SourcePane(frame: .zero)) }
-
-  func update(_ view: NativeView, context: NativeViewContext?) {
-    updateBoundView(view, as: SourcePane.self, context: context) { pane in
-      pane.show(
-        SourcePresentation(
-          viewer: self, font: CodeTypography.shared.nativeFont(size: 12),
-          gutterFont: CodeTypography.shared.nativeFont(size: 11),
-          lineHeight: WorkspaceTheme.lineHeight))
-    }
+  func render(in surface: SourcePane) {
+    surface.show(
+      SourcePresentation(
+        viewer: self, font: CodeTypography.shared.nativeFont(size: 12),
+        gutterFont: CodeTypography.shared.nativeFont(size: 11),
+        lineHeight: WorkspaceTheme.lineHeight))
   }
-
   func reviewCommands(for line: UInt64) -> (actions: [FileSpanCommand], span: FileTextSpan)? {
     guard let review, let span = FileTextSpan.line(line, in: preview.text, path: path) else {
       return nil
     }
     return (FileSpanCommand.available(for: span, review: review, comment: comment), span)
   }
-
   func reviewMenuItems(
     for number: UInt64, comments: [FileCommentLine], locale: Locale = .current
   ) -> [NativeMenuItem] {
@@ -80,47 +73,37 @@ struct SourcePresentation {
   let lineHeight: CGFloat
 }
 
-private final class SourcePane: WorkspaceSurface {
-  #if os(macOS)
-    private let source = MacSourceScrollView()
-  #else
-    private let source = MobileSourceList()
-  #endif
-
+final class SourcePane: WorkspaceSurface {
+  private let source = PlatformSourceView()
   override init(frame: CGRect) {
     super.init(frame: frame)
     addSubview(source)
   }
-
   func show(_ presentation: SourcePresentation) {
     source.show(presentation, scheme: context.colorScheme, locale: context.locale)
   }
-
-  override func placeContents() { source.place(in: bounds) }
 }
 
 /// Persisted code font size, family, and weight for code blocks, files, and diffs.
 @Observable
 public final class CodeTypography {
-  /// `omnigent:code-font-size`: points.
+  /// UserDefaults key for code font size in points.
   public static let sizeKey = "omnigent:code-font-size"
-  /// `omnigent:code-font-family`: a font family name; empty for the system monospaced font.
+  /// UserDefaults key for code font family name.
   public static let familyKey = "omnigent:code-font-family"
-  /// `omnigent:code-font-weight`: 400 or 500.
+  /// UserDefaults key for code font weight (400 or 500).
   public static let weightKey = "omnigent:code-font-weight"
-  /// The web's default size, which every view's own size is relative to.
+  /// Default code font size in points.
   public static let defaultSize: Double = 13
-  /// Sizes Settings offers.
+  /// Supported code font size range.
   public static let sizes: ClosedRange<Double> = 10...24
-
-  /// The device's preferences.
+  /// Shared device preferences instance.
   public static let shared = CodeTypography()
-
-  /// The code font size, in points.
+  /// Code font size in points.
   public var size: Double {
     didSet { if size != oldValue, !isReloading { defaults.set(size, forKey: Self.sizeKey) } }
   }
-  /// A font family; empty uses the system monospaced font.
+  /// Custom font family name, or empty for the system monospaced font.
   public var family: String {
     didSet {
       guard family != oldValue, !isReloading else { return }
@@ -131,7 +114,7 @@ public final class CodeTypography {
       }
     }
   }
-  /// Medium instead of regular weight.
+  /// Uses medium instead of regular font weight when true.
   public var isHeavier: Bool {
     didSet {
       if isHeavier != oldValue, !isReloading {
@@ -139,11 +122,12 @@ public final class CodeTypography {
       }
     }
   }
-
+  /// Relative scale compared to `defaultSize`.
+  public var scale: Double { size / Self.defaultSize }
   private let defaults: UserDefaults
   @ObservationIgnored private var isReloading = false
 
-  /// Loads the preferences; values out of range read as the defaults.
+  /// Loads persisted code typography preferences from `defaults`.
   public init(defaults: UserDefaults = .standard) {
     self.defaults = defaults
     let stored = defaults.double(forKey: Self.sizeKey)
@@ -151,8 +135,7 @@ public final class CodeTypography {
     family = defaults.string(forKey: Self.familyKey)?.trimmingCharacters(in: .whitespaces) ?? ""
     isHeavier = defaults.integer(forKey: Self.weightKey) == 500
   }
-
-  /// Reloads preferences from the store after an import or reset.
+  /// Reloads preferences from UserDefaults.
   public func reload() {
     let stored = CodeTypography(defaults: defaults)
     isReloading = true
@@ -161,23 +144,17 @@ public final class CodeTypography {
     if family != stored.family { family = stored.family }
     if isHeavier != stored.isHeavier { isHeavier = stored.isHeavier }
   }
-
-  /// How much larger than the default the code font is.
-  public var scale: Double { size / Self.defaultSize }
-
-  /// The same settings in a platform text control.
+  /// Returns a platform font matching these preferences at `base` size.
   public func nativeFont(size base: CGFloat) -> NativeFont {
     let points = (base * scale).rounded()
-    let weight: NativeFont.Weight = isHeavier ? .medium : .regular
     if !family.isEmpty, let custom = NativeFont(name: family, size: points) { return custom }
-    return .monospacedSystemFont(ofSize: points, weight: weight)
+    return .monospacedSystemFont(ofSize: points, weight: isHeavier ? .medium : .regular)
   }
 }
 
 struct SourceLines {
   var text: [Substring] = []
   var offsets: [Int] = []
-
   init(_ lines: [Substring] = []) {
     text = lines
     var offset = 0
@@ -187,27 +164,14 @@ struct SourceLines {
       offset += line.utf16.count + 1
     }
   }
-
-  func index(at offset: Int) -> Int? {
-    guard !offsets.isEmpty else { return nil }
-    var lower = 0
-    var upper = offsets.count
-    while lower < upper {
-      let middle = lower + (upper - lower) / 2
-      if offsets[middle] <= offset { lower = middle + 1 } else { upper = middle }
-    }
-    return max(0, lower - 1)
-  }
-
+  func index(at offset: Int) -> Int? { offsets.isEmpty ? nil : offsets.edgeIndex(for: offset) }
   func content(_ index: Int) -> Substring {
     let line = text[index]
     return line.hasSuffix("\r") ? line.dropLast() : line
   }
-
   func range(of index: Int) -> NSRange {
     NSRange(location: offsets[index], length: content(index).utf16.count)
   }
-
   func range(for mark: SourceCommentMark, on index: Int) -> NSRange? {
     let line = content(index)
     let scalars = line.unicodeScalars
@@ -217,14 +181,14 @@ struct SourceLines {
       let end = scalars.index(start, offsetBy: mark.columns.count, limitedBy: scalars.endIndex)
     else { return nil }
     return NSRange(
-      location: offsets[index] + line[..<start].utf16.count, length: line[start..<end].utf16.count
-    )
+      location: offsets[index] + line[..<start].utf16.count, length: line[start..<end].utf16.count)
   }
 }
 
 struct SourceCommentMark: Equatable {
   let id: String
   let columns: Range<Int>
+  private static let scheme = "workspace-comment"
 
   static func lines(_ lines: [Substring], comments: [FileCommentLine], selected: String?) -> [Int:
     [Self]]
@@ -243,24 +207,22 @@ struct SourceCommentMark: Equatable {
         let first = Int(exactly: line - 1), first < lines.count
       else { continue }
       for index in first..<bounds.count {
-        let line = bounds[index]
-        if line.lowerBound >= range.upperBound { break }
-        let visible = range.clamped(to: line)
+        let lineBounds = bounds[index]
+        if lineBounds.lowerBound >= range.upperBound { break }
+        let visible = range.clamped(to: lineBounds)
         guard !visible.isEmpty else { continue }
-        let start = Int(visible.lowerBound - line.lowerBound)
-        let end = Int(visible.upperBound - line.lowerBound)
-        marks[index, default: []].append(Self(id: comment.id, columns: start..<end))
+        marks[index, default: []].append(
+          Self(
+            id: comment.id,
+            columns: Int(
+              visible.lowerBound - lineBounds.lowerBound)..<Int(
+                visible.upperBound - lineBounds.lowerBound)))
       }
     }
     return marks
   }
-
-  private static let scheme = "workspace-comment"
-
   static func link(at index: Int) -> URL? { URL(string: "\(scheme):\(index)") }
-
   static func comment(for url: URL, in marks: [Self]) -> String? {
-    // These links have an opaque resource identifier; URL.path() can be empty.
     let prefix = scheme + ":"
     let reference = url.absoluteString
     guard reference.hasPrefix(prefix), let index = Int(reference.dropFirst(prefix.count)),
@@ -268,9 +230,10 @@ struct SourceCommentMark: Equatable {
     else { return nil }
     return marks[index].id
   }
-
+  static func highlightColor(selected: Bool) -> NativeColor {
+    NativeColor.systemYellow.withAlphaComponent(selected ? 0.35 : 0.16)
+  }
   static func apply(_ marks: [Self], to text: inout AttributedString, selected: String?) {
-    // Where two ranges overlap, a click selects the first comment as in the web viewer.
     for (index, mark) in marks.enumerated().reversed() {
       let scalars = text.unicodeScalars
       guard
@@ -279,13 +242,13 @@ struct SourceCommentMark: Equatable {
         let end = scalars.index(start, offsetBy: mark.columns.count, limitedBy: scalars.endIndex)
       else { continue }
       text[start..<end].link = link(at: index)
-      text[start..<end].backgroundColor = NativeColor.systemYellow.withAlphaComponent(
-        mark.id == selected ? 0.35 : 0.16)
+      text[start..<end].backgroundColor = highlightColor(selected: mark.id == selected)
     }
   }
 }
 
 #if os(macOS)
+  typealias PlatformSourceView = MacSourceScrollView
 
   private final class SourceGutter: NSRulerView {
     struct Badge {
@@ -293,7 +256,6 @@ struct SourceCommentMark: Equatable {
       let rect: CGRect
       let comments: [FileCommentLine]
     }
-
     weak var owner: MacSourceScrollView?
     var font = NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)
     var markedRect: CGRect?
@@ -311,8 +273,7 @@ struct SourceCommentMark: Equatable {
       }
       for badge in badges {
         let line = badge.line
-        let comments = badge.comments
-        guard let first = comments.first else { continue }
+        guard let first = badge.comments.first else { continue }
         let button: NSButton
         if let existing = buttons[line] {
           button = existing
@@ -321,15 +282,14 @@ struct SourceCommentMark: Equatable {
           button.image = NSImage(
             systemSymbolName: "text.bubble.fill", accessibilityDescription: nil)?
             .withSymbolConfiguration(.init(pointSize: 9, weight: .regular))
-          button.imagePosition = .imageLeading
-          button.alignment = .right
-          button.isBordered = false
-          button.tag = line
+          (button.imagePosition, button.alignment, button.isBordered, button.tag) = (
+            .imageLeading, .right, false, line
+          )
           addSubview(button)
           buttons[line] = button
         }
         button.font = font
-        button.setAccessibilityLabel("\(comments.count) comments on line \(line)")
+        button.setAccessibilityLabel("\(badge.comments.count) comments on line \(line)")
         button.setAccessibilityIdentifier("workspace.code.comment.\(line)")
         button.frame = CGRect(
           x: 0, y: badge.rect.minY, width: ruleThickness - 10, height: badge.rect.height)
@@ -337,7 +297,6 @@ struct SourceCommentMark: Equatable {
       }
       needsDisplay = true
     }
-
     override func drawHashMarksAndLabels(in rect: NSRect) {
       if let markedRect {
         markedColor.setFill()
@@ -356,9 +315,7 @@ struct SourceCommentMark: Equatable {
         )
       }
     }
-
     override func menu(for event: NSEvent) -> NSMenu? { owner?.sourceMenu(for: event) }
-
     @objc private func openComment(_ sender: NSButton) {
       if let id = commentIDs[sender.tag] { owner?.showComment(id) }
     }
@@ -392,51 +349,36 @@ struct SourceCommentMark: Equatable {
       storage.addLayoutManager(layoutEngine)
       layoutEngine.addTextContainer(container)
       layoutEngine.allowsNonContiguousLayout = true
-      container.widthTracksTextView = false
-      container.heightTracksTextView = false
+      (container.widthTracksTextView, container.heightTracksTextView) = (false, false)
       container.lineFragmentPadding = 0
       sourceView = SourceView(frame: .zero, textContainer: container)
       super.init(frame: frame)
-      hasVerticalScroller = true
-      hasHorizontalScroller = true
-      autohidesScrollers = true
-      borderType = .noBorder
-      sourceView.isEditable = false
-      sourceView.isSelectable = true
-      sourceView.isRichText = true
-      sourceView.isAutomaticLinkDetectionEnabled = false
-      sourceView.importsGraphics = false
-      sourceView.drawsBackground = false
-      sourceView.isHorizontallyResizable = true
+      (hasVerticalScroller, hasHorizontalScroller, autohidesScrollers, borderType) = (
+        true, true, true, .noBorder
+      )
+      (sourceView.isEditable, sourceView.isSelectable, sourceView.isRichText) = (false, true, true)
+      (sourceView.isAutomaticLinkDetectionEnabled, sourceView.importsGraphics) = (false, false)
+      (sourceView.drawsBackground, sourceView.isHorizontallyResizable) = (false, true)
       sourceView.isVerticallyResizable = true
       sourceView.maxSize = CGSize(
         width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
       sourceView.textContainerInset = CGSize(width: 0, height: 6)
-      sourceView.delegate = self
-      sourceView.linkTextAttributes = [:]
+      (sourceView.delegate, sourceView.linkTextAttributes, sourceView.owner) = (self, [:], self)
       sourceView.setAccessibilityLabel("Source code")
-      sourceView.owner = self
       documentView = sourceView
       let ruler = SourceGutter(scrollView: self, orientation: .verticalRuler)
-      ruler.owner = self
-      ruler.clientView = sourceView
-      gutter = ruler
-      verticalRulerView = ruler
-      hasVerticalRuler = true
-      hasHorizontalRuler = false
-      rulersVisible = true
+      (ruler.owner, ruler.clientView, gutter, verticalRulerView) = (self, sourceView, ruler, ruler)
+      (hasVerticalRuler, hasHorizontalRuler, rulersVisible) = (true, false, true)
       contentView.postsBoundsChangedNotifications = true
       NotificationCenter.default.addObserver(
         self, selector: #selector(viewportChanged), name: NSView.boundsDidChangeNotification,
         object: contentView)
     }
-
     @available(*, unavailable) required init?(coder: NSCoder) { nil }
 
     func show(_ next: SourcePresentation, scheme: InterfaceScheme, locale: Locale = .current) {
       self.locale = locale
-      let previous = viewer
-      let viewer = next.viewer
+      let (previous, viewer) = (self.viewer, next.viewer)
       self.viewer = viewer
       let newText = previous?.preview.text != viewer.preview.text
       let styleChanged =
@@ -463,11 +405,9 @@ struct SourceCommentMark: Equatable {
       }
       viewportChanged()
     }
-
     private func applyStyle(_ next: SourcePresentation, scheme: InterfaceScheme, newText: Bool) {
       let viewer = next.viewer
-      self.scheme = scheme
-      font = next.font
+      (self.scheme, font) = (scheme, next.font)
       styled.removeAll()
       colors.removeAll()
       highlighter =
@@ -492,7 +432,6 @@ struct SourceCommentMark: Equatable {
       layoutEngine.removeTemporaryAttribute(
         .foregroundColor, forCharacterRange: NSRange(location: 0, length: storage.length))
     }
-
     private func updateLinks(for viewer: CodeTextView) {
       let whole = NSRange(location: 0, length: storage.length)
       storage.beginEditing()
@@ -503,8 +442,8 @@ struct SourceCommentMark: Equatable {
       linkIDs.removeAll()
       let marks = SourceCommentMark.lines(
         lines.text, comments: viewer.review?.comments ?? [], selected: viewer.selectedCommentID)
-      for (index, marks) in marks {
-        for (ordinal, mark) in marks.enumerated().reversed() {
+      for (index, rowMarks) in marks {
+        for (ordinal, mark) in rowMarks.enumerated().reversed() {
           guard let range = lines.range(for: mark, on: index),
             let url = URL(string: "workspace-comment:\(index)/\(ordinal)")
           else { continue }
@@ -512,34 +451,28 @@ struct SourceCommentMark: Equatable {
           storage.addAttributes(
             [
               .link: url,
-              .backgroundColor: NSColor.systemYellow.withAlphaComponent(
-                mark.id == viewer.selectedCommentID ? 0.35 : 0.16),
+              .backgroundColor: SourceCommentMark.highlightColor(
+                selected: mark.id == viewer.selectedCommentID),
             ], range: range)
         }
       }
       storage.endEditing()
     }
-
     func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
       guard let url = link as? URL, let id = linkIDs[url] else { return false }
       viewer?.showComment(id)
       return true
     }
-
     override func layout() {
       super.layout()
       viewportChanged()
     }
-
     @objc private func viewportChanged() {
       guard !updatePending else { return }
       updatePending = true
       DispatchQueue.main.async { [weak self] in self?.updateViewport() }
     }
-  }
-
-  extension MacSourceScrollView {
-    fileprivate func updateViewport() {
+    private func updateViewport() {
       updatePending = false
       guard contentSize.width > 0, contentSize.height > 0 else { return }
       let minimumSize = CGSize(
@@ -548,8 +481,7 @@ struct SourceCommentMark: Equatable {
       revealMarkedLineIfNeeded()
       let origin = sourceView.textContainerOrigin
       var visible = sourceView.visibleRect.offsetBy(dx: -origin.x, dy: -origin.y)
-      visible.size.width = max(1, visible.maxX)
-      visible.origin.x = 0
+      (visible.size.width, visible.origin.x) = (max(1, visible.maxX), 0)
       let glyphs = layoutEngine.glyphRange(forBoundingRect: visible, in: container)
       let range = unsafe layoutEngine.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
       guard let start = lines.index(at: range.location),
@@ -582,11 +514,9 @@ struct SourceCommentMark: Equatable {
       }
       sourceView.needsDisplay = true
     }
-
     private func revealMarkedLineIfNeeded() {
       guard pendingReveal, let marked else { return }
       pendingReveal = false
-      // TextKit estimates positions across unlaid paragraphs until a distant jump needs them.
       layoutEngine.ensureLayout(
         forCharacterRange: NSRange(
           location: 0, length: min(storage.length, lines.offsets[marked] + 1)))
@@ -597,10 +527,8 @@ struct SourceCommentMark: Equatable {
         to: contentView.constrainBoundsRect(CGRect(origin: point, size: current.size)).origin)
       reflectScrolledClipView(contentView)
     }
-
     private func lineRect(_ index: Int) -> CGRect {
-      let offset = lines.offsets[index]
-      let origin = sourceView.textContainerOrigin
+      let (offset, origin) = (lines.offsets[index], sourceView.textContainerOrigin)
       if offset >= storage.length {
         return layoutEngine.extraLineFragmentRect.offsetBy(dx: origin.x, dy: origin.y)
       }
@@ -608,57 +536,46 @@ struct SourceCommentMark: Equatable {
       return unsafe layoutEngine.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil).offsetBy(
         dx: origin.x, dy: origin.y)
     }
-
     private func styleLine(_ index: Int) {
       guard let highlighter, let scheme, !styled.contains(index) else { return }
       styled.insert(index)
       let lineRange = lines.range(of: index)
-      for span in highlighter.spans(in: String(lines.content(index))) {
-        guard span.range.lowerBound >= 0, span.range.upperBound <= lineRange.length else {
-          continue
-        }
-        let range = NSRange(
-          location: lineRange.location + span.range.lowerBound, length: span.range.count)
-        let color: NSColor
-        if let cached = colors[span.token] {
-          color = cached
-        } else {
-          color = WorkspaceTheme.tokenColor(span.token, scheme)
-          colors[span.token] = color
-        }
-        layoutEngine.addTemporaryAttribute(.foregroundColor, value: color, forCharacterRange: range)
+      for span in highlighter.spans(in: String(lines.content(index)))
+      where span.range.lowerBound >= 0 && span.range.upperBound <= lineRange.length {
+        let color = colors[span.token] ?? WorkspaceTheme.tokenColor(span.token, scheme)
+        colors[span.token] = color
+        layoutEngine.addTemporaryAttribute(
+          .foregroundColor, value: color,
+          forCharacterRange: NSRange(
+            location: lineRange.location + span.range.lowerBound, length: span.range.count))
       }
     }
-
     fileprivate func accessibleLines() -> [NSAccessibilityElement] {
       visibleLines.compactMap { index in
         let rect = lineRect(index).intersection(sourceView.visibleRect)
         guard !rect.isEmpty else { return nil }
-        let element: NSAccessibilityElement
-        if let existing = rowElements[index] {
-          element = existing
-        } else {
-          element = NSAccessibilityElement()
-          element.setAccessibilityRole(.staticText)
-          element.setAccessibilityParent(sourceView)
-          element.setAccessibilityIdentifier("workspace.code.line.\(index+1)")
-          element.setAccessibilityValue(String(lines.content(index)))
-          rowElements[index] = element
-        }
+        let element =
+          rowElements[index]
+          ?? {
+            let created = NSAccessibilityElement()
+            created.setAccessibilityRole(.staticText)
+            created.setAccessibilityParent(sourceView)
+            created.setAccessibilityIdentifier("workspace.code.line.\(index + 1)")
+            created.setAccessibilityValue(String(lines.content(index)))
+            rowElements[index] = created
+            return created
+          }()
         unsafe element.setAccessibilityFrame(
           NSAccessibility.screenRect(fromView: sourceView, rect: rect))
         return element
       }
     }
-
     func sourceMenu(for event: NSEvent) -> NSMenu? {
-      menu(at: sourceView.convert(event.locationInWindow, from: nil))
-    }
-
-    private func menu(at point: CGPoint) -> NSMenu? {
       guard let viewer, viewer.review != nil else { return nil }
-      let location = sourceView.characterIndexForInsertion(at: point)
-      guard let index = lines.index(at: location) else { return nil }
+      let point = sourceView.convert(event.locationInWindow, from: nil)
+      guard let index = lines.index(at: sourceView.characterIndexForInsertion(at: point)) else {
+        return nil
+      }
       let rect = lineRect(index)
       guard point.y >= rect.minY, point.y < rect.maxY else { return nil }
       let number = UInt64(index + 1)
@@ -666,7 +583,6 @@ struct SourceCommentMark: Equatable {
         for: number, comments: comments[number] ?? [], locale: locale)
       return items.isEmpty ? nil : NativeMenu.makeNSMenu(items)
     }
-
     func showComment(_ id: String) { viewer?.showComment(id) }
   }
 
@@ -674,6 +590,7 @@ struct SourceCommentMark: Equatable {
     weak var owner: MacSourceScrollView?
     var markedRect: CGRect?
     var markedColor = NSColor.clear
+
     override func draw(_ dirtyRect: NSRect) {
       if let markedRect, markedRect.intersects(dirtyRect) {
         markedColor.setFill()
@@ -688,7 +605,6 @@ struct SourceCommentMark: Equatable {
     override func accessibilityChildren() -> [Any] {
       (super.accessibilityChildren() ?? []) + (owner?.accessibleLines() ?? [])
     }
-
     override func menu(for event: NSEvent) -> NSMenu? {
       owner?.sourceMenu(for: event) ?? super.menu(for: event)
     }

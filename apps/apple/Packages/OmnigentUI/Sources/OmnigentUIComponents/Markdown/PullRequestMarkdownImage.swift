@@ -7,7 +7,6 @@ public import OmnigentPlatform
   import UIKit
 #endif
 
-/// The detail controller owns this reader while any tab on the page can display its images.
 final class PullRequestImagePage {
   private var reader: PullRequestImageReader?
   private let cache: ScopedImageCache
@@ -18,9 +17,7 @@ final class PullRequestImagePage {
     update(reader: reader)
   }
 
-  isolated deinit {
-    if let page { cache.release(page) }
-  }
+  isolated deinit { if let page { cache.release(page) } }
 
   func update(reader: PullRequestImageReader?) {
     self.reader = reader
@@ -56,10 +53,9 @@ final class PullRequestImagePage {
     }
     return result
   }
-
 }
 
-/// The authorized reader for one user's open pull request.
+/// Authorized reader for images in one open pull request.
 public struct PullRequestImageReader {
   let scope: [String]
   let readsThroughHost: Bool
@@ -68,7 +64,7 @@ public struct PullRequestImageReader {
   var forget: (@MainActor (String) -> Void)?
   var read: @MainActor (String) async throws -> Data
 
-  /// Creates a reader scoped to the account, session and currently displayed PR.
+  /// Creates a reader scoped to the account, session, and displayed pull request.
   public init(
     server: String, user: String, session: String, pullRequest: String,
     readsThroughHost: Bool = true, isCurrent: @escaping @MainActor () -> Bool = { true },
@@ -81,6 +77,7 @@ public struct PullRequestImageReader {
     self.isCurrent = isCurrent
     self.read = read
   }
+
   private static func pageURL(_ address: String) -> String {
     guard let page = URLComponents(string: address), page.scheme?.lowercased() == "https",
       let host = page.host?.lowercased(), page.user == nil, page.password == nil,
@@ -92,7 +89,6 @@ public struct PullRequestImageReader {
     else { return address }
     return "https://\(host)/\(path[1])/\(path[2])/pull/\(path[4])"
   }
-
 }
 
 extension NativeViewContext {
@@ -100,16 +96,15 @@ extension NativeViewContext {
     get { self[PullRequestImageReaderOption.self] }
     set { self[PullRequestImageReaderOption.self] = newValue }
   }
-
   private enum PullRequestImageReaderOption: NativeContextKey {
     static let defaultValue: PullRequestImageReader? = nil
   }
 }
 
-/// Only the provider's attachment route can request bytes from a private PR.
+/// Validated provider attachment URL for a pull request image.
 nonisolated public struct PullRequestMarkdownAttachment {
   let url: URL
-  /// The validated asset the public provider can serve.
+  /// Canonical UUID identifying the attachment asset.
   public let id: UUID
 
   /// Accepts only the provider's canonical UUID asset route.
@@ -127,7 +122,6 @@ nonisolated public struct PullRequestMarkdownAttachment {
   }
 }
 
-/// Extracts a single quoted HTML image tag, as inserted by the provider's attachment editor.
 nonisolated private final class PullRequestAttachmentAttributes: NSObject, XMLParserDelegate {
   var source: String?
   var alt = ""
@@ -155,7 +149,6 @@ nonisolated enum PullRequestAttachmentTag {
     let xml = tag.hasSuffix("/>") ? tag : String(tag.dropLast()) + "/>"
     let parser = XMLParser(data: Data(xml.utf8))
     let attributes = PullRequestAttachmentAttributes()
-    // XMLParser borrows this delegate only during the synchronous parse below.
     unsafe parser.delegate = attributes
     guard parser.parse(), let source = attributes.source,
       let attachment = PullRequestMarkdownAttachment(source)
@@ -182,7 +175,6 @@ struct PullRequestMarkdownImage {
     }
   }
 
-  /// A provider attachment is an ordinary link outside an authorized pull request page.
   struct MacPullRequestImage: NativeControlConfiguration {
     typealias Coordinator = Void
     typealias Control = Card
@@ -243,9 +235,7 @@ struct PullRequestMarkdownImage {
       case failed(String)
       case ready
     }
-  }
 
-  extension MacPullRequestImage {
     final class Card: NSView, TranscriptTableBlockSurface {
       var offeredWidth: CGFloat = 0
       var piece = -1
@@ -322,8 +312,7 @@ struct PullRequestMarkdownImage {
             MacChatImageView.Geometry(natural: $0.image.size, canSave: $0.document != nil)
           }
           return MacChatImageView.size(geometry, width: width)
-        case .loading:
-          return MacChatImageView.size(nil, width: width)
+        case .loading: return MacChatImageView.size(nil, width: width)
         case .link, .failed:
           let reserve = retryWidth(width) + retryGap
           let linkSize = content.linkSize(width: max(0, width - reserve), ramp: ramp)
@@ -385,11 +374,7 @@ struct PullRequestMarkdownImage {
       }
 
       private func updateControls() {
-        let failure: String?
-        switch phase {
-        case .failed(let reason): failure = reason
-        default: failure = nil
-        }
+        let failure: String? = if case .failed(let reason) = phase { reason } else { nil }
         let offersRetry = failure != nil && content?.reader?.readsThroughHost == true
         if offersRetry, retry == nil {
           let button = MacPressButton(
@@ -460,55 +445,55 @@ struct PullRequestMarkdownImage {
         identity = nil
         openURL = nil
       }
-    }
-  }
-  extension MacPullRequestImage.Card {
-    private func readIfVisible() {
-      guard case .loading = phase, isAttachedToWindow, task == nil,
-        let content, let reader = content.reader, reader.isCurrent(), let identity
-      else { return }
-      let indicator = progress ?? NativeSpinner(size: .small, spinning: false)
-      if progress == nil {
-        addSubview(indicator)
-        progress = indicator
-      }
-      indicator.isHidden = false
-      indicator.configureAccessibility(label: "Loading image \(content.alt)")
-      indicator.isSpinning = true
-      task = Task { [weak self] in
-        do {
-          let bytes = try await reader.read(identity.address.absoluteString)
-          try Task.checkCancellation()
-          guard reader.isCurrent() else { throw CancellationError() }
-          let raster = try await MacChatPhoto.preview(from: bytes)
-          guard !Task.isCancelled, let self, self.identity == identity else { return }
-          guard reader.isCurrent() else {
-            revoke()
-            return
-          }
-          let view = photo ?? MacChatImageView(frame: .zero)
-          if photo == nil {
-            addSubview(view)
-            photo = view
-          }
-          view.allowsPhotoAction = { [weak self] in self?.identity == identity && reader.isCurrent()
-          }
-          view.show(
-            MacChatPhoto(data: bytes, image: raster, suggestedName: nil),
-            title: self.content?.alt ?? "", enabled: enabled)
-          phase = .ready
-        } catch {
-          guard !Task.isCancelled, let self, self.identity == identity else { return }
-          task = nil
-          if !reader.isCurrent() {
-            revoke()
-            return
-          }
-          if error is CancellationError { return }
-          phase = .failed(error.localizedDescription)
+
+      private func readIfVisible() {
+        guard case .loading = phase, isAttachedToWindow, task == nil,
+          let content, let reader = content.reader, reader.isCurrent(), let identity
+        else { return }
+        let indicator = progress ?? NativeSpinner(size: .small, spinning: false)
+        if progress == nil {
+          addSubview(indicator)
+          progress = indicator
         }
-        self?.task = nil
-        self?.changed()
+        indicator.isHidden = false
+        indicator.configureAccessibility(label: "Loading image \(content.alt)")
+        indicator.isSpinning = true
+        task = Task { [weak self] in
+          do {
+            let bytes = try await reader.read(identity.address.absoluteString)
+            try Task.checkCancellation()
+            guard reader.isCurrent() else { throw CancellationError() }
+            let raster = try await MacChatPhoto.preview(from: bytes)
+            guard !Task.isCancelled, let self, self.identity == identity else { return }
+            guard reader.isCurrent() else {
+              revoke()
+              return
+            }
+            let view = photo ?? MacChatImageView(frame: .zero)
+            if photo == nil {
+              addSubview(view)
+              photo = view
+            }
+            view.allowsPhotoAction = { [weak self] in
+              self?.identity == identity && reader.isCurrent()
+            }
+            view.show(
+              MacChatPhoto(data: bytes, image: raster, suggestedName: nil),
+              title: self.content?.alt ?? "", enabled: enabled)
+            phase = .ready
+          } catch {
+            guard !Task.isCancelled, let self, self.identity == identity else { return }
+            task = nil
+            if !reader.isCurrent() {
+              revoke()
+              return
+            }
+            if error is CancellationError { return }
+            phase = .failed(error.localizedDescription)
+          }
+          self?.task = nil
+          self?.changed()
+        }
       }
     }
   }

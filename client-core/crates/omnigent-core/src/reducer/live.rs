@@ -1,7 +1,4 @@
 //! The live reducer: response lifecycle, streamed text, commits and decisions.
-//!
-//! Ported from `NativeLab`'s `LiveConversationReducer`. Display-only events, activity previews and
-//! session metadata live in the sibling `events` module.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -22,61 +19,45 @@ use super::state::{
     SessionEventState, SessionHeader, TurnStatus,
 };
 use crate::config::session::canonical_harness;
+use crate::macros::pub_structs;
 use crate::sandbox_state::SandboxLaunch;
 
-/// The launch the event state reports, as the header carries it.
 fn launch_of(state: &SessionEventState) -> Option<SandboxLaunch> {
     state.sandbox.as_ref().and_then(SandboxLaunch::of)
 }
 
-/// Response id placeholder for text that streams before any response is known.
 pub(super) const UNIDENTIFIED: &str = "unidentified";
 const LIVE_RESPONSE_PREFIX: &str = "live:response:";
 
-/// What one event asks of the host besides re-rendering.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct Effects {
-    /// The conversation changed.
-    pub changed: bool,
-    /// Authoritative state should be re-read (re-hydrate).
-    pub reconcile: bool,
-    /// `session.input.consumed`: the persisted item id (matches a POST `item_id`).
-    pub consumed_item_id: Option<String>,
-    /// `session.input.consumed`: the cleared pending id (matches a POST `pending_id`).
-    pub consumed_pending_id: Option<String>,
-    /// A readable failure to surface.
-    pub error: Option<String>,
-    /// Refetch changed files for this environment.
-    pub changed_files_environment: Option<String>,
-    /// `browser.action_request`: an agent browser action a capable host may claim and run.
-    pub browser_action: Option<BrowserActionRequest>,
-    /// `session.journal.appended`: the new entry, for the Tasks tab.
-    pub journal_entry: Option<Value>,
+pub_structs! {
+    /// What one event asks of the host besides re-rendering.
+    #[derive(Debug, Clone, PartialEq, Eq, Default)]
+    pub struct Effects {
+        pub changed: bool => "The conversation changed.",
+        pub reconcile: bool => "Authoritative state should be re-read (re-hydrate).",
+        pub consumed_item_id: Option<String> => "`session.input.consumed`: the persisted item id (matches a POST `item_id`).",
+        pub consumed_pending_id: Option<String> => "`session.input.consumed`: the cleared pending id (matches a POST `pending_id`).",
+        pub error: Option<String> => "A readable failure to surface.",
+        pub changed_files_environment: Option<String> => "Refetch changed files for this environment.",
+        pub browser_action: Option<BrowserActionRequest> => "`browser.action_request`: an agent browser action a capable host may claim and run.",
+        pub journal_entry: Option<Value> => "`session.journal.appended`: the new entry, for the Tasks tab.",
+    }
+    /// One agent browser action the server asked a desktop client to perform.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct BrowserActionRequest {
+        pub session_id: String => "The session whose stream delivered it; the claim and result go to this session.",
+        pub action_id: String => "The server's correlation id, for example `baction_…`.",
+        pub action: String => "The `browser_` tool name without the prefix, for example `navigate`.",
+        pub args: serde_json::Map<String, Value> => "The tool arguments, as sent.",
+    }
+    /// The result of applying one event.
+    #[derive(Debug, Clone, PartialEq, Eq, Default)]
+    pub struct Outcome {
+        pub effects: Effects => "Host effects.",
+        pub changes: ChangeSet => "UI changes.",
+    }
 }
 
-/// One agent browser action the server asked a desktop client to perform.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BrowserActionRequest {
-    /// The session whose stream delivered it; the claim and result go to this session.
-    pub session_id: String,
-    /// The server's correlation id, for example `baction_…`.
-    pub action_id: String,
-    /// The `browser_` tool name without the prefix, for example `navigate`.
-    pub action: String,
-    /// The tool arguments, as sent.
-    pub args: serde_json::Map<String, Value>,
-}
-
-/// The result of applying one event.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct Outcome {
-    /// Host effects.
-    pub effects: Effects,
-    /// UI changes.
-    pub changes: ChangeSet,
-}
-
-/// How a response ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Ending {
     Completed,
@@ -98,7 +79,6 @@ impl Ending {
     }
 }
 
-/// The parts of the state a change set compares wholesale.
 #[derive(Debug, Clone)]
 pub(super) struct Checkpoint {
     header: SessionHeader,
@@ -106,10 +86,6 @@ pub(super) struct Checkpoint {
 }
 
 /// Folds live events and authoritative snapshots into a [`ConversationSnapshot`].
-///
-/// Pure and deterministic: no clock, no I/O. Every call reports its UI changes as a
-/// [`ChangeSet`]. Create a fresh reducer for every new stream connection (a real reconnect) so the
-/// server's in-flight replay is not appended to text the old connection already showed.
 #[derive(Debug, Clone)]
 pub struct LiveReducer {
     pub(super) snap: ConversationSnapshot,
@@ -135,8 +111,7 @@ pub struct LiveReducer {
 }
 
 impl LiveReducer {
-    /// A reducer over `snapshot`. Live previews in it are dropped: a new reducer starts from
-    /// committed state, and locally answered decisions stay answered.
+    /// A reducer over `snapshot`.
     #[must_use]
     pub fn new(mut snapshot: ConversationSnapshot) -> Self {
         snapshot.rows.retain(|row| !row.id.starts_with(LIVE_PREFIX));
@@ -197,11 +172,8 @@ impl LiveReducer {
     }
 
     /// Applies one decoded event.
-    ///
     /// # Errors
-    ///
-    /// A committed item cannot be projected (for example a message with an unknown role) or a
-    /// consumed input does not decode. The state is unchanged on error.
+    /// A committed item cannot be projected (for example a message with an unknown role) or a consumed input does not decode.
     pub fn apply(&mut self, event: &ServerStreamEvent) -> Result<Outcome, ReducerError> {
         let checkpoint = self.checkpoint();
         let result = self.dispatch(event);
@@ -209,7 +181,6 @@ impl LiveReducer {
         result.map(|effects| Outcome { effects, changes })
     }
 
-    /// Records what the next [`LiveReducer::finish`] compares against.
     pub(super) fn checkpoint(&self) -> Checkpoint {
         Checkpoint {
             header: self.snap.header.clone(),
@@ -217,7 +188,6 @@ impl LiveReducer {
         }
     }
 
-    /// The changes made since `checkpoint`; resets the row journal.
     pub(super) fn finish(&mut self, checkpoint: &Checkpoint) -> ChangeSet {
         let rows = self.journal.finish(&self.snap.rows);
         let mut changes = ChangeSet {
@@ -249,7 +219,6 @@ impl LiveReducer {
         self.finish(&checkpoint)
     }
 
-    /// Mutable event state; marks the sections for re-derivation.
     pub(super) const fn state(&mut self) -> &mut SessionEventState {
         self.state_dirty = true;
         &mut self.snap.event_state
@@ -299,7 +268,6 @@ impl LiveReducer {
         }
     }
 
-    /// The session runs a native harness (its own terminal program), once its settings are known.
     pub(crate) fn is_native_session(&self) -> bool {
         self.snap
             .header
@@ -413,7 +381,6 @@ impl LiveReducer {
         Ok(effects)
     }
 
-    /// A response event for a response other than the active one (late, replayed or stale).
     fn is_stale_response_event(&self, event: &ServerStreamEvent) -> bool {
         use ServerStreamEvent as E;
         let exempt = matches!(
@@ -499,7 +466,6 @@ impl LiveReducer {
         }
     }
 
-    /// Text that streamed before the response was named belongs to it.
     fn adopt_unattributed_text(&mut self, id: &str) {
         let targets: Vec<usize> = self
             .snap
@@ -590,7 +556,6 @@ impl LiveReducer {
         }
     }
 
-    /// Accepts a chunk `index` for `key` once; an absent index is always accepted.
     pub(super) fn accepts_chunk(&mut self, index: Option<u64>, key: &str) -> bool {
         let Some(index) = index else { return true };
         if self
@@ -636,7 +601,6 @@ impl LiveReducer {
         })
     }
 
-    /// Whether `row` is a result (or live output) of a handback already shown as an answer.
     pub(super) fn is_handback_result(&self, row: &Row) -> bool {
         row.activity_kind() == Some(ActivityKind::ToolResult)
             && row
@@ -645,7 +609,6 @@ impl LiveReducer {
                 .is_some_and(|call| self.is_handback_call(call))
     }
 
-    /// Whether `call` is a sub-agent's handback shown as its answer.
     pub(super) fn is_handback_call(&self, call: &str) -> bool {
         self.snap
             .rows
@@ -653,8 +616,6 @@ impl LiveReducer {
             .any(|row| row.is_handback_report() && row.call_id.as_deref() == Some(call))
     }
 
-    /// Removes `call`'s results and live output, retiring the output's preview. Returns whether any
-    /// row went.
     fn drop_results_of(&mut self, call: &str) -> bool {
         let mut dropped = false;
         while let Some(at) = self.snap.rows.iter().position(|row| {
@@ -672,8 +633,6 @@ impl LiveReducer {
         dropped
     }
 
-    /// Inserts a persisted row: replaces the row with its id, else retires the one matching
-    /// preview, else appends. A replayed old commit never consumes a newer preview.
     pub(super) fn commit(&mut self, row: Row) {
         if let Some(at) = self.position(&row.id) {
             self.replace_row(at, row);
@@ -706,7 +665,6 @@ impl LiveReducer {
         }
     }
 
-    /// Whether `committed` is the persisted form of the activity preview `preview`.
     pub(super) fn matches_activity(&self, preview: &Row, committed: &Row) -> bool {
         let (Some(first), Some(second)) = (&preview.activity, &committed.activity) else {
             return false;
@@ -744,7 +702,6 @@ impl LiveReducer {
         }
     }
 
-    /// Stops tracking a preview that a persisted row replaced.
     pub(super) fn retire_preview(&mut self, preview: &Row) {
         if preview.activity.is_some() {
             self.retired_activity.insert(preview.id.clone());
@@ -787,8 +744,6 @@ impl LiveReducer {
         self.activity_sequence += 1;
     }
 
-    /// Ends every streaming row; activity rows take `status`. Native previews may keep
-    /// streaming past a wrapper response's end.
     pub(super) fn seal_live_content(&mut self, status: &str, preserving_native_text: bool) {
         let sealed =
             self.snap.rows.iter_mut().filter(|row| {
@@ -991,8 +946,6 @@ impl LiveReducer {
         }
     }
 
-    /// For an interrupt marker, marks the reply it cut off (see [`interrupted_reply`]); any
-    /// other hidden item changes nothing.
     fn mark_interrupted_reply(&mut self, item: &ConversationItem) -> Effects {
         if !item.is_interrupt_marker() {
             return Effects::default();
@@ -1037,18 +990,12 @@ impl LiveReducer {
     }
 }
 
-/// A native text preview (`live:<message_id>`), not a response segment or an activity.
 pub(super) fn is_native_preview(row: &Row) -> bool {
     row.id.starts_with(LIVE_PREFIX)
         && !row.id.starts_with(LIVE_RESPONSE_PREFIX)
         && row.activity.is_none()
 }
 
-/// Whether `committed` is a later commit of the same tool call as the committed row `earlier`.
-///
-/// The live stream commits a function call once in progress and again when completed, under
-/// provider item ids that differ from each other and from the persisted ids (see
-/// `sse/recorded-turn-text-tool-completion.jsonl`); the call id and response identify it.
 pub(super) fn same_tool_call(earlier: &Row, committed: &Row) -> bool {
     let tool = |row: &Row| {
         matches!(
@@ -1065,7 +1012,6 @@ pub(super) fn same_tool_call(earlier: &Row, committed: &Row) -> bool {
         && earlier.response_id == committed.response_id
 }
 
-/// Whether `committed` is the persisted form of the text preview `preview`.
 pub(super) fn matches_text(preview: &Row, committed: &Row) -> bool {
     if !preview.id.starts_with(LIVE_PREFIX)
         || preview.role != RowRole::Assistant
@@ -1095,48 +1041,37 @@ fn value_str<'a>(value: &'a Value, path: &[&str]) -> Option<&'a str> {
         .and_then(Value::as_str)
 }
 
-/// The session an event is scoped to, when it names one.
 pub(super) fn event_scope(event: &ServerStreamEvent) -> Option<&str> {
     use ServerStreamEvent as E;
-    match event {
-        E::SessionStatus(e) => e.conversation_id.as_deref(),
-        E::SessionBackgroundTasks(e) => e.conversation_id.as_deref(),
-        E::SessionJournalAppended(e) => e.conversation_id.as_deref(),
-        E::SessionUsage(e) => e.conversation_id.as_deref(),
-        E::SessionGoalUpdated(e) => Some(e.conversation_id.as_str()),
-        E::SessionModel(e) => e.conversation_id.as_deref(),
-        E::SessionTitle(e) => e.conversation_id.as_deref(),
-        E::SessionReasoningEffort(e) | E::SessionNativeReasoningEffort(e) => {
-            e.conversation_id.as_deref()
-        }
-        E::SessionCollaborationMode(e) => e.conversation_id.as_deref(),
-        E::SessionPermissionMode(e) => e.conversation_id.as_deref(),
-        E::SessionCodexApprovalMode(e) => e.conversation_id.as_deref(),
-        E::SessionAgentChanged(e) => e.conversation_id.as_deref(),
-        E::SessionTodos(e) => e.conversation_id.as_deref(),
-        E::SessionTerminalPending(e) => e.conversation_id.as_deref(),
-        E::SessionSandboxStatus(e) => e.conversation_id.as_deref(),
-        E::SessionMcpStartup(e) => e.conversation_id.as_deref(),
-        E::SessionModelOptions(e) => e.conversation_id.as_deref(),
-        E::SessionCreated(e) => e.conversation_id.as_deref(),
-        E::SessionSuperseded(e) => e.conversation_id.as_deref(),
-        E::SessionBtwSidechat(e) => e.conversation_id.as_deref(),
-        E::SessionPresence(e) => e.conversation_id.as_deref(),
-        E::SessionChildSessionUpdated(e) => e.conversation_id.as_deref(),
-        E::PolicyDenied(e) => e.conversation_id.as_deref(),
-        E::SessionResourceDeleted(e) => e.session_id.as_deref(),
-        E::SessionChangedFilesInvalidated(e) => e.session_id.as_deref(),
-        E::SessionTerminalActivity(e) => e.session_id.as_deref(),
-        E::TurnStarted(e) | E::TurnCompleted(e) | E::TurnCancelled(e) => e.session_id.as_deref(),
-        E::TurnFailed(e) => e.session_id.as_deref(),
-        E::Unknown { raw, .. } => {
-            value_str(raw, &["conversation_id"]).or_else(|| value_str(raw, &["session_id"]))
-        }
-        _ => None,
+    macro_rules! scopes {
+        ($($c:ident),+ ; $($s:ident),+) => {
+            match event {
+                $(E::$c(e) => e.conversation_id.as_deref(),)+
+                E::SessionReasoningEffort(e) | E::SessionNativeReasoningEffort(e) => {
+                    e.conversation_id.as_deref()
+                }
+                E::SessionGoalUpdated(e) => Some(e.conversation_id.as_str()),
+                $(E::$s(e) => e.session_id.as_deref(),)+
+                E::TurnStarted(e) | E::TurnCompleted(e) | E::TurnCancelled(e) => {
+                    e.session_id.as_deref()
+                }
+                E::Unknown { raw, .. } => {
+                    value_str(raw, &["conversation_id"]).or_else(|| value_str(raw, &["session_id"]))
+                }
+                _ => None,
+            }
+        };
+    }
+    scopes! {
+        SessionStatus, SessionBackgroundTasks, SessionJournalAppended, SessionUsage, SessionModel,
+        SessionTitle, SessionCollaborationMode, SessionPermissionMode, SessionCodexApprovalMode,
+        SessionAgentChanged, SessionTodos, SessionTerminalPending, SessionSandboxStatus,
+        SessionMcpStartup, SessionModelOptions, SessionCreated, SessionSuperseded,
+        SessionBtwSidechat, SessionPresence, SessionChildSessionUpdated, PolicyDenied;
+        SessionResourceDeleted, SessionChangedFilesInvalidated, SessionTerminalActivity, TurnFailed
     }
 }
 
-/// The response an event names, if any.
 pub(super) fn event_response_id(event: &ServerStreamEvent) -> Option<&str> {
     use ServerStreamEvent as E;
     match event {

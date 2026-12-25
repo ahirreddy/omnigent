@@ -8,12 +8,8 @@ public enum CreationLoad<Value: Sendable & Equatable>: Equatable, Sendable {
   case loading
   case loaded(Value)
   case failed(CoreError)
-
   /// The loaded value.
-  public var value: Value? {
-    if case .loaded(let value) = self { return value }
-    return nil
-  }
+  public var value: Value? { if case .loaded(let value) = self { value } else { nil } }
 }
 
 /// Where a creation request stands.
@@ -26,8 +22,7 @@ public enum CreationPhase: Equatable, Sendable {
 }
 
 /// The new-session form.
-@Observable
-public final class CreationStore {
+@Observable public final class CreationStore: CoreBackedStore {
   /// Hosts and agents.
   public private(set) var catalog: CreationLoad<CreationCatalog> = .idle
   /// Folders offered on the selected host.
@@ -52,18 +47,14 @@ public final class CreationStore {
   public var workflowLaunch: WorkflowLaunch?
   /// The provisional sidebar rows of the open Add nested agent composers.
   public internal(set) var nestedDrafts: [NestedSessionDraft] = []
-
   @ObservationIgnored var conversation: (@MainActor (String) -> ConversationStore?)?
-
   let core: ClientCore
   private var pendingFirstMessage: String?
   private var stagedItems: [UUID: UInt64] = [:]
   private var uploadComposer: ComposerStore?
   private var selectionGeneration = 0
   private var worktreeGeneration = 0
-
   init(core: ClientCore) { self.core = core }
-
   /// Whether a creation can start now (none in flight, none unacknowledged as uncertain).
   public var canCreate: Bool {
     switch phase {
@@ -71,23 +62,17 @@ public final class CreationStore {
     case .editing, .failed, .created: true
     }
   }
-
   /// Loads the hosts and agents.
-  public func loadCatalog() async {
-    await loadSlot(on: self, \.catalog) { try await core.creationCatalog() }
-  }
-
+  public func loadCatalog() async { await loadSlot(\.catalog) { try await $0.creationCatalog() } }
   /// Reloads the catalog with what's on screen left in place until the answer arrives.
   public func refreshCatalog() async { catalog = await .fetch { try await core.creationCatalog() } }
-
   /// The host or agent changed: loads the host's folders and the agent's models on it.
   public func selectionChanged(
     _ selection: CreationSelection, sandbox: NewSandboxChoice? = nil
   ) async {
     selectionGeneration += 1
     let generation = selectionGeneration
-    workspaces = .loading
-    models = .loading
+    (workspaces, models) = (.loading, .loading)
     let folders: CreationLoad<[CreationWorkspace]> = await .fetch {
       sandbox == nil ? try await core.creationWorkspaces(hostId: selection.hostId) : []
     }
@@ -96,41 +81,31 @@ public final class CreationStore {
     let advertised: CreationLoad<[ModelChoice]> = await .fetch {
       try await offeredModels(selection, sandbox)
     }
-    guard generation == selectionGeneration else { return }
-    models = advertised
+    if generation == selectionGeneration { models = advertised }
   }
-
   private func offeredModels(
     _ selection: CreationSelection, _ sandbox: NewSandboxChoice?
   ) async throws -> [ModelChoice] {
     guard let sandbox else {
       return try await core.creationModels(agentId: selection.agentId, hostId: selection.hostId)
     }
-    // A server that names no provider previews no models.
     guard let provider = sandbox.provider, !selection.agentId.isEmpty else { return [] }
     return try await core.sandboxCreationModels(agentId: selection.agentId, provider: provider)
   }
-
   /// The folder changed: loads its repository's worktrees on `hostID`.
   public func folderChanged(hostID: String, path: String) async {
     let trimmed = path.trimmingCharacters(in: .whitespaces)
     guard trimmed.hasPrefix("/"), !hostID.isEmpty else {
-      worktreeGeneration += 1
-      worktrees = .idle
+      (worktreeGeneration, worktrees) = (worktreeGeneration + 1, .idle)
       return
     }
-    await loadSlot(on: self, \.worktrees, generation: \.worktreeGeneration) {
-      try await core.hostWorktrees(hostId: hostID, path: trimmed)
+    await loadSlot(\.worktrees, generation: \.worktreeGeneration) {
+      try await $0.hostWorktrees(hostId: hostID, path: trimmed)
     }
   }
-
   /// `project`'s stored new-session defaults (Project settings), to fill in the form.
-  public func projectSettings(_ project: ProjectSummary) async -> Result<
-    ProjectSettings, CoreError
-  > {
-    await coreResult { try await core.projectSettings(project: project) }
-  }
-
+  public func projectSettings(_ project: ProjectSummary) async -> Result<ProjectSettings, CoreError>
+  { await coreTry { try await $0.projectSettings(project: project) } }
   private func runCreation(_ body: () async throws -> Void) async {
     guard canCreate else { return }
     phase = .creating
@@ -139,40 +114,35 @@ public final class CreationStore {
       phase = error.isDeliveryUncertain ? .uncertain(error) : .failed(error)
     }
   }
-
   private func created(_ sessionID: String, pending: String? = nil, error: CoreError? = nil) {
     pendingFirstMessage = pending
     phase = .created(sessionID: sessionID, firstMessageError: error)
   }
-
   private func finishFirstMessage(sessionID: String, text: String) async {
     do {
       try await sendWithAttachments(sessionID: sessionID, text: text)
       created(sessionID)
-    } catch {
-      created(sessionID, pending: text, error: coreError(error))
-    }
+    } catch { created(sessionID, pending: text, error: coreError(error)) }
   }
-
   func create(firstMessage: String, _ calls: CreationCalls) async {
     if case .created(_, .some) = phase {
       pendingFirstMessage = firstMessage
       await retryFirstMessage()
       return
     }
-    let text = firstMessage.trimmed
     await runCreation {
       if !attachments.isEmpty {
         let receipt = try await calls.forMessage(core)
         pendingFirstMessage = firstMessage
         await finishFirstMessage(sessionID: receipt.sessionId, text: firstMessage)
-      } else if text.isEmpty {
+      } else if firstMessage.trimmed.isEmpty {
         created(try await calls.bare(core).sessionId)
       } else {
         let createdSession = try await calls.andSend(core)
         switch createdSession.firstMessage {
         case .sent(let sent):
-          showFirstMessage(firstMessage, sent: sent, sessionID: createdSession.receipt.sessionId)
+          let store = conversation?(createdSession.receipt.sessionId)
+          store?.messageAccepted(store?.showSending(firstMessage), sent)
           created(createdSession.receipt.sessionId)
         case .failed(let error):
           created(createdSession.receipt.sessionId, pending: firstMessage, error: error)
@@ -180,19 +150,17 @@ public final class CreationStore {
       }
     }
   }
-
   /// Creates a session for `selection`'s agent.
   public func createInSandbox(
-    _ selection: CreationSelection, target: SandboxTarget, title: String,
-    firstMessage: String = ""
+    _ selection: CreationSelection, target: SandboxTarget, title: String, firstMessage: String = ""
   ) async {
     await createThenSend(firstMessage: firstMessage) {
-      let receipt = try await $0.createSandboxSession(
-        selection: selection, target: target, title: title)
-      return (receipt.sessionId, nil)
+      (
+        try await $0.createSandboxSession(selection: selection, target: target, title: title)
+          .sessionId, nil
+      )
     }
   }
-
   func createThenSend(
     firstMessage: String,
     _ create: (ClientCore) async throws -> (sessionID: String, startError: CoreError?)
@@ -220,12 +188,6 @@ public final class CreationStore {
       }
     }
   }
-
-  private func showFirstMessage(_ text: String, sent: MessageSent, sessionID: String) {
-    let store = conversation?(sessionID)
-    store?.messageAccepted(store?.showSending(text), sent)
-  }
-
   private func sendWithAttachments(sessionID: String, text: String) async throws {
     let store = conversation?(sessionID)
     let composer =
@@ -234,8 +196,7 @@ public final class CreationStore {
     let pendingRow = store?.showSending(
       text, attachments: attachments.map(PendingMessages.attachment))
     do {
-      for attachment in attachments {
-        guard attachments.contains(where: { $0.id == attachment.id }) else { continue }
+      for attachment in attachments where attachments.contains(where: { $0.id == attachment.id }) {
         let item =
           try stagedItems[attachment.id]
           ?? core.addAttachment(
@@ -254,47 +215,32 @@ public final class CreationStore {
       throw error
     }
   }
-
   /// Sends the first message again to the session that was created. Never creates another.
   public func retryFirstMessage() async {
-    guard case .created(let sessionID, .some) = phase, let text = pendingFirstMessage else {
-      return
-    }
+    guard case .created(let sessionID, .some) = phase, let text = pendingFirstMessage
+    else { return }
     phase = .creating
     await finishFirstMessage(sessionID: sessionID, text: text)
   }
-
   /// The user checked Sessions after an uncertain creation; another creation may start.
   public func acknowledgeUncertain() { if case .uncertain = phase { phase = .editing } }
-
   /// Returns the form to editing after a failure or a finished creation.
   public func reset() {
-    guard phase != .creating else { return }
-    if case .uncertain = phase { return }
-    // Files of a created session stay in its composer; they don't belong to the next one.
-    if case .created = phase {
-      attachments = []
-      stagedItems = [:]
-      uploadComposer = nil
-    }
-    pendingFirstMessage = nil
-    phase = .editing
+    guard canCreate else { return }
+    if case .created = phase { (attachments, stagedItems, uploadComposer) = ([], [:], nil) }
+    (pendingFirstMessage, phase) = (nil, .editing)
   }
-  // MARK: - Attachments
-
   /// Stages a file for the first message.
   public func stageAttachment(_ attachment: PendingAttachment) { attachments.append(attachment) }
-
   /// Stages a text paste within the limits of the first-message upload draft.
   public func stagePastedText(filename: String, data: Data) -> Bool {
     stagePastedFile(filename: filename, mediaType: "text/plain", data: data, isTextPaste: true)
       != nil
   }
-
   /// Stages a clipboard file for the first message and returns its tray ID.
-  public func stagePastedFile(filename: String, mediaType: String?, data: Data, isTextPaste: Bool)
-    -> UUID?
-  {
+  public func stagePastedFile(
+    filename: String, mediaType: String?, data: Data, isTextPaste: Bool
+  ) -> UUID? {
     let mebibyte = 1_024 * 1_024
     guard attachments.count < 8, !isTextPaste || data.count <= 10 * mebibyte,
       attachments.reduce(data.count, { $0 + $1.data.count }) <= 50 * mebibyte
@@ -303,46 +249,38 @@ public final class CreationStore {
     stageAttachment(attachment)
     return attachment.id
   }
-
   /// Removes a staged file.
   public func removeAttachment(_ id: UUID) {
     if let item = stagedItems.removeValue(forKey: id) { uploadComposer?.removeAttachment(item) }
     attachments.removeAll { $0.id == id }
   }
-
   /// The transfer state of a file after its session was created.
   public func attachmentStatus(_ id: UUID) -> UploadStatus? {
     stagedItems[id].flatMap { item in
       uploadComposer?.attachments.items.first { $0.id == item }?.status
     }
   }
-
   /// Takes every staged file away, for a composer that keeps them while it is not shown.
   public func takeAttachments() -> [PendingAttachment] {
     defer { attachments = [] }
     return attachments
   }
-
   /// Stages files a composer kept, after any staged now.
   public func restoreAttachments(_ kept: [PendingAttachment]) { attachments += kept }
-
   /// The directories in `path` on `hostID` (its home when `nil`), for the folder browser.
-  public func directory(hostID: String, path: String?) async -> Result<
-    HostDirectoryListing, CoreError
-  > {
-    await coreResult { try await core.hostDirectory(hostId: hostID, path: path) }
+  public func directory(
+    hostID: String, path: String?
+  ) async -> Result<HostDirectoryListing, CoreError> {
+    await coreTry { try await $0.hostDirectory(hostId: hostID, path: path) }
   }
-
   /// The worktrees of the repository at `path` on `hostID`; empty when it isn't one.
   public func worktrees(hostID: String, path: String) async -> Result<[HostWorktree], CoreError> {
-    await coreResult { try await core.hostWorktrees(hostId: hostID, path: path) }
+    await coreTry { try await $0.hostWorktrees(hostId: hostID, path: path) }
   }
-
   /// Leaves `text` in a created session's composer.
   public func leaveDraft(_ text: String, inSession sessionID: String) {
     conversation?(sessionID)?.composer.text = text
   }
-
   /// Creates the session, then sends `firstMessage` to it when it is not blank.
   public func create(_ selection: CreationSelection, title: String, firstMessage: String) async {
     await create(
@@ -351,15 +289,11 @@ public final class CreationStore {
         forMessage: {
           try await $0.createSessionForMessage(
             selection: selection, title: title, text: firstMessage)
-        },
-        bare: { try await $0.createSession(selection: selection, title: title) },
+        }, bare: { try await $0.createSession(selection: selection, title: title) },
         andSend: {
           try await $0.createSessionAndSend(selection: selection, title: title, text: firstMessage)
         }))
   }
-
-  // MARK: - Custom Agent
-
   /// Creates a session running the unsaved custom agent `draft`, starts it on `selection`'s host.
   public func create(
     agent draft: AgentDraft, _ selection: CreationSelection, firstMessage: String
@@ -371,27 +305,21 @@ public final class CreationStore {
       return (created.receipt.sessionId, error)
     }
   }
-
-  // MARK: - MCP
-
   /// Reads the MCP registry's services once the catalog says the server has one.
   public func loadMcpServices() async {
     guard catalog.value?.mcpRegistry == true else {
       mcpServices = .idle
       return
     }
-    await loadSlot(on: self, \.mcpServices, options: .keepExisting) { try await core.mcpServices() }
+    await loadSlot(\.mcpServices, options: .keepExisting) { try await $0.mcpServices() }
   }
-
   /// Reads the composer's source session fresh, for its title, host, folder and branch.
   public func nestedSource(_ sessionID: String) async -> Result<SessionSummary, CoreError> {
-    await coreResult { try await core.nestedSource(sessionId: sessionID) }
+    await coreTry { try await $0.nestedSource(sessionId: sessionID) }
   }
-
   /// Creates a nested agent beside `source` on `selection`'s host.
   public func createNested(
-    _ selection: CreationSelection, beside source: NestedSource, title: String,
-    firstMessage: String
+    _ selection: CreationSelection, beside source: NestedSource, title: String, firstMessage: String
   ) async {
     let request = source.request
     await create(
@@ -410,7 +338,6 @@ public final class CreationStore {
             selection: selection, request: request, title: title, text: firstMessage)
         }))
   }
-
   /// Creates a nested agent beside `source` on a new sandbox as `target` describes.
   public func createNestedInSandbox(
     _ selection: CreationSelection, target: SandboxTarget, beside source: NestedSource,
@@ -418,59 +345,52 @@ public final class CreationStore {
   ) async {
     let request = source.request
     await createThenSend(firstMessage: firstMessage) {
-      let receipt = try await $0.createNestedSandboxSession(
-        selection: selection, target: target, request: request, title: title)
-      return (receipt.sessionId, nil)
+      (
+        try await $0.createNestedSandboxSession(
+          selection: selection, target: target, request: request, title: title
+        ).sessionId, nil
+      )
     }
   }
-
   /// A fresh token for one nested create: 32 lowercase hex digits, as the web makes them.
   public static func newCreateToken() -> String {
     UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
   }
-
   /// Why `selection` cannot be created now, or `nil` when it can.
   public func unavailableReason(_ selection: CreationSelection) -> String? {
     guard let catalog = catalog.value else { return "The host and agent list has not loaded." }
     return creationValidationError(
       catalog: catalog, selection: selection, models: models.value ?? [])
   }
-
   /// Why a nested agent on `selection`'s host cannot be created now.
   public func nestedUnavailableReason(
     _ selection: CreationSelection, sourceHostID: String?
   ) -> String? {
     guard let catalog = catalog.value else { return "The host and agent list has not loaded." }
     return nestedCreationValidationError(
-      catalog: catalog, selection: selection, models: models.value ?? [],
-      sourceHostId: sourceHostID)
+      catalog: catalog, selection: selection, models: models.value ?? [], sourceHostId: sourceHostID
+    )
   }
-
   /// Shows the provisional row of the composer `key` beside `source`, or updates it.
   public func openNestedDraft(key: String, source: SessionSummary, token: String) {
     if let index = nestedDrafts.firstIndex(where: { $0.key == key }) {
-      nestedDrafts[index].source = source
-      nestedDrafts[index].token = token
+      (nestedDrafts[index].source, nestedDrafts[index].token) = (source, token)
       return
     }
     nestedDrafts.append(
       NestedSessionDraft(
-        key: key, source: source, token: token,
-        createdAt: Int64(Date().timeIntervalSince1970)))
+        key: key, source: source, token: token, createdAt: Int64(Date().timeIntervalSince1970)))
   }
-
   /// The composer `key`'s create answered with `sessionID`: its row stands for that session now.
   public func nestedDraftCreated(key: String, sessionID: String) {
     if let index = nestedDrafts.firstIndex(where: { $0.key == key }) {
       nestedDrafts[index].createdSessionID = sessionID
     }
   }
-
   /// The composer `key` left: a row whose session was never created goes with it.
   public func closeNestedDraft(key: String) {
     nestedDrafts.removeAll { $0.key == key && $0.createdSessionID == nil }
   }
-
   /// Drops the rows the list now shows for real.
   public func retireNestedDrafts(listed: (String) -> SessionSummary?) {
     nestedDrafts.removeAll { draft in
@@ -479,8 +399,6 @@ public final class CreationStore {
     }
   }
 }
-
-// MARK: - Supporting Types
 
 struct CreationCalls {
   let forMessage: (ClientCore) async throws -> CreationReceipt
@@ -496,14 +414,10 @@ public struct NestedSource: Equatable, Sendable {
   public var hostID: String?
   /// This create's `omnigent.client_create_token`.
   public var token: String
-
   /// Creates a source.
   public init(sessionID: String, hostID: String?, token: String) {
-    self.sessionID = sessionID
-    self.hostID = hostID
-    self.token = token
+    (self.sessionID, self.hostID, self.token) = (sessionID, hostID, token)
   }
-
   var request: NestedRequest {
     NestedRequest(sourceId: sessionID, sourceHostId: hostID, clientToken: token)
   }
@@ -513,7 +427,6 @@ public struct NestedSource: Equatable, Sendable {
 public struct NewSandboxChoice: Hashable, Sendable {
   /// The sandbox's provider; `nil` when the server names none.
   public var provider: String?
-
   /// Creates a choice.
   public init(provider: String?) { self.provider = provider }
 }
@@ -522,7 +435,6 @@ public struct NewSandboxChoice: Hashable, Sendable {
 public struct NestedSessionDraft: Identifiable, Equatable, Sendable {
   /// What the row is called until the session has a title.
   public static let title = "New nested agent"
-
   /// The composer's key, kept from its opening until the real row replaces the draft.
   public let key: String
   /// The source session, as the composer read it.
@@ -533,10 +445,8 @@ public struct NestedSessionDraft: Identifiable, Equatable, Sendable {
   public var createdSessionID: String?
   /// When the composer opened, Unix seconds: the newest member, so the last of its family.
   public let createdAt: Int64
-
   /// The row's id.
   public var id: String { createdSessionID ?? key }
-
   /// Whether `session` is the server's row for this draft.
   public func isReplaced(by session: SessionSummary) -> Bool {
     session.id == createdSessionID || session.clientCreateToken == token

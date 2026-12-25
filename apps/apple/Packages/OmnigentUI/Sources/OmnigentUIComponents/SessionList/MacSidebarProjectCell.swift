@@ -6,7 +6,7 @@
 
   final class MacSidebarProjectCell: NSTableCellView {
     private static let newLabel = "New session in project"
-    private let name = NSTextField(labelWithString: "")
+    private let name = NativeLabel("", lines: 1)
     private let icons = MacSidebarProjectIcons()
     private(set) var activity: SidebarActivityView?
     private let disclosure = NSButton()
@@ -40,10 +40,8 @@
 
     override init(frame: NSRect) {
       super.init(frame: frame)
-      setAccessibilityElement(true)
-      setAccessibilityRole(.group)
-      name.lineBreakMode = .byTruncatingTail
-      name.setAccessibilityElement(false)
+      configureAccessibility(role: .group, isElement: true)
+      name.configureAccessibility(isElement: false)
       addSubview(name)
       addSubview(icons.folder)
       configure(disclosure, symbol: "chevron.forward", action: #selector(toggle))
@@ -69,10 +67,14 @@
         targeted = false
       }
       if previous?.project.isPlaceholder != source.project.isPlaceholder {
-        updateDragTypes(placeholder: source.project.isPlaceholder)
+        if source.project.isPlaceholder {
+          unregisterDraggedTypes()
+        } else {
+          registerForDraggedTypes([.string])
+        }
       }
-      if name.stringValue != source.project.name {
-        name.stringValue = source.project.name
+      if name.value != source.project.name {
+        name.value = source.project.name
         name.toolTip = source.project.name
       }
       let font = NSFont.systemFont(
@@ -82,30 +84,33 @@
         invalidateIntrinsicContentSize()
       }
       icons.show(source.project, font: font, environment: environment, in: self)
-      let expanded = source.expanded
-      if previous?.expanded != expanded {
+      if previous?.expanded != source.expanded {
         disclosure.image = NSImage(
-          systemSymbolName: expanded ? "chevron.down" : "chevron.forward",
+          systemSymbolName: source.expanded ? "chevron.down" : "chevron.forward",
           accessibilityDescription: nil)
-        let label = expanded ? "Collapse project" : "Expand project"
+        let label = source.expanded ? "Collapse project" : "Expand project"
         disclosure.toolTip = label
-        disclosure.setAccessibilityLabel(label)
-        disclosure.setAccessibilityValue(expanded ? "Expanded" : "Collapsed")
+        disclosure.configureAccessibility(
+          label: label, value: source.expanded ? "Expanded" : "Collapsed")
       }
       if previous?.project.id != source.project.id || previous?.project.name != source.project.name
       {
-        setProjectLabels(source.project)
+        disclosure.identify("sidebar-project-toggle-\(source.project.id)")
+        create?.setAccessibilityLabel("New session in \(source.project.name)")
+        configureAccessibility(
+          id: "sidebar-project-\(source.project.id)", label: source.project.name)
       }
-      updateAccessibility(source)
+      for button in [disclosure, create, actions].compactMap({ $0 }) {
+        button.isEnabled = environment.isEnabled
+      }
+      setAccessibilityEnabled(environment.isEnabled)
+      setAccessibilitySelected(source.opensBoard && source.pages.isBoardShown)
+      setAccessibilityCustomActions(canCreate ? [newAction] : nil)
       refreshAccessories()
       if unsafe window != nil {
         observeMarker()
         pager.update(source)
       }
-    }
-
-    private func updateDragTypes(placeholder: Bool) {
-      if placeholder { unregisterDraggedTypes() } else { registerForDraggedTypes([.string]) }
     }
 
     override func viewDidMoveToWindow() {
@@ -123,17 +128,12 @@
       }
     }
 
-    /// Read live hidden sessions outside the enclosing table update.
     private func observeMarker() {
       observation.show(source?.marker, projectID: source?.project.id, in: self) { [weak self] in
-        self?.setMarker($0)
+        guard let self, marker != $0 else { return }
+        marker = $0
+        refreshAccessories()
       }
-    }
-
-    private func setMarker(_ value: SidebarMarker?) {
-      guard marker != value else { return }
-      marker = value
-      refreshAccessories()
     }
 
     private var canCreate: Bool {
@@ -175,7 +175,6 @@
       super.updateTrackingAreas()
       installHoverTracking(&tracking)
     }
-
     override func mouseEntered(with event: NSEvent) {
       guard !hovered else { return }
       hovered = true
@@ -225,9 +224,7 @@
       guard let item = dragItem(sender) else { return false }
       return actionSource?.drop(item) == true
     }
-  }
 
-  extension MacSidebarProjectCell {
     static func reusing(in table: NSTableView) -> MacSidebarProjectCell {
       let cell: MacSidebarProjectCell = table.reuseCell("sidebar-project-folder")
       if let table = table as? MacSidebarListView { cell.observation = table.projectActivity }
@@ -266,8 +263,8 @@
       if canCreate, create == nil {
         let button = NSButton()
         configure(button, symbol: "plus.bubble", action: #selector(newSession))
-        button.setAccessibilityIdentifier("project-new-session")
-        button.setAccessibilityLabel("New session in \(project.name)")
+        button.configureAccessibility(
+          id: "project-new-session", label: "New session in \(project.name)")
         button.toolTip = Self.newLabel
         create = button
       }
@@ -280,27 +277,10 @@
       }
     }
 
-    private func setProjectLabels(_ project: SessionProject) {
-      disclosure.setAccessibilityIdentifier("sidebar-project-toggle-\(project.id)")
-      create?.setAccessibilityLabel("New session in \(project.name)")
-      setAccessibilityLabel(project.name)
-      setAccessibilityIdentifier("sidebar-project-\(project.id)")
-    }
-
-    private func updateAccessibility(_ source: SidebarProjectSource) {
-      for button in [disclosure, create, actions].compactMap({ $0 }) {
-        button.isEnabled = environment.isEnabled
-      }
-      setAccessibilityEnabled(environment.isEnabled)
-      setAccessibilitySelected(source.opensBoard && source.pages.isBoardShown)
-      setAccessibilityCustomActions(canCreate ? [newAction] : nil)
-    }
-
-    fileprivate func placeControls() {
+    private func placeControls() {
       let inset = SidebarBoxMetrics.contentInset
       let rtl = environment.layoutDirection == .rightToLeft
-      let alignment: NSTextAlignment = rtl ? .right : .left
-      if name.alignment != alignment { name.alignment = alignment }
+      name.align(rtl ? .right : .left)
       func slot(_ leading: CGFloat, _ width: CGFloat, _ height: CGFloat) -> CGRect {
         CGRect(
           x: rtl ? bounds.width - leading - width : leading, y: floor((bounds.height - height) / 2),
@@ -309,19 +289,17 @@
       let mark = SessionFamilyMetrics.markWidth
       let iconLeading = inset + SessionFamilyMetrics.lead
       let leading = iconLeading + mark + Theme.Spacing.small
-      let height = ceil(name.intrinsicContentSize.height)
       disclosure.frame = slot(inset, SessionFamilyMetrics.gutter, bounds.height)
       icons.folder.frame = slot(iconLeading, mark, mark)
       if let emoji = icons.emoji, !emoji.isHidden {
         let size = emoji.intrinsicContentSize
-        let center = iconLeading + mark / 2
         emoji.frame = emoji.frame(
-          forAlignmentRect: slot(center - ceil(size.width) / 2, ceil(size.width), ceil(size.height))
-        )
+          forAlignmentRect: slot(
+            iconLeading + mark / 2 - ceil(size.width) / 2, ceil(size.width), ceil(size.height)))
       }
       var trailing = bounds.width - inset
-      for view in ([actions, create, activity] as [NSView?]).compactMap({ $0 })
-      where !view.isHidden {
+      for view in ([actions, create, activity] as [NSView?]).compactMap({ $0 }) where !view.isHidden
+      {
         let size =
           view === activity
           ? (activity?.idealSize ?? .zero)
@@ -332,42 +310,40 @@
       }
       let muteWidth = icons.muted?.isHidden != false ? 0 : mark + Theme.Spacing.small
       let width = max(0, trailing - leading - muteWidth)
-      name.frame = name.frame(forAlignmentRect: slot(leading, width, height))
+      name.frame = name.frame(
+        forAlignmentRect: slot(leading, width, ceil(name.intrinsicContentSize.height)))
       if let muted = icons.muted, !muted.isHidden {
-        let textWidth = min(ceil(name.intrinsicContentSize.width) + 4, width)
-        muted.frame = slot(leading + textWidth + Theme.Spacing.small, mark, mark)
+        muted.frame = slot(
+          leading + min(ceil(name.intrinsicContentSize.width) + 4, width) + Theme.Spacing.small,
+          mark, mark)
       }
     }
 
-    fileprivate func refreshAccessories() {
+    private func refreshAccessories() {
       guard let source else { return }
       let showActions = hovered && !source.project.isPlaceholder
       if showActions { prepareHoverButtons(source.project) }
       create?.isHidden = !showActions || !canCreate
       actions?.isHidden = !showActions
-      setAccessibilityChildren(
+      setAccessibleElements(
         [create, actions, disclosure].compactMap { $0 }.filter { !$0.isHidden })
       activity?.isHidden = marker == nil || showActions
       if let marker, !showActions {
-        let activity = activity ?? SidebarActivityView()
-        if self.activity == nil {
-          self.activity = activity
-          addSubview(activity)
+        let view = activity ?? SidebarActivityView()
+        if activity == nil {
+          activity = view
+          addSubview(view)
         }
-        activity.show(marker, in: environment, help: marker.defaultHelp)
+        view.show(marker, in: environment, help: marker.defaultHelp)
       }
       setAccessibilityValue(
-        [source.project.isMuted ? "Muted project" : nil, marker?.accessibilityText].compactMap {
-          $0
-        }.joined(separator: ", "))
+        [source.project.isMuted ? "Muted project" : nil, marker?.accessibilityText]
+          .compactMap { $0 }.joined(separator: ", "))
       needsLayout = true
       needsDisplay = true
     }
   }
 
-  // MARK: - MacSidebarProjectActivity
-
-  /// Disclosure moves the same hidden-session activity between the project and its Show more row.
   @MainActor final class MacSidebarProjectActivity {
     private final class Entry {
       weak var cell: NSView?
@@ -384,13 +360,13 @@
         apply(hidden?.marker)
         return
       }
-      let entry: Entry
-      if let existing = entries[projectID] {
-        entry = existing
-      } else {
-        entry = Entry()
-        entries[projectID] = entry
-      }
+      let entry =
+        entries[projectID]
+        ?? {
+          let e = Entry()
+          entries[projectID] = e
+          return e
+        }()
       if entry.cell !== cell {
         entry.activity.detach()
         entry.cell = cell
@@ -399,15 +375,15 @@
     }
 
     func startIfNeeded(_ projectID: String?, in cell: NSView) {
-      guard let projectID, let entry = entries[projectID], entry.cell === cell else { return }
-      entry.activity.startIfNeeded()
+      if let projectID, let entry = entries[projectID], entry.cell === cell {
+        entry.activity.startIfNeeded()
+      }
     }
 
     func end(_ projectID: String?, in cell: NSView) {
       guard let projectID, let entry = entries[projectID], entry.cell === cell else { return }
       entry.activity.detach()
       entry.cell = nil
-      // AppKit installs the other visible row during layout. Drop offscreen projects after that pass.
       MainRunLoop.performAfterDisplay { [weak self, weak entry] in
         MainActor.assumeIsolated {
           guard let self, let entry, entry.cell == nil, self.entries[projectID] === entry else {
@@ -418,8 +394,6 @@
       }
     }
   }
-
-  // MARK: - MacSidebarProjectBackground
 
   extension SidebarProjectSource {
     func drawBackground(
@@ -453,8 +427,6 @@
     }
   }
 
-  // MARK: - MacSidebarProjectIcons
-
   @MainActor final class MacSidebarProjectIcons {
     let folder = NativeIcon(symbol: "folder")
     private(set) var emoji: NSTextField?
@@ -470,7 +442,7 @@
         if emoji == nil {
           emoji = label
           label.alignment = .center
-          label.setAccessibilityElement(false)
+          label.configureAccessibility(isElement: false)
           parent.addSubview(label)
         }
         if label.font != font { label.font = font }
@@ -486,8 +458,6 @@
     }
   }
 
-  // MARK: - MacSidebarProjectSource
-
   @MainActor final class MacSidebarProjectRow {
     struct Closed: Equatable {
       let id: String
@@ -497,7 +467,6 @@
     }
     let closed: Closed?
     let source: () -> SidebarProjectSource
-
     init(closed: Closed?, source: @escaping () -> SidebarProjectSource) {
       self.closed = closed
       self.source = source

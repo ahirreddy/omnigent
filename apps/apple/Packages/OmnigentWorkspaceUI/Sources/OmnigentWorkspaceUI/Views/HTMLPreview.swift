@@ -4,71 +4,63 @@ import OmnigentPlatform
 import WebKit
 import os
 
-struct HTMLPreviewCommenting {
-  var marks: [HTMLCommentMark]
-  var activeID: String?
-  var received: (HTMLBridgeMessage) -> Void
-}
-
 struct HTMLPreview {
   let html: String
   var zoom = 1.0
   var find = HTMLFindRequest()
   var found: (Bool) -> Void = { _ in }
-  var commenting: HTMLPreviewCommenting?
+  var marks: [HTMLCommentMark]?
+  var activeID: String?
+  var received: ((HTMLBridgeMessage) -> Void)?
 
   @MainActor final class Coordinator: NSObject, WKNavigationDelegate {
     private var loaded: String?
     private var lastFind = 0
-    private var commenting: HTMLPreviewCommenting?
+    private var marks: [HTMLCommentMark]?
+    private var activeID: String?
+    private var receivedHandler: ((HTMLBridgeMessage) -> Void)?
     private var bridgeReady = false
     private var pushed: (marks: [HTMLCommentMark], activeID: String?)?
     private weak var webView: WKWebView?
 
     func update(_ preview: HTMLPreview, in webView: WKWebView) {
-      self.webView = webView
-      commenting = preview.commenting
+      (self.webView, marks, activeID, receivedHandler) = (
+        webView, preview.marks, preview.activeID, preview.received
+      )
       load(preview.html, into: webView)
       if webView.pageZoom != preview.zoom { webView.pageZoom = preview.zoom }
       pushComments()
       guard preview.find.id != lastFind else { return }
       lastFind = preview.find.id
       let configuration = WKFindConfiguration()
-      configuration.backwards = preview.find.backwards
-      configuration.caseSensitive = false
-      configuration.wraps = true
+      (configuration.backwards, configuration.caseSensitive, configuration.wraps) = (
+        preview.find.backwards, false, true
+      )
       let found = preview.found
-      webView.find(preview.find.query, configuration: configuration) { result in
-        found(result.matchFound)
-      }
+      webView.find(preview.find.query, configuration: configuration) { found($0.matchFound) }
     }
 
     func load(_ html: String, into webView: WKWebView) {
       guard loaded != html else { return }
-      loaded = html
-      // The new page's script says when it is ready for the comments.
-      bridgeReady = false
-      pushed = nil
+      (loaded, bridgeReady, pushed) = (html, false, nil)
       webView.loadHTMLString(html, baseURL: nil)
     }
 
     func received(_ message: HTMLBridgeMessage) {
       if message == .ready {
-        bridgeReady = true
-        pushed = nil
+        (bridgeReady, pushed) = (true, nil)
         pushComments()
       }
-      commenting?.received(message)
+      receivedHandler?(message)
     }
 
     private func pushComments() {
-      guard bridgeReady, let commenting, let webView else { return }
-      guard pushed?.marks != commenting.marks || pushed?.activeID != commenting.activeID else {
-        return
-      }
-      pushed = (commenting.marks, commenting.activeID)
-      let active = commenting.activeID.flatMap { id in commenting.marks.first { $0.id == id } }
-      HTMLCommentBridge.push(commenting.marks, active: active, to: webView)
+      guard bridgeReady, let marks, let webView,
+        pushed?.marks != marks || pushed?.activeID != activeID
+      else { return }
+      pushed = (marks, activeID)
+      let active = activeID.flatMap { id in marks.first { $0.id == id } }
+      HTMLCommentBridge.push(marks, active: active, to: webView)
     }
 
     func webView(
@@ -87,14 +79,13 @@ struct HTMLPreview {
     configuration.websiteDataStore = .nonPersistent()
     configuration.defaultWebpagePreferences.allowsContentJavaScript = false
     let coordinator = Coordinator()
-    if commenting != nil {
+    if marks != nil {
       let bridge = HTMLCommentBridge()
-      bridge.received = { [weak coordinator] message in coordinator?.received(message) }
+      bridge.received = { [weak coordinator] in coordinator?.received($0) }
       bridge.install(in: configuration.userContentController)
     }
     let webView = Browser(
-      configuration: configuration, coordinator: coordinator,
-      commentsEnabled: commenting != nil)
+      configuration: configuration, coordinator: coordinator, commentsEnabled: marks != nil)
     coordinator.update(self, in: webView)
     return webView
   }
@@ -104,12 +95,10 @@ struct HTMLPreview {
     let commentsEnabled: Bool
 
     init(configuration: WKWebViewConfiguration, coordinator: Coordinator, commentsEnabled: Bool) {
-      self.coordinator = coordinator
-      self.commentsEnabled = commentsEnabled
+      (self.coordinator, self.commentsEnabled) = (coordinator, commentsEnabled)
       super.init(frame: .zero, configuration: configuration)
       navigationDelegate = coordinator
     }
-
     @available(*, unavailable) required init?(coder: NSCoder) { nil }
   }
 }
@@ -119,15 +108,12 @@ enum HTMLPreviewZoom {
     0.25, 0.33, 0.5, 0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5, 3, 4, 5,
   ]
   private static let epsilon = 0.001
-
   static func zoomedIn(_ current: Double) -> Double {
     levels.first { $0 > current + epsilon } ?? levels.last ?? current
   }
-
   static func zoomedOut(_ current: Double) -> Double {
     levels.last { $0 < current - epsilon } ?? levels.first ?? current
   }
-
   static func zoomed(_ current: Double, by key: HTMLZoomKey) -> Double {
     switch key {
     case .zoomIn: zoomedIn(current)
@@ -164,9 +150,9 @@ struct HTMLPreviewReview {
 
   func existingComment(on selection: HTMLSelection) -> FileCommentLine? {
     let text = HTMLSelection.folded(selection.text)
-    return review.openComments.first { comment in
-      comment.anchor.map(HTMLSelection.folded) == text
-        && (comment.htmlOccurrence ?? 0) == selection.occurrence
+    return review.openComments.first {
+      $0.anchor.map(HTMLSelection.folded) == text
+        && ($0.htmlOccurrence ?? 0) == selection.occurrence
     }
   }
 
@@ -179,27 +165,18 @@ struct HTMLPreviewReview {
 
 extension HTMLSelection {
   static func folded(_ text: String) -> String {
-    text.unicodeScalars
-      .split(whereSeparator: { $0.value <= 0x20 })
-      .map { String(String.UnicodeScalarView($0)) }
-      .joined(separator: " ")
+    text.unicodeScalars.split(whereSeparator: { $0.value <= 0x20 })
+      .map { String(String.UnicodeScalarView($0)) }.joined(separator: " ")
   }
 }
 
-struct HTMLPreviewPane: WorkspaceScreen {
+struct HTMLPreviewPane: SurfaceScreen {
   let html: String
   var comments: HTMLPreviewReview?
-
-  func makeView() -> NativeView { makeBoundView(HTMLPreviewControls(frame: .zero)) }
-
-  func update(_ view: NativeView, context: NativeViewContext?) {
-    updateBoundView(view, as: HTMLPreviewControls.self, context: context) {
-      $0.show(html, comments: comments)
-    }
-  }
+  func render(in surface: HTMLPreviewControls) { surface.show(html, comments: comments) }
 }
 
-private final class HTMLPreviewControls: WorkspaceSurface {
+final class HTMLPreviewControls: WorkspaceSurface {
   private let field = WorkspaceInput("Find", id: "workspace.html.find")
   private let toolbar = WorkspaceControlRow(frame: .zero)
   private let previous = WorkspaceButton("Previous Match", symbol: "chevron.up", iconOnly: true)
@@ -215,11 +192,11 @@ private final class HTMLPreviewControls: WorkspaceSurface {
   private var find = HTMLFindRequest()
   private var missed = false
   private var selection: HTMLSelection?
+  private var query: String { field.value.trimmingCharacters(in: .whitespacesAndNewlines) }
 
   override init(frame: CGRect) {
     super.init(frame: frame)
-    addSubview(field)
-    addSubview(toolbar)
+    addSubviews([field, toolbar])
     toolbar.trailing = true
     field.changed = { [weak self] _ in
       self?.missed = false
@@ -232,19 +209,15 @@ private final class HTMLPreviewControls: WorkspaceSurface {
     zoomButtons.increase.invoke = { [weak self] in self?.zoom(.zoomIn) }
     zoomButtons.decrease.invoke = { [weak self] in self?.zoom(.zoomOut) }
     comment.invoke = { [weak self] in
-      guard let self, let selection, let comments else { return }
-      comments.comment(comments.span(selection, in: html))
+      if let self, let selection, let comments {
+        comments.comment(comments.span(selection, in: html))
+      }
     }
   }
 
   func show(_ html: String, comments: HTMLPreviewReview?) {
-    if !self.html.utf8.elementsEqual(html.utf8) {
-      zoom = 1
-      missed = false
-      selection = nil
-    }
-    self.html = html
-    self.comments = comments
+    if !self.html.utf8.elementsEqual(html.utf8) { (zoom, missed, selection) = (1, false, nil) }
+    (self.html, self.comments) = (html, comments)
     updatePage()
   }
 
@@ -256,35 +229,28 @@ private final class HTMLPreviewControls: WorkspaceSurface {
   private func updatePage() {
     updateToolbar()
     let request = find
+    let received: ((HTMLBridgeMessage) -> Void)?
+    if comments != nil { received = { [weak self] in self?.received($0) } } else { received = nil }
     let preview = HTMLPreview(
       html: html, zoom: zoom, find: request,
       found: { [weak self] found in
         guard let self, find == request, query == request.query else { return }
         missed = !found
         updateToolbar()
-      },
-      commenting: comments.map { review in
-        HTMLPreviewCommenting(
-          marks: review.marks, activeID: review.selectedCommentID.value,
-          received: { [weak self] message in self?.received(message) })
-      })
+      }, marks: comments?.marks, activeID: comments?.selectedCommentID.value, received: received)
     if let browser, browser.commentsEnabled == (comments != nil) {
       browser.coordinator.update(preview, in: browser)
     } else {
-      browser?.removeFromSuperview()
-      let view = preview.makeView()
-      browser = view
-      addSubview(view)
+      installChild(&browser, preview.makeView())
     }
   }
-
-  private var query: String { field.value.trimmingCharacters(in: .whitespacesAndNewlines) }
 
   private func updateToolbar() {
     var controls: [NativeView] = [previous, nextMatch]
     field.isEnabled = context.isEnabled
-    previous.isEnabled = context.isEnabled && !query.isEmpty
-    nextMatch.isEnabled = previous.isEnabled
+    (previous.isEnabled, nextMatch.isEnabled) = (
+      context.isEnabled && !query.isEmpty, context.isEnabled && !query.isEmpty
+    )
     if missed { controls.append(missing) }
     if let comments, comments.review.canComment {
       controls.append(comment)
@@ -327,7 +293,6 @@ private final class HTMLPreviewControls: WorkspaceSurface {
     switch message {
     case .ready: break
     case .selection(let selected):
-      // Selecting text a comment is already on selects that comment instead.
       if let existing = comments.existingComment(on: selected) {
         selection = nil
         comments.show(existing.id)
@@ -361,7 +326,6 @@ nonisolated struct HTMLCommentMark: Hashable, Sendable {
   let id: String
   let anchor: String
   let occurrence: Int?
-
   var payload: [String: Any] {
     var payload: [String: Any] = ["id": id, "anchor_content": anchor]
     if let occurrence { payload["occ"] = occurrence }
@@ -392,15 +356,13 @@ nonisolated enum HTMLBridgeMessage: Equatable, Sendable {
       guard let text = object["text"] as? String,
         !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
       else { return nil }
-      let occurrence = object["occ"] as? Int ?? 0
-      return .selection(HTMLSelection(text: text, occurrence: max(0, occurrence)))
+      return .selection(HTMLSelection(text: text, occurrence: max(0, object["occ"] as? Int ?? 0)))
     case "commentClick":
       guard let id = object["id"] as? String, !id.isEmpty else { return nil }
       return .commentClick(id)
     case "selectionCleared": return .selectionCleared
     case "zoom": return (object["action"] as? String).flatMap(HTMLZoomKey.init).map(Self.zoom)
-    default:
-      return nil
+    default: return nil
     }
   }
 }
@@ -410,7 +372,6 @@ final class HTMLCommentBridge: NSObject, WKScriptMessageHandler {
   static let handlerName = "omniComments"
   private static let logger = Logger(
     subsystem: "com.omnigent.workspace", category: "HTMLCommentBridge")
-
   var received: (HTMLBridgeMessage) -> Void = { _ in }
 
   func install(in controller: WKUserContentController) {
@@ -432,16 +393,15 @@ final class HTMLCommentBridge: NSObject, WKScriptMessageHandler {
   }
 
   static func push(_ marks: [HTMLCommentMark], active: HTMLCommentMark?, to webView: WKWebView) {
-    let script = "omniComments.setComments(comments); omniComments.setActive(active);"
-    let active: Any =
+    let activePayload: Any =
       active.map { mark -> [String: Any] in
         var payload = mark.payload
         payload["comment_id"] = mark.id
         return payload
       } ?? NSNull()
     webView.callAsyncJavaScript(
-      script, arguments: ["comments": marks.map(\.payload), "active": active], in: nil,
-      in: world
+      "omniComments.setComments(comments); omniComments.setActive(active);",
+      arguments: ["comments": marks.map(\.payload), "active": activePayload], in: nil, in: world
     ) { result in
       if case .failure(let error) = result {
         logger.error("Could not show the HTML comments: \(error.localizedDescription)")
@@ -454,9 +414,7 @@ final class HTMLCommentBridge: NSObject, WKScriptMessageHandler {
       logger.fault("The HTML comment bridge script is missing from the bundle.")
       return nil
     }
-    do {
-      return try String(contentsOf: url, encoding: .utf8)
-    } catch {
+    do { return try String(contentsOf: url, encoding: .utf8) } catch {
       logger.fault("Could not read the HTML comment bridge: \(error.localizedDescription)")
       return nil
     }

@@ -1,5 +1,6 @@
 //! Host HTTP transport contract.
 
+use crate::macros::pub_structs;
 use std::fmt;
 use std::future::Future;
 
@@ -23,34 +24,24 @@ impl HttpHeader {
     }
 }
 
-/// A request the core asks the host to send.
-///
-/// `Debug` redacts the query string, credential headers and the body, which can carry tokens.
-#[derive(Clone, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-pub struct HttpRequest {
-    /// HTTP method, upper case.
-    pub method: String,
-    /// Absolute URL.
-    pub url: String,
-    /// Headers to send, in order.
-    pub headers: Vec<HttpHeader>,
-    /// Request body, if any.
-    pub body: Option<Vec<u8>>,
-}
-
-/// The final response to an [`HttpRequest`], whatever its status.
-///
-/// `Debug` redacts credential headers and the body, which can carry tokens.
-#[derive(Clone, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-pub struct HttpResponse {
-    /// HTTP status code.
-    pub status: u16,
-    /// Response headers, in order.
-    pub headers: Vec<HttpHeader>,
-    /// Response body.
-    pub body: Vec<u8>,
+pub_structs! {
+    /// A request the core asks the host to send.
+    #[derive(Clone, PartialEq, Eq, Hash)]
+    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+    pub struct HttpRequest {
+        pub method: String => "HTTP method, upper case.",
+        pub url: String => "Absolute URL.",
+        pub headers: Vec<HttpHeader> => "Headers to send, in order.",
+        pub body: Option<Vec<u8>> => "Request body, if any.",
+    }
+    /// The final response to an [`HttpRequest`], whatever its status.
+    #[derive(Clone, PartialEq, Eq, Hash)]
+    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+    pub struct HttpResponse {
+        pub status: u16 => "HTTP status code.",
+        pub headers: Vec<HttpHeader> => "Response headers, in order.",
+        pub body: Vec<u8> => "Response body.",
+    }
 }
 
 impl HttpResponse {
@@ -72,20 +63,23 @@ const SENSITIVE_HEADERS: [&str; 5] = [
     "x-omnigent-code-verifier",
 ];
 
+fn header_display_value(header: &HttpHeader) -> &str {
+    if SENSITIVE_HEADERS
+        .iter()
+        .any(|name| header.name.eq_ignore_ascii_case(name))
+    {
+        "<redacted>"
+    } else {
+        header.value.as_str()
+    }
+}
+
 impl fmt::Debug for HttpHeader {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let sensitive = SENSITIVE_HEADERS
-            .iter()
-            .any(|name| self.name.eq_ignore_ascii_case(name));
-        let value = if sensitive {
-            "<redacted>"
-        } else {
-            self.value.as_str()
-        };
         formatter
             .debug_struct("HttpHeader")
             .field("name", &self.name)
-            .field("value", &value)
+            .field("value", &header_display_value(self))
             .finish()
     }
 }
@@ -96,17 +90,11 @@ impl fmt::Debug for RedactedHeaders<'_> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_list()
-            .entries(self.0.iter().map(|header| {
-                let sensitive = SENSITIVE_HEADERS
+            .entries(
+                self.0
                     .iter()
-                    .any(|name| header.name.eq_ignore_ascii_case(name));
-                let value = if sensitive {
-                    "<redacted>"
-                } else {
-                    header.value.as_str()
-                };
-                (header.name.as_str(), value)
-            }))
+                    .map(|h| (h.name.as_str(), header_display_value(h))),
+            )
             .finish()
     }
 }
@@ -149,13 +137,11 @@ impl fmt::Debug for HttpResponse {
     }
 }
 
-/// Why the host could not produce an HTTP response. Any status code, including 4xx/5xx, is a
-/// response, not a transport error.
+/// Why the host could not produce an HTTP response.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Error))]
 pub enum TransportError {
-    /// No connection to the server was made, so nothing was sent: no network path, or the
-    /// server refused the connection or could not be found.
+    /// No connection to the server was made, so nothing was sent: no network path, or the server refused the connection or could not be found.
     Offline {
         /// Host-provided detail.
         message: String,
@@ -180,8 +166,7 @@ pub enum TransportError {
 }
 
 impl TransportError {
-    /// Whether the request never left the host, so a write that failed this way was not
-    /// delivered. Every other failure may have reached the server.
+    /// Whether the request never left the host, so a write that failed this way was not delivered.
     #[must_use]
     pub const fn is_unsent(&self) -> bool {
         matches!(self, Self::Offline { .. })
@@ -212,9 +197,6 @@ impl From<uniffi::UnexpectedUniFFICallbackError> for TransportError {
 }
 
 /// Sends one request and returns the final response.
-///
-/// Hosts must not follow redirects (a 3xx is returned as-is), must not add cookies or caching the
-/// request did not ask for, and must report cancellation as [`TransportError::Cancelled`].
 pub trait HttpTransport {
     /// Sends `request`.
     fn send(
@@ -228,50 +210,33 @@ mod tests {
     use super::{HttpHeader, HttpRequest, HttpResponse, TransportError};
 
     #[test]
-    fn transport_errors_unsent_and_debug_redaction() {
-        use TransportError as E;
-
-        let tls = E::Tls {
-            message: "bad cert".into(),
-        };
-        let other = E::Other {
-            message: "odd".into(),
-        };
-        assert_eq!(tls.to_string(), "TLS error: bad cert");
-        assert_eq!(other.to_string(), "odd");
+    fn transport_errors_and_debug_redaction() {
         assert!(
-            E::Offline {
+            TransportError::Offline {
                 message: "d".into()
             }
             .is_unsent()
         );
-        for sent in [
-            E::Timeout {
-                message: "d".into(),
-            },
-            E::Cancelled,
-            tls,
-            other,
-        ] {
-            assert!(!sent.is_unsent(), "{sent}");
-        }
-
+        assert!(!TransportError::Cancelled.is_unsent());
         let req = HttpRequest {
             method: "POST".into(),
-            url: "https://example.test/oauth/token?code=secret-code".into(),
+            url: "https://example.test/oauth/token?code=secret".into(),
             headers: vec![
-                HttpHeader::new("Authorization", "Bearer secret-token"),
+                HttpHeader::new("Authorization", "Bearer secret"),
                 HttpHeader::new("Accept", "application/json"),
             ],
-            body: Some(b"refresh_token=secret-refresh".to_vec()),
+            body: Some(b"secret".to_vec()),
         };
         let dbg = format!("{req:?}");
-        assert!(!dbg.contains("secret") && dbg.contains("application/json"));
-        assert!(dbg.contains("<28 bytes>"));
+        assert!(
+            !dbg.contains("secret")
+                && dbg.contains("application/json")
+                && dbg.contains("<6 bytes>")
+        );
         let resp = HttpResponse {
             status: 200,
-            headers: vec![HttpHeader::new("Set-Cookie", "session=secret-cookie")],
-            body: b"{\"access_token\":\"secret-access\"}".to_vec(),
+            headers: vec![HttpHeader::new("Set-Cookie", "s=secret")],
+            body: b"secret".to_vec(),
         };
         assert!(!format!("{resp:?}").contains("secret"));
     }

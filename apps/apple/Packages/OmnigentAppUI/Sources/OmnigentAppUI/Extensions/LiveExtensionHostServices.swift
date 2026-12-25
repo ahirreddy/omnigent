@@ -20,17 +20,14 @@ final class LiveExtensionHostServices: ExtensionHostServices {
   let sessionReads = ExtensionCallSpacing(interval: .milliseconds(100))
   let pullRequestReads = ExtensionCallSpacing(interval: .milliseconds(100))
   private let storageWrites = ExtensionCallSpacing(interval: .milliseconds(25))
-
   init(
     extensionItem: Extension, connection: ConnectionStore, routes: ExtensionNavigationRoutes,
     storage: ExtensionUserStorage?
   ) {
-    self.extensionItem = extensionItem
-    self.connection = connection
-    self.routes = routes
-    self.storage = storage
+    (self.extensionItem, self.connection, self.routes, self.storage) = (
+      extensionItem, connection, routes, storage
+    )
   }
-
   func perform(_ method: String, params: String?) async throws -> String {
     switch method {
     case "theme.getCurrent", "theme.subscribe": extensionThemeResult(dark: isDark())
@@ -45,7 +42,6 @@ final class LiveExtensionHostServices: ExtensionHostServices {
         ? storageCall(method, params: params) : navigate(method, params: params)
     }
   }
-
   private func navigate(_ method: String, params: String?) async throws -> String {
     switch method {
     case "navigation.openPage":
@@ -53,44 +49,35 @@ final class LiveExtensionHostServices: ExtensionHostServices {
         .extensionPage(
           extensionID: extensionItem.id,
           route: try extensionPageRoute(paramsJson: params, pages: extensionItem.pages)))
-    case "navigation.openSession":
-      routes.show(.session(try extensionSessionId(paramsJson: params)))
-    case "navigation.openNewSession":
-      try await openNewSession(params)
+    case "navigation.openSession": routes.show(.session(try extensionSessionId(paramsJson: params)))
+    case "navigation.openNewSession": try await openNewSession(params)
     case "navigation.openExternal":
       let url = try extensionExternalUrl(paramsJson: params)
       guard externalURLs.contains(url), let target = URL(string: url) else {
         throw Self.fault("PermissionDenied", "URL was not provided by the host")
       }
       routes.openExternal(target)
-    default:
-      throw Self.fault("MethodNotFound", "Host method is not available")
+    default: throw Self.fault("MethodNotFound", "Host method is not available")
     }
     return "null"
   }
-
   private func storageCall(_ method: String, params: String?) async throws -> String {
     switch method {
     case "storage.user.get":
       return try userStorage().get(try extensionStorageKey(paramsJson: params)) ?? "null"
     case "storage.user.set":
-      let write = try extensionStorageWrite(paramsJson: params)
-      let storage = try userStorage()
+      let (write, storage) = (try extensionStorageWrite(paramsJson: params), try userStorage())
       try await storageWrites.run { try storage.set(write) }
     case "storage.user.delete":
-      let key = try extensionStorageKey(paramsJson: params)
-      let storage = try userStorage()
+      let (key, storage) = (try extensionStorageKey(paramsJson: params), try userStorage())
       try await storageWrites.run { storage.delete(key) }
-    default:
-      throw Self.fault("MethodNotFound", "Host method is not available")
+    default: throw Self.fault("MethodNotFound", "Host method is not available")
     }
     return "null"
   }
-
   private static func fault(_ code: String, _ message: String) -> ExtensionHostFault {
     .Failed(code: code, message: message)
   }
-
   private func userStorage() throws -> ExtensionUserStorage {
     guard let storage else {
       throw Self.fault(
@@ -98,7 +85,6 @@ final class LiveExtensionHostServices: ExtensionHostServices {
     }
     return storage
   }
-
   private func openNewSession(_ params: String?) async throws {
     guard let projectID = try extensionNewSessionProject(paramsJson: params) else {
       routes.newSession(nil)
@@ -110,7 +96,6 @@ final class LiveExtensionHostServices: ExtensionHostServices {
     }
     routes.newSession(project)
   }
-
   private func projects() async throws -> [ProjectSummary] {
     let listed = connection.sessionList.projects
     if !listed.isEmpty { return listed }
@@ -119,7 +104,6 @@ final class LiveExtensionHostServices: ExtensionHostServices {
       throw Self.fault("HostError", "Project list request failed")
     }
   }
-
   private func createProject(_ params: String?) async throws -> String {
     let name = try extensionProjectName(paramsJson: params)
     guard let core = connection.core else { throw Self.unavailable("Project creation") }
@@ -134,28 +118,21 @@ final class LiveExtensionHostServices: ExtensionHostServices {
     Task { await list.loadProjects() }
     return try extensionProjectResult(project: Self.projectRow(project))
   }
-
   private static func projectRow(_ project: ProjectSummary) -> ExtensionProjectRow {
     ExtensionProjectRow(id: project.id, name: project.name, icon: project.icon)
   }
-
   static func unavailable(_ what: String) -> ExtensionHostFault {
     fault("Unavailable", "\(what) is unavailable")
   }
-
-  // MARK: Sessions
-
   func cachedSessions(_ params: String?) throws -> String {
     let request = try extensionSessionPageRequest(paramsJson: params)
     let list = connection.sessionList
     guard request.after == nil, list.isLoaded else { return "null" }
-    let rows = list.sessionsByID.values
-      .filter { !$0.isArchived }
+    let rows = list.sessionsByID.values.filter { !$0.isArchived }
       .sorted { ($0.updatedAt, $0.id) > ($1.updatedAt, $1.id) }
       .map { Self.row($0, unread: list.unreadIDs.contains($0.id)) }
     return extensionCachedSessionsResult(rows: rows, limit: request.limit)
   }
-
   func sessionPage(_ params: String?) async throws -> String {
     let request = try extensionSessionPageRequest(paramsJson: params)
     guard let core = connection.core else { throw Self.unavailable("Session list") }
@@ -170,7 +147,6 @@ final class LiveExtensionHostServices: ExtensionHostServices {
       return try extensionSessionPageResult(page: page)
     }
   }
-
   func pullRequest(_ params: String?) async throws -> String {
     let sessionID = try extensionSessionId(paramsJson: params)
     guard let core = connection.core else { throw Self.unavailable("Pull request") }
@@ -184,7 +160,6 @@ final class LiveExtensionHostServices: ExtensionHostServices {
     if result != "null" { externalURLs.insert(found.url) }
     return result
   }
-
   private static func readPullRequest(
     _ core: ClientCore, sessionID: String
   ) async throws -> (number: UInt64, title: String, state: String, url: String)? {
@@ -203,7 +178,6 @@ final class LiveExtensionHostServices: ExtensionHostServices {
       return (first.number, first.title ?? "", wireState(first.status), first.url)
     }
   }
-
   private static func wireState(_ status: PullRequestStatus) -> String {
     switch status {
     case .open, .draft: "OPEN"
@@ -212,7 +186,6 @@ final class LiveExtensionHostServices: ExtensionHostServices {
     case .unknown: "UNKNOWN"
     }
   }
-
   static func row(_ session: OmnigentCoreFFI.SessionSummary, unread: Bool) -> ExtensionSessionRow {
     let status: String =
       switch session.status {
@@ -233,9 +206,7 @@ final class ExtensionCallSpacing {
   private let interval: Duration
   private var tail: Task<Void, Never>?
   private var lastEnded: ContinuousClock.Instant?
-
   init(interval: Duration) { self.interval = interval }
-
   func run<Value>(_ operation: @MainActor () async throws -> Value) async throws -> Value {
     let previous = tail
     let (done, finish) = AsyncStream<Void>.makeStream()

@@ -1,16 +1,13 @@
 //! A pull request's changed files, patches and commits, read through the session's host.
-//!
-//! `GET …/resources/github/changes` lists the changed files and `…/github/diff` answers the whole
-//! patch, both pinned to the revision the panel shows (`base_sha`, `head_sha`). `…/github/diff/
-//! {path}` answers one file's text before and after, for expanding unchanged context. With
-//! `commit_history`, `…/github/commits` lists the commits at the shown head, `…/github/commit-diff`
-//! answers one commit's patch and `…/github/compare-diff` the changes after a commit up to the head.
 
 use serde_json::{Map, Value};
 use url::Url;
 
-use super::{PullRequestPatch, decode_patch, each_object, github_resource};
-use crate::client::json::{as_object, opt_bool, opt_str, opt_u64, req_str};
+use super::{PullRequestPatch, decode_patch, github_resource};
+use crate::client::json::{
+    as_object, opt_bool_or, opt_objects, opt_str, opt_str_non_empty, opt_u64, req_str, req_u64,
+};
+use crate::client::requests::{invalid_input, malformed};
 use crate::client::{ClientCore, SessionError};
 use crate::http::HttpTransport;
 
@@ -147,7 +144,6 @@ pub struct PullRequestCommits {
     pub has_more: bool,
 }
 
-/// `pr_url`, plus the revision when both ends are known, as the web's `pinnedPrQuery`.
 fn pinned_query(
     pr_url: Option<&str>,
     revision: Option<Revision<'_>>,
@@ -166,20 +162,13 @@ fn pinned_query(
     query
 }
 
-fn malformed(path: &str) -> impl Fn(String) -> SessionError + '_ {
-    move |detail| SessionError::MalformedResponse {
-        detail: format!("{path}: {detail}"),
-    }
-}
-
 /// Decodes a `/changes` body.
 ///
 /// # Errors
-///
 /// A description of the first malformed field.
 pub fn decode_changes(value: &Value) -> Result<PullRequestChanges, String> {
     let object = as_object(value, "changes")?;
-    let files = each_object(object, "data")?
+    let files = opt_objects(object, "data")?
         .into_iter()
         .map(|file| {
             Ok(ChangedFile {
@@ -194,8 +183,8 @@ pub fn decode_changes(value: &Value) -> Result<PullRequestChanges, String> {
     Ok(PullRequestChanges {
         available: true,
         files,
-        has_more: opt_bool(object, "has_more")?.unwrap_or(false),
-        warning: opt_str(object, "warning")?.filter(|warning| !warning.is_empty()),
+        has_more: opt_bool_or(object, "has_more", false)?,
+        warning: opt_str_non_empty(object, "warning")?,
         total_count: opt_u64(object, "total_count")?,
         head_sha: opt_str(object, "head_sha")?,
         base_sha: opt_str(object, "base_sha")?,
@@ -203,11 +192,11 @@ pub fn decode_changes(value: &Value) -> Result<PullRequestChanges, String> {
 }
 
 fn decode_head_of(commit: &Map<String, Value>) -> Result<Vec<CommitHeadOf>, String> {
-    each_object(commit, "head_of")?
+    opt_objects(commit, "head_of")?
         .into_iter()
         .map(|pr| {
             Ok(CommitHeadOf {
-                number: opt_u64(pr, "number")?.ok_or("`number` is missing")?,
+                number: req_u64(pr, "number")?,
                 url: opt_str(pr, "url")?,
                 state: opt_str(pr, "state")?,
             })
@@ -218,11 +207,10 @@ fn decode_head_of(commit: &Map<String, Value>) -> Result<Vec<CommitHeadOf>, Stri
 /// Decodes a `/commits` body.
 ///
 /// # Errors
-///
 /// A description of the first malformed field.
 pub fn decode_commits(value: &Value) -> Result<PullRequestCommits, String> {
     let object = as_object(value, "commits")?;
-    let commits = each_object(object, "data")?
+    let commits = opt_objects(object, "data")?
         .into_iter()
         .map(|commit| {
             Ok(PullRequestCommit {
@@ -236,7 +224,7 @@ pub fn decode_commits(value: &Value) -> Result<PullRequestCommits, String> {
         .collect::<Result<_, String>>()?;
     Ok(PullRequestCommits {
         commits,
-        has_more: opt_bool(object, "has_more")?.unwrap_or(false),
+        has_more: opt_bool_or(object, "has_more", false)?,
     })
 }
 
@@ -249,8 +237,6 @@ fn decode_file_contents(value: &Value) -> Result<PullRequestFileContents, String
     })
 }
 
-/// `path` as the file route's trailing segments, each escaped on its own so slashes stay
-/// structural. An empty segment, `.` or `..` is refused, as the host refuses them.
 fn file_segments(path: &str) -> Result<Vec<&str>, SessionError> {
     let segments: Vec<&str> = path.split('/').collect();
     if path.is_empty()
@@ -258,14 +244,11 @@ fn file_segments(path: &str) -> Result<Vec<&str>, SessionError> {
             .iter()
             .any(|segment| segment.is_empty() || *segment == "." || *segment == "..")
     {
-        return Err(SessionError::InvalidInput {
-            reason: "That file path can't be read.".to_owned(),
-        });
+        return Err(invalid_input("That file path can't be read."));
     }
     Ok(segments)
 }
 
-/// A read that the server answers `404` without the route: `Ok(None)`.
 fn unless_missing<T>(result: Result<T, SessionError>) -> Result<Option<T>, SessionError> {
     match result {
         Ok(value) => Ok(Some(value)),
@@ -275,81 +258,60 @@ fn unless_missing<T>(result: Result<T, SessionError>) -> Result<Option<T>, Sessi
 }
 
 impl<T: HttpTransport> ClientCore<T> {
-    /// The pull request's changed files, pinned to `revision` when given. A session without a
-    /// workspace answers an unavailable list, as the web's `fetchPullRequestChangedFiles`.
+    async fn github_get_opt<R>(
+        &self,
+        session_id: &str,
+        resource: &str,
+        query: &[(&str, String)],
+        decode: impl FnOnce(&Value) -> Result<R, String>,
+    ) -> Result<Option<R>, SessionError> {
+        let path = github_resource(session_id, resource)?;
+        let result = self.host_resource_read(&path, query).await;
+        self.dispatch();
+        let Some(value) = unless_missing(result)? else {
+            return Ok(None);
+        };
+        decode(&value).map(Some).map_err(malformed(&path))
+    }
+
+    /// The pull request's changed files, pinned to `revision` when given.
     ///
     /// # Errors
-    ///
-    /// [`SessionError::InvalidIdentifier`] before any request; [`SessionError::Rejected`] with
-    /// the host's reason (a revision the PR moved past among them); [`SessionError::HostOffline`];
-    /// the read errors; [`SessionError::MalformedResponse`].
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
+    /// [`SessionError::InvalidIdentifier`] before any request; [`SessionError::Rejected`] with the host's reason (a revision the PR moved past among them); [`SessionError::HostOffline`]; the read errors; [`SessionError::MalformedResponse`].
     pub async fn pull_request_changes(
         &self,
         session_id: &str,
         pr_url: Option<&str>,
         revision: Option<Revision<'_>>,
     ) -> Result<PullRequestChanges, SessionError> {
-        let result = async {
-            let path = github_resource(session_id, "changes")?;
-            match self
-                .host_resource_read(&path, &pinned_query(pr_url, revision))
-                .await
-            {
-                Ok(value) => decode_changes(&value).map_err(malformed(&path)),
-                Err(SessionError::Rejected { status: 404, .. }) => {
-                    Ok(PullRequestChanges::default())
-                }
-                Err(error) => Err(error),
-            }
-        }
-        .await;
-        self.dispatch();
-        result
+        let query = pinned_query(pr_url, revision);
+        Ok(self
+            .github_get_opt(session_id, "changes", &query, decode_changes)
+            .await?
+            .unwrap_or_default())
     }
 
-    /// The whole of `pr_url` as one unified-diff patch, pinned to `revision` when given; the
-    /// answer names the revision it was read at.
+    /// The whole of `pr_url` as one unified-diff patch, pinned to `revision` when given; the answer names the revision it was read at.
     ///
     /// # Errors
-    ///
     /// As [`ClientCore::pull_request_changes`], with a `404` an error.
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     pub async fn pull_request_patch(
         &self,
         session_id: &str,
         pr_url: Option<&str>,
         revision: Option<Revision<'_>>,
     ) -> Result<PullRequestPatch, SessionError> {
-        let result = async {
-            let path = github_resource(session_id, "diff")?;
-            let value = self
-                .host_resource_read(&path, &pinned_query(pr_url, revision))
-                .await?;
-            decode_patch(&value).map_err(malformed(&path))
-        }
-        .await;
+        let path = github_resource(session_id, "diff")?;
+        let query = pinned_query(pr_url, revision);
+        let result = self.host_resource_read(&path, &query).await;
         self.dispatch();
-        result
+        decode_patch(&result?).map_err(malformed(&path))
     }
 
     /// One file's text before and after the pull request, for expanding unchanged context.
-    /// `base` names the base branch of a workspace without a tracked PR.
     ///
     /// # Errors
-    ///
-    /// [`SessionError::InvalidInput`] for a path with empty, `.` or `..` segments; otherwise as
-    /// [`ClientCore::pull_request_patch`].
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
+    /// [`SessionError::InvalidInput`] for a path with empty, `.` or `..` segments; otherwise as [`ClientCore::pull_request_patch`].
     pub async fn pull_request_file_contents(
         &self,
         session_id: &str,
@@ -359,102 +321,64 @@ impl<T: HttpTransport> ClientCore<T> {
         previous_path: Option<&str>,
         revision: Option<Revision<'_>>,
     ) -> Result<PullRequestFileContents, SessionError> {
-        let result = async {
-            let path = github_resource(session_id, "diff")?;
-            let segments = file_segments(file)?;
-            let mut query: Vec<(&str, String)> = Vec::new();
-            let mut put = |name: &'static str, value: Option<&str>| {
-                if let Some(value) = value.filter(|value| !value.is_empty()) {
-                    query.push((name, value.to_owned()));
-                }
-            };
-            put("base", base);
-            put("pr_url", pr_url);
-            put("previous_path", previous_path);
-            put("head_sha", revision.map(|revision| revision.head_sha));
-            put("base_sha", revision.map(|revision| revision.base_sha));
-            let value = self.host_resource_read_at(&path, &segments, &query).await?;
-            decode_file_contents(&value).map_err(malformed(&path))
-        }
-        .await;
+        let path = github_resource(session_id, "diff")?;
+        let segments = file_segments(file)?;
+        let mut query: Vec<(&str, String)> = Vec::new();
+        let mut put = |name: &'static str, value: Option<&str>| {
+            if let Some(value) = value.filter(|value| !value.is_empty()) {
+                query.push((name, value.to_owned()));
+            }
+        };
+        put("base", base);
+        put("pr_url", pr_url);
+        put("previous_path", previous_path);
+        put("head_sha", revision.map(|revision| revision.head_sha));
+        put("base_sha", revision.map(|revision| revision.base_sha));
+        let result = self.host_resource_read_at(&path, &segments, &query).await;
         self.dispatch();
-        result
+        decode_file_contents(&result?).map_err(malformed(&path))
     }
 
-    /// The pull request's commits at `head_sha`, oldest first; `None` when the server or host
-    /// predates the commit routes (it answers `404`).
+    /// The pull request's commits at `head_sha`, oldest first; `None` when the server or host predates the commit routes (it answers `404`).
     ///
     /// # Errors
-    ///
     /// As [`ClientCore::pull_request_patch`], except a `404`.
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     pub async fn pull_request_commits(
         &self,
         session_id: &str,
         pr_url: &str,
         head_sha: &str,
     ) -> Result<Option<PullRequestCommits>, SessionError> {
-        let result = async {
-            let path = github_resource(session_id, "commits")?;
-            let query = [
-                ("pr_url", pr_url.to_owned()),
-                ("head_sha", head_sha.to_owned()),
-            ];
-            let Some(value) = unless_missing(self.host_resource_read(&path, &query).await)? else {
-                return Ok(None);
-            };
-            decode_commits(&value).map(Some).map_err(malformed(&path))
-        }
-        .await;
-        self.dispatch();
-        result
+        let query = [
+            ("pr_url", pr_url.to_owned()),
+            ("head_sha", head_sha.to_owned()),
+        ];
+        self.github_get_opt(session_id, "commits", &query, decode_commits)
+            .await
     }
 
-    /// One commit's patch, read by its full id; `None` when the server or host predates the
-    /// commit routes.
+    /// One commit's patch, read by its full id; `None` when the server or host predates the commit routes.
     ///
     /// # Errors
-    ///
     /// As [`ClientCore::pull_request_commits`].
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     pub async fn pull_request_commit_diff(
         &self,
         session_id: &str,
         pr_url: &str,
         commit_sha: &str,
     ) -> Result<Option<PullRequestPatch>, SessionError> {
-        let result = async {
-            let path = github_resource(session_id, "commit-diff")?;
-            let query = [
-                ("pr_url", pr_url.to_owned()),
-                ("commit_sha", commit_sha.to_owned()),
-            ];
-            let Some(value) = unless_missing(self.host_resource_read(&path, &query).await)? else {
-                return Ok(None);
-            };
-            decode_patch(&value).map(Some).map_err(malformed(&path))
-        }
-        .await;
-        self.dispatch();
-        result
+        let query = [
+            ("pr_url", pr_url.to_owned()),
+            ("commit_sha", commit_sha.to_owned()),
+        ];
+        self.github_get_opt(session_id, "commit-diff", &query, decode_patch)
+            .await
     }
 
     /// The pull request's changes after `from_sha`, one of its commits, up to `head_sha`.
     ///
     /// # Errors
-    ///
-    /// As [`ClientCore::pull_request_patch`]; a server or host without the route is
-    /// [`SessionError::Rejected`] with [`COMPARE_UNSUPPORTED`].
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
+    /// As [`ClientCore::pull_request_patch`]; a server or host without the route is [`SessionError::Rejected`] with [`COMPARE_UNSUPPORTED`].
     pub async fn pull_request_compare_diff(
         &self,
         session_id: &str,
@@ -462,31 +386,20 @@ impl<T: HttpTransport> ClientCore<T> {
         from_sha: &str,
         head_sha: &str,
     ) -> Result<PullRequestPatch, SessionError> {
-        let result = async {
-            let path = github_resource(session_id, "compare-diff")?;
-            let query = [
-                ("pr_url", pr_url.to_owned()),
-                ("head_sha", head_sha.to_owned()),
-                ("from_sha", from_sha.to_owned()),
-            ];
-            let value = match self.host_resource_read(&path, &query).await {
-                Err(SessionError::Rejected { status: 404, .. }) => {
-                    return Err(SessionError::Rejected {
-                        status: 404,
-                        message: COMPARE_UNSUPPORTED.to_owned(),
-                    });
-                }
-                other => other?,
-            };
-            decode_patch(&value).map_err(malformed(&path))
-        }
-        .await;
-        self.dispatch();
-        result
+        let query = [
+            ("pr_url", pr_url.to_owned()),
+            ("head_sha", head_sha.to_owned()),
+            ("from_sha", from_sha.to_owned()),
+        ];
+        self.github_get_opt(session_id, "compare-diff", &query, decode_patch)
+            .await?
+            .ok_or_else(|| SessionError::Rejected {
+                status: 404,
+                message: COMPARE_UNSUPPORTED.to_owned(),
+            })
     }
 }
 
-/// `request`'s URL with `segments` appended, each percent-escaped as one path segment.
 pub(super) fn append_segments(url: &str, segments: &[&str]) -> Result<String, SessionError> {
     let mut parsed = Url::parse(url).map_err(|error| SessionError::MalformedResponse {
         detail: format!("the request URL: {error}"),

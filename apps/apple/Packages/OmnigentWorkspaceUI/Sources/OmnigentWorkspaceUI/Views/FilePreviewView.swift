@@ -11,12 +11,16 @@ import OmnigentPlatform
 
 /// Supported rendered preview formats for workspace files.
 nonisolated public enum FilePreviewKind: Hashable, Sendable {
+  /// Markdown document preview.
   case markdown
+  /// Rendered HTML or SVG preview.
   case html
+  /// Jupyter notebook cell preview.
   case notebook
+  /// Tabular CSV or TSV preview.
   case dataTable
 
-  /// The kind `path` previews as, by its extension; `nil` shows only the source.
+  /// The preview format inferred from `path`, or `nil` for source-only files.
   public static func of(path: String) -> Self? {
     let name = WorkspacePaths.name(of: path).lowercased()
     guard let dot = name.lastIndex(of: ".") else { return nil }
@@ -32,55 +36,34 @@ nonisolated public enum FilePreviewKind: Hashable, Sendable {
 
 /// Display mode for a workspace file: preview, source, or edit.
 public enum FileViewMode: String, CaseIterable, Identifiable, Sendable {
+  /// Rendered preview mode.
   case preview
+  /// Read-only syntax-highlighted source mode.
   case source
+  /// Editable mode.
   case edit
-
   /// The mode itself.
   public var id: Self { self }
-
-  var title: String {
-    switch self {
-    case .preview: "Preview"
-    case .source: "Source"
-    case .edit: "Edit"
-    }
-  }
+  var title: String { rawValue.capitalized }
 }
 
-struct FilePreviewView: WorkspaceScreen {
+struct FilePreviewView: SurfaceScreen {
   let kind: FilePreviewKind
   let text: String
   var table: DataTablePreview?
   var htmlReview: HTMLPreviewReview?
-
-  func makeView() -> NativeView { makeBoundView(FilePreviewPane(frame: .zero)) }
-
-  func update(_ view: NativeView, context: NativeViewContext?) {
-    updateBoundView(view, as: FilePreviewPane.self, context: context) { $0.show(self) }
-  }
+  func render(in surface: FilePreviewPane) { surface.show(self) }
 
   static func inlineMarkdown(
     _ text: String,
     parse: (String) throws -> AttributedString = {
       try AttributedString(
-        markdown: $0,
-        options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))
+        markdown: $0, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))
     }
-  ) -> AttributedString {
-    do {
-      return try parse(text)
-    } catch {
-      return AttributedString(text)
-    }
-  }
+  ) -> AttributedString { (try? parse(text)) ?? AttributedString(text) }
 }
 
-private final class FilePreviewPane: WorkspaceSurface {
-  private var child: NativeView?
-  private var kind: FilePreviewKind?
-  private var previous: Source?
-
+final class FilePreviewPane: WorkspaceSurface {
   private struct Source: Equatable {
     let data: Data
     let renderer: String?
@@ -90,13 +73,14 @@ private final class FilePreviewPane: WorkspaceSurface {
     let enabled: Bool
     let scale: CGFloat
   }
+  private var child: NativeView?
+  private var kind: FilePreviewKind?
+  private var previous: Source?
 
   func show(_ preview: FilePreviewView) {
     if kind != preview.kind {
-      child?.removeFromSuperview()
-      child = nil
-      kind = preview.kind
-      previous = nil
+      installChild(&child, nil)
+      (kind, previous) = (preview.kind, nil)
     }
     switch preview.kind {
     case .dataTable:
@@ -134,10 +118,7 @@ private final class FilePreviewPane: WorkspaceSurface {
   }
 
   private func install(_ next: NativeView) {
-    guard child !== next else { return }
-    child?.removeFromSuperview()
-    child = next
-    addSubview(next)
+    installChild(&child, next)
     requestLayout()
   }
 
@@ -153,10 +134,8 @@ private final class FilePreviewPane: WorkspaceSurface {
     case .success(let cells):
       let sections = child as? PreviewSections ?? PreviewSections(frame: .zero)
       install(sections)
-      sections.show(
-        count: cells.count, spacing: 12, estimate: 120, context: context
-      ) { [context] index in
-        cells[index].render(context)
+      sections.show(count: cells.count, spacing: 12, estimate: 120, context: context) {
+        [context] index in cells[index].render(context)
       }
     case .failure(let failure):
       unavailable(
@@ -164,8 +143,6 @@ private final class FilePreviewPane: WorkspaceSurface {
         message: "\(failure.message) Show the source instead.")
     }
   }
-
-  override func placeContents() { child?.place(in: bounds) }
 }
 
 extension NotebookCell {
@@ -190,14 +167,17 @@ extension NotebookCell {
       return body
     }
   }
-
   @MainActor private func code(_ text: String, secondary: Bool = false) -> NativeView {
     NativeSelectableText(text, font: WorkspaceTextStyle.code.font, secondary: secondary)
   }
 }
 
 nonisolated struct NotebookCell: Identifiable, Hashable {
-  enum Kind: Hashable { case markdown, code, raw }
+  enum Kind: Hashable {
+    case markdown
+    case code
+    case raw
+  }
   let id: Int
   let kind: Kind
   let source: String
@@ -205,15 +185,10 @@ nonisolated struct NotebookCell: Identifiable, Hashable {
 }
 
 nonisolated enum NotebookCells {
-  struct Failure: Error, Hashable {
-    let message: String
-  }
+  struct Failure: Error, Hashable { let message: String }
 
   static func parse(_ text: String) -> Result<[NotebookCell], Failure> {
-    let object: Any
-    do {
-      object = try JSONSerialization.jsonObject(with: Data(text.utf8))
-    } catch {
+    guard let object = try? JSONSerialization.jsonObject(with: Data(text.utf8)) else {
       return .failure(Failure(message: "The notebook is not valid JSON."))
     }
     guard let cells = (object as? [String: Any])?["cells"] as? [[String: Any]] else {
@@ -244,14 +219,18 @@ nonisolated enum NotebookCells {
   }
 
   private static func joined(_ value: Any?) -> String {
-    if let lines = value as? [String] { return lines.joined() }
-    return value as? String ?? ""
+    (value as? [String])?.joined() ?? (value as? String ?? "")
   }
 }
 
 final class PreviewSections: WorkspaceSurface {
   private let column = PreviewColumn(frame: .zero)
   private lazy var pane = NativeScrollPane(content: column)
+  var retainedIndex: Int? {
+    get { column.retainedIndex }
+    set { column.retainedIndex = newValue }
+  }
+  var visibleItems: [Int: NativeView] { column.mounted }
 
   override init(frame: CGRect) {
     super.init(frame: frame)
@@ -276,26 +255,14 @@ final class PreviewSections: WorkspaceSurface {
     pane.requestLayout()
   }
 
-  var retainedIndex: Int? {
-    get { column.retainedIndex }
-    set { column.retainedIndex = newValue }
-  }
-
-  var visibleItems: [Int: NativeView] { column.mounted }
-
   func reveal(_ index: Int, center: Bool = false) {
     guard let offset = column.offset(index) else { return }
-    let height = column.rowHeight(index)
-    pane.move(to: center ? offset + (height - pane.bounds.height) / 2 : offset)
+    pane.move(to: center ? offset + (column.rowHeight(index) - pane.bounds.height) / 2 : offset)
     pane.requestLayout()
   }
-
-  override func placeContents() { pane.place(in: bounds) }
 }
 
-protocol PreviewSectionViewport: AnyObject {
-  func visible(in rect: CGRect)
-}
+protocol PreviewSectionViewport: AnyObject { func visible(in rect: CGRect) }
 
 private final class PreviewColumn: WorkspaceSurface {
   var retainedIndex: Int?
@@ -316,18 +283,14 @@ private final class PreviewColumn: WorkspaceSurface {
   ) {
     for view in mounted.values { view.removeFromSuperview() }
     mounted.removeAll(keepingCapacity: true)
-    self.render = render
-    self.spacing = spacing
-    self.padding = padding
-    self.estimate = estimate
+    (self.render, self.spacing, self.padding, self.estimate, dirty, lastViewport) = (
+      render, spacing, padding, estimate, true, nil
+    )
     heights = Array(repeating: estimate ?? 1, count: count)
-    dirty = true
-    lastViewport = nil
     recalculate()
   }
 
   func rowHeight(_ index: Int) -> CGFloat { heights[index] }
-
   func offset(_ index: Int) -> CGFloat? { heights.indices.contains(index) ? edges[index] : nil }
 
   private func recalculate() {
@@ -338,16 +301,6 @@ private final class PreviewColumn: WorkspaceSurface {
       total += height + spacing
       edges.append(total)
     }
-  }
-
-  private func row(at position: CGFloat) -> Int {
-    var lower = 0
-    var upper = heights.count
-    while lower < upper {
-      let middle = lower + (upper - lower) / 2
-      if edges[middle + 1] <= position { lower = middle + 1 } else { upper = middle }
-    }
-    return lower
   }
 
   private func prepareRow(_ index: Int) -> Bool {
@@ -369,12 +322,11 @@ private final class PreviewColumn: WorkspaceSurface {
 
   func prepare(width available: CGFloat, viewport: CGRect) -> CGFloat {
     guard !heights.isEmpty else { return viewport.minY }
-    let index = min(row(at: viewport.minY), heights.count - 1)
+    let index = min(edges.edgeIndex(for: viewport.minY), heights.count - 1)
     let distance = viewport.minY - edges[index]
     let next = max(1, available - 2 * padding)
     if width != next {
-      width = next
-      dirty = true
+      (width, dirty) = (next, true)
       heights = Array(repeating: estimate ?? 1, count: heights.count)
       recalculate()
     }
@@ -383,14 +335,10 @@ private final class PreviewColumn: WorkspaceSurface {
     if !refresh && (estimate == nil || lastViewport == viewport) { return viewport.minY }
     lastViewport = viewport
     let first = estimate == nil ? 0 : max(0, index - 1)
-    var bottom = -distance
-    var end = first
-    var changed = false
+    var (bottom, end, changed) = (-distance, first, false)
     while end < heights.count && (estimate == nil || bottom < viewport.height + 180 || end <= index)
     {
-      if refresh || mounted[end] == nil {
-        if prepareRow(end) { changed = true }
-      }
+      if (refresh || mounted[end] == nil) && prepareRow(end) { changed = true }
       if end >= index { bottom += heights[end] + spacing }
       end += 1
     }
@@ -399,9 +347,9 @@ private final class PreviewColumn: WorkspaceSurface {
       mounted[key] = nil
     }
     if changed { recalculate() }
-    for (index, view) in mounted {
+    for (rowIndex, view) in mounted {
       (view as? any PreviewSectionViewport)?.visible(
-        in: viewport.offsetBy(dx: -padding, dy: -edges[index]))
+        in: viewport.offsetBy(dx: -padding, dy: -edges[rowIndex]))
     }
     requestLayout()
     return edges[index] + distance
@@ -420,14 +368,13 @@ private final class PreviewColumn: WorkspaceSurface {
 }
 
 private final class MarkdownPreviewPane: WorkspaceSurface {
+  private static let preference = "workspace.markdownContents"
   private let sections = PreviewSections(frame: .zero)
   private let contents = MarkdownContents(frame: .zero)
   private let button = WorkspaceButton(
-    "Contents", symbol: "list.bullet.indent",
-    id: "workspace.markdown.contents", iconOnly: true)
+    "Contents", symbol: "list.bullet.indent", id: "workspace.markdown.contents", iconOnly: true)
   private let loading = LoadingCaptionView(title: "Preparing Markdown…")
   private let popover = WorkspacePopover()
-  private static let preference = "workspace.markdownContents"
   private var expanded = UserDefaults.standard.bool(forKey: preference)
   private var presented = false
   private var hasHeadings = false
@@ -444,7 +391,6 @@ private final class MarkdownPreviewPane: WorkspaceSurface {
       sections.reveal(index)
     }
   }
-
   isolated deinit { pending?.cancel() }
 
   func show(_ text: String, context: NativeViewContext) {
@@ -462,11 +408,7 @@ private final class MarkdownPreviewPane: WorkspaceSurface {
     pending = Task { [weak self] in
       let preview = await prepare(text)
       guard let self, !Task.isCancelled else { return }
-      if let preview {
-        present(preview, lazy: true)
-      } else {
-        present(Self.inline(text, renderer: renderer), lazy: false)
-      }
+      present(preview ?? Self.inline(text, renderer: renderer), lazy: preview != nil)
     }
   }
 
@@ -478,27 +420,24 @@ private final class MarkdownPreviewPane: WorkspaceSurface {
       WorkspaceMarkdownPreview.Group(id: $0.id, title: $0.title, level: $0.level)
     }
     return WorkspaceMarkdownPreview(groups: groups) { group, context in
-      let text = outline.sections[group.id].text
-      if let renderer { return renderer.render(text, context) }
-      return WorkspaceLabel(inline: FilePreviewView.inlineMarkdown(text))
+      let source = outline.sections[group.id].text
+      return renderer?.render(source, context)
+        ?? WorkspaceLabel(inline: FilePreviewView.inlineMarkdown(source))
     }
   }
 
   private func present(_ preview: WorkspaceMarkdownPreview, lazy: Bool) {
     loading.removeFromSuperview()
-    sections.isHidden = false
-    hasHeadings = !preview.headings.isEmpty
+    (sections.isHidden, hasHeadings) = (false, !preview.headings.isEmpty)
     display(button, when: hasHeadings)
     button.isEnabled = context.isEnabled
     if !hasHeadings && presented { popover.close(animated: WorkspaceTheme.animates) }
-    let context = context
+    let viewContext = context
     sections.show(
       count: preview.groups.count, spacing: lazy ? 0 : 16, maximumWidth: 800,
-      estimate: lazy ? 200 : nil, context: context
-    ) { index in
-      preview.render(preview.groups[index], context)
-    }
-    contents.show(preview.groups, context: context)
+      estimate: lazy ? 200 : nil, context: viewContext
+    ) { preview.render(preview.groups[$0], viewContext) }
+    contents.show(preview.groups, context: viewContext)
     requestLayout()
   }
 
@@ -563,17 +502,13 @@ private final class MarkdownContents: WorkspaceSurface {
   override init(frame: CGRect) {
     super.init(frame: frame)
     identify("workspace.markdown.toc")
-    addSubview(title)
-    addSubview(field)
-    addSubview(rows)
+    addSubviews([title, field, rows])
     field.changed = { [weak self] _ in self?.filter() }
   }
 
   func show(_ groups: [WorkspaceMarkdownPreview.Group], context: NativeViewContext) {
     use(context)
-    headings = groups.enumerated().compactMap { index, group in
-      group.title == nil ? nil : (index, group)
-    }
+    headings = groups.enumerated().compactMap { $1.title == nil ? nil : ($0, $1) }
     field.isEnabled = context.isEnabled
     filter()
   }
@@ -585,13 +520,10 @@ private final class MarkdownContents: WorkspaceSurface {
     }
     let base = headings.map(\.group.level).min() ?? 1
     display(none, when: visible.isEmpty)
-    rows.show(
-      count: visible.count, spacing: 2, padding: 0, estimate: 32,
-      context: context
-    ) { [weak self] index in
+    rows.show(count: visible.count, spacing: 2, padding: 0, estimate: 32, context: context) {
+      [weak self] index in
       let item = visible[index]
-      let title = item.group.title ?? ""
-      let button = WorkspaceButton(title) { [weak self] in
+      let button = WorkspaceButton(item.group.title ?? "") { [weak self] in
         self?.chosen = item.index
         self?.selected?(item.index)
         self?.refreshSelection()
@@ -600,9 +532,10 @@ private final class MarkdownContents: WorkspaceSurface {
       button.isEnabled = self?.context.isEnabled == true
       button.styleLeadingText(rtl: self?.rtl == true, wraps: true)
       button.toggle(self?.chosen == item.index)
-      let indent = CGFloat(item.group.level - base) * 12
       return NativeStack(
-        .vertical, insets: ContentInsets(top: 3, leading: indent, bottom: 3, trailing: 0),
+        .vertical,
+        insets: ContentInsets(
+          top: 3, leading: CGFloat(item.group.level - base) * 12, bottom: 3, trailing: 0),
         views: [button])
     }
     requestLayout()
@@ -628,19 +561,14 @@ private final class MarkdownContents: WorkspaceSurface {
   }
 }
 
-struct ImagePreview: WorkspaceScreen {
+struct ImagePreview: SurfaceScreen {
   let format: ImageFormat
   let data: Data
   let byteCount: UInt64
-
-  func makeView() -> NativeView { makeBoundView(ImagePreviewPane(frame: .zero)) }
-
-  func update(_ view: NativeView, context: NativeViewContext?) {
-    updateBoundView(view, as: ImagePreviewPane.self, context: context) { $0.show(self) }
-  }
+  func render(in surface: ImagePreviewPane) { surface.show(self) }
 }
 
-private final class ImagePreviewPane: WorkspaceSurface {
+final class ImagePreviewPane: WorkspaceSurface {
   private let canvas = Checkerboard(frame: .zero)
   private let size = WorkspaceLabel(style: .caption, secondary: true)
   private let failure = WorkspaceStatus(frame: .zero)
@@ -654,10 +582,7 @@ private final class ImagePreviewPane: WorkspaceSurface {
   }
 
   func show(_ preview: ImagePreview) {
-    if bytes != preview.data {
-      bytes = preview.data
-      decoded = NativeImage.decode(preview.data)
-    }
+    if bytes != preview.data { (bytes, decoded) = (preview.data, NativeImage.decode(preview.data)) }
     display(failure, when: decoded == nil)
     display(size, when: decoded != nil)
     display(canvas, when: decoded != nil)
@@ -682,8 +607,7 @@ private final class ImagePreviewPane: WorkspaceSurface {
     let maxWidth = min(available, max(decoded.size.width, 64) * 4)
     let maxHeight = min(max(1, bounds.height - captionHeight - 56), 420)
     let scale = min(maxWidth / max(1, decoded.size.width), maxHeight / max(1, decoded.size.height))
-    let width = floor(decoded.size.width * scale)
-    let height = floor(decoded.size.height * scale)
+    let (width, height) = (floor(decoded.size.width * scale), floor(decoded.size.height * scale))
     let top = floor((bounds.height - height - 8 - captionHeight) / 2)
     canvas.place(x: floor((bounds.width - width) / 2), y: top, width: width, height: height)
     size.place(x: 24, y: top + height + 8, width: available, height: captionHeight)
@@ -691,16 +615,13 @@ private final class ImagePreviewPane: WorkspaceSurface {
 }
 
 private final class Checkerboard: NativeView {
-  var image: NativeImage? {
-    didSet { setNeedsRedraw() }
-  }
+  var image: NativeImage? { didSet { setNeedsRedraw() } }
 
   override init(frame: CGRect) {
     super.init(frame: frame)
     configureAccessibility(role: .image, isElement: true)
     configureRedrawLayer()
   }
-
   @available(*, unavailable) required init?(coder: NSCoder) { nil }
 
   override func draw(_ rect: CGRect) {
@@ -714,7 +635,7 @@ private final class Checkerboard: NativeView {
       }
     }
     context.interpolationQuality = .none
-    image?.drawImage(in: bounds)
+    image?.draw(in: bounds)
     context.setStrokeColor(NativeColor.separator.cgColor)
     context.stroke(bounds.insetBy(dx: 0.5, dy: 0.5))
   }

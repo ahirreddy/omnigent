@@ -27,7 +27,8 @@ use crate::client::{ClientCore, Inner, RENEWAL_RETRY_MS};
 use crate::connection::{DatabricksOAuthSettings, Resolved};
 use crate::engine::{Msg, lock};
 use crate::errors::{CoreError, DatabricksErrorKind};
-use crate::events::{ConnectedServer, ConnectionPhase, CoreEvent, DatabricksChallenge, ErrorScope};
+use crate::events::{ConnectedServer, ConnectionPhase, DatabricksChallenge};
+use crate::macros::session_methods;
 
 type Answer = Result<Option<DatabricksTokens>, DatabricksError>;
 
@@ -113,6 +114,12 @@ impl DatabricksAuth {
 
     pub(crate) fn reset_login(&self) {
         lock(&self.state).cancel_login();
+    }
+
+    fn with_login<T>(&self, f: impl FnOnce(&mut LoginManager, &mut TokenManager) -> T) -> T {
+        let mut state = lock(&self.state);
+        let DatabricksState { login, tokens, .. } = &mut *state;
+        f(login, tokens)
     }
 }
 
@@ -231,10 +238,7 @@ impl Inner {
         match step {
             RefreshStep::Persist(write) => {
                 if let Err(error) = self.persist(auth, &write).await {
-                    self.post(Msg::Emit(CoreEvent::Error {
-                        scope: ErrorScope::Connection,
-                        error: error.into(),
-                    }));
+                    self.emit_connection_error(error);
                 }
             }
             RefreshStep::Completed(completions) => lock(&auth.state).deliver(completions),
@@ -336,7 +340,7 @@ impl Inner {
                 }
             }
             Ok(None) => {
-                self.databricks_grant_lost_with(
+                self.disconnect_and_require_sign_in(
                     &resolved,
                     DatabricksError::ReauthenticationRequired.into(),
                 );
@@ -345,24 +349,13 @@ impl Inner {
             Err(error) => {
                 let error = CoreError::from(error);
                 if error.requires_sign_in() {
-                    self.databricks_grant_lost_with(&resolved, error);
+                    self.disconnect_and_require_sign_in(&resolved, error);
                 } else {
-                    self.post(Msg::Emit(CoreEvent::Error {
-                        scope: ErrorScope::Connection,
-                        error,
-                    }));
+                    self.emit_connection_error(error);
                     self.schedule_databricks_retry(generation, &resolved, &scope, RENEWAL_RETRY_MS);
                 }
             }
         }
-    }
-
-    fn databricks_grant_lost_with(&self, resolved: &Resolved, error: CoreError) {
-        self.post(Msg::Disconnected {
-            phase: ConnectionPhase::Disconnected,
-        });
-        self.sessions.disconnect();
-        self.sign_in_required(resolved, Some(error));
     }
 
     pub(crate) async fn forget_databricks_grant(
@@ -383,31 +376,18 @@ impl Inner {
     }
 }
 
-#[uniffi::export]
-impl ClientCore {
+session_methods! {
     /// Starts a Databricks workspace sign-in for the current server.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`CoreError`] when not connected to a Databricks server or configuration fails.
-    pub fn begin_databricks_sign_in(
-        &self,
-        loopback_port: Option<u16>,
-    ) -> Result<DatabricksChallenge, CoreError> {
-        let inner = &self.inner;
+    fn begin_databricks_sign_in(loopback_port: Option<u16>) -> Result<DatabricksChallenge> => raw |this| {
+        let inner = &this.inner;
         let resolved = inner.resolved()?;
-        let workspace = resolved
-            .databricks_workspace
-            .clone()
-            .ok_or_else(not_databricks)?;
+        let workspace = resolved.databricks_workspace.clone().ok_or_else(not_databricks)?;
         let auth = inner.databricks_auth()?;
         let configuration = match (auth.configuration()?, loopback_port) {
-            (configuration, Some(port)) if configuration.is_loopback() => {
-                configuration.bound_to_port(port).map_err(CoreError::from)?
-            }
-            (configuration, None) if !configuration.is_loopback() => configuration.clone(),
-            (configuration, _) => {
-                return Err(CoreError::invalid_state(if configuration.is_loopback() {
+            (cfg, Some(port)) if cfg.is_loopback() => cfg.bound_to_port(port).map_err(CoreError::from)?,
+            (cfg, None) if !cfg.is_loopback() => cfg.clone(),
+            (cfg, _) => {
+                return Err(CoreError::invalid_state(if cfg.is_loopback() {
                     "This build signs in to Databricks through a loopback listener; pass its port."
                 } else {
                     "This build signs in to Databricks through the sign-in sheet, not a loopback port."
@@ -417,49 +397,29 @@ impl ClientCore {
         let entropy = inner.entropy()?;
         let mut state = lock(&auth.state);
         state.cancel_login();
-        let DatabricksState {
-            login,
-            tokens,
-            attempts,
-            next_attempt,
-            ..
-        } = &mut *state;
-        let start = login
-            .start(tokens, &workspace, &configuration, entropy)
-            .map_err(CoreError::from)?;
+        let DatabricksState { login, tokens, attempts, next_attempt, .. } = &mut *state;
+        let start = login.start(tokens, &workspace, &configuration, entropy).map_err(CoreError::from)?;
         *next_attempt = next_attempt.wrapping_add(1);
         let attempt_id = *next_attempt;
         attempts.insert(attempt_id, start.id);
         drop(state);
-        inner.post(Msg::Phase(ConnectionPhase::SigningIn {
-            base_url: resolved.endpoint.base_url().to_owned(),
-        }));
+        inner.post(Msg::Phase(ConnectionPhase::SigningIn { base_url: resolved.endpoint.base_url().to_owned() }));
         Ok(DatabricksChallenge {
             attempt_id,
             authorize_url: start.authorization_url,
             callback_host: start.callback_host,
             callback_path: start.callback_path,
         })
-    }
-
+    };
     /// Finishes a Databricks sign-in with the intercepted callback URL and connects.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`CoreError`] for an unknown attempt, callback/exchange failure, or connect error.
-    pub async fn complete_databricks_sign_in(
-        &self,
-        attempt_id: u64,
-        callback_url: String,
-    ) -> Result<ConnectedServer, CoreError> {
-        let inner = &self.inner;
+    async fn complete_databricks_sign_in(attempt_id: u64, callback_url: String) -> ConnectedServer => raw |this| {
+        let inner = &this.inner;
         let generation = lock(&inner.auth).generation;
         let resolved = inner.resolved()?;
         let auth = inner.databricks_auth()?;
-        let login_id = lock(&auth.state)
-            .attempts
-            .remove(&attempt_id)
-            .ok_or_else(|| CoreError::invalid_state("This sign-in is no longer in progress."))?;
+        let login_id = lock(&auth.state).attempts.remove(&attempt_id).ok_or_else(|| {
+            CoreError::invalid_state("This sign-in is no longer in progress.")
+        })?;
         let fail = |error: DatabricksError| {
             let cancelled = error.is_cancelled();
             let error = CoreError::from(error);
@@ -468,56 +428,26 @@ impl ClientCore {
             }
             error
         };
-        let outcome = Url::parse(&callback_url)
-            .map_or(BrowserOutcome::MissingCallback, BrowserOutcome::Callback);
-        let pending = {
-            let mut state = lock(&auth.state);
-            let DatabricksState { login, tokens, .. } = &mut *state;
-            login.browser_finished(tokens, login_id, outcome)
-        }
-        .map_err(fail)?;
+        let outcome = Url::parse(&callback_url).map_or(BrowserOutcome::MissingCallback, BrowserOutcome::Callback);
+        let pending = auth.with_login(|login, tokens| login.browser_finished(tokens, login_id, outcome)).map_err(fail)?;
         let exchanged = OAuthClient::new(&inner.transport)
-            .exchange(
-                &pending.attempt,
-                &pending.authorization,
-                inner.host.unix_ms(),
-            )
+            .exchange(&pending.attempt, &pending.authorization, inner.host.unix_ms())
             .await;
         inner.check_generation(generation)?;
-        let commit = {
-            let mut state = lock(&auth.state);
-            let DatabricksState { login, tokens, .. } = &mut *state;
-            login.exchange_finished(tokens, login_id, exchanged)
-        }
-        .map_err(fail)?;
+        let commit = auth.with_login(|login, tokens| login.exchange_finished(tokens, login_id, exchanged)).map_err(fail)?;
         lock(&auth.state).deliver(commit.mutation.cancelled.clone());
         let written = inner.persist(auth, &commit.mutation.write).await;
-        let signed_in = {
-            let mut state = lock(&auth.state);
-            let DatabricksState { login, tokens, .. } = &mut *state;
-            login.commit_finished(tokens, login_id, written)
-        }
-        .map_err(fail)?;
+        let signed_in = auth.with_login(|login, tokens| login.commit_finished(tokens, login_id, written)).map_err(fail)?;
         inner.check_generation(generation)?;
         let scope = inner.databricks_scope(&resolved)?;
-        let server = inner
-            .establish(
-                generation,
-                &resolved,
-                Some(signed_in.access_token.clone()),
-                None,
-            )
-            .await?;
+        let server = inner.establish(generation, &resolved, Some(signed_in.access_token.clone()), None).await?;
         inner.schedule_databricks_renewal(generation, &resolved, &scope, &signed_in);
         Ok(server)
-    }
-
+    };
     /// Abandons an in-progress Databricks sign-in.
-    pub fn cancel_databricks_sign_in(&self, attempt_id: u64) {
-        let inner = &self.inner;
-        let Some(auth) = inner.databricks.as_ref() else {
-            return;
-        };
+    fn cancel_databricks_sign_in(attempt_id: u64) -> () => raw |this| {
+        let inner = &this.inner;
+        let Some(auth) = inner.databricks.as_ref() else { return };
         let removed = {
             let mut state = lock(&auth.state);
             let removed = state.attempts.remove(&attempt_id).is_some();
@@ -530,7 +460,7 @@ impl ClientCore {
         if let (true, Ok(resolved)) = (removed, inner.resolved()) {
             inner.sign_in_required(&resolved, None);
         }
-    }
+    };
 }
 
 #[cfg(test)]

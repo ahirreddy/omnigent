@@ -8,10 +8,7 @@ public import OmnigentPlatform
   public import UIKit
 #endif
 
-/// Renders markdown text: paragraphs, headings, lists and task lists, block quotes, GFM tables,
-/// syntax-highlighted fenced code with a copy button, rules, math, and workspace and `data:`
-/// images. Text is selectable; links open only for `http(s)`, `mailto` and, with
-/// ``WorkspaceFileLinks`` in the environment, workspace files that exist.
+/// Renders markdown with code highlighting, tables, math, and safe links.
 @MainActor public struct MarkdownView {
   private let text: String
   private let isStreaming: Bool
@@ -31,14 +28,14 @@ public import OmnigentPlatform
     self.isStreaming = isStreaming
   }
 
-  /// Creates a selectable document that can be updated in place as the answer streams.
+  /// Creates a selectable document view that can be updated in place while streaming.
   public func makeView(in context: NativeViewContext = .init()) -> NativeView {
     let view = NativeMarkdownContent(frame: .zero)
     update(view, in: context)
     return view
   }
 
-  /// Updates the retained document with the newest text, appearance and link destinations.
+  /// Updates an existing markdown view with the latest text, appearance, and links.
   public func update(_ view: NativeView, in context: NativeViewContext) {
     guard let view = view as? NativeMarkdownContent else { return }
     let markdown = linkedText?.markdown ?? text
@@ -68,27 +65,20 @@ extension NativeViewContext {
     get { self[MarkdownFillsWidthOption.self] }
     set { self[MarkdownFillsWidthOption.self] = newValue }
   }
+  private enum MarkdownFillsWidthOption: NativeContextKey { static let defaultValue = true }
 
-  private enum MarkdownFillsWidthOption: NativeContextKey {
-    static let defaultValue: Bool = true
-  }
-  /// The block below is the one a stream is still writing.
   var markdownBlockIsOpen: Bool {
     get { self[MarkdownBlockIsOpenOption.self] }
     set { self[MarkdownBlockIsOpenOption.self] = newValue }
   }
-
-  private enum MarkdownBlockIsOpenOption: NativeContextKey {
-    static let defaultValue: Bool = false
-  }
+  private enum MarkdownBlockIsOpenOption: NativeContextKey { static let defaultValue = false }
 }
 
 struct MarkdownBlocksView {
   let blocks: [MarkdownBlock]
-  /// The preceding block when rendering a group from a longer document.
   var precedingBlock: MarkdownBlock?
-  /// The last block is still being streamed.
   var lastIsOpen = false
+
   func makeView(in context: NativeViewContext) -> NativeView {
     let view = NativeMarkdownContent(frame: .zero)
     view.show(
@@ -132,27 +122,26 @@ struct MarkdownBlockView {
       return MarkdownBlocksView(blocks: [block]).makeView(in: context)
     }
   }
+
   private func list(
     ordered: Bool, start: Int, items: [MarkdownListItem], in context: NativeViewContext
   ) -> NativeView {
     let list = NativeStack(spacing: 4)
+    let font = NativeFont.monospacedDigitSystemFont(ofSize: context.typeRamp.body, weight: .regular)
+    let baseline =
+      (context.typeRamp.bodyLineHeight - font.ascender + font.descender) / 2 + font.ascender
     for (index, item) in items.enumerated() {
       let task = item.task != .none
       let mark = task ? (item.task == .checked ? "☑" : "☐") : ordered ? "\(start + index)." : "•"
-      let font = NativeFont.monospacedDigitSystemFont(
-        ofSize: context.typeRamp.body, weight: .regular)
       let marker = contentLabel(mark, font: font, color: .secondaryText, lines: 1)
-      if task {
-        marker.configureAccessibility(label: item.task == .checked ? "Done" : "Not done")
-      }
+      if task { marker.configureAccessibility(label: item.task == .checked ? "Done" : "Not done") }
       var itemContext = context
       itemContext.markdownBlockIsOpen = context.markdownBlockIsOpen && index == items.count - 1
       list.append(
         MarkdownGutterLayout(
           gutter: .baselineMarker, spacing: 6, marker: marker,
           content: MarkdownBlocksView(blocks: item.blocks).makeView(in: itemContext),
-          baseline: (context.typeRamp.bodyLineHeight - font.ascender + font.descender) / 2
-            + font.ascender))
+          baseline: baseline))
     }
     return list
   }
@@ -177,12 +166,7 @@ struct CodeBlockView {
 }
 
 private final class MarkdownCodePanel: NativeLayoutView {
-  #if os(macOS)
-    private typealias Panel = MacCodeBlock
-  #else
-    private typealias Panel = MobileBoundedCodeBlock
-  #endif
-  private var control: BoundControl<Panel>?
+  private var control: BoundControl<PlatformCodeBlock>?
   private var defaults = UserDefaults.standard
   private var observer: NativeDefaultsObservation?
   private var applyWrap: (() -> Void)?
@@ -204,15 +188,13 @@ private final class MarkdownCodePanel: NativeLayoutView {
       self.render(block, in: context)
     }
     guard observer == nil else { return }
-    observer = NativeDefaultsObservation(defaults) { [weak self] in
-      self?.applyWrap?()
-    }
+    observer = NativeDefaultsObservation(defaults) { [weak self] in self?.applyWrap?() }
   }
 
   private func render(_ block: CodeBlockView, in context: NativeViewContext) {
     let binding = NativeValue(
       get: { [weak self] in self?.wraps ?? true }, set: { [weak self] in self?.wraps = $0 })
-    let panel = Panel(
+    let panel = PlatformCodeBlock(
       code: block.code, language: block.language, maxLines: block.maxLines, wraps: binding,
       isOpen: context.markdownBlockIsOpen, codeFont: MessageCodeFont())
     if let control {
@@ -230,7 +212,6 @@ private final class MarkdownCodePanel: NativeLayoutView {
   }
 }
 
-/// Keeps the runs of a streaming document in place as its open block grows.
 final class NativeMarkdownContent: NativeLayoutView {
   let memo = MarkdownRenderMemo()
   private let observation = NativeObservation()
@@ -265,6 +246,13 @@ final class NativeMarkdownContent: NativeLayoutView {
     resolution?.cancel()
   }
 
+  private var lastSourcePieceID: Int? {
+    split.pieces.last {
+      if case .block(.videos) = $0.content { return false }
+      return true
+    }?.id
+  }
+
   func showCLI(_ spec: CLITextSpec, in context: NativeViewContext) {
     observation.cancel()
     checkLinks(nil, paths: [])
@@ -284,12 +272,7 @@ final class NativeMarkdownContent: NativeLayoutView {
     self.isStreaming = isStreaming
     revision &+= 1
     let ramp = context.typeRamp
-    #if os(macOS)
-      // Keep regular messages selectable across code fences. Disclosure panels share wrap settings.
-      let separatesControls = sharesCodeWrapPreference
-    #else
-      let separatesControls = true
-    #endif
+    let separatesControls = Self.separatesControls(sharingCodeWrap: sharesCodeWrapPreference)
     if let source, !isStreaming {
       split = MessageTextSplits.shared.split(
         source, ramp: ramp, separatesControls: separatesControls)
@@ -304,10 +287,7 @@ final class NativeMarkdownContent: NativeLayoutView {
     if let links = context.workspaceFileLinks {
       self.context.openURL = links.openURLAction(fallback: context.openURL)
     }
-    let last = split.pieces.last { piece in
-      if case .block(.videos) = piece.content { return false }
-      return true
-    }?.id
+    let last = lastSourcePieceID
     var math = [RichBlockRequest]()
     for index in split.pieces.indices {
       if isStreaming, index == last, case .text(let blocks) = split.pieces[index].content {
@@ -340,8 +320,7 @@ final class NativeMarkdownContent: NativeLayoutView {
               separatesControls: split.separatesControls && split.pieces.count > 1)
           },
           blocks: blocks, linked: linked, math: readyMath(piece.inlineMath), code: code,
-          fillsWidth: context.markdownFillsWidth, isStreaming: isStreaming,
-          lastBlockIsOpen: open)
+          fillsWidth: context.markdownFillsWidth, isStreaming: isStreaming, lastBlockIsOpen: open)
         let view: BoundControl<MessageTextBlocksView>
         if let retained = previous?.view as? BoundControl<MessageTextBlocksView> {
           retained.apply(run, in: context)
@@ -349,9 +328,7 @@ final class NativeMarkdownContent: NativeLayoutView {
         } else {
           view = run.makeView(in: context)
         }
-        #if os(macOS)
-          view.control.content?.wrappingChanged = { [weak self] in self?.invalidateMeasurement() }
-        #endif
+        bindWrappingInvalidation(view)
         rendered.append(Piece(gap: piece.gapAbove, view: view))
       case .block(let block):
         if let previous, previous.block == block, previous.open == open,
@@ -362,8 +339,7 @@ final class NativeMarkdownContent: NativeLayoutView {
           let view = MarkdownBlockView(block: block)
             .makeView(in: context.setting(\.markdownBlockIsOpen, open), reusing: previous?.view)
           rendered.append(
-            Piece(
-              gap: piece.gapAbove, view: view, block: block, open: open, revision: revision))
+            Piece(gap: piece.gapAbove, view: view, block: block, open: open, revision: revision))
         }
       }
     }
@@ -377,11 +353,7 @@ final class NativeMarkdownContent: NativeLayoutView {
     }
     for (index, piece) in rendered.enumerated()
     where !pieces.indices.contains(index) || pieces[index].view !== piece.view {
-      #if os(macOS)
-        if let image = piece.view as? BoundControl<MacPullRequestImage> {
-          image.control.sizeChanged = { [weak self] in self?.invalidateMeasurement() }
-        }
-      #endif
+      bindPieceResize(piece.view)
       addSubview(piece.view)
     }
     pieces = rendered
@@ -418,15 +390,11 @@ final class NativeMarkdownContent: NativeLayoutView {
       var completed: [RichBlockRequest: RenderedRichBlock] = [:]
       for request in missing {
         guard !Task.isCancelled else { return }
-        // Invalid TeX retains the Unicode text in the document.
         completed[request] = try? await RichBlockRenderer.shared.render(request)
       }
       guard let self, !Task.isCancelled, !completed.isEmpty else { return }
       ready.merge(completed) { _, new in new }
-      let last = split.pieces.last { piece in
-        if case .block(.videos) = piece.content { return false }
-        return true
-      }?.id
+      let last = lastSourcePieceID
       observation.observe { [weak self] in self?.render(last: last) }
     }
   }
@@ -434,10 +402,7 @@ final class NativeMarkdownContent: NativeLayoutView {
   override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
     measure(width: limit.width, place: false)
   }
-
-  override func arrange(in rect: CGRect) {
-    _ = measure(width: rect.width, place: true)
-  }
+  override func arrange(in rect: CGRect) { _ = measure(width: rect.width, place: true) }
 
   private func measure(width: CGFloat?, place: Bool) -> CGSize {
     var size = CGSize.zero
@@ -459,7 +424,6 @@ final class NativeMarkdownContent: NativeLayoutView {
   }
 }
 
-/// One width proposal per nesting level, even for a list of block quotes with wide tables.
 final class MarkdownGutterLayout: NativeLayoutView {
   enum Gutter { case baselineMarker, fullHeightRule }
   let gutter: Gutter
@@ -485,10 +449,7 @@ final class MarkdownGutterLayout: NativeLayoutView {
   override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
     layoutContent(limit.width, placing: false)
   }
-
-  override func arrange(in rect: CGRect) {
-    _ = layoutContent(rect.width, placing: true)
-  }
+  override func arrange(in rect: CGRect) { _ = layoutContent(rect.width, placing: true) }
 
   private func layoutContent(_ width: CGFloat?, placing: Bool) -> CGSize {
     let rule = gutter == .fullHeightRule
@@ -496,18 +457,14 @@ final class MarkdownGutterLayout: NativeLayoutView {
     let leading = mark.width + spacing
     let proposal = width.map { max(0, $0 - leading) }
     let content = body.contentSizeThatFits(width: proposal)
-    #if os(macOS)
-      let start = marker.firstBaselineOffsetFromTop
-    #else
-      let start = (marker as? UILabel)?.font.ascender ?? 0
-    #endif
+    let start = Self.markerBaseline(marker)
     let offset = rule ? 0 : (baseline ?? start) - start
     let height = max(max(0, offset) + mark.height, max(0, -offset) + content.height)
     if placing, let width, let proposal {
       marker.place(
         in: CGRect(
-          x: isLayoutRightToLeft ? width - mark.width : 0,
-          y: max(0, offset), width: mark.width, height: rule ? height : mark.height))
+          x: isLayoutRightToLeft ? width - mark.width : 0, y: max(0, offset),
+          width: mark.width, height: rule ? height : mark.height))
       body.place(
         in: CGRect(
           x: isLayoutRightToLeft ? 0 : leading, y: max(0, -offset),
@@ -517,44 +474,22 @@ final class MarkdownGutterLayout: NativeLayoutView {
   }
 }
 
-/// A user's reply to Codex async questions (``Row/questionReplies``) as the text its prompt is
-/// drawn from. Each answer reads under its question, `↪ Re: <question>`, as the web shows it;
-/// the question is a small quoted line in the secondary color.
-///
-/// The text caches and prewarms key a message by one string and parse it again whenever they
-/// need its blocks, so a reply's text is a prefix no message starts with followed by its
-/// replies as JSON, and ``MarkdownParser`` reads it back into ``blocks(_:)``.
 nonisolated enum QuestionReplyMarkdown {
-  /// What starts a reply's text.
   static let prefix = "\u{0}omnigent-question-reply\u{0}"
-  /// What the web puts before each question.
   static let quotePrefix = "\u{21AA} Re: "
 
-  /// The text a reply's prompt is drawn from; `nil` for no replies.
   static func text(_ replies: [QuestionReply]) -> String? {
-    guard !replies.isEmpty else { return nil }
-    let pairs = replies.map { [$0.question, $0.answer] }
-    let data: Data
-    do {
-      data = try JSONEncoder().encode(pairs)
-    } catch {
-      // Strings always encode; without the JSON the prompt draws as its plain text.
-      return nil
-    }
+    guard !replies.isEmpty,
+      let data = try? JSONEncoder().encode(replies.map { [$0.question, $0.answer] })
+    else { return nil }
     return String(bytes: data, encoding: .utf8).map { prefix + $0 }
   }
 
-  /// The replies `text` holds; none unless it is a reply's text.
   static func replies(in text: String) -> [QuestionReply] {
-    guard text.hasPrefix(prefix) else { return [] }
-    let json = Data(text.dropFirst(prefix.count).utf8)
-    let pairs: [[String?]]
-    do {
-      pairs = try JSONDecoder().decode([[String?]].self, from: json)
-    } catch {
-      // Only ``text(_:)`` writes the prefix; anything else after it is ordinary text.
-      return []
-    }
+    guard text.hasPrefix(prefix),
+      let pairs = try? JSONDecoder().decode(
+        [[String?]].self, from: Data(text.dropFirst(prefix.count).utf8))
+    else { return [] }
     var replies: [QuestionReply] = []
     for pair in pairs {
       guard pair.count == 2, let answer = pair[1] else { return [] }
@@ -563,7 +498,6 @@ nonisolated enum QuestionReplyMarkdown {
     return replies
   }
 
-  /// The blocks of `replies`: each question as a quoted line, then its answer's markdown.
   static func blocks(_ replies: [QuestionReply]) -> [MarkdownBlock] {
     replies.flatMap { reply -> [MarkdownBlock] in
       let answer = MarkdownParser.parse(reply.answer)
@@ -572,7 +506,6 @@ nonisolated enum QuestionReplyMarkdown {
     }
   }
 
-  /// `↪ Re: <question>`, marked as a reply's quoted question.
   static func quote(_ question: String) -> AttributedString {
     var quote = AttributedString(quotePrefix + question)
     quote[QuestionReplyQuoteAttribute.self] = true
@@ -580,28 +513,54 @@ nonisolated enum QuestionReplyMarkdown {
   }
 }
 
-/// Marks a paragraph as a reply's quoted question, which draws small and secondary.
 nonisolated enum QuestionReplyQuoteAttribute: AttributedStringKey {
   typealias Value = Bool
   static let name = "omnigent.questionReplyQuote"
 }
 
 nonisolated extension AttributedString {
-  /// Whether it is a reply's quoted question (``QuestionReplyMarkdown/quote(_:)``).
-  var isQuestionReplyQuote: Bool {
-    runs.first?[QuestionReplyQuoteAttribute.self] == true
-  }
+  var isQuestionReplyQuote: Bool { runs.first?[QuestionReplyQuoteAttribute.self] == true }
 }
 
 nonisolated extension TypeRamp {
-  /// A reply's quoted question, as a multiple of the body.
   static let questionQuoteScale: CGFloat = 0.85
-  /// The gap between a reply's quoted question and its answer.
   static let questionQuoteBelow: CGFloat = 4
-
-  /// A reply's quoted question's size.
   var questionQuote: CGFloat { (body * Self.questionQuoteScale).rounded() }
-
-  /// A reply's quoted question's line height.
   var questionQuoteLineHeight: CGFloat { Self.snapped(questionQuote * 1.25) }
 }
+
+#if os(macOS)
+  private typealias PlatformCodeBlock = MacCodeBlock
+
+  extension NativeMarkdownContent {
+    fileprivate static func separatesControls(sharingCodeWrap: Bool) -> Bool { sharingCodeWrap }
+    fileprivate func bindWrappingInvalidation(_ view: BoundControl<MessageTextBlocksView>) {
+      view.control.content?.wrappingChanged = { [weak self] in self?.invalidateMeasurement() }
+    }
+    fileprivate func bindPieceResize(_ view: NativeView) {
+      if let image = view as? BoundControl<MacPullRequestImage> {
+        image.control.sizeChanged = { [weak self] in self?.invalidateMeasurement() }
+      }
+    }
+  }
+
+  extension MarkdownGutterLayout {
+    fileprivate static func markerBaseline(_ marker: NativeView) -> CGFloat {
+      marker.firstBaselineOffsetFromTop
+    }
+  }
+#else
+  private typealias PlatformCodeBlock = MobileBoundedCodeBlock
+
+  extension NativeMarkdownContent {
+    fileprivate static func separatesControls(sharingCodeWrap _: Bool) -> Bool { true }
+    fileprivate func bindWrappingInvalidation(_ view: BoundControl<MessageTextBlocksView>) {}
+    fileprivate func bindPieceResize(_ view: NativeView) {}
+  }
+
+  extension MarkdownGutterLayout {
+    fileprivate static func markerBaseline(_ marker: NativeView) -> CGFloat {
+      (marker as? UILabel)?.font.ascender ?? 0
+    }
+  }
+#endif

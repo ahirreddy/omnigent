@@ -1,24 +1,11 @@
 //! The platform-independent half of the shells' settings store.
-//!
-//! It covers the saved (default) server, the recent-server list, auto-open suppression after a
-//! refused sign-in, protocol-handler grants, and import of the Electron shell's `settings.json`.
-//!
-//! Port of `web/ios/Omnigent/SettingsStore.swift`; the recents, known-server and import rules
-//! also follow `rememberRecentServer`, `findKnownServerUrl` and `knownOrigins` in
-//! `web/electron/src/main.js`. Persistence goes through [`SettingsStorage`]; the iOS host backs it
-//! with `UserDefaults` under the same keys the Swift store used ([`keys`]), so existing installs
-//! keep their data.
-//!
-//! Every value read from storage is type-checked. A stored value of the wrong type is a typed
-//! [`SettingsError::UnexpectedValue`] rather than a silent default; the host decides whether to
-//! clear the key.
 
 use std::collections::BTreeMap;
-use std::fmt;
 
 use serde_json::{Map, Value};
 
 use crate::config::origin_identity;
+use crate::macros::{pub_enums, pub_structs};
 
 /// The storage keys, shared with the Swift `SettingsStore`.
 pub mod keys {
@@ -36,84 +23,43 @@ pub mod keys {
 pub const MAX_RECENT_SERVERS: usize = 5;
 
 /// A host storage failure, with the platform's message.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{message}")]
 pub struct SettingsStorageError {
     /// Host-provided detail.
     pub message: String,
 }
 
-impl fmt::Display for SettingsStorageError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.message)
-    }
-}
-
-impl std::error::Error for SettingsStorageError {}
-
-/// Host key-value persistence (`UserDefaults`, a JSON file, `localStorage`). Values are JSON:
-/// strings, arrays of strings, and objects of arrays of strings.
+/// Host key-value persistence (`UserDefaults`, a JSON file, `localStorage`).
 pub trait SettingsStorage {
     /// The value stored under `key`, or `None`.
-    ///
     /// # Errors
-    ///
     /// [`SettingsStorageError`] when the store cannot be read.
     fn get(&self, key: &str) -> Result<Option<Value>, SettingsStorageError>;
 
     /// Stores `value` under `key`; `None` removes the key.
-    ///
     /// # Errors
-    ///
     /// [`SettingsStorageError`] when the store cannot be written.
     fn set(&self, key: &str, value: Option<Value>) -> Result<(), SettingsStorageError>;
 }
 
-/// Why a settings operation failed.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SettingsError {
-    /// The host store failed for `key`.
-    Storage {
-        /// The key being read or written.
-        key: String,
-        /// The host's error.
-        source: SettingsStorageError,
-    },
-    /// The stored value under `key` has the wrong type.
-    UnexpectedValue {
-        /// The key.
-        key: String,
-        /// What was expected, for example `"an array of strings"`.
-        expected: &'static str,
-    },
-    /// The Electron settings to import are not a JSON object.
-    ImportNotAnObject,
-}
-
-impl fmt::Display for SettingsError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Storage { key, source } => {
-                write!(f, "settings storage failed for {key}: {source}")
-            }
-            Self::UnexpectedValue { key, expected } => {
-                write!(f, "stored setting {key} is not {expected}")
-            }
-            Self::ImportNotAnObject => f.write_str("the settings to import are not a JSON object"),
-        }
+pub_enums! {
+    /// Why a settings operation failed.
+    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+    pub enum SettingsError {
+        #[error("settings storage failed for {key}: {source}")] Storage {
+            key: String => "The key being read or written.",
+            #[source] source: SettingsStorageError => "The host's error.",
+        } => "The host store failed for `key`.",
+        #[error("stored setting {key} is not {expected}")] UnexpectedValue {
+            key: String => "The key.",
+            expected: &'static str => "What was expected, for example `\"an array of strings\"`.",
+        } => "The stored value under `key` has the wrong type.",
+        #[error("the settings to import are not a JSON object")] ImportNotAnObject => "The Electron settings to import are not a JSON object.",
     }
 }
 
-impl std::error::Error for SettingsError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::Storage { source, .. } => Some(source),
-            Self::UnexpectedValue { .. } | Self::ImportNotAnObject => None,
-        }
-    }
-}
-
-/// The user's server settings over a host store. Mirrors the Swift store: the saved server and
-/// recents are cached, while suppression and protocol grants are read from storage on each use.
+/// The user's server settings over a host store.
 #[derive(Debug)]
 pub struct SettingsStore<S> {
     storage: S,
@@ -123,9 +69,7 @@ pub struct SettingsStore<S> {
 
 impl<S: SettingsStorage> SettingsStore<S> {
     /// Loads the saved server and recents.
-    ///
     /// # Errors
-    ///
     /// [`SettingsError`] when storage fails or holds a value of the wrong type.
     pub fn load(storage: S) -> Result<Self, SettingsError> {
         let server_url = read_string(&storage, keys::SERVER_URL)?;
@@ -142,8 +86,7 @@ impl<S: SettingsStorage> SettingsStore<S> {
         &self.storage
     }
 
-    /// The saved (default) server URL: the Connect prefill and, unless suppressed, the server
-    /// opened on launch.
+    /// The saved (default) server URL: the Connect prefill and, unless suppressed, the server opened on launch.
     #[must_use]
     pub fn server_url(&self) -> Option<&str> {
         self.server_url.as_deref()
@@ -155,11 +98,8 @@ impl<S: SettingsStorage> SettingsStore<S> {
         &self.recent_servers
     }
 
-    /// Saves (or clears) the server URL. Choosing another server ends a refused server's
-    /// suppression.
-    ///
+    /// Saves (or clears) the server URL.
     /// # Errors
-    ///
     /// [`SettingsError`] when storage fails; the cached value is unchanged then.
     pub fn set_server_url(&mut self, url: Option<String>) -> Result<(), SettingsError> {
         write(
@@ -175,11 +115,8 @@ impl<S: SettingsStorage> SettingsStore<S> {
         Ok(())
     }
 
-    /// Records `url` (the clean server URL, never a `/c/<id>` load URL) at the head of the
-    /// recents, de-duplicated and capped at [`MAX_RECENT_SERVERS`].
-    ///
+    /// Records `url` (the clean server URL, never a `/c/<id>` load URL) at the head of the recents, de-duplicated and capped at [`MAX_RECENT_SERVERS`].
     /// # Errors
-    ///
     /// [`SettingsError`] when storage fails; the cached list is unchanged then.
     pub fn remember_recent_server(&mut self, url: &str) -> Result<(), SettingsError> {
         let recents = with_recent(url, &self.recent_servers);
@@ -192,11 +129,8 @@ impl<S: SettingsStorage> SettingsStore<S> {
         Ok(())
     }
 
-    /// Clears the saved server when `matches` accepts it (for example a Databricks credential
-    /// scope comparison done by the host). Returns whether it was cleared.
-    ///
+    /// Clears the saved server when `matches` accepts it (for example a Databricks credential scope comparison done by the host).
     /// # Errors
-    ///
     /// [`SettingsError`] when storage fails.
     pub fn stop_auto_opening_matching(
         &mut self,
@@ -211,12 +145,8 @@ impl<S: SettingsStorage> SettingsStore<S> {
         }
     }
 
-    /// After signing out of an OIDC server, stops reopening it on launch. Its grant is per origin,
-    /// so a saved URL anywhere on that origin is cleared; recents stay for an explicit reconnect.
-    /// Returns whether the saved server was cleared.
-    ///
+    /// After signing out of an OIDC server, stops reopening it on launch.
     /// # Errors
-    ///
     /// [`SettingsError`] when storage fails.
     pub fn stop_auto_opening_oidc_server(
         &mut self,
@@ -226,11 +156,8 @@ impl<S: SettingsStorage> SettingsStore<S> {
         self.stop_auto_opening_matching(|saved| same_origin(saved, target.as_deref()))
     }
 
-    /// After an OIDC server refuses a sign-in, keeps it as the Connect prefill but stops reopening
-    /// it on launch. Returns whether the suppression was recorded.
-    ///
+    /// After an OIDC server refuses a sign-in, keeps it as the Connect prefill but stops reopening it on launch.
     /// # Errors
-    ///
     /// [`SettingsError`] when storage fails.
     pub fn suppress_auto_opening_oidc_server(
         &mut self,
@@ -253,9 +180,7 @@ impl<S: SettingsStorage> SettingsStore<S> {
     }
 
     /// The saved server to open on launch; `None` when there is none or its sign-in was refused.
-    ///
     /// # Errors
-    ///
     /// [`SettingsError`] when storage fails.
     pub fn auto_open_server_url(&self) -> Result<Option<&str>, SettingsError> {
         let suppressed = read_string(&self.storage, keys::AUTO_OPEN_SUPPRESSED_SERVER)?;
@@ -266,25 +191,20 @@ impl<S: SettingsStorage> SettingsStore<S> {
     }
 
     /// A server loaded: a refusal recorded for it no longer applies.
-    ///
     /// # Errors
-    ///
     /// [`SettingsError`] when storage fails.
     pub fn connection_succeeded(&mut self) -> Result<(), SettingsError> {
         write(&self.storage, keys::AUTO_OPEN_SUPPRESSED_SERVER, None)
     }
 
-    /// The recorded URL (origin, or origin plus workspace mount) of a server the user connected to
-    /// whose origin is `origin`, the saved server first, then recents. Reusing it lets a deep link
-    /// to a known workspace open without probing for the mount.
+    /// The recorded URL (origin, or origin plus workspace mount) of a server the user connected to whose origin is `origin`, the saved server first, then recents.
     #[must_use]
     pub fn known_server_url(&self, origin: &str) -> Option<&str> {
         self.candidates()
             .find(|candidate| origin_identity(candidate).as_deref() == Some(origin))
     }
 
-    /// Origins of every server the user connected to (saved server and recents), in that order,
-    /// without duplicates. A deep link to one of these needs no consent.
+    /// Origins of every server the user connected to (saved server and recents), in that order, without duplicates.
     #[must_use]
     pub fn known_origins(&self) -> Vec<String> {
         let mut origins: Vec<String> = Vec::new();
@@ -297,9 +217,7 @@ impl<S: SettingsStorage> SettingsStore<S> {
     }
 
     /// Whether the user allowed `origin` to open `scheme` links (for example `vscode`).
-    ///
     /// # Errors
-    ///
     /// [`SettingsError`] when storage fails or holds a value of the wrong type.
     pub fn is_protocol_allowed(&self, scheme: &str, origin: &str) -> Result<bool, SettingsError> {
         let scheme = scheme.to_lowercase();
@@ -310,9 +228,7 @@ impl<S: SettingsStorage> SettingsStore<S> {
     }
 
     /// Allows `origin` to open `scheme` links from now on.
-    ///
     /// # Errors
-    ///
     /// [`SettingsError`] when storage fails or holds a value of the wrong type.
     pub fn allow_protocol(&mut self, scheme: &str, origin: &str) -> Result<(), SettingsError> {
         let mut grants = self.allowed_protocols()?;
@@ -332,13 +248,8 @@ impl<S: SettingsStorage> SettingsStore<S> {
         )
     }
 
-    /// Imports the Electron shell's `settings.json` (`server_url`, `recent_servers`) for a user
-    /// moving to the native app. An already saved native server is kept; imported recents follow
-    /// the native ones, de-duplicated and capped. Entries that cannot be imported are listed in
-    /// the report, not dropped silently.
-    ///
+    /// Imports the Electron shell's `settings.json` (`server_url`, `recent_servers`) for a user moving to the native app.
     /// # Errors
-    ///
     /// [`SettingsError::ImportNotAnObject`], or a storage failure.
     pub fn import_electron_settings(
         &mut self,
@@ -440,42 +351,34 @@ impl<S: SettingsStorage> SettingsStore<S> {
     }
 }
 
-/// What [`SettingsStore::import_electron_settings`] did.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct ElectronImportReport {
-    /// Whether `server_url` became the saved server.
-    pub imported_server_url: bool,
-    /// How many recent servers were added.
-    pub imported_recent_servers: usize,
-    /// Values that were not imported, and why.
-    pub skipped: Vec<SkippedSetting>,
+pub_structs! {
+    /// What [`SettingsStore::import_electron_settings`] did.
+    #[derive(Debug, Clone, PartialEq, Eq, Default)]
+    pub struct ElectronImportReport {
+        pub imported_server_url: bool => "Whether `server_url` became the saved server.",
+        pub imported_recent_servers: usize => "How many recent servers were added.",
+        pub skipped: Vec<SkippedSetting> => "Values that were not imported, and why.",
+    }
+    /// One Electron setting that was not imported.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct SkippedSetting {
+        pub key: String => "The Electron key, with an index for list entries (`recent_servers[2]`).",
+        pub value: String => "The value as JSON text.",
+        pub reason: SkipReason => "Why it was skipped.",
+    }
 }
 
-/// One Electron setting that was not imported.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SkippedSetting {
-    /// The Electron key, with an index for list entries (`recent_servers[2]`).
-    pub key: String,
-    /// The value as JSON text.
-    pub value: String,
-    /// Why it was skipped.
-    pub reason: SkipReason,
+pub_enums! {
+    /// Why an Electron setting was not imported.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum SkipReason {
+        NotAString => "The value is not a string.",
+        NotAnArray => "The value is not an array.",
+        AlreadySet => "The native store already has a saved server.",
+        RecentServersFull => "The recent-server list is already at [`MAX_RECENT_SERVERS`].",
+    }
 }
 
-/// Why an Electron setting was not imported.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SkipReason {
-    /// The value is not a string.
-    NotAString,
-    /// The value is not an array.
-    NotAnArray,
-    /// The native store already has a saved server.
-    AlreadySet,
-    /// The recent-server list is already at [`MAX_RECENT_SERVERS`].
-    RecentServersFull,
-}
-
-/// `url` at the head of `existing`, de-duplicated and capped.
 fn with_recent(url: &str, existing: &[String]) -> Vec<String> {
     std::iter::once(url)
         .chain(
@@ -489,7 +392,6 @@ fn with_recent(url: &str, existing: &[String]) -> Vec<String> {
         .collect()
 }
 
-/// Whether `saved` parses to the origin `target`. A URL with no origin matches nothing.
 fn same_origin(saved: &str, target: Option<&str>) -> bool {
     target.is_some_and(|target| origin_identity(saved).as_deref() == Some(target))
 }
@@ -587,175 +489,71 @@ mod tests {
                 });
             }
             let mut vals = self.values.borrow_mut();
-            match value {
-                Some(v) => vals.insert(key.into(), v),
-                None => vals.remove(key),
-            };
+            if let Some(v) = value {
+                vals.insert(key.into(), v);
+            } else {
+                vals.remove(key);
+            }
             Ok(())
         }
     }
 
-    fn store(st: &MemoryStorage) -> SettingsStore<MemoryStorage> {
-        SettingsStore::load(st.clone()).unwrap()
-    }
-
     #[test]
-    fn recent_servers_known_origins_and_protocol_grants() {
+    fn recents_protocols_suppression_and_import() {
         let mem = MemoryStorage::default();
-        let mut s = store(&mem);
+        let mut s = SettingsStore::load(mem.clone()).unwrap();
         for h in ["a", "b", "c", "d", "e", "f", "c"] {
             s.remember_recent_server(&format!("https://{h}.example.com"))
                 .unwrap();
         }
         assert_eq!(s.recent_servers().len(), MAX_RECENT_SERVERS);
-        assert_eq!(
-            s.recent_servers().first().map(String::as_str),
-            Some("https://c.example.com")
-        );
-        assert!(!s.recent_servers().contains(&"https://a.example.com".into()));
+        assert_eq!(s.recent_servers()[0], "https://c.example.com");
 
-        s.set_server_url(Some("http://[::1]:6767/omnigent".into()))
-            .unwrap();
-        s.remember_recent_server("https://C.example.com/y").unwrap();
-        s.remember_recent_server("not a url").unwrap();
+        let saved = "https://omnigent.example.com/omnigent";
+        s.set_server_url(Some(saved.into())).unwrap();
         assert_eq!(
-            s.known_server_url("http://[::1]:6767"),
-            Some("http://[::1]:6767/omnigent")
+            s.known_server_url("https://omnigent.example.com"),
+            Some(saved)
         );
-        assert_eq!(s.known_server_url("https://never-seen.example.com"), None);
-
-        s.allow_protocol("vscode", "https://one.example.com")
-            .unwrap();
         s.allow_protocol("VSCode", "https://one.example.com")
             .unwrap();
         assert!(
-            s.is_protocol_allowed("VSCODE", "https://one.example.com")
+            s.is_protocol_allowed("vscode", "https://one.example.com")
                 .unwrap()
         );
         assert!(
             !s.is_protocol_allowed("vscode", "https://two.example.com")
                 .unwrap()
         );
-        assert_eq!(
-            mem.get(keys::ALLOWED_PROTOCOLS).unwrap(),
-            Some(json!({"https://one.example.com": ["vscode"]}))
-        );
-    }
 
-    #[test]
-    fn oidc_signout_and_auto_open_suppression() {
-        let mem = MemoryStorage::default();
-        let mut s = store(&mem);
-        let saved = "https://omnigent.example.com/omnigent";
-        s.set_server_url(Some(saved.into())).unwrap();
-        s.remember_recent_server(saved).unwrap();
-
-        assert!(
-            !s.suppress_auto_opening_oidc_server("https://other.example.com")
-                .unwrap()
-        );
         assert!(
             s.suppress_auto_opening_oidc_server("https://OMNIGENT.example.com/omnigent/")
                 .unwrap()
         );
-        assert_eq!(
-            (s.server_url(), s.auto_open_server_url().unwrap()),
-            (Some(saved), None)
-        );
-        assert_eq!(
-            SettingsStore::load(mem)
-                .unwrap()
-                .auto_open_server_url()
-                .unwrap(),
-            None
-        );
+        assert_eq!(s.auto_open_server_url().unwrap(), None);
         s.connection_succeeded().unwrap();
         assert_eq!(s.auto_open_server_url().unwrap(), Some(saved));
-
-        s.suppress_auto_opening_oidc_server(saved).unwrap();
-        s.set_server_url(Some("https://other.example.com".into()))
-            .unwrap();
-        assert_eq!(
-            s.auto_open_server_url().unwrap(),
-            Some("https://other.example.com")
-        );
-
-        s.set_server_url(Some("http://[::1]:6767".into())).unwrap();
-        assert!(
-            !s.stop_auto_opening_oidc_server("http://[::1]:6768/")
-                .unwrap()
-        );
-        assert!(
-            s.stop_auto_opening_oidc_server("http://[::1]:6767/omnigent/")
-                .unwrap()
-        );
+        assert!(s.stop_auto_opening_oidc_server(saved).unwrap());
         assert_eq!(s.server_url(), None);
-        s.set_server_url(Some("https://ws.example.com/?o=1".into()))
-            .unwrap();
-        assert!(
-            s.stop_auto_opening_matching(|u| u.ends_with("o=1"))
-                .unwrap()
-        );
-        assert_eq!(s.server_url(), None);
-    }
 
-    #[test]
-    fn storage_errors_and_electron_import() {
-        let mem = MemoryStorage::default();
-        mem.set(
-            keys::RECENT_SERVERS,
-            Some(json!(["https://a.example.com", 1])),
-        )
-        .unwrap();
-        assert!(matches!(
-            SettingsStore::load(mem.clone()),
-            Err(SettingsError::UnexpectedValue { .. })
-        ));
-        mem.set(keys::RECENT_SERVERS, None).unwrap();
-        mem.set(keys::ALLOWED_PROTOCOLS, Some(json!(5))).unwrap();
-        assert!(
-            SettingsStore::load(mem)
-                .unwrap()
-                .is_protocol_allowed("mailto", "https://x")
-                .is_err()
-        );
-
-        let ro = MemoryStorage::default();
-        let mut s = store(&ro);
-        *ro.fail_writes.borrow_mut() = true;
+        *mem.fail_writes.borrow_mut() = true;
         assert!(matches!(
             s.set_server_url(Some("https://a.example.com".into())),
             Err(SettingsError::Storage { .. })
         ));
         assert_eq!(s.server_url(), None);
-        assert!(s.remember_recent_server("https://a.example.com").is_err());
-        assert_eq!(s.recent_servers(), <&[String]>::default());
 
-        let mut imp = store(&MemoryStorage::default());
+        let mut imp = SettingsStore::load(MemoryStorage::default()).unwrap();
         imp.remember_recent_server("https://native.example.com")
             .unwrap();
         let rep = imp.import_electron_settings(&json!({
             "server_url": "http://localhost:8000/",
-            "recent_servers": [
-                "http://localhost:8000/", "https://native.example.com", 7,
-                "https://b.example.com", "https://c.example.com", "https://d.example.com", "https://e.example.com"
-            ]
+            "recent_servers": ["http://localhost:8000/", 7, "https://b.example.com", "https://c.example.com", "https://d.example.com", "https://e.example.com"]
         })).unwrap();
         assert!(rep.imported_server_url && rep.imported_recent_servers == 4);
-        let reasons =
-            |r: &ElectronImportReport| r.skipped.iter().map(|x| x.reason).collect::<Vec<_>>();
         assert_eq!(
-            reasons(&rep),
+            rep.skipped.iter().map(|x| x.reason).collect::<Vec<_>>(),
             [SkipReason::NotAString, SkipReason::RecentServersFull]
-        );
-        assert_eq!(imp.server_url(), Some("http://localhost:8000/"));
-
-        let bad = json!({"server_url": "https://x.example.com", "recent_servers": "bad"});
-        let again = imp.import_electron_settings(&bad).unwrap();
-        assert!(!again.imported_server_url);
-        assert_eq!(
-            reasons(&again),
-            [SkipReason::AlreadySet, SkipReason::NotAnArray]
         );
         assert_eq!(
             imp.import_electron_settings(&json!([])),

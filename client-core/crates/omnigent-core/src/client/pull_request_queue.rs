@@ -4,6 +4,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::pull_request_detail::{github_resource, pr_query};
+use super::requests::{invalid_input, uncertain};
 use super::workspace_pull_requests::method_missing;
 use super::{ClientCore, SessionError};
 use crate::http::HttpTransport;
@@ -63,9 +64,7 @@ impl<T: HttpTransport> ClientCore<T> {
     /// Reads merge queue membership for a PR on a host advertising the service.
     ///
     /// # Errors
-    ///
     /// Returns the host error or an invalid membership response.
-    #[allow(clippy::future_not_send, reason = "WASM transports are !Send")]
     pub async fn pull_request_merge_queue(
         &self,
         session: &str,
@@ -84,9 +83,7 @@ impl<T: HttpTransport> ClientCore<T> {
     /// Adds the displayed head to the merge queue, or removes the PR when no head is provided.
     ///
     /// # Errors
-    ///
     /// Returns the provider refusal or an uncertain result when membership was not confirmed.
-    #[allow(clippy::future_not_send, reason = "WASM transports are !Send")]
     pub async fn change_pull_request_queue(
         &self,
         session: &str,
@@ -94,11 +91,7 @@ impl<T: HttpTransport> ClientCore<T> {
         enqueue_head: Option<&str>,
     ) -> Result<MergeQueue, SessionError> {
         let (route, request) = match enqueue_head {
-            Some("") => {
-                return Err(SessionError::InvalidInput {
-                    reason: "A pull request head is required.".into(),
-                });
-            }
+            Some("") => return Err(invalid_input("A pull request head is required.")),
             Some(head) => (
                 "merge-queue/add",
                 json!({"pr_url":url, "expected_head_oid":head}),
@@ -107,8 +100,7 @@ impl<T: HttpTransport> ClientCore<T> {
         };
         let path = github_resource(session, route)?;
         let answer = self.write_pull_request_resource(&path, &request).await?;
-        parse(&answer, url).ok_or_else(|| SessionError::DeliveryUncertain {
-            detail: "The host did not confirm this merge queue change.".into(),
-        })
+        parse(&answer, url)
+            .ok_or_else(|| uncertain("The host did not confirm this merge queue change."))
     }
 }

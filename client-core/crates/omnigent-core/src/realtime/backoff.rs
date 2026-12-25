@@ -1,14 +1,4 @@
 //! Reconnect backoff with injected jitter.
-//!
-//! The policy is the one in `web/src/lib/reconnectBackoff.ts`. After `n` consecutive failed
-//! attempts the cap is `min(base × 2^(n-1), max)`, and the delay is drawn uniformly from
-//! `[cap/2, cap)`. The default base is 250 ms and the default max is 5 s. A connection that
-//! stayed live for [`RetryConfig::healthy_after_ms`] earns an immediate reconnect and a fresh
-//! ramp. The ramp also counts as healthy only after that long, so a server that accepts and
-//! then drops every connection still backs off.
-//!
-//! `NativeLab` differs (`0.25 s × 2^(n-1)`, capped at 8 s, with no jitter; divergence D5). The
-//! Rust port follows the plan.
 
 use super::link::{Disposition, LinkError};
 
@@ -31,8 +21,7 @@ impl Default for BackoffConfig {
 }
 
 impl BackoffConfig {
-    /// The un-jittered cap after `failures` consecutive failures (`failures >= 1`). Zero
-    /// failures yields 0.
+    /// The un-jittered cap after `failures` consecutive failures (`failures >= 1`).
     #[must_use]
     pub fn cap_ms(&self, failures: u32) -> u64 {
         if failures == 0 {
@@ -42,8 +31,7 @@ impl BackoffConfig {
         self.base_ms.saturating_mul(factor).min(self.max_ms)
     }
 
-    /// The jittered delay after `failures` consecutive failures: uniform in `[cap/2, cap)`, and
-    /// exactly `cap/2` when `cap` is 0 or 1.
+    /// The jittered delay after `failures` consecutive failures: uniform in `[cap/2, cap)`, and exactly `cap/2` when `cap` is 0 or 1.
     pub fn delay_ms(&self, failures: u32, jitter: &mut impl JitterSource) -> u64 {
         let cap = self.cap_ms(failures);
         let half = cap / 2;
@@ -55,15 +43,13 @@ impl BackoffConfig {
     }
 }
 
-/// A source of uniformly distributed random numbers for jitter. The host seeds it, so tests
-/// can make it deterministic.
+/// A source of uniformly distributed random numbers for jitter.
 pub trait JitterSource {
     /// The next uniformly distributed 32-bit value.
     fn next_u32(&mut self) -> u32;
 }
 
-/// `SplitMix64`, a small, fast, non-cryptographic generator. It is enough to keep clients from
-/// redialling in lockstep. Seed it from the platform's random source.
+/// `SplitMix64`, a small, fast, non-cryptographic generator.
 #[derive(Debug, Clone)]
 pub struct SplitMix64 {
     state: u64,
@@ -94,12 +80,9 @@ impl JitterSource for SplitMix64 {
 pub struct RetryConfig {
     /// The ramp for failed attempts.
     pub backoff: BackoffConfig,
-    /// A connection live at least this long counts as healthy. Its loss reconnects at once and
-    /// resets the ramp. The default is 5 s, `HEALTHY_CONNECTION_MS` in
-    /// `web/src/lib/sessionUpdatesSocket.ts`.
+    /// A connection live at least this long counts as healthy.
     pub healthy_after_ms: u64,
-    /// Consecutive 404 answers retried before giving up. A proxy serves 404 while the backend
-    /// restarts. The default is 10, `MAX_TRANSIENT_404_RETRIES` in `web/src/store/chatStore.ts`.
+    /// Consecutive 404 answers retried before giving up.
     pub max_not_found_retries: u32,
 }
 
@@ -113,17 +96,12 @@ impl Default for RetryConfig {
     }
 }
 
-/// What to do after a connection attempt ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RetryDecision {
-    /// Reconnect after `delay_ms`. `failures` is the consecutive-failure count it was drawn for
-    /// (0 after a healthy connection).
     Reconnect { delay_ms: u64, failures: u32 },
-    /// Do not reconnect.
     GiveUp,
 }
 
-/// Consecutive-failure bookkeeping.
 #[derive(Debug, Clone)]
 pub(crate) struct Retry {
     config: RetryConfig,
@@ -140,19 +118,15 @@ impl Retry {
         }
     }
 
-    /// Forgets all failures, for a caller-initiated (re)start.
     pub(crate) const fn reset(&mut self) {
         self.failures = 0;
         self.not_found = 0;
     }
 
-    /// A connection proved itself live (ready heartbeat or first snapshot).
     pub(crate) const fn on_live(&mut self) {
         self.not_found = 0;
     }
 
-    /// Decides what follows the loss of an attempt. `live_for_ms` is how long it was live, or
-    /// `None` when it never became live.
     pub(crate) fn after_loss(
         &mut self,
         error: &LinkError,

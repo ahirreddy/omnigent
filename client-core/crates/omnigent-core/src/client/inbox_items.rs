@@ -1,9 +1,4 @@
 //! The Inbox's server-side feeds beside the sessions.
-//!
-//! Items agents post for their owner (`/v1/inbox/items`, the web's `lib/proactiveInbox.ts`), and
-//! the latest failed runs of automations that never made a session
-//! (`/v1/scheduled-tasks/inbox`, `useAutomationInbox`). Servers advertise them with
-//! `/v1/info.inbox_items_available` and `scheduled_task_inbox`.
 
 use std::collections::BTreeSet;
 
@@ -11,7 +6,11 @@ use serde_json::{Map, Value, json};
 use url::Url;
 
 use super::automations::{AutomationRunStatus, describe_run_failure};
-use super::json::{as_object, opt_array, opt_bool, opt_str, opt_u64, req_str};
+use super::json::{
+    as_object, opt_array, opt_bool_or, opt_str, opt_str_non_empty, opt_u64, put_opt, req_array,
+    req_str,
+};
+use super::requests::{invalid_identifier, uncertain_ack};
 use super::{ClientCore, SessionError};
 use crate::http::HttpTransport;
 
@@ -19,9 +18,7 @@ const ITEMS_PATH: &str = "/v1/inbox/items";
 const AUTOMATION_INBOX_PATH: &str = "/v1/scheduled-tasks/inbox";
 /// Items and failures per page, as the web asks.
 pub const INBOX_PAGE_SIZE: u32 = 50;
-/// The open statuses the Inbox lists.
 const OPEN_STATUSES: [&str; 2] = ["unread", "read"];
-/// The preview's character budget, the ellipsis included.
 const PREVIEW_CHARS: usize = 200;
 const MAX_CHART_SERIES: usize = 4;
 const MAX_CHART_LABELS: usize = 60;
@@ -282,8 +279,7 @@ impl AutomationFailure {
     }
 }
 
-/// One page of automation failures. A page can be empty and still have a next one: the cursor
-/// walks automations, not failures.
+/// One page of automation failures.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AutomationFailurePage {
     /// Failures, one per automation.
@@ -302,8 +298,7 @@ pub fn inbox_item_kind_label(kind: &str) -> &'static str {
     }
 }
 
-/// The body's first non-empty line without its leading Markdown markers (`#`, `>`, `*`, `-`
-/// or `1.`), cut to 200 characters with an ellipsis (`suggestionPreview`).
+/// The body's first non-empty line without its leading Markdown markers (`#`, `>`, `*`, `-` or `1.`), cut to 200 characters with an ellipsis (`suggestionPreview`).
 #[must_use]
 pub fn inbox_item_preview(body_md: &str) -> String {
     let Some(line) = body_md
@@ -370,7 +365,6 @@ fn link_from(value: &Value) -> Result<InboxLink, String> {
     })
 }
 
-/// Openable links, each target once, in the agent's order.
 fn unique_links(links: Vec<InboxLink>) -> Vec<InboxLink> {
     let mut seen = BTreeSet::new();
     links
@@ -391,7 +385,6 @@ fn non_empty(object: &Map<String, Value>, key: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// A chart block this client can draw, else `None` (`parseSuggestionChart`).
 fn chart_from(raw: &Value) -> Option<InboxChart> {
     let raw = raw.as_object()?;
     if raw.get("version").and_then(Value::as_u64) != Some(1) {
@@ -455,7 +448,6 @@ fn chart_from(raw: &Value) -> Option<InboxChart> {
     })
 }
 
-/// A chart's named series, each with one value or gap per label; `None` when any is malformed.
 fn chart_series(raw: &Map<String, Value>, label_count: usize) -> Option<Vec<InboxChartSeries>> {
     let series_values = raw.get("series")?.as_array()?;
     if series_values.is_empty() || series_values.len() > MAX_CHART_SERIES {
@@ -487,8 +479,6 @@ fn chart_series(raw: &Map<String, Value>, label_count: usize) -> Option<Vec<Inbo
         .then_some(series)
 }
 
-/// A chart's labelled markers on its `labels`; `None` when any is malformed or there are too
-/// many.
 fn chart_markers(raw: &Map<String, Value>, labels: &[String]) -> Option<Vec<(String, String)>> {
     let marker_values = match raw.get("markers") {
         None | Some(Value::Null) => return Some(Vec::new()),
@@ -563,7 +553,7 @@ fn item_from(value: &Value) -> Result<AgentInboxItem, String> {
 fn counts(object: &Map<String, Value>) -> Result<(u64, bool), String> {
     Ok((
         opt_u64(object, "unread_count")?.unwrap_or(0),
-        opt_bool(object, "unread_count_capped")?.unwrap_or(false),
+        opt_bool_or(object, "unread_count_capped", false)?,
     ))
 }
 
@@ -571,19 +561,17 @@ impl AgentInboxPage {
     /// Decodes `GET /v1/inbox/items`.
     ///
     /// # Errors
-    ///
     /// A description of the first field with the wrong shape.
     pub fn from_value(value: &Value) -> Result<Self, String> {
         let object = as_object(value, ITEMS_PATH)?;
-        let items = opt_array(object, "data")?
-            .ok_or("`data` is missing")?
+        let items = req_array(object, "data")?
             .iter()
             .map(item_from)
             .collect::<Result<Vec<_>, _>>()?;
         let (unread_count, unread_count_capped) = counts(object)?;
         Ok(Self {
             items,
-            next_cursor: opt_str(object, "next_cursor")?.filter(|cursor| !cursor.is_empty()),
+            next_cursor: opt_str_non_empty(object, "next_cursor")?,
             unread_count,
             unread_count_capped,
         })
@@ -594,7 +582,6 @@ impl AgentInboxUpdate {
     /// Decodes a `PATCH /v1/inbox/items/{id}` answer: the item's fields with the counts.
     ///
     /// # Errors
-    ///
     /// A description of the first field with the wrong shape.
     pub fn from_value(value: &Value) -> Result<Self, String> {
         let object = as_object(value, ITEMS_PATH)?;
@@ -611,12 +598,10 @@ impl AutomationFailurePage {
     /// Decodes `GET /v1/scheduled-tasks/inbox`.
     ///
     /// # Errors
-    ///
     /// A description of the first field with the wrong shape.
     pub fn from_value(value: &Value) -> Result<Self, String> {
         let object = as_object(value, AUTOMATION_INBOX_PATH)?;
-        let failures = opt_array(object, "data")?
-            .ok_or("`data` is missing")?
+        let failures = req_array(object, "data")?
             .iter()
             .map(|row| {
                 let row = as_object(row, "failure")?;
@@ -633,7 +618,7 @@ impl AutomationFailurePage {
             .collect::<Result<Vec<_>, String>>()?;
         Ok(Self {
             failures,
-            next_cursor: opt_str(object, "next_cursor")?.filter(|cursor| !cursor.is_empty()),
+            next_cursor: opt_str_non_empty(object, "next_cursor")?,
         })
     }
 }
@@ -642,9 +627,7 @@ fn validate_item_id(item_id: &str) -> Result<(), SessionError> {
     if item_id.len() == 32 && item_id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         Ok(())
     } else {
-        Err(SessionError::InvalidIdentifier {
-            value: item_id.to_owned(),
-        })
+        Err(invalid_identifier(item_id))
     }
 }
 
@@ -652,13 +635,7 @@ impl<T: HttpTransport> ClientCore<T> {
     /// A page of the caller's open items (`GET /v1/inbox/items`, unread and read).
     ///
     /// # Errors
-    ///
-    /// The read errors (404 where the server does not offer them);
-    /// [`SessionError::MalformedResponse`].
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
+    /// The read errors (404 where the server does not offer them); [`SessionError::MalformedResponse`].
     pub async fn agent_inbox_items(
         &self,
         after: Option<&str>,
@@ -672,19 +649,14 @@ impl<T: HttpTransport> ClientCore<T> {
         if let Some(after) = after {
             query.push(("after", after.to_owned()));
         }
-        let result = self.get_json(ITEMS_PATH, &query).await;
-        self.dispatch();
-        AgentInboxPage::from_value(&result?).map_err(|detail| SessionError::MalformedResponse {
-            detail: format!("{ITEMS_PATH}: {detail}"),
-        })
+        self.get_decoded(ITEMS_PATH, &query, AgentInboxPage::from_value)
+            .await
     }
 
     /// Marks one bounded batch for the account whose Inbox initiated the action.
     ///
     /// # Errors
-    ///
     /// Invalid agent id, a changed account, the write errors, or an unreadable receipt.
-    #[allow(clippy::future_not_send, reason = "WASM transports are not Send")]
     pub async fn mark_inbox_read_batch(
         &self,
         account_id: &str,
@@ -696,15 +668,11 @@ impl<T: HttpTransport> ClientCore<T> {
         if let Some(id) = agent_id {
             validate_item_id(id)?;
             if id.bytes().any(|byte| byte.is_ascii_uppercase()) {
-                return Err(SessionError::InvalidIdentifier {
-                    value: id.to_owned(),
-                });
+                return Err(invalid_identifier(id));
             }
             body.insert("agent_id".into(), json!(id));
         }
-        if let Some(cursor) = after {
-            body.insert("after".into(), json!(cursor));
-        }
+        put_opt(&mut body, "after", after.map(|cursor| json!(cursor)));
         let request = self.prepare("POST", PATH, &[], Some(&Value::Object(body)))?;
         {
             let state = super::lock(&self.state);
@@ -715,9 +683,7 @@ impl<T: HttpTransport> ClientCore<T> {
         let response = self.write(request).await;
         self.dispatch();
         let value = super::requests::acknowledgement(PATH, &response?)?;
-        let uncertain = |detail: String| SessionError::DeliveryUncertain {
-            detail: format!("unreadable {PATH} acknowledgement: {detail}"),
-        };
+        let uncertain = uncertain_ack(PATH);
         if value.get("next_cursor").is_none() {
             return Err(uncertain("missing next_cursor".into()));
         }
@@ -736,13 +702,7 @@ impl<T: HttpTransport> ClientCore<T> {
     /// Marks an open item read or unread (`PATCH /v1/inbox/items/{id}` with `status`).
     ///
     /// # Errors
-    ///
-    /// `InvalidIdentifier` before any request; the write errors; `DeliveryUncertain` for an
-    /// unreadable acknowledgement.
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
+    /// `InvalidIdentifier` before any request; the write errors; `DeliveryUncertain` for an unreadable acknowledgement.
     pub async fn mark_agent_inbox_item(
         &self,
         item_id: &str,
@@ -752,17 +712,10 @@ impl<T: HttpTransport> ClientCore<T> {
         self.patch_inbox_item(item_id, &body).await
     }
 
-    /// Resolves an item: an action taken, or dismissed for a reason (`PATCH` with
-    /// `resolution`).
+    /// Resolves an item: an action taken, or dismissed for a reason (`PATCH` with `resolution`).
     ///
     /// # Errors
-    ///
-    /// `InvalidIdentifier` before any request; the write errors (400 for an action the item
-    /// lacks); `DeliveryUncertain` for an unreadable acknowledgement.
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
+    /// `InvalidIdentifier` before any request; the write errors (400 for an action the item lacks); `DeliveryUncertain` for an unreadable acknowledgement.
     pub async fn resolve_agent_inbox_item(
         &self,
         item_id: &str,
@@ -777,34 +730,25 @@ impl<T: HttpTransport> ClientCore<T> {
         self.patch_inbox_item(item_id, &body).await
     }
 
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     async fn patch_inbox_item(
         &self,
         item_id: &str,
         body: &Value,
     ) -> Result<AgentInboxUpdate, SessionError> {
         validate_item_id(item_id)?;
-        let path = format!("{ITEMS_PATH}/{item_id}");
-        let result = self.write_json("PATCH", &path, body).await;
-        self.dispatch();
-        AgentInboxUpdate::from_value(&result?).map_err(|detail| SessionError::DeliveryUncertain {
-            detail: format!("unreadable {path} acknowledgement: {detail}"),
-        })
+        self.write_acked(
+            "PATCH",
+            &format!("{ITEMS_PATH}/{item_id}"),
+            body,
+            AgentInboxUpdate::from_value,
+        )
+        .await
     }
 
-    /// A page of the latest failed runs of automations that made no session
-    /// (`GET /v1/scheduled-tasks/inbox`).
+    /// A page of the latest failed runs of automations that made no session (`GET /v1/scheduled-tasks/inbox`).
     ///
     /// # Errors
-    ///
     /// The read errors; [`SessionError::MalformedResponse`].
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     pub async fn automation_failures(
         &self,
         after: Option<&str>,
@@ -813,13 +757,12 @@ impl<T: HttpTransport> ClientCore<T> {
         if let Some(after) = after {
             query.push(("after", after.to_owned()));
         }
-        let result = self.get_json(AUTOMATION_INBOX_PATH, &query).await;
-        self.dispatch();
-        AutomationFailurePage::from_value(&result?).map_err(|detail| {
-            SessionError::MalformedResponse {
-                detail: format!("{AUTOMATION_INBOX_PATH}: {detail}"),
-            }
-        })
+        self.get_decoded(
+            AUTOMATION_INBOX_PATH,
+            &query,
+            AutomationFailurePage::from_value,
+        )
+        .await
     }
 }
 

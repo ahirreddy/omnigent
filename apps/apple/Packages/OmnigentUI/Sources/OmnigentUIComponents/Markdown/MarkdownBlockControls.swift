@@ -14,12 +14,9 @@ enum MarkdownTableView {
   static let rowPadding = MessageTextMetrics.tableRowPadding
 }
 
-/// The controls and the native scrollable grid share the exact same measured viewport.
 struct MarkdownTableBlock {
   let table: MarkdownTable
-  #if os(macOS)
-    var measurement: MacMarkdownTable.Measurement?
-  #endif
+  var measurement: MarkdownTableMeasurement?
 
   func makeView(in context: NativeViewContext, reusing previous: NativeView? = nil) -> TableCardView
   {
@@ -37,8 +34,8 @@ final class TableCardView: NativeLayoutView {
   private let padding = MessageTextMetrics.small
 
   init(_ block: MarkdownTableBlock, context: NativeViewContext) {
-    let raw = block.table
-    toolbar = MarkdownTableControls(table: raw, isExpanded: .constant(false)).makeView(in: context)
+    toolbar = MarkdownTableControls(table: block.table, isExpanded: .constant(false)).makeView(
+      in: context)
     grid = Self.grid(block, in: context)
     super.init(frame: .zero)
     addSubview(toolbar)
@@ -135,6 +132,7 @@ enum MarkdownTableAction: String {
     }
   }
 }
+
 struct TextExport: Identifiable {
   let text: String
   let name: String
@@ -146,23 +144,16 @@ struct TextExportDocument {
   static var readableContentTypes: [UTType] { [.plainText] }
   static var writableContentTypes: [UTType] { [.plainText, .commaSeparatedText] }
   let text: String
-
-  init(text: String) {
-    self.text = text
-  }
+  init(text: String) { self.text = text }
 
   init(file: FileWrapper) throws {
     guard file.isRegularFile, let data = file.regularFileContents,
       let text = String(bytes: data, encoding: .utf8)
-    else {
-      throw CocoaError(.fileReadCorruptFile)
-    }
+    else { throw CocoaError(.fileReadCorruptFile) }
     self.text = text
   }
 
-  func fileWrapper() -> FileWrapper {
-    FileWrapper(regularFileWithContents: Data(text.utf8))
-  }
+  func fileWrapper() -> FileWrapper { FileWrapper(regularFileWithContents: Data(text.utf8)) }
 }
 
 enum MarkdownTableControl: String, CaseIterable {
@@ -209,19 +200,93 @@ enum MarkdownTableControl: String, CaseIterable {
   }
 }
 
-/// The actions above the grid, shared with the expanded table.
 struct MarkdownTableControls {
   let table: MarkdownTable
   @NativeValue var isExpanded: Bool
 
   var size: CGSize {
-    let last: MarkdownTableControl = isExpanded ? .download : .expand
-    let rect = last.frame(in: .zero, rightToLeft: false)
+    let rect = (isExpanded ? MarkdownTableControl.download : .expand).frame(
+      in: .zero, rightToLeft: false)
     return CGSize(width: rect.maxX, height: rect.height)
   }
 }
 
+enum MarkdownTableText {
+  static func markdown(_ table: MarkdownTable) -> String {
+    let columns = columnCount(table)
+    let escape = { (cell: String) in
+      cell.replacingOccurrences(of: "|", with: "\\|").replacingOccurrences(of: "\n", with: " ")
+    }
+    let row = { (cells: [String]) in
+      "| " + padded(cells, to: columns).map(escape).joined(separator: " | ") + " |"
+    }
+    let rule = (0..<columns).map { column in
+      switch table.alignment(at: column) {
+      case .leading: "---"
+      case .center: ":---:"
+      case .trailing: "---:"
+      }
+    }
+    return
+      ([row(plain(table.header)), "| " + rule.joined(separator: " | ") + " |"]
+      + table.rows.map { row(plain($0)) }).joined(separator: "\n") + "\n"
+  }
+
+  static func csv(_ table: MarkdownTable) -> String {
+    delimited(table, separator: ",") { cell in
+      guard cell.contains(where: { $0 == "," || $0 == "\"" || $0.isNewline }) else { return cell }
+      return "\"" + cell.replacingOccurrences(of: "\"", with: "\"\"") + "\""
+    }
+  }
+
+  static func tsv(_ table: MarkdownTable) -> String {
+    delimited(table, separator: "\t") { cell in
+      String(cell.map { $0 == "\t" || $0.isNewline ? " " : $0 })
+    }
+  }
+
+  private static func delimited(
+    _ table: MarkdownTable, separator: String, escape: (String) -> String
+  ) -> String {
+    let columns = columnCount(table)
+    return table.allRows
+      .map { padded(plain($0), to: columns).map(escape).joined(separator: separator) }
+      .joined(separator: "\n") + "\n"
+  }
+
+  private static func plain(_ cells: [AttributedString]) -> [String] {
+    cells.map { String($0.characters) }
+  }
+  private static func columnCount(_ table: MarkdownTable) -> Int {
+    table.allRows.map(\.count).max() ?? 0
+  }
+  private static func padded(_ cells: [String], to count: Int) -> [String] {
+    cells + Array(repeating: "", count: max(count - cells.count, 0))
+  }
+}
+
+enum CodeFileExtension {
+  static func `for`(_ language: String?) -> String {
+    let name = (language ?? "").lowercased().trimmingCharacters(in: .whitespaces)
+    if let fence = CodeHighlighting.fenceName(language), let known = known[fence] { return known }
+    return !name.isEmpty && name.count <= 10 && name.allSatisfy(\.isLetter) ? name : "txt"
+  }
+
+  private static let known: [String: String] = [
+    "python": "py", "py": "py", "javascript": "js", "js": "js", "typescript": "ts", "ts": "ts",
+    "tsx": "tsx", "jsx": "jsx", "rust": "rs", "rs": "rs", "swift": "swift", "go": "go",
+    "golang": "go", "ruby": "rb", "rb": "rb", "kotlin": "kt", "java": "java", "c": "c",
+    "cpp": "cpp", "c++": "cpp", "csharp": "cs", "c#": "cs", "cs": "cs", "shell": "sh",
+    "bash": "sh", "sh": "sh", "zsh": "sh", "console": "sh", "json": "json", "yaml": "yaml",
+    "yml": "yaml", "toml": "toml", "html": "html", "css": "css", "scss": "scss", "sql": "sql",
+    "markdown": "md", "md": "md", "diff": "diff", "patch": "diff", "xml": "xml",
+    "dockerfile": "dockerfile", "makefile": "mk", "text": "txt", "plaintext": "txt",
+  ]
+}
+
 #if os(macOS)
+  typealias MarkdownTableMeasurement = MacMarkdownTable.Measurement
+
   extension TableCardView {
     fileprivate static func makePlatformGrid(
       _ block: MarkdownTableBlock, table: MarkdownTable, in context: NativeViewContext,
@@ -235,9 +300,7 @@ struct MarkdownTableControls {
       return next.makeView(in: context)
     }
 
-    fileprivate static func clipLayerBounds(_ view: NativeView) {
-      view.layer?.masksToBounds = true
-    }
+    fileprivate static func clipLayerBounds(_ view: NativeView) { view.layer?.masksToBounds = true }
   }
 
   extension MarkdownTableControls: NativeControlConfiguration {
@@ -261,6 +324,8 @@ struct MarkdownTableControls {
     ) -> CGSize? { size }
   }
 #else
+  enum MarkdownTableMeasurement {}
+
   extension TableCardView {
     fileprivate static func makePlatformGrid(
       _ block: MarkdownTableBlock, table: MarkdownTable, in context: NativeViewContext,
@@ -280,9 +345,7 @@ struct MarkdownTableControls {
       return MobileRichTable(table: table, context: context, expanded: false)
     }
 
-    fileprivate static func clipLayerBounds(_ view: NativeView) {
-      view.clipsToBounds = true
-    }
+    fileprivate static func clipLayerBounds(_ view: NativeView) { view.clipsToBounds = true }
   }
 
   extension MarkdownTableControls: NativeControlConfiguration {
@@ -290,8 +353,8 @@ struct MarkdownTableControls {
     typealias Control = MessageTextTableControls
     func makeControl(context: Context) -> MessageTextTableControls {
       MessageTextTableControls(
-        table: table, environment: nil,
-        size: context.environment.typeRamp.body, tint: .secondaryLabel)
+        table: table, environment: nil, size: context.environment.typeRamp.body,
+        tint: .secondaryLabel)
     }
 
     func refresh(_ view: MessageTextTableControls, context: Context) {
@@ -311,85 +374,3 @@ struct MarkdownTableControls {
     }
   }
 #endif
-
-/// A Markdown table as text to copy or save: Markdown, CSV (RFC 4180 quoting) or TSV.
-enum MarkdownTableText {
-  /// The table as a GitHub-flavored Markdown table.
-  static func markdown(_ table: MarkdownTable) -> String {
-    let columns = columnCount(table)
-    let escape = { (cell: String) in
-      cell.replacingOccurrences(of: "|", with: "\\|").replacingOccurrences(of: "\n", with: " ")
-    }
-    let row = { (cells: [String]) in
-      "| " + padded(cells, to: columns).map(escape).joined(separator: " | ") + " |"
-    }
-    let rule = (0..<columns).map { column in
-      switch column < table.alignments.count ? table.alignments[column] : .leading {
-      case .leading: "---"
-      case .center: ":---:"
-      case .trailing: "---:"
-      }
-    }
-    return
-      ([row(plain(table.header)), "| " + rule.joined(separator: " | ") + " |"]
-      + table.rows.map { row(plain($0)) }).joined(separator: "\n") + "\n"
-  }
-
-  /// The table as comma-separated values; cells with a comma, quote or line break are quoted.
-  static func csv(_ table: MarkdownTable) -> String {
-    delimited(table, separator: ",") { cell in
-      guard cell.contains(where: { $0 == "," || $0 == "\"" || $0.isNewline }) else { return cell }
-      return "\"" + cell.replacingOccurrences(of: "\"", with: "\"\"") + "\""
-    }
-  }
-
-  /// The table as tab-separated values; tabs and line breaks in cells become spaces.
-  static func tsv(_ table: MarkdownTable) -> String {
-    delimited(table, separator: "\t") { cell in
-      String(cell.map { $0 == "\t" || $0.isNewline ? " " : $0 })
-    }
-  }
-
-  private static func delimited(
-    _ table: MarkdownTable, separator: String, escape: (String) -> String
-  ) -> String {
-    let columns = columnCount(table)
-    return ([table.header] + table.rows)
-      .map { padded(plain($0), to: columns).map(escape).joined(separator: separator) }
-      .joined(separator: "\n") + "\n"
-  }
-
-  private static func plain(_ cells: [AttributedString]) -> [String] {
-    cells.map { String($0.characters) }
-  }
-
-  private static func columnCount(_ table: MarkdownTable) -> Int {
-    ([table.header.count] + table.rows.map(\.count)).max() ?? 0
-  }
-
-  private static func padded(_ cells: [String], to count: Int) -> [String] {
-    cells + Array(repeating: "", count: max(count - cells.count, 0))
-  }
-}
-
-/// The file extension for a code block's language, for downloads.
-enum CodeFileExtension {
-  /// `language`'s usual extension; `txt` when unknown.
-  static func `for`(_ language: String?) -> String {
-    let name = (language ?? "").lowercased().trimmingCharacters(in: .whitespaces)
-    if let fence = CodeHighlighting.fenceName(language), let known = known[fence] { return known }
-    let isPlainName = !name.isEmpty && name.count <= 10 && name.allSatisfy(\.isLetter)
-    return isPlainName ? name : "txt"
-  }
-
-  private static let known: [String: String] = [
-    "python": "py", "py": "py", "javascript": "js", "js": "js", "typescript": "ts", "ts": "ts",
-    "tsx": "tsx", "jsx": "jsx", "rust": "rs", "rs": "rs", "swift": "swift", "go": "go",
-    "golang": "go", "ruby": "rb", "rb": "rb", "kotlin": "kt", "java": "java", "c": "c",
-    "cpp": "cpp", "c++": "cpp", "csharp": "cs", "c#": "cs", "cs": "cs", "shell": "sh",
-    "bash": "sh", "sh": "sh", "zsh": "sh", "console": "sh", "json": "json", "yaml": "yaml",
-    "yml": "yaml", "toml": "toml", "html": "html", "css": "css", "scss": "scss", "sql": "sql",
-    "markdown": "md", "md": "md", "diff": "diff", "patch": "diff", "xml": "xml",
-    "dockerfile": "dockerfile", "makefile": "mk", "text": "txt", "plaintext": "txt",
-  ]
-}

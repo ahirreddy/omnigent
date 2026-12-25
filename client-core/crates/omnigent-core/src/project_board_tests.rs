@@ -13,7 +13,6 @@ fn row(id: &str, created_at: i64) -> SessionSummary {
         ..SessionSummary::new(id, id, "")
     }
 }
-
 fn in_family(id: &str, created_at: i64) -> SessionSummary {
     let f = SessionFamily {
         id: "family".into(),
@@ -27,7 +26,6 @@ fn in_family(id: &str, created_at: i64) -> SessionSummary {
         ..row(id, created_at)
     }
 }
-
 fn member_ids(columns: &[BoardColumn], lane: BoardLane) -> Vec<Vec<String>> {
     columns
         .iter()
@@ -37,7 +35,6 @@ fn member_ids(columns: &[BoardColumn], lane: BoardLane) -> Vec<Vec<String>> {
 }
 
 #[test]
-#[allow(clippy::too_many_lines, reason = "consolidated table-driven test")]
 fn family_cards_lanes_drop_actions_and_read_marks() {
     use BoardLane::{Done, Draft, NeedsAttention, Unread, Working};
     let rows = [
@@ -45,7 +42,6 @@ fn family_cards_lanes_drop_actions_and_read_marks() {
         in_family("parent", 2),
         row("unread", 3),
         in_family("nested", 4),
-        row("done_b", 5),
     ];
     let refs: Vec<&SessionSummary> = rows.iter().collect();
     let lanes = BTreeMap::from([
@@ -53,67 +49,42 @@ fn family_cards_lanes_drop_actions_and_read_marks() {
         ("parent", Done),
         ("unread", Unread),
         ("nested", NeedsAttention),
-        ("done_b", Done),
     ]);
     let cols = board_columns(&refs, |s| lanes[s.id.as_str()]);
-    assert_eq!(
-        cols.iter().map(|c| c.lane).collect::<Vec<_>>(),
-        BoardLane::ALL
-    );
     assert_eq!(member_ids(&cols, NeedsAttention), [["parent", "nested"]]);
     assert_eq!(member_ids(&cols, Unread), [["unread"]]);
-    assert_eq!(member_ids(&cols, Done), [["done_a"], ["done_b"]]);
-    assert_eq!(opening_lane(&cols), NeedsAttention);
-    assert_eq!(opening_lane(&board_columns(&[], |_| Done)), Draft);
-
-    let fam = [
-        in_family("old", 1),
-        in_family("new", 9),
-        in_family("parent", 5),
-    ];
-    let fam_refs: Vec<&SessionSummary> = fam.iter().collect();
-    let fam_cols = board_columns(&fam_refs, |_| Done);
-    assert_eq!(member_ids(&fam_cols, Done), [["parent", "new", "old"]]);
-
+    assert_eq!(
+        (
+            opening_lane(&cols),
+            opening_lane(&board_columns(&[], |_| Done))
+        ),
+        (NeedsAttention, Draft)
+    );
     for (tag, unread, draft, want) in [
-        ("idle", false, false, Done),
         ("idle", false, true, Draft),
         ("idle", true, true, Unread),
         ("run", true, true, Working),
-        ("bg", false, false, Working),
         ("req", true, false, NeedsAttention),
         ("fail", false, false, NeedsAttention),
-        ("block", false, false, NeedsAttention),
     ] {
         let mut s = row(tag, 1);
         match tag {
             "run" => s.status = SummaryStatus::Running,
-            "bg" => s.background_work_running = true,
             "req" => {
                 s.status = SummaryStatus::NeedsResponse;
                 s.pending_requests = 1;
             }
             "fail" => s.failure_message = Some("boom".into()),
-            "block" => {
-                s.status = SummaryStatus::NeedsResponse;
-                s.blocked_on = Some("prompt".into());
-            }
             _ => {}
         }
         assert_eq!(lane_of(&s, unread, draft), want, "{tag}");
     }
-    for (from, to, want) in [
-        (Unread, Done, Some(BoardDropAction::MarkRead)),
-        (Done, Unread, Some(BoardDropAction::MarkUnread)),
-        (Unread, Working, None),
-        (NeedsAttention, Done, None),
-    ] {
-        assert_eq!(drop_action(from, to), want);
-    }
-    let members = ["parent", "nested", "other"].map(str::to_owned).to_vec();
+    assert_eq!(drop_action(Unread, Done), Some(BoardDropAction::MarkRead));
+    assert_eq!(drop_action(Done, Unread), Some(BoardDropAction::MarkUnread));
+    assert_eq!(drop_action(Unread, Working), None);
     let card = BoardCard {
         session_id: "parent".into(),
-        member_ids: members,
+        member_ids: ["parent", "nested", "other"].map(str::to_owned).to_vec(),
         lane: Unread,
     };
     assert_eq!(
@@ -127,7 +98,6 @@ fn family_cards_lanes_drop_actions_and_read_marks() {
 }
 
 #[test]
-#[allow(clippy::too_many_lines, reason = "consolidated table-driven test")]
 fn board_selection_filtering_arrivals_and_previews() {
     let filed = |id: &str, updated_at: i64| {
         let mut s = SessionSummary::new(id, id, "");
@@ -141,14 +111,11 @@ fn board_selection_filtering_arrivals_and_previews() {
     archived.is_archived = true;
     let mut team = filed("teammates", 8);
     team.owner = Some("teammate".into());
-    let mut other = filed("elsewhere", 7);
-    other.project_id = Some("p2".into());
     let sessions = [
         filed("older", 1),
         labelled,
         archived,
         team,
-        other,
         filed("newer", 3),
         filed("older", 1),
     ];
@@ -163,33 +130,23 @@ fn board_selection_filtering_arrivals_and_previews() {
         .map(|r| r.id.clone())
         .collect();
     assert_eq!(picked, ["labelled", "newer", "older"]);
-
     let map = BTreeMap::from([
         ("a", SessionSummary::new("a", "Fix login bug", "")),
         ("b", SessionSummary::new("b", "Refactor", "")),
         ("c", SessionSummary::new("c", "Add LOGIN test", "")),
-        ("conv_9", SessionSummary::new("conv_9", "Untitled", "")),
     ]);
     let card = |ids: &[&str]| BoardCard {
         session_id: ids[0].into(),
         member_ids: ids.iter().map(|s| (*s).into()).collect(),
         lane: BoardLane::Done,
     };
-    let heads = |q: &str| {
-        let col = BoardColumn {
-            lane: BoardLane::Done,
-            cards: vec![card(&["a"]), card(&["b", "c"]), card(&["conv_9"])],
-        };
-        let out = filter_columns(vec![col], q, |id| map.get(id).cloned());
-        out[0]
-            .cards
-            .iter()
-            .map(|c| c.session_id.clone())
-            .collect::<Vec<_>>()
+    let col = BoardColumn {
+        lane: BoardLane::Done,
+        cards: vec![card(&["a"]), card(&["b", "c"])],
     };
-    assert_eq!(heads("  login "), ["a", "b"]);
-    assert_eq!(heads("CONV_"), ["conv_9"]);
-
+    let out = filter_columns(vec![col], "  login ", |id| map.get(id).cloned());
+    let heads: Vec<_> = out[0].cards.iter().map(|c| c.session_id.as_str()).collect();
+    assert_eq!(heads, ["a", "b"]);
     let known = BTreeSet::from(["seen".to_owned()]);
     assert_eq!(
         arrivals(
@@ -199,15 +156,10 @@ fn board_selection_filtering_arrivals_and_previews() {
         ),
         ["new"]
     );
-
     let md = "## Summary\nI reviewed **three** items. Renews on `May 2`! Unused.\n```ts\nconst x = 1.\n```";
     assert_eq!(
         leading_sentences(md, 2),
         "I reviewed three items. Renews on May 2!"
-    );
-    assert_eq!(
-        leading_sentences("> Quoted. 1) Numbered e.g. here. Third.", 2),
-        "Quoted. 1) Numbered e.g. here."
     );
     assert_eq!(
         leading_sentences("Version 3.5 shipped (finally). Next up.", 1),

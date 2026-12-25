@@ -9,8 +9,6 @@ public import OmnigentUIComponents
   public import OmnigentPlatform
 #endif
 
-// MARK: - Destinations
-
 /// Where a page or settings link lands in the app.
 public enum DeepLinkDestinations {
   /// The sidebar destination of a page link.
@@ -24,7 +22,6 @@ public enum DeepLinkDestinations {
     case .canvas: .canvas
     }
   }
-
   /// The Settings place of `/settings/<section>`, by the web's section ids.
   public static func settings(section: String?, server: String?) -> SettingsDestination {
     switch section {
@@ -33,12 +30,9 @@ public enum DeepLinkDestinations {
     case "terminal": return .tab(SettingsNavigator.terminalTab)
     default: break
     }
-    guard let pane = section.flatMap(serverPane) else {
-      return .tab(SettingsNavigator.generalTab)
-    }
+    guard let pane = section.flatMap(serverPane) else { return .tab(SettingsNavigator.generalTab) }
     return .server(url: server, pane: pane)
   }
-
   static func serverPane(_ section: String) -> ServerSettingsPane? {
     switch section {
     case "custom-agents": .customAgents
@@ -48,15 +42,12 @@ public enum DeepLinkDestinations {
   }
 }
 
-// MARK: - Scene Link Plan
-
 /// What a single-server scene (an iPhone or iPad window) does with an `omnigent://` link.
 public enum SceneLinkPlan: Equatable, Sendable {
   case apply(OmnigentDeepLinks.DeepLinkRoute)
   case applyWhenReady(OmnigentDeepLinks.DeepLinkRoute)
   case switchServer(URL, OmnigentDeepLinks.DeepLinkRoute)
   case confirm
-
   /// Plans a link with the desktop's routing rules, the scene being its one window.
   public static func plan(
     _ link: OmnigentDeepLink, sceneServer: URL?, isReady: Bool, knownServers: [URL]
@@ -80,7 +71,6 @@ public enum SceneLinkPlan: Equatable, Sendable {
     case .requireConsent: return .confirm
     }
   }
-
   /// The invite page on `server` that Create Account opens with, `…/register?invite=<token>`.
   public static func inviteLink(server: URL, invite: String) -> String? {
     URLComponents(url: server, resolvingAgainstBaseURL: false).flatMap { server in
@@ -113,14 +103,12 @@ extension ServerSession {
       }
     return url.flatMap(URL.init(string:))
   }
-
   /// Two server URLs name the same server, ignoring case and a trailing slash.
   public nonisolated static func sameServer(_ lhs: URL?, _ rhs: URL?) -> Bool {
     guard let lhs, let rhs else { return false }
     return ServerChoice.normalizedID(lhs.absoluteString)
       == ServerChoice.normalizedID(rhs.absoluteString)
   }
-
   func applyImmediateRoute(_ route: OmnigentDeepLinks.DeepLinkRoute) -> SidebarDestination? {
     switch route {
     case .page(let page): return DeepLinkDestinations.selection(for: page)
@@ -135,29 +123,24 @@ extension ServerSession {
       return .canvas
     case .extensionPage(let extensionID, let route):
       return .extensionPage(extensionID: extensionID, route: route)
-    case .home, .conversation, .file, .message, .settings, .register, .approval:
-      return nil
+    case .home, .conversation, .file, .message, .settings, .register, .approval: return nil
     }
   }
 }
 
-// MARK: - Scene Return
-
 /// When a scene coming out of the background is a return that reopens its server's streams.
 public enum SceneReturn {
   /// Lifecycle events sent by the owning scene delegate.
-  public enum Phase: Sendable { case background, inactive, active }
-
-  /// Whether `previous` to `phase` brings a scene that was on screen before back from the
-  /// background.
-  public static func isReturn(
-    from previous: Phase, to phase: Phase, hasBeenActive: Bool
-  ) -> Bool {
+  public enum Phase: Sendable {
+    case background
+    case inactive
+    case active
+  }
+  /// Whether `previous` to `phase` returns a previously active scene from the background.
+  public static func isReturn(from previous: Phase, to phase: Phase, hasBeenActive: Bool) -> Bool {
     hasBeenActive && previous == .background && phase != .background
   }
 }
-
-// MARK: - Phone Deep Links
 
 #if os(iOS)
   /// Routes links through one scene, including links received before sign-in finishes.
@@ -173,57 +156,42 @@ public enum SceneReturn {
     private var consent: OmnigentDeepLink?
     private var problem: String?
     private var navigation: Task<Void, Never>?
-
     /// Each window keeps its own server, navigation and settings actions.
     public init(
       selection: NativeValue<SidebarDestination?>, switchServer: @escaping @MainActor (URL) -> Void
-    ) {
-      destination = selection
-      self.switchServer = switchServer
-    }
-
+    ) { (destination, self.switchServer) = (selection, switchServer) }
     private var selection: SidebarDestination? {
       get { destination.value }
       set { destination.value = newValue }
     }
-
-    private var readyServer: URL? {
-      session?.isSignedIn == true ? session?.connectedURL : nil
-    }
-
+    private var readyServer: URL? { session?.isSignedIn == true ? session?.connectedURL : nil }
     /// Refresh the route as the scene signs in or switches servers.
     public func update(
       session: ServerSession?, restoringServer: URL? = nil,
       knownServers: [URL], in context: NativeViewContext
     ) {
       if self.session !== session { navigation?.cancel() }
-      self.session = session
-      self.restoringServer = restoringServer
-      self.knownServers = knownServers
-      self.context = context
+      (self.session, self.restoringServer, self.knownServers, self.context) = (
+        session, restoringServer, knownServers, context
+      )
       routeWaiting()
       deliverPending()
       presentPrompt()
     }
-
     /// Returns false for pairing links, which the supervision controller confirms separately.
     @discardableResult public func receive(_ url: URL) -> Bool {
       guard !Self.isPairingCode(url) else { return false }
       navigation?.cancel()
-      pending = nil
-      problem = nil
-      consent = nil
+      (pending, problem, consent) = (nil, nil, nil)
       do {
         waiting = try OmnigentDeepLink(parsing: url.absoluteString)
         routeWaiting()
       } catch {
-        waiting = nil
-        problem = "This link could not be opened in Omnigent."
+        (waiting, problem) = (nil, "This link could not be opened in Omnigent.")
       }
       presentPrompt()
       return true
     }
-
     private func presentPrompt() {
       if let problem, context.acknowledge("Can’t Open This Link", message: problem) {
         self.problem = nil
@@ -239,13 +207,11 @@ public enum SceneReturn {
         }
       }
     }
-
     private func routeWaiting() {
       guard session != nil, let link = waiting else { return }
       waiting = nil
       route(link)
     }
-
     private func route(_ link: OmnigentDeepLink) {
       guard let session else { return }
       let plan = SceneLinkPlan.plan(
@@ -258,7 +224,6 @@ public enum SceneReturn {
       case .confirm: consent = link
       }
     }
-
     private func open(_ link: OmnigentDeepLink) {
       guard let url = link.origin.url else {
         problem = "\(link.origin.authority) isn’t a server address this app can open."
@@ -267,7 +232,6 @@ public enum SceneReturn {
       }
       move(to: url, then: link.route, origin: link.origin)
     }
-
     private func move(
       to server: URL, then route: OmnigentDeepLinks.DeepLinkRoute, origin: ServerOrigin
     ) {
@@ -284,14 +248,12 @@ public enum SceneReturn {
       pending = (route, origin)
       switchServer(server)
     }
-
     private func deliverPending() {
       guard let server = readyServer, let pending, ServerOrigin(validURL: server) == pending.origin
       else { return }
       self.pending = nil
       apply(pending.route, server: server)
     }
-
     // One case per route: a new route fails to compile here instead of going nowhere.
     private func apply(_ route: OmnigentDeepLinks.DeepLinkRoute, server: URL?) {
       if let destination = session?.applyImmediateRoute(route) {
@@ -299,10 +261,8 @@ public enum SceneReturn {
         return
       }
       switch route {
-      case .home:
-        selection = nil
-      case .conversation(let sessionID):
-        showChat(sessionID)
+      case .home: selection = nil
+      case .conversation(let sessionID): showChat(sessionID)
       case .file(let sessionID, let path, let commentID):
         navigation = Task { [weak self, session] in
           if let destination = await session?.showLinkedFile(
@@ -321,13 +281,10 @@ public enum SceneReturn {
         guard let server, let link = SceneLinkPlan.inviteLink(server: server, invite: invite)
         else { return }
         session?.signIn.openInvite(link)
-      case .approval:
-        session?.approvalLink = ApprovalLinkRequest(route)
-      case .page, .automation, .workflow, .canvas, .extensionPage:
-        break
+      case .approval: session?.approvalLink = ApprovalLinkRequest(route)
+      case .page, .automation, .workflow, .canvas, .extensionPage: break
       }
     }
-
     private func showChat(_ sessionID: String) {
       guard let session else { return }
       navigation = Task { [weak self] in
@@ -335,7 +292,6 @@ public enum SceneReturn {
         if !Task.isCancelled { self?.selection = destination }
       }
     }
-
     private static func isPairingCode(_ url: URL) -> Bool {
       do {
         _ = try PairingCode(parsing: url.absoluteString)
@@ -347,7 +303,6 @@ public enum SceneReturn {
       }
     }
   }
-  // MARK: - Phone Window Request
 
   /// The server and page requested for a new iPad window.
   public struct PhoneWindowRequest: Hashable, Sendable {
@@ -357,16 +312,11 @@ public enum SceneReturn {
     public let serverURL: String?
     /// The initial session for a newly created window.
     public let sessionID: String?
-
     /// Each request opens a separate window, even when it targets the same session.
     public init(window: UUID = UUID(), serverURL: String? = nil, sessionID: String? = nil) {
-      self.window = window
-      self.serverURL = serverURL
-      self.sessionID = sessionID
+      (self.window, self.serverURL, self.sessionID) = (window, serverURL, sessionID)
     }
-
     private static let activityType = "ai.omnigent.ios.workspace"
-
     /// Recreates a window from the activity supplied by UIKit.
     public init?(activity: NSUserActivity) {
       guard activity.activityType == Self.activityType, let info = activity.userInfo,
@@ -375,12 +325,10 @@ public enum SceneReturn {
       self.init(
         window: window, serverURL: info["server"] as? String, sessionID: info["session"] as? String)
     }
-
     /// Session selection is restored separately from the current tab archive.
     public func activity(restoring: Bool = false) -> NSUserActivity {
       let activity = NSUserActivity(activityType: Self.activityType)
-      activity.isEligibleForHandoff = false
-      activity.isEligibleForSearch = false
+      (activity.isEligibleForHandoff, activity.isEligibleForSearch) = (false, false)
       activity.targetContentIdentifier = window.uuidString
       var info = ["window": window.uuidString]
       info["server"] = serverURL

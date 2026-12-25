@@ -9,16 +9,16 @@ import OmnigentPlatform
   import UIKit
 #endif
 
-/// Live information and tools from a locally installed compute provider.
+/// Live inventory and tools from a locally installed compute provider.
 public struct RemoteHostInventory: Sendable {
-  /// A tool available for a specific host.
+  /// Tool action available for a specific host.
   public struct Tool: Identifiable, Sendable {
     /// Identifier understood by the launcher.
     public let id: String
     let title: String
     let confirmation: String?
 
-    /// Creates a menu item, optionally with a confirmation message.
+    /// Creates a tool menu item with an optional confirmation prompt.
     public init(id: String, title: String, confirmation: String? = nil) {
       self.id = id
       self.title = title
@@ -26,7 +26,7 @@ public struct RemoteHostInventory: Sendable {
     }
   }
 
-  /// Last report from the instance provider.
+  /// Latest status report from the instance provider.
   nonisolated public struct Status: Equatable, Sendable {
     let state: String
     let hostname: String?
@@ -35,7 +35,7 @@ public struct RemoteHostInventory: Sendable {
     let launched: String?
     let shutdown: String?
 
-    /// Creates a report using the provider's state and timestamps.
+    /// Creates a status report using the provider's state and timestamps.
     public init(
       state: String, hostname: String? = nil, region: String? = nil, type: String? = nil,
       launched: String? = nil, shutdown: String? = nil
@@ -49,6 +49,73 @@ public struct RemoteHostInventory: Sendable {
     }
   }
 
+  /// Independent sources for configured aliases and SSH config file timestamps.
+  nonisolated public struct AliasDiscovery: Sendable {
+    let configured: @Sendable () async throws -> Set<String>
+    let sshFiles: @Sendable () async throws -> [String: Date]
+
+    /// Creates an alias discovery source.
+    public init(
+      configured: @escaping @Sendable () async throws -> Set<String>,
+      sshFiles: @escaping @Sendable () async throws -> [String: Date]
+    ) {
+      self.configured = configured
+      self.sshFiles = sshFiles
+    }
+  }
+
+  /// Saved local-to-remote port mapping.
+  nonisolated public struct PortMapping: Identifiable, Sendable {
+    /// Remote service port.
+    public let id: UInt16
+    let local: UInt16
+
+    /// Creates a saved port mapping.
+    public init(local: UInt16, remote: UInt16) {
+      id = remote
+      self.local = local
+    }
+  }
+
+  /// Settings shared across provider instances on this machine.
+  public struct Preferences: Sendable {
+    let fields: [String: String]
+    let access: @Sendable (String, String?) async throws -> String
+
+    /// Creates provider preferences backed by a read/write accessor (`nil` reads).
+    public init(
+      fields: [String: String], access: @escaping @Sendable (String, String?) async throws -> String
+    ) {
+      self.fields = fields
+      self.access = access
+    }
+  }
+
+  /// Live resource gauge reading (CPU percentage or memory bytes).
+  nonisolated public struct Resource: Identifiable, Sendable {
+    /// Displayed resource label.
+    public let id: String
+    let used: Double
+    let total: Double
+
+    /// Creates a resource reading.
+    public init(name: String, used: Double, total: Double) {
+      id = name
+      self.used = used
+      self.total = total
+    }
+
+    var display: String {
+      if id == "CPU" { return (used / 100).formatted(.percent.precision(.fractionLength(0))) }
+      return "\(bytes(used)) / \(bytes(total))"
+    }
+
+    private func bytes(_ count: Double) -> String {
+      Int64(clamping: UInt64(min(max(count, 0), Double(Int64.max)))).formatted(
+        .byteCount(style: .memory))
+    }
+  }
+
   let aliases: AliasDiscovery?
   let discover: @Sendable () async throws -> [String: String]
   let status: @Sendable (String) async throws -> Status
@@ -57,7 +124,7 @@ public struct RemoteHostInventory: Sendable {
   let preferences: Preferences?
   let tools: [Tool]
 
-  /// Discovers instance selectors and queries them independently.
+  /// Creates an inventory that discovers instance selectors and queries them independently.
   public init(
     tools: [Tool], preferences: Preferences? = nil, aliases: AliasDiscovery? = nil,
     portHistory: (@Sendable (String) async throws -> [PortMapping])? = nil,
@@ -75,13 +142,17 @@ public struct RemoteHostInventory: Sendable {
   }
 }
 
-/// Retains the last successful reading if an individual host or discovery fails.
 @Observable final class RemoteHostReadings {
   let aliases = RemoteHostAliasReadings()
   var discovered: [String: String]
   @ObservationIgnored private var readings: [String: RemoteHostReading] = [:]
   var reports: [String: RemoteHostInventory.Status] { readings.compactMapValues(\.report) }
   var failures: [String: String] { readings.compactMapValues(\.failure) }
+  private(set) var discoveryError: String?
+  private(set) var updated: Date?
+  private(set) var refreshing = false
+
+  init(known: [String: String]) { discovered = known }
 
   func reading(for name: String) -> RemoteHostReading {
     if let current = readings[name] { return current }
@@ -89,11 +160,6 @@ public struct RemoteHostInventory: Sendable {
     readings[name] = current
     return current
   }
-  private(set) var discoveryError: String?
-  private(set) var updated: Date?
-  private(set) var refreshing = false
-
-  init(known: [String: String]) { discovered = known }
 
   func refresh(_ inventory: RemoteHostInventory, historical: Set<String>) async {
     guard !refreshing, !Task.isCancelled else { return }
@@ -111,12 +177,13 @@ public struct RemoteHostInventory: Sendable {
     readings = readings.filter { candidates.contains($0.key) }
     aliases.match(reports: reports, failures: failures)
     await refreshReports(inventory, names: candidates.sorted())
-    if !Task.isCancelled { aliases.match(reports: reports, failures: failures) }
-    if !Task.isCancelled { updated = .now }
+    if !Task.isCancelled {
+      aliases.match(reports: reports, failures: failures)
+      updated = .now
+    }
   }
 
   private func refreshReports(_ inventory: RemoteHostInventory, names candidates: [String]) async {
-    // Each probe publishes directly to its host; the group only tracks completion.
     await withTaskGroup(of: Void.self) { group in
       for (index, name) in candidates.enumerated() {
         if index >= 2 { await group.next() }
@@ -137,7 +204,6 @@ public struct RemoteHostInventory: Sendable {
   }
 }
 
-/// One host's status can change while another row is being read or selected.
 @Observable final class RemoteHostReading {
   private(set) var report: RemoteHostInventory.Status?
   private(set) var failure: String?
@@ -155,25 +221,13 @@ public struct RemoteHostInventory: Sendable {
   }
 }
 
-extension RemoteHostInventory {
-  /// Independent sources for the provider's configured aliases and per-host SSH files.
-  nonisolated public struct AliasDiscovery: Sendable {
-    let configured: @Sendable () async throws -> Set<String>
-    let sshFiles: @Sendable () async throws -> [String: Date]
-
-    /// Creates a source for alias names and for the SSH files' modification dates.
-    public init(
-      configured: @escaping @Sendable () async throws -> Set<String>,
-      sshFiles: @escaping @Sendable () async throws -> [String: Date]
-    ) {
-      self.configured = configured
-      self.sshFiles = sshFiles
-    }
-  }
-}
-
 struct RemoteHostAlias: Identifiable, Equatable {
-  enum SSHState: Equatable { case available, archived, missing, unknown }
+  enum SSHState: Equatable {
+    case available
+    case archived
+    case missing
+    case unknown
+  }
   let id: String
   let state: SSHState
 }
@@ -209,19 +263,18 @@ struct RemoteHostAlias: Identifiable, Equatable {
     reports: [String: RemoteHostInventory.Status], failures: [String: String], now: Date = .now
   ) {
     var selectors: [String: [String]] = [:]
-    // Multiple selectors for the same destination leave the alias unbound.
     for (name, report) in reports {
       if let host = report.hostname { selectors[host, default: []].append(name) }
     }
     var matched: [String: RemoteHostAlias] = [:]
     var remaining: [RemoteHostAlias] = []
     for name in configured.union(files.keys).sorted() {
-      let state: RemoteHostAlias.SSHState
-      if let modified = files[name] {
-        state = now.timeIntervalSince(modified) > 10 * 24 * 3600 ? .archived : .available
-      } else {
-        state = sshError == nil ? .missing : .unknown
-      }
+      let state: RemoteHostAlias.SSHState =
+        if let modified = files[name] {
+          now.timeIntervalSince(modified) > 10 * 24 * 3600 ? .archived : .available
+        } else {
+          sshError == nil ? .missing : .unknown
+        }
       let alias = RemoteHostAlias(id: name, state: state)
       if let candidates = selectors[name], candidates.count == 1, let selector = candidates.first,
         failures[selector] == nil
@@ -247,7 +300,6 @@ struct RemoteHostAliasDetail {
       showsName ? contentLabel(alias.id, font: context.font(.body), selectable: true) : nil
     if let name { stack.append(name) }
     stack.append(description)
-    // The layout stack is transparent to accessibility.
     let value = name ?? description
     let identifier = "remote-host-alias-\(alias.id)"
     value.identify(identifier)
@@ -263,21 +315,6 @@ struct RemoteHostAliasDetail {
     case .archived: "Archived SSH alias · file older than 10 days"
     case .missing: "Configured · SSH file missing"
     case .unknown: "Configured · SSH file status unavailable"
-    }
-  }
-}
-
-extension RemoteHostInventory {
-  /// A previously assigned local port for a remote service.
-  nonisolated public struct PortMapping: Identifiable, Sendable {
-    /// Remote service port.
-    public let id: UInt16
-    let local: UInt16
-
-    /// Creates a saved port mapping.
-    public init(local: UInt16, remote: UInt16) {
-      id = remote
-      self.local = local
     }
   }
 }
@@ -324,10 +361,10 @@ struct RemoteHostPortHistory {
       if matches.isEmpty { return context.formDetail("No matching ports.") }
       let stack = NativeStack(.vertical, spacing: Theme.Spacing.extraSmall)
       for item in matches.prefix(limit.value) {
-        let title = context.formDetail("Local \(item.local) → remote \(item.id)")
         stack.append(
-          ContentPair(title, ContentAction("Forward", in: context) { forward(item.local, item.id) })
-        )
+          ContentPair(
+            context.formDetail("Local \(item.local) → remote \(item.id)"),
+            ContentAction("Forward", in: context) { forward(item.local, item.id) }))
       }
       if matches.count > limit.value {
         stack.append(ContentAction("Show more", in: context) { limit.value += 16 })
@@ -335,22 +372,6 @@ struct RemoteHostPortHistory {
       return stack
     }
     return NativeStack(.vertical, views: [search, results])
-  }
-}
-
-extension RemoteHostInventory {
-  /// Settings shared by all instances on this Mac.
-  public struct Preferences: Sendable {
-    let fields: [String: String]
-    let access: @Sendable (String, String?) async throws -> String
-
-    /// Labels indexed by provider key and a read/write operation. Passing nil reads.
-    public init(
-      fields: [String: String], access: @escaping @Sendable (String, String?) async throws -> String
-    ) {
-      self.fields = fields
-      self.access = access
-    }
   }
 }
 
@@ -419,41 +440,12 @@ struct RemoteHostPreferences {
     row.append(field, share: 1)
     row.append(
       ObservedContent(
-        reading: {
-          !value.value.isEmpty && value.value != saved.value && !saving.value
-        },
+        reading: { !value.value.isEmpty && value.value != saved.value && !saving.value },
         render: { enabled in
           button.isEnabled = enabled && context.isEnabled
           return button
         }))
     return NativeStack(.vertical, views: [row, error])
-  }
-}
-
-extension RemoteHostInventory {
-  /// One live resource gauge. CPU is a percentage. Other values are bytes.
-  nonisolated public struct Resource: Identifiable, Sendable {
-    /// The displayed resource label.
-    public let id: String
-    let used: Double
-    let total: Double
-
-    /// Creates a resource reading.
-    public init(name: String, used: Double, total: Double) {
-      id = name
-      self.used = used
-      self.total = total
-    }
-
-    var display: String {
-      if id == "CPU" { return (used / 100).formatted(.percent.precision(.fractionLength(0))) }
-      return "\(bytes(used)) / \(bytes(total))"
-    }
-
-    private func bytes(_ count: Double) -> String {
-      Int64(clamping: UInt64(min(max(count, 0), Double(Int64.max)))).formatted(
-        .byteCount(style: .memory))
-    }
   }
 }
 
@@ -507,14 +499,6 @@ struct RemoteHostForwardForm {
     let local = NativeValue.local("")
     let remote = NativeValue.local("")
     let direction = NativeValue.local(0)
-    let stack = NativeStack(
-      .vertical, spacing: Theme.Spacing.medium, insets: .init(Theme.Spacing.large))
-    stack.append(context.formHeading("Forward a port · \(name)"))
-    stack.append(
-      ContentSegments(
-        "Listen on", labels: ["This Mac", "Remote host"], selection: direction, in: context))
-    stack.append(ContentField("Port on this Mac", text: local, in: context))
-    stack.append(ContentField("Port on remote host", text: remote, in: context))
     let start = ContentAction("Start Forward", in: context) {
       guard let first = UInt16(local.value), let second = UInt16(remote.value), first > 0,
         second > 0
@@ -522,36 +506,44 @@ struct RemoteHostForwardForm {
       context.dismiss()
       submit(first, second, direction.value == 1)
     }
-    stack.append(
-      ObservedContent(
-        reading: { (UInt16(local.value) ?? 0) > 0 && (UInt16(remote.value) ?? 0) > 0 },
-        render: { valid in
-          start.isEnabled = valid && context.isEnabled
-          return start
-        }))
-    return NativeScrollPane(content: stack)
+    return NativeScrollPane(
+      content: NativeStack(
+        .vertical, spacing: Theme.Spacing.medium, insets: .init(Theme.Spacing.large),
+        views: [
+          context.formHeading("Forward a port · \(name)"),
+          ContentSegments(
+            "Listen on", labels: ["This Mac", "Remote host"], selection: direction, in: context),
+          ContentField("Port on this Mac", text: local, in: context),
+          ContentField("Port on remote host", text: remote, in: context),
+          ObservedContent(
+            reading: { (UInt16(local.value) ?? 0) > 0 && (UInt16(remote.value) ?? 0) > 0 },
+            render: { valid in
+              start.isEnabled = valid && context.isEnabled
+              return start
+            }),
+        ]))
   }
 }
 
-/// An operation on a specific provider instance.
+/// Operation executed on a specific provider instance.
 public enum RemoteHostOperation: Codable, Equatable, Sendable {
-  /// Start an instance of this type and connect Omni.
+  /// Starts an instance of this type and connects Omni.
   case launch(String)
-  /// Restart the instance, preserving its known type when available.
+  /// Restarts the instance, preserving its known type when available.
   case restart(String?)
-  /// Apply a provider extension period.
+  /// Applies a provider extension period.
   case extend(String)
-  /// Stop the provider machine gracefully.
+  /// Stops the provider machine gracefully.
   case stop
-  /// Start the existing machine using its configured flavor, then connect Omni.
+  /// Starts the existing machine and connects Omni.
   case start(String?)
-  /// Start the machine without registering Omni.
+  /// Starts the machine without registering Omni.
   case powerOn(String?)
-  /// Keep a loopback-only SSH port forward open while Omni is running.
+  /// Opens a loopback-only SSH port forward while Omni runs.
   case forward(local: UInt16, remote: UInt16, reverse: Bool)
-  /// Connect Omni to an already running machine.
+  /// Connects Omni to an already running machine.
   case connect
-  /// Run one installed provider tool.
+  /// Runs one installed provider tool.
   case tool(id: String, title: String)
 
   var label: String {
@@ -587,11 +579,11 @@ public enum RemoteHostOperation: Codable, Equatable, Sendable {
   }
 }
 
-/// Metadata reported by the local CLI terminal.
+/// Metadata reported by a local host CLI terminal.
 public enum RemoteHostEvent: Sendable {
   /// SSH reached this hostname.
   case hostname(String)
-  /// The local command finished with this exit status.
+  /// Local command exited with this status code.
   case exited(UInt32?)
 }
 
@@ -616,7 +608,6 @@ struct RemoteHostRecord: Identifiable, Codable {
   }
 }
 
-/// A command's terminal can be attached to one sheet at a time.
 @Observable final class RemoteHostTerminal: Identifiable {
   let id: UUID
   let content: NativeView
@@ -628,9 +619,9 @@ struct RemoteHostRecord: Identifiable, Codable {
   }
 }
 
-/// Local history and the processes that must survive dismissing a host manager.
+/// Persistent history and active terminals surviving dismissal of the host manager.
 @Observable public final class RemoteHostLaunchHistory {
-  /// Shared across the Mac app's server windows.
+  /// Shared history across the Mac app's server windows.
   public static let shared = RemoteHostLaunchHistory()
   private let defaults: UserDefaults
   private let key = "omnigent.remoteHostOperations.v1"
@@ -638,7 +629,7 @@ struct RemoteHostRecord: Identifiable, Codable {
   private(set) var terminals: [UUID: RemoteHostTerminal] = [:]
   private(set) var storageError: String?
 
-  /// Reads previously recorded operations from this preferences store.
+  /// Reads previously recorded operations from `defaults`.
   public init(defaults: UserDefaults = .standard) {
     self.defaults = defaults
     if let data = defaults.data(forKey: key) {
@@ -675,8 +666,8 @@ struct RemoteHostRecord: Identifiable, Codable {
       throw BusyInstance()
     }
     let record = RemoteHostRecord(
-      id: UUID(), serverKey: Self.serverKey(server), provider: provider.name,
-      name: name, operation: operation, date: .now)
+      id: UUID(), serverKey: Self.serverKey(server), provider: provider.name, name: name,
+      operation: operation, date: .now)
     records.insert(record, at: 0)
     save()
     do {
@@ -705,7 +696,6 @@ struct RemoteHostRecord: Identifiable, Codable {
     case .hostname(let value): records[index].hostname = value
     case .exited(let code):
       records[index].exitCode = code
-      // Ghostty must return from the callback before its last owner frees the surface.
       Task { @MainActor in self.end(id) }
     }
     save()
@@ -723,7 +713,6 @@ struct RemoteHostRecord: Identifiable, Codable {
   }
 
   private static func serverKey(_ server: URL) -> String {
-    // The complete endpoint distinguishes workspaces. Keep query values out of preferences.
     Data(SHA256.hash(data: Data(server.absoluteString.utf8))).base64EncodedString()
   }
 }

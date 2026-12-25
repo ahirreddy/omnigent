@@ -1,16 +1,16 @@
 public import Foundation
 
-/// Decodes an LZO1X page with the app's Rust codec, using the exact size in its header.
+/// Decodes an LZO1X page using the uncompressed byte count from its header.
 public typealias ParquetLZODecoder = @Sendable (Data, UInt64) -> Data?
 
-/// A binary data file read into tables (`workspace::SpreadsheetFormat`).
+/// Binary spreadsheet or columnar format parsed into preview tables.
 nonisolated public enum SpreadsheetFormat: Hashable, Sendable {
-  /// An Excel workbook (`.xlsx`): a table per visible sheet.
+  /// Excel workbook (`.xlsx`).
   case xlsx
-  /// A Parquet file: one table.
+  /// Apache Parquet file (`.parquet`).
   case parquet
 
-  /// The format of `path`, by its extension; `nil` for other files.
+  /// Returns the spreadsheet format inferred from `path`, if any.
   public static func of(path: String) -> Self? {
     let name = WorkspacePaths.name(of: path).lowercased()
     guard let dot = name.lastIndex(of: "."), dot > name.startIndex else { return nil }
@@ -21,29 +21,24 @@ nonisolated public enum SpreadsheetFormat: Hashable, Sendable {
     }
   }
 
-  /// What the file is, for the viewer's header and the table's summary.
-  public var title: String {
-    switch self {
-    case .xlsx: "Excel workbook"
-    case .parquet: "Parquet"
-    }
-  }
+  /// Display title for the viewer header and table summary.
+  public var title: String { self == .xlsx ? "Excel workbook" : "Parquet" }
 }
 
-/// A sheet's records before the core types and ranks them (web `tableFromRecords`'s input).
+/// Raw sheet records before column typing and ranking.
 nonisolated public struct SpreadsheetRecords: Hashable, Sendable {
-  /// The header, then the kept rows.
+  /// Header row followed by kept data rows.
   public var records: [[String]]
-  /// Data rows in the sheet, kept or not.
+  /// Total data row count in the sheet.
   public var totalRows: Int
-  /// Columns in the sheet's widest row, kept or not.
+  /// Total column count across the widest row.
   public var totalColumns: Int
-  /// What the table came from, for example `Parquet`.
+  /// Source format description (for example `Parquet`).
   public var description: String
-  /// The reader already cut text from the records.
+  /// Whether text was already truncated by the reader.
   public var textCut: Bool
 
-  /// Records.
+  /// Creates sheet records.
   public init(
     records: [[String]], totalRows: Int, totalColumns: Int, description: String,
     textCut: Bool = false
@@ -56,21 +51,21 @@ nonisolated public struct SpreadsheetRecords: Hashable, Sendable {
   }
 }
 
-/// Builds a table from a sheet's records: the app's core types and ranks the columns.
+/// Converts raw spreadsheet records into a typed `DataTablePreview`.
 public typealias SpreadsheetTableBuilder = @Sendable (SpreadsheetRecords) -> DataTablePreview?
 
-/// One sheet of a workbook, or a Parquet file's one table.
+/// Single workbook sheet or Parquet table entry.
 nonisolated public struct SpreadsheetSheet: Hashable, Sendable, Identifiable {
-  /// Its place in the workbook, from 0.
+  /// Zero-based sheet position.
   public var id: Int
-  /// Its name.
+  /// Sheet name.
   public var name: String
-  /// Its table; `nil` for an empty sheet or one that couldn't be read.
+  /// Parsed preview table, or `nil` when empty or unreadable.
   public var table: DataTablePreview?
-  /// Why it has no table, for example that it is too large to preview.
+  /// Failure explanation when `table` is unavailable.
   public var message: String?
 
-  /// A sheet.
+  /// Creates a sheet entry.
   public init(id: Int, name: String, table: DataTablePreview?, message: String? = nil) {
     self.id = id
     self.name = name
@@ -79,29 +74,27 @@ nonisolated public struct SpreadsheetSheet: Hashable, Sendable, Identifiable {
   }
 }
 
-/// What the viewer shows for an Excel workbook or a Parquet file.
+/// Preview payload for an Excel workbook or Parquet file.
 nonisolated public enum SpreadsheetPreview: Hashable, Sendable {
-  /// The sheets, in workbook order; a Parquet file has one.
+  /// Visible sheets in workbook order.
   case sheets([SpreadsheetSheet])
-  /// Why the file can't be read, offering Download.
+  /// Unreadable file explanation.
   case unreadable(String)
 }
 
 nonisolated struct SpreadsheetFailure: Error, Hashable {
   let message: String
-
   static let generic = Self(
     message: "This file couldn't be read. Download it to open it elsewhere.")
 }
 
-/// Reads Excel workbooks and Parquet files into tables, as the web's `SpreadsheetPreview` does.
+/// Reads Excel workbooks and Parquet files into `SpreadsheetPreview` tables.
 nonisolated public enum SpreadsheetReader {
-  /// The tables of a workbook or Parquet file the server returned.
+  /// Decodes `data` as `format` into preview sheets or an unreadable message.
   public static func read(
     _ data: Data, format: SpreadsheetFormat, truncated: Bool,
     decompressLZO: ParquetLZODecoder? = nil, makeTable: SpreadsheetTableBuilder
   ) -> SpreadsheetPreview {
-    // Both formats keep their index at the end of the file, which a partial read lacks.
     guard !truncated else {
       return .unreadable(
         "This file is larger than the preview limit, so it can't be read here. "
@@ -144,16 +137,12 @@ nonisolated enum SpreadsheetText {
   }
 
   private static func shortestDigits(_ value: Double) -> (String, Int) {
-    // Swift's description is the shortest form that reads back, as JavaScript's is.
     let text = "\(value)"
     let parts = text.split(separator: "e", maxSplits: 1)
-    let mantissa = parts.first.map(String.init) ?? text
-    let exponent = parts.count > 1 ? Int(parts[1]) ?? 0 : 0
-    let whole = mantissa.split(separator: ".", maxSplits: 1)
+    let whole = (parts.first.map(String.init) ?? text).split(separator: ".", maxSplits: 1)
     let integer = whole.first.map(String.init) ?? ""
-    let fraction = whole.count > 1 ? String(whole[1]) : ""
-    var digits = integer + fraction
-    var point = integer.count + exponent
+    var digits = integer + (whole.count > 1 ? String(whole[1]) : "")
+    var point = integer.count + (parts.count > 1 ? Int(parts[1]) ?? 0 : 0)
     while digits.hasPrefix("0"), digits.count > 1 {
       digits.removeFirst()
       point -= 1
@@ -180,7 +169,6 @@ nonisolated enum SpreadsheetText {
     guard digits.count > 15 else { return value }
     var kept = digits.utf8.prefix(15).map { Int($0) - 48 }
     var exponent = point
-    // Halves round up, carrying through nines.
     if digits.utf8.dropFirst(15).first.map({ Int($0) - 48 >= 5 }) == true {
       var index = kept.count - 1
       while index >= 0, kept[index] == 9 {
@@ -194,25 +182,20 @@ nonisolated enum SpreadsheetText {
         exponent += 1
       }
     }
-    let text = "\(value < 0 ? "-" : "")0.\(kept.map(String.init).joined())e\(exponent)"
-    return Double(text) ?? value
+    return Double("\(value < 0 ? "-" : "")0.\(kept.map(String.init).joined())e\(exponent)") ?? value
   }
 
   static func round(_ value: Double) -> Double { (value + 0.5).rounded(.down) }
 
   static func civil(_ millis: Int64) -> (date: String, time: TimeOfDay) {
     let days = millis >= 0 ? millis / dayMillis : -((-millis + dayMillis - 1) / dayMillis)
-    let rest = millis - days * dayMillis
     let civil = civilDate(days)
     let monthDay = "\(pad(civil.month, 2))-\(pad(civil.day, 2))"
-    let date: String
-    if (0...9999).contains(civil.year) {
-      date = "\(pad(civil.year, 4))-\(monthDay)"
-    } else {
-      // As `toISOString` writes years outside 0-9999.
-      date = "\(civil.year < 0 ? "-" : "+")\(pad(abs(civil.year), 6))-\(monthDay)"
-    }
-    return (date, TimeOfDay(millis: rest))
+    let date =
+      (0...9999).contains(civil.year)
+      ? "\(pad(civil.year, 4))-\(monthDay)"
+      : "\(civil.year < 0 ? "-" : "+")\(pad(abs(civil.year), 6))-\(monthDay)"
+    return (date, TimeOfDay(millis: millis - days * dayMillis))
   }
 
   struct TimeOfDay {
@@ -243,13 +226,7 @@ nonisolated enum SpreadsheetText {
     return String(result)
   }
 
-  struct CivilDate {
-    let year: Int64
-    let month: Int64
-    let day: Int64
-  }
-
-  private static func civilDate(_ days: Int64) -> CivilDate {
+  private static func civilDate(_ days: Int64) -> (year: Int64, month: Int64, day: Int64) {
     let shifted = days + 719_468
     let era = (shifted >= 0 ? shifted : shifted - 146_096) / 146_097
     let dayOfEra = shifted - era * 146_097
@@ -258,8 +235,7 @@ nonisolated enum SpreadsheetText {
     let monthIndex = (5 * dayOfYear + 2) / 153
     let day = dayOfYear - (153 * monthIndex + 2) / 5 + 1
     let month = monthIndex < 10 ? monthIndex + 3 : monthIndex - 9
-    let year = yearOfEra + era * 400 + (month <= 2 ? 1 : 0)
-    return CivilDate(year: year, month: month, day: day)
+    return (yearOfEra + era * 400 + (month <= 2 ? 1 : 0), month, day)
   }
 
   static func days(year: Int64, month: Int64, day: Int64) -> Int64 {
@@ -267,7 +243,6 @@ nonisolated enum SpreadsheetText {
     let era = (shiftedYear >= 0 ? shiftedYear : shiftedYear - 399) / 400
     let yearOfEra = shiftedYear - era * 400
     let dayOfYear = (153 * ((month + 9) % 12) + 2) / 5 + day - 1
-    let dayOfEra = yearOfEra * 365 + yearOfEra / 4 - yearOfEra / 100 + dayOfYear
-    return era * 146_097 + dayOfEra - 719_468
+    return era * 146_097 + yearOfEra * 365 + yearOfEra / 4 - yearOfEra / 100 + dayOfYear - 719_468
   }
 }

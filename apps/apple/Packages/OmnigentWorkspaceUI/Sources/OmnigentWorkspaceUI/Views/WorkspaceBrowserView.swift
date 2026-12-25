@@ -14,13 +14,11 @@ public struct WorkspaceBrowserView: WorkspaceScreen {
 
   /// Creates a workspace browser screen.
   public init(model: WorkspaceBrowserModel, actions: WorkspaceActions = .none) {
-    self.model = model
-    self.actions = actions
+    (self.model, self.actions) = (model, actions)
   }
 
   /// Creates the native browser.
   public func makeView() -> NativeView { makeBoundView(WorkspaceBrowserPane(frame: .zero)) }
-
   /// Updates an existing browser in place.
   public func update(_ view: NativeView, context: NativeViewContext?) {
     updateBoundView(view, as: WorkspaceBrowserPane.self, context: context) { $0.show(self) }
@@ -35,8 +33,7 @@ private final class WorkspaceBrowserPane: WorkspaceSurface {
   private var showsDocument = false
 
   func show(_ next: WorkspaceBrowserView) {
-    browser = next.model
-    showsDocument = next.model.document != nil
+    (browser, showsDocument) = (next.model, next.model.document != nil)
     panel.show(WorkspacePanel(model: next.model, actions: next.actions), context: context)
     document.show(WorkspaceDocumentView(model: next.model, actions: next.actions), context: context)
     updateBackButton(for: next.model)
@@ -77,7 +74,23 @@ private final class WorkspaceBrowserPane: WorkspaceSurface {
       return true
     }
   #else
+    private final class NavigationDelegate: NSObject, UINavigationControllerDelegate {
+      var onPopToRoot: (@MainActor () -> Void)?
+      weak var rootController: UIViewController?
+      func navigationController(
+        _ navigationController: UINavigationController,
+        didShow viewController: UIViewController, animated: Bool
+      ) {
+        if viewController === rootController,
+          navigationController.topViewController === rootController
+        {
+          onPopToRoot?()
+        }
+      }
+    }
+
     private var navigation: UINavigationController?
+    private let navigationDelegate = NavigationDelegate()
     private let panelController = UIViewController()
     private let documentController = UIViewController()
 
@@ -116,9 +129,15 @@ private final class WorkspaceBrowserPane: WorkspaceSurface {
         }
         panelController.title = "Workspace"
         let navigation = UINavigationController(rootViewController: panelController)
+        navigationDelegate.rootController = panelController
+        navigationDelegate.onPopToRoot = { [weak self] in
+          guard let self, showsDocument else { return }
+          showsDocument = false
+          browser?.close()
+        }
         self.navigation = navigation
-        attach(navigation)
-        navigation.delegate = self
+        attachChildController(navigation)
+        navigation.delegate = navigationDelegate
       }
       guard let navigation else { return }
       navigation.view.place(in: bounds)
@@ -132,7 +151,7 @@ private final class WorkspaceBrowserPane: WorkspaceSurface {
     private func removeNavigation() {
       guard let navigation else { return }
       navigation.delegate = nil
-      detach(navigation)
+      detachChildController(navigation)
       for page in [panel, document] {
         page.removeFromSuperview()
         page.translatesAutoresizingMaskIntoConstraints = true
@@ -142,22 +161,6 @@ private final class WorkspaceBrowserPane: WorkspaceSurface {
   #endif
 }
 
-#if os(iOS)
-  extension WorkspaceBrowserPane: UINavigationControllerDelegate {
-    func navigationController(
-      _ navigationController: UINavigationController,
-      didShow viewController: UIViewController, animated: Bool
-    ) {
-      if viewController === panelController,
-        navigationController.topViewController === panelController, showsDocument
-      {
-        showsDocument = false
-        browser?.close()
-      }
-    }
-  }
-#endif
-
 /// Inspector panel hosting the Files, Search, and Changes workspace tabs.
 public struct WorkspacePanel: WorkspaceScreen {
   fileprivate let model: WorkspaceBrowserModel
@@ -165,13 +168,11 @@ public struct WorkspacePanel: WorkspaceScreen {
 
   /// Creates a workspace panel screen.
   public init(model: WorkspaceBrowserModel, actions: WorkspaceActions = .none) {
-    self.model = model
-    self.actions = actions
+    (self.model, self.actions) = (model, actions)
   }
 
   /// Creates the native panel.
   public func makeView() -> NativeView { makeBoundView(WorkspacePanelPane(frame: .zero)) }
-
   /// Updates an existing panel in place.
   public func update(_ view: NativeView, context: NativeViewContext?) {
     updateBoundView(view, as: WorkspacePanelPane.self, context: context) { $0.show(self) }
@@ -186,9 +187,7 @@ private final class WorkspacePanelPane: WorkspaceSurface {
 
   override init(frame: CGRect) {
     super.init(frame: frame)
-    addSubview(tabs)
-    addSubview(divider)
-    addSubview(page)
+    addSubviews([tabs, divider, page])
     tabs.choose = { [weak self] index in self?.choose(WorkspaceTab.allCases[index]) }
   }
 
@@ -205,23 +204,33 @@ private final class WorkspacePanelPane: WorkspaceSurface {
     tabs.show(cases.map(\.title), selected: cases.firstIndex(of: model.tab) ?? 0)
     tabs.isEnabled = context.isEnabled
     tabs.setSegmentSymbols(cases.map(\.symbol))
-    let screen: any WorkspaceScreen
-    switch model.tab {
-    case .files:
-      screen = FileTreeView(model: model.tree, source: model.source, actions: next.actions)
-    case .search:
-      screen = ContentSearchPanel(model: model.search, source: model.source, actions: next.actions)
-      { match in
-        Task { await model.open(.file(path: match.path, line: match.line)) }
+    let screen: any WorkspaceScreen =
+      switch model.tab {
+      case .files: FileTreeView(model: model.tree, source: model.source, actions: next.actions)
+      case .search:
+        ContentSearchPanel(model: model.search, source: model.source, actions: next.actions) {
+          match in Task { await model.open(.file(path: match.path, line: match.line)) }
+        }
+      case .changes:
+        ChangedFilesList(model: model.changes, source: model.source, actions: next.actions) {
+          file in Task { await model.open(.diff(path: file.path)) }
+        }
       }
-    case .changes:
-      screen = ChangedFilesList(
-        model: model.changes, source: model.source, actions: next.actions
-      ) { file in
-        Task { await model.open(.diff(path: file.path)) }
-      }
-    }
     page.show(screen, context: context)
+  }
+
+  override var workspaceKeyBindings: [WorkspaceKeyBinding] {
+    guard context.isEnabled else { return [] }
+    return [
+      WorkspaceKeyBinding("f", shift: true, title: "Search File Contents", handleOnMac: true) {
+        [weak self] in self?.choose(.search)
+      }
+    ]
+      + WorkspaceTab.allCases.enumerated().map { index, tab in
+        WorkspaceKeyBinding(String(index + 1), option: true, title: tab.title, handleOnMac: true) {
+          [weak self] in self?.choose(tab)
+        }
+      }
   }
 
   override func placeContents() {
@@ -232,52 +241,6 @@ private final class WorkspacePanelPane: WorkspaceSurface {
     divider.place(x: 0, y: top, width: bounds.width, height: 1)
     page.place(x: 0, y: top + 1, width: bounds.width, height: bounds.height - top - 1)
   }
-
-  #if os(macOS)
-    override func performKeyEquivalent(with event: NSEvent) -> Bool {
-      guard context.isEnabled, !isHiddenOrHasHiddenAncestor,
-        let key = event.charactersIgnoringModifiers?.lowercased()
-      else { return super.performKeyEquivalent(with: event) }
-      let flags = event.modifierFlags.intersection([.control, .option, .command, .shift])
-      if flags == [.command, .shift], key == "f" {
-        choose(.search)
-        return true
-      }
-      if flags == [.command, .option], let index = Int(key),
-        WorkspaceTab.allCases.indices.contains(index - 1)
-      {
-        choose(WorkspaceTab.allCases[index - 1])
-        return true
-      }
-      return super.performKeyEquivalent(with: event)
-    }
-  #else
-    override var keyCommands: [UIKeyCommand] {
-      guard context.isEnabled else { return [] }
-      let search = UIKeyCommand(
-        input: "f", modifierFlags: [.command, .shift],
-        action: #selector(selectTab(_:)))
-      search.discoverabilityTitle = "Search File Contents"
-      return [search]
-        + WorkspaceTab.allCases.enumerated().map { index, tab in
-          let key = UIKeyCommand(
-            input: String(index + 1), modifierFlags: [.command, .alternate],
-            action: #selector(selectTab(_:)))
-          key.discoverabilityTitle = tab.title
-          return key
-        }
-    }
-
-    @objc private func selectTab(_ command: UIKeyCommand) {
-      if command.input == "f" {
-        choose(.search)
-      } else if let index = command.input.flatMap(Int.init),
-        WorkspaceTab.allCases.indices.contains(index - 1)
-      {
-        choose(WorkspaceTab.allCases[index - 1])
-      }
-    }
-  #endif
 }
 
 final class WorkspaceComparisonPicker: WorkspaceSurface {
@@ -285,13 +248,15 @@ final class WorkspaceComparisonPicker: WorkspaceSurface {
   private let reload = WorkspaceButton("Refresh Changes", symbol: "arrow.clockwise", iconOnly: true)
   private let popover = WorkspacePopover()
   private var model: ChangesModel?
+  var height: CGFloat {
+    max(platformValue(mac: 32, touch: 44), menuButton.intrinsicContentSize.height + 10)
+  }
 
   override init(frame: CGRect) {
     super.init(frame: frame)
     menuButton.identify("workspace.changes.comparison")
     menuButton.commands = { [weak self] in self?.commands() ?? [] }
-    addSubview(menuButton)
-    addSubview(reload)
+    addSubviews([menuButton, reload])
   }
 
   func show(_ model: ChangesModel, context: NativeViewContext) {
@@ -301,8 +266,7 @@ final class WorkspaceComparisonPicker: WorkspaceSurface {
     menuButton.show(
       model.choice.title, symbol: "arrow.triangle.branch",
       help: model.snapshot?.title ?? "Choose a Git comparison")
-    menuButton.isEnabled = context.isEnabled
-    reload.isEnabled = context.isEnabled
+    (menuButton.isEnabled, reload.isEnabled) = (context.isEnabled, context.isEnabled)
     reload.invoke = { Task { await model.reload() } }
   }
 
@@ -312,7 +276,7 @@ final class WorkspaceComparisonPicker: WorkspaceSurface {
       model.features.branchPoint
       ? [.automatic, .workingCopy, .branchPoint] : [.automatic, .workingCopy]
     var commands = presets.map { choice in
-      WorkspaceCommand(title: choice.title, selected: model.choice == choice) {
+      WorkspaceCommand(title: choice.title, isSelected: model.choice == choice) {
         Task { await model.choose(choice) }
       }
     }
@@ -340,10 +304,6 @@ final class WorkspaceComparisonPicker: WorkspaceSurface {
     if !visible { popover.close(animated: WorkspaceTheme.animates) }
   }
 
-  var height: CGFloat {
-    max(platformValue(mac: 32, touch: 44), menuButton.intrinsicContentSize.height + 10)
-  }
-
   override func placeContents() {
     let span = min(height, bounds.width / 3)
     let menu = max(0, min(menuButton.intrinsicContentSize.width + 12, bounds.width - span - 20))
@@ -369,13 +329,18 @@ final class RevisionForm: WorkspaceSurface {
   private var branches: [WorkspaceRevision] = []
   private var commits: [WorkspaceRevision] = []
   private var fetch: Task<Void, Never>?
+  private var trimmedBase: String { base.value.trimmingCharacters(in: .whitespacesAndNewlines) }
+  private var rowHeight: CGFloat {
+    max(platformValue(mac: 26, touch: 44), base.intrinsicContentSize.height)
+  }
+  var preferredSize: CGSize {
+    CGSize(width: 390, height: 104 + title.intrinsicContentSize.height + 3 * rowHeight)
+  }
 
   init(model: ChangesModel, close: @escaping () -> Void) {
-    self.model = model
-    self.close = close
+    (self.model, self.close) = (model, close)
     super.init(frame: .zero)
-    base.value = model.choice.base ?? ""
-    head.value = model.choice.head
+    (base.value, head.value) = (model.choice.base ?? "", model.choice.head)
     base.changed = { [weak self] _ in self?.validate() }
     cancel.invoke = { [weak self] in self?.close() }
     compare.invoke = { [weak self] in self?.choose() }
@@ -387,15 +352,10 @@ final class RevisionForm: WorkspaceSurface {
     headMenu.show("Choose head revision", symbol: "list.bullet", iconOnly: true)
     baseMenu.commands = { [weak self] in self?.commands(forHead: false) ?? [] }
     headMenu.commands = { [weak self] in self?.commands(forHead: true) ?? [] }
-    for child in [title, baseLabel, base, headLabel, head, issue, cancel, compare] as [NativeView] {
-      addSubview(child)
-    }
+    addSubviews([title, baseLabel, base, headLabel, head, issue, cancel, compare])
     validate()
   }
-
   @available(*, unavailable) required init?(coder: NSCoder) { nil }
-
-  private var trimmedBase: String { base.value.trimmingCharacters(in: .whitespacesAndNewlines) }
 
   private func validate() { compare.isEnabled = !trimmedBase.isEmpty }
 
@@ -454,14 +414,6 @@ final class RevisionForm: WorkspaceSurface {
     return items
   }
 
-  private var rowHeight: CGFloat {
-    max(platformValue(mac: 26, touch: 44), base.intrinsicContentSize.height)
-  }
-
-  var preferredSize: CGSize {
-    CGSize(width: 390, height: 104 + title.intrinsicContentSize.height + 3 * rowHeight)
-  }
-
   override func placeContents() {
     let width = max(0, bounds.width - 28)
     let row = rowHeight
@@ -515,8 +467,7 @@ final class WorkspaceListLoader {
     guard sandbox != next || self.model !== model else { return }
     let resumed = self.model === model && sandbox != nil && sandbox != .available
     task?.cancel()
-    self.model = model
-    sandbox = next
+    (self.model, sandbox) = (model, next)
     if next == .available {
       task = Task {
         guard !Task.isCancelled else { return }
@@ -526,29 +477,28 @@ final class WorkspaceListLoader {
   }
 
   func cancel() {
-    sandbox = nil
     task?.cancel()
-    task = nil
+    (sandbox, task) = (nil, nil)
   }
 }
 
 extension WorkspaceStatus {
   func sandbox(_ state: WorkspaceListSandbox) {
     switch state {
-    #if os(macOS)
-      case .starting:
+    case .starting:
+      if platformValue(mac: true, touch: false) {
         show("Starting sandbox…", detail: "Files will load when it’s back online.", inline: true)
-      case .asleep:
-        show(
-          "Sandbox is offline", symbol: "icloud.slash",
-          detail: "Send a message in the chat to start it again.", inline: true)
-    #else
-      case .starting: loading("Starting sandbox…")
-      case .asleep:
-        show(
-          "Sandbox Is Asleep", symbol: "powersleep",
-          detail: "Send a message in the chat to wake the sandbox.")
-    #endif
+      } else {
+        loading("Starting sandbox…")
+      }
+    case .asleep:
+      show(
+        platformValue(mac: "Sandbox is offline", touch: "Sandbox Is Asleep"),
+        symbol: platformValue(mac: "icloud.slash", touch: "powersleep"),
+        detail: platformValue(
+          mac: "Send a message in the chat to start it again.",
+          touch: "Send a message in the chat to wake the sandbox."),
+        inline: platformValue(mac: true, touch: false))
     case .available: break
     }
   }
@@ -567,24 +517,21 @@ class WorkspaceDocumentHeader: WorkspaceSurface {
     title.font = .preferredFont(forTextStyle: .headline)
     path.setLineLimit(1, lineBreakMode: .byTruncatingHead)
     controls.trailing = true
-    for child in [symbol, title, path, controls] as [NativeView] { addSubview(child) }
+    addSubviews([symbol, title, path, controls])
   }
 
   func configure(
-    symbol: String, name: String, path: String, subtitle: NativeView? = nil,
-    actions: [NativeView], context: NativeViewContext
+    symbol: String, name: String, path: String, subtitle: NativeView? = nil, actions: [NativeView],
+    context: NativeViewContext
   ) {
     use(context)
     self.symbol.show(symbol: symbol)
     title.value = name
     title.align(rtl ? .right : .left)
-    self.path.text = path
-    self.path.alignment = rtl ? .right : .left
+    (self.path.text, self.path.alignment) = (path, rtl ? .right : .left)
     if self.subtitle !== subtitle {
-      self.subtitle?.removeFromSuperview()
-      self.subtitle = subtitle
       self.path.isHidden = subtitle != nil
-      if let subtitle { addSubview(subtitle) }
+      installChild(&self.subtitle, subtitle)
     }
     controls.use(context)
     controls.show(actions)
@@ -595,14 +542,13 @@ class WorkspaceDocumentHeader: WorkspaceSurface {
   func arrange(width: CGFloat, place: Bool) -> CGFloat {
     let available = max(0, width - 24)
     let titleSize = title.intrinsicContentSize
-    let pathSize = path.preferredSize(in: .init(width: 10_000, height: 1_000))
-    let detail = subtitle?.intrinsicContentSize ?? pathSize
+    let detail =
+      subtitle?.intrinsicContentSize ?? path.preferredSize(in: .init(width: 10_000, height: 1_000))
     let titleHeight = ceil(titleSize.height)
     let height = titleHeight + 1 + ceil(detail.height)
-    let natural = 24 + ceil(max(titleSize.width, detail.width))
     let strip = min(available, controls.preferredWidth)
     let buttons = controls.height(for: strip)
-    let inline = natural + 16 + strip <= available
+    let inline = 24 + ceil(max(titleSize.width, detail.width)) + 16 + strip <= available
     let textWidth = max(0, available - 24 - (inline ? strip + 16 : 0))
     let combined = inline ? max(buttons, height) : height + 6 + buttons
     if place {
@@ -627,8 +573,7 @@ final class FileHeader: WorkspaceDocumentHeader {
   private lazy var crumbs = WorkspaceFileBreadcrumbs(frame: .zero)
   private let modeControl = WorkspaceSegments(label: "View", id: "workspace.viewer.mode")
   private let comments = WorkspaceButton(
-    "Comments", symbol: "text.bubble",
-    id: "workspace.review.comments")
+    "Comments", symbol: "text.bubble", id: "workspace.review.comments")
   private let menuButton = WorkspaceMenuButton()
   private let details = WorkspaceLabel(style: .caption, secondary: true, lines: 1)
   private var modes: [FileViewMode] = []
@@ -641,8 +586,7 @@ final class FileHeader: WorkspaceDocumentHeader {
     super.init(frame: frame)
     comments.invoke = { [weak self] in self?.toggle?() }
     modeControl.choose = { [weak self] index in
-      guard let self, self.modes.indices.contains(index) else { return }
-      self.choose?(self.modes[index])
+      if let self, modes.indices.contains(index) { choose?(modes[index]) }
     }
     menuButton.show("File actions", symbol: "ellipsis.circle", iconOnly: true)
     menuButton.commands = { [weak self] in self?.commands() ?? [] }
@@ -651,8 +595,8 @@ final class FileHeader: WorkspaceDocumentHeader {
   }
 
   func show(
-    _ next: FileViewerView, mode: FileViewMode, commentsVisible: Bool,
-    table: Bool, context: NativeViewContext
+    _ next: FileViewerView, mode: FileViewMode, commentsVisible: Bool, table: Bool,
+    context: NativeViewContext
   ) {
     let path = next.file.path
     let name = WorkspacePaths.name(of: path)
@@ -663,7 +607,11 @@ final class FileHeader: WorkspaceDocumentHeader {
     if let review = next.review, next.file.takesComments, !table,
       review.canComment || !review.comments.isEmpty
     {
-      showComments(count: review.openComments.count, visible: commentsVisible)
+      let count = review.openComments.count
+      comments.rename(count > 0 ? String(count) : "Comments")
+      comments.toggle(commentsVisible)
+      comments.identify("workspace.review.comments", label: "Comments, \(count) open")
+      comments.setHelp(commentsVisible ? "Hide comments" : "Show comments")
       comments.isEnabled = context.isEnabled
       buttons.append(comments)
     }
@@ -692,13 +640,6 @@ final class FileHeader: WorkspaceDocumentHeader {
     modeControl.show(modes.map(\.title), selected: modes.firstIndex(of: mode) ?? 0)
   }
 
-  private func showComments(count: Int, visible: Bool) {
-    comments.rename(count > 0 ? String(count) : "Comments")
-    comments.toggle(visible)
-    comments.identify("workspace.review.comments", label: "Comments, \(count) open")
-    comments.setHelp(visible ? "Hide comments" : "Show comments")
-  }
-
   override func attached(_ visible: Bool) {
     self.visible = visible
     loadLink()
@@ -706,8 +647,7 @@ final class FileHeader: WorkspaceDocumentHeader {
 
   private func loadLink() {
     lookup?.cancel()
-    lookup = nil
-    link = nil
+    (lookup, link) = (nil, nil)
     guard visible, let pathMenu else { return }
     lookup = Task { [weak self] in
       let link = await pathMenu.source.repositoryLink(for: pathMenu.path)
@@ -717,14 +657,14 @@ final class FileHeader: WorkspaceDocumentHeader {
 
   private func commands() -> [WorkspaceCommand] {
     var items = pathMenu?.menuItems ?? []
-    let title = "Open in GitHub"
-    let symbol = "arrow.up.right.square"
+    let (title, symbol) = ("Open in GitHub", "arrow.up.right.square")
     switch link {
     case .available(let url):
       items.append(
         WorkspaceCommand(title: title, symbol: symbol) { [open = context.openURL] in open(url) })
     case .unavailable(let reason):
-      items.append(WorkspaceCommand(title: title, symbol: symbol, enabled: false, help: reason) {})
+      items.append(
+        WorkspaceCommand(title: title, symbol: symbol, isEnabled: false, help: reason) {})
     case nil: break
     }
     return items

@@ -6,7 +6,6 @@ import OmnigentPlatform
   import UIKit
 #endif
 
-/// A board starts fitted. A user pan or zoom keeps a separate viewport for that board.
 final class CanvasBoardSurface: NativeLayoutView {
   private struct Viewport {
     let zoom: CGFloat
@@ -37,11 +36,7 @@ final class CanvasBoardSurface: NativeLayoutView {
   override init(frame: CGRect) {
     super.init(frame: frame)
     scroll.board = self
-    addSubview(grid)
-    addSubview(scroll)
-    addSubview(empty)
-    addSubview(controls)
-    addSubview(create)
+    for child in [grid, scroll, empty, controls, create] as [NativeView] { addSubview(child) }
     identify("canvas")
   }
 
@@ -62,8 +57,7 @@ final class CanvasBoardSurface: NativeLayoutView {
     empty.isHidden = !state.cards.isEmpty
     if !empty.isHidden {
       empty.content = contentLabel(
-        state.emptyTitle, font: context.font(.headline),
-        color: .secondaryText
+        state.emptyTitle, font: context.font(.headline), color: .secondaryText
       ).named("canvas-empty")
     }
     if refreshControls { setupActions() }
@@ -95,7 +89,6 @@ final class CanvasBoardSurface: NativeLayoutView {
     let scaled = CGSize(width: geometry.size.width * zoom, height: geometry.size.height * zoom)
     margin = CGPoint(
       x: max(0, (size.width - scaled.width) / 2), y: max(0, (size.height - scaled.height) / 2))
-    // The store clamps positions to this extent. Protect native backing stores from corrupt input.
     let limit =
       (CGFloat(CanvasGeometry.maxCoordinate) * 2 + CanvasGeometry.cardWidth
         + CanvasGeometry.margin * 2) * CanvasGeometry.maxZoom
@@ -117,8 +110,8 @@ final class CanvasBoardSurface: NativeLayoutView {
   private var report: CanvasScroll {
     let visible = scroll.visible
     return CanvasScroll(
-      offset: visible.origin, content: scroll.canvas.frame.size,
-      container: visible.size, visible: visible)
+      offset: visible.origin, content: scroll.canvas.frame.size, container: visible.size,
+      visible: visible)
   }
 
   func didScroll() {
@@ -163,11 +156,12 @@ final class CanvasBoardSurface: NativeLayoutView {
   private func position(_ view: CanvasCardView, card: CanvasCard) {
     let delta = card.id == dragging ? dragOffset : .zero
     let base = geometry.offset(of: card)
-    let frame = CGRect(
-      x: margin.x + (base.width + delta.width) * zoom,
-      y: margin.y + (base.height + delta.height) * zoom,
-      width: CanvasGeometry.cardWidth * zoom, height: CanvasGeometry.cardHeight * zoom)
-    view.position(at: frame, zoom: zoom)
+    view.position(
+      at: CGRect(
+        x: margin.x + (base.width + delta.width) * zoom,
+        y: margin.y + (base.height + delta.height) * zoom,
+        width: CanvasGeometry.cardWidth * zoom, height: CanvasGeometry.cardHeight * zoom),
+      zoom: zoom)
   }
 
   func select(_ id: String) {
@@ -189,25 +183,16 @@ final class CanvasBoardSurface: NativeLayoutView {
       dragging = card.id
       dragOffset = CanvasGeometry.snappedOffset(left: card.left, top: card.top, by: movement)
       position(view, card: card)
-      setZPosition(1, on: view)
+      view.setLayerZPosition(1)
     }
   }
 
   func cancelDrag() {
-    if let dragging, let view = cards[dragging], let card = view.card {
-      self.dragging = nil
-      dragOffset = .zero
-      position(view, card: card)
-      setZPosition(0, on: view)
-    }
-  }
-
-  private func setZPosition(_ value: CGFloat, on view: NativeView) {
-    #if os(macOS)
-      view.layer?.zPosition = value
-    #else
-      view.layer.zPosition = value
-    #endif
+    guard let dragging, let view = cards[dragging], let card = view.card else { return }
+    self.dragging = nil
+    dragOffset = .zero
+    position(view, card: card)
+    view.setLayerZPosition(0)
   }
 
   func magnify(by factor: CGFloat) {
@@ -226,30 +211,23 @@ final class CanvasBoardSurface: NativeLayoutView {
     requestLayout()
   }
 
-}
-
-extension CanvasBoardSurface {
   private func layoutControls(in rect: CGRect) {
     let rtl = context.isRightToLeft
     let area = ContentInsets(Theme.Spacing.medium).inset(rect, rtl: rtl)
     let size = controls.contentSizeThatFits(width: area.width, height: area.height)
     controls.place(
-      in: CGRect(
-        x: rtl ? area.maxX - size.width : area.minX, y: area.maxY - size.height,
-        width: size.width, height: size.height))
+      x: rtl ? area.maxX - size.width : area.minX, y: area.maxY - size.height,
+      width: size.width, height: size.height)
     let corner = ContentInsets(Theme.Spacing.large).inset(rect, rtl: rtl)
     if !create.isHidden {
       create.place(
-        in: CGRect(
-          x: rtl ? corner.minX : corner.maxX - 40,
-          y: corner.maxY - 40, width: 40, height: 40))
+        x: rtl ? corner.minX : corner.maxX - 40, y: corner.maxY - 40, width: 40, height: 40)
     }
     if !empty.isHidden {
       let label = empty.contentSizeThatFits(width: area.width)
       empty.place(
-        in: CGRect(
-          x: area.midX - label.width / 2, y: area.midY - label.height / 2,
-          width: label.width, height: label.height))
+        x: area.midX - label.width / 2, y: area.midY - label.height / 2,
+        width: label.width, height: label.height)
     }
   }
 
@@ -258,14 +236,7 @@ extension CanvasBoardSurface {
     func add(_ title: String, symbol: String, action: @escaping @MainActor () -> Void) {
       let button = ContentAction(title, symbol: symbol, iconOnly: true, in: context, action: action)
       button.identify("canvas-\(title.lowercased().replacingOccurrences(of: " ", with: "-"))")
-      #if os(macOS)
-        button.isBordered = true
-        button.bezelStyle = .regularSquare
-        stack.append(SizedContent(button, width: 30, height: 28))
-      #else
-        button.configuration?.background.backgroundColor = .secondarySystemBackground
-        stack.append(SizedContent(button, width: 40, height: 40))
-      #endif
+      stack.append(wrapControlButton(button))
     }
     add("Zoom in", symbol: "plus.magnifyingglass") { [weak self] in
       self?.magnify(by: CanvasGeometry.zoomStep)
@@ -283,40 +254,66 @@ extension CanvasBoardSurface {
     controls.content = stack
     create.isHidden = actions.newSession == nil
     if !create.isHidden {
-      let button = ContentAction(
-        "New session", symbol: "plus", iconOnly: true, in: context
-      ) { [weak self] in
-        self?.actions.newSession?()
+      let button = ContentAction("New session", symbol: "plus", iconOnly: true, in: context) {
+        [weak self] in self?.actions.newSession?()
       }
       button.identify("canvas-new-session")
-      #if os(macOS)
-        button.isBordered = true
-        button.bezelStyle = .circular
-        button.bezelColor = context.controlAccent
-        button.controlSize = .large
-      #else
-        button.configuration?.cornerStyle = .capsule
-        button.configuration?.background.backgroundColor = context.controlAccent
-        button.configuration?.baseForegroundColor = .white
-      #endif
+      styleCreateButton(button)
       create.content = button
     }
   }
+
+  #if os(macOS)
+    private func wrapControlButton(_ button: ContentAction) -> NativeView {
+      button.isBordered = true
+      button.bezelStyle = .regularSquare
+      return SizedContent(button, width: 30, height: 28)
+    }
+
+    private func styleCreateButton(_ button: ContentAction) {
+      button.isBordered = true
+      button.bezelStyle = .circular
+      button.bezelColor = context.controlAccent
+      button.controlSize = .large
+    }
+  #else
+    private func wrapControlButton(_ button: ContentAction) -> NativeView {
+      button.configuration?.background.backgroundColor = .secondarySystemBackground
+      return SizedContent(button, width: 40, height: 40)
+    }
+
+    private func styleCreateButton(_ button: ContentAction) {
+      button.configuration?.cornerStyle = .capsule
+      button.configuration?.background.backgroundColor = context.controlAccent
+      button.configuration?.baseForegroundColor = .white
+    }
+  #endif
 }
 
-/// Scroll in screen coordinates. Scale individual visible cards, including when the full
-/// board is too large to allocate a single layer or backing image for it.
 final class CanvasScrollView: NativeScrollView {
   weak var board: CanvasBoardSurface?
   let canvas = CanvasDocument(frame: .zero)
-  #if os(iOS)
-    private weak var moving: CanvasCardView?
-    private let drag = UIPanGestureRecognizer()
-  #endif
 
   override init(frame: CGRect) {
     super.init(frame: frame)
-    #if os(macOS)
+    installPlatformScroll()
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { nil }
+
+  func go(to point: CGPoint) {
+    let next = CGPoint(
+      x: min(max(0, canvas.frame.width - visible.width), max(0, point.x)),
+      y: min(max(0, canvas.frame.height - visible.height), max(0, point.y)))
+    guard next != visible.origin else { return }
+    scrollToOrigin(next)
+  }
+
+  #if os(macOS)
+    var visible: CGRect { contentView.bounds }
+
+    private func installPlatformScroll() {
       drawsBackground = false
       hasHorizontalScroller = true
       hasVerticalScroller = true
@@ -324,52 +321,15 @@ final class CanvasScrollView: NativeScrollView {
       scrollerStyle = .overlay
       documentView = canvas
       canvas.scroll = self
-    #else
-      contentInsetAdjustmentBehavior = .never
-      delegate = self
-      addSubview(canvas)
-      let pinch = UIPinchGestureRecognizer(target: self, action: #selector(pinched))
-      addGestureRecognizer(pinch)
-      drag.maximumNumberOfTouches = 1
-      drag.addTarget(self, action: #selector(dragged))
-      drag.delegate = self
-      addGestureRecognizer(drag)
-      panGestureRecognizer.require(toFail: drag)
-    #endif
-  }
+    }
 
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
+    func resize(_ size: CGSize) { canvas.place(in: CGRect(origin: .zero, size: size)) }
 
-  var visible: CGRect {
-    #if os(macOS)
-      contentView.bounds
-    #else
-      bounds
-    #endif
-  }
-
-  func resize(_ size: CGSize) {
-    canvas.place(in: CGRect(origin: .zero, size: size))
-    #if os(iOS)
-      if contentSize != size { contentSize = size }
-    #endif
-  }
-
-  func go(to point: CGPoint) {
-    let horizontal = min(max(0, canvas.frame.width - visible.width), max(0, point.x))
-    let vertical = min(max(0, canvas.frame.height - visible.height), max(0, point.y))
-    let next = CGPoint(x: horizontal, y: vertical)
-    guard next != visible.origin else { return }
-    #if os(macOS)
+    private func scrollToOrigin(_ next: CGPoint) {
       contentView.scroll(to: next)
       reflectScrolledClipView(contentView)
-    #else
-      contentOffset = next
-    #endif
-  }
+    }
 
-  #if os(macOS)
     override func reflectScrolledClipView(_ clipView: NSClipView) {
       super.reflectScrolledClipView(clipView)
       board?.didScroll()
@@ -379,6 +339,29 @@ final class CanvasScrollView: NativeScrollView {
       if event.magnification != 0 { board?.magnify(by: 1 + event.magnification) }
     }
   #else
+    private weak var moving: CanvasCardView?
+    private let drag = UIPanGestureRecognizer()
+    var visible: CGRect { bounds }
+
+    private func installPlatformScroll() {
+      contentInsetAdjustmentBehavior = .never
+      delegate = self
+      addSubview(canvas)
+      addGestureRecognizer(UIPinchGestureRecognizer(target: self, action: #selector(pinched)))
+      drag.maximumNumberOfTouches = 1
+      drag.addTarget(self, action: #selector(dragged))
+      drag.delegate = self
+      addGestureRecognizer(drag)
+      panGestureRecognizer.require(toFail: drag)
+    }
+
+    func resize(_ size: CGSize) {
+      canvas.place(in: CGRect(origin: .zero, size: size))
+      if contentSize != size { contentSize = size }
+    }
+
+    private func scrollToOrigin(_ next: CGPoint) { contentOffset = next }
+
     @objc private func pinched(_ recognizer: UIPinchGestureRecognizer) {
       guard recognizer.state == .changed else { return }
       board?.magnify(by: recognizer.scale)
@@ -422,13 +405,11 @@ final class CanvasScrollView: NativeScrollView {
   }
 #endif
 
-final class CanvasDocument: NativeView {
+final class CanvasDocument: NativeLayoutView {
   #if os(macOS)
     weak var scroll: CanvasScrollView?
     private var start: CGPoint?
     private var origin = CGPoint.zero
-
-    override var isFlipped: Bool { true }
 
     override func mouseDown(with event: NSEvent) {
       start = event.locationInWindow
@@ -447,8 +428,7 @@ final class CanvasDocument: NativeView {
   #endif
 }
 
-/// Only paint dots intersecting the viewport. The lattice follows the board's snap grid.
-final class CanvasDotGrid: NativeView {
+final class CanvasDotGrid: NativeLayoutView {
   private let dots = CAShapeLayer()
   private var drawn: Grid?
 
@@ -464,8 +444,8 @@ final class CanvasDotGrid: NativeView {
         for row in 0..<rows {
           result.addEllipse(
             in: CGRect(
-              x: CGFloat(column) * distance - zoom,
-              y: CGFloat(row) * distance - zoom, width: 2 * zoom, height: 2 * zoom))
+              x: CGFloat(column) * distance - zoom, y: CGFloat(row) * distance - zoom,
+              width: 2 * zoom, height: 2 * zoom))
         }
       }
       return result
@@ -474,19 +454,9 @@ final class CanvasDotGrid: NativeView {
 
   override init(frame: CGRect) {
     super.init(frame: frame)
-    #if os(macOS)
-      wantsLayer = true
-      layer?.addSublayer(dots)
-      layer?.masksToBounds = true
-    #else
-      isUserInteractionEnabled = false
-      layer.addSublayer(dots)
-      clipsToBounds = true
-    #endif
+    hitTestBehavior = .ignoreAll
+    addSublayer(dots, masksToBounds: true)
   }
-
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
 
   func draw(_ geometry: CanvasGeometry, zoom: CGFloat, offset: CGPoint, empty: Bool) {
     guard !empty, let lattice = CanvasGeometry.dotLattice(in: geometry.size) else {
@@ -509,10 +479,11 @@ final class CanvasDotGrid: NativeView {
     let grid = Grid(columns: columns.count, rows: rows.count, zoom: zoom)
     CATransaction.begin()
     CATransaction.setDisableActions(true)
-    let start = CGPoint(
-      x: left + CGFloat(columns.lowerBound) * distance,
-      y: top + CGFloat(rows.lowerBound) * distance)
-    dots.frame = CGRect(origin: start, size: bounds.size)
+    dots.frame = CGRect(
+      origin: CGPoint(
+        x: left + CGFloat(columns.lowerBound) * distance,
+        y: top + CGFloat(rows.lowerBound) * distance),
+      size: bounds.size)
     dots.fillColor = NativeColor.secondaryText.withAlphaComponent(0.3).cgColor
     if drawn != grid {
       drawn = grid
@@ -520,9 +491,4 @@ final class CanvasDotGrid: NativeView {
     }
     CATransaction.commit()
   }
-
-  #if os(macOS)
-    override var isFlipped: Bool { true }
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
-  #endif
 }

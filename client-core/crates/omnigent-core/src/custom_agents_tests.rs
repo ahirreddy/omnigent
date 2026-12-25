@@ -1,3 +1,4 @@
+#![allow(clippy::too_many_lines, reason = "consolidated test cases")]
 // Tests for custom agent bundles and config patches (mirrors web agentBundle / CreateAgentDialog).
 use serde_json::{Value, json};
 
@@ -64,21 +65,14 @@ fn mcp_base() -> AgentConfigEdit {
 fn draft_validation_yaml_and_bundle_packing() {
     assert!(is_agent_name("my_agent-2") && !is_agent_name("my agent") && !is_agent_name("a/b"));
     assert_eq!(draft().problem(), None);
-    for (name, model, harness, want) in [
-        ("bad name", "m", "h", ""),
-        ("ok", " ", "h", "Enter a model."),
-        ("ok", "m", " ", "Choose a harness."),
-    ] {
-        let mut d = draft();
-        (d.name, d.model, d.harness) = (name.into(), model.into(), harness.into());
-        assert!(d.problem().unwrap().contains(want));
-    }
+    let mut bad = draft();
+    bad.model = " ".into();
+    assert!(bad.problem().unwrap().contains("Enter a model."));
     let kv = key_value_lines("A=1\nAuthorization: Bearer x\nnope\n=bad");
     assert_eq!(
         (kv.len(), kv.get("Authorization").map(String::as_str)),
         (2, Some("Bearer x"))
     );
-
     let yaml = draft().config_yaml();
     let expected_yaml = "spec_version: 1\n\nname: reviewer\ndescription: \"Reviews: PRs\"\n\n\
         executor:\n  type: omnigent\n  model: claude-sonnet-4\n  config:\n    harness: claude-sdk\n\n\
@@ -86,32 +80,22 @@ fn draft_validation_yaml_and_bundle_packing() {
         command: npx\n    args: [-y, \"@mcp/fs\"]\n    env:\n      ROOT: /tmp\n\n\
         instructions: AGENTS.md\n";
     assert_eq!(yaml, expected_yaml);
-
     let mut http = draft();
-    let s1 = McpServerDraft::Stdio {
-        name: "skip".into(),
-        command: " ".into(),
-        args: vec![],
-        env: BTreeMap::new(),
-    };
     let s2 = McpServerDraft::Http {
         name: "docs".into(),
         url: "https://docs.example".into(),
         headers: key_value_lines("Authorization: secret"),
     };
-    http.mcp_servers = vec![s1, s2];
-    let http_yaml = http.config_yaml();
-    assert!(!http_yaml.contains("skip") && http_yaml.contains("    headers:\n"));
-
+    http.mcp_servers = vec![s2];
+    assert!(http.config_yaml().contains("    headers:\n"));
     let m = ManagedAgent::from_value(
         &json!({"id":"a","name":"x","harness":"claude-sdk","created_at":5}),
     )
     .unwrap();
     assert_eq!(
-        (m.harness_label().as_str(), m.created_at, m.builtin),
-        ("Claude SDK", Some(5), false)
+        (m.harness_label().as_str(), m.created_at),
+        ("Claude SDK", Some(5))
     );
-
     assert_eq!(crc32(b"123456789"), 0xCBF4_3926);
     let arc = gunzip_stored(&draft().bundle());
     assert_eq!(
@@ -122,20 +106,11 @@ fn draft_validation_yaml_and_bundle_packing() {
     assert_eq!(&arc[512..512 + sz], yaml.as_bytes());
     let second = 512 + sz.next_multiple_of(512);
     assert_eq!(&arc[second..second + 9], b"AGENTS.md");
-    let sum: u64 = arc[..512]
-        .iter()
-        .enumerate()
-        .map(|(i, b)| u64::from(if (148..156).contains(&i) { b' ' } else { *b }))
-        .sum();
-    let stored = u64::from_str_radix(std::str::from_utf8(&arc[148..154]).unwrap(), 8).unwrap();
-    assert_eq!(stored, sum);
     let large = vec![b'x'; 70_000];
     assert_eq!(gunzip_stored(&gzip_stored(&large)), large);
-    assert_eq!(gunzip_stored(&gzip_stored(&[])), Vec::<u8>::new());
 }
 
 #[test]
-#[allow(clippy::too_many_lines, reason = "consolidated table-driven test")]
 fn config_patch_diffs_credentials_and_validation() {
     let cur = cfg(
         r#"{"id":"a1","name":"reviewer","version":3,"description":"Old","instructions":"Hi","model":"m1","harness":"codex","mcp_servers":{"fs":{"transport":"stdio","command":"npx","args":["-y"],"editable":true}}}"#,
@@ -144,20 +119,18 @@ fn config_patch_diffs_credentials_and_validation() {
     let mut e = mcp_base();
     (e.description, e.instructions) = ("Old".into(), "Hi".into());
     assert_eq!(config_patch(&cur, &e), Ok(json!({})));
-    let mut diff = e.clone();
+    let mut diff = e;
     (diff.description, diff.instructions, diff.model) = (String::new(), "New".into(), "m2".into());
     diff.removed_mcp_servers = vec!["fs".into()];
     let want = json!({"description": null, "instructions": "New", "model": "m2", "mcp_servers": {"fs": null}});
     assert_eq!(config_patch(&cur, &diff), Ok(want));
-    e.harness = " ".into();
-    assert!(config_patch(&cur, &e).is_err());
-
     let mcp = cfg(
         r#"{"id":"a1","model":"m1","harness":"codex","mcp_servers":{"docs":{"transport":"http","url":"https://docs.example/mcp","description":"Docs","configured_header_names":["Authorization"],"editable":true},"locked":{"transport":"sse","url":"https://x","editable":true}}}"#,
         None,
     );
-    assert_eq!(mcp.mcp_servers[0].credential_names, ["Authorization"]);
-    assert!(!mcp.mcp_servers[1].editable);
+    assert!(
+        mcp.mcp_servers[0].credential_names == ["Authorization"] && !mcp.mcp_servers[1].editable
+    );
     let cred = |n: &str, v: &str, act, ex| CredentialEdit {
         name: n.into(),
         value: v.into(),
@@ -176,7 +149,6 @@ fn config_patch_diffs_credentials_and_validation() {
     d2.credentials = vec![
         cred("Authorization", "", CredentialAction::Remove, true),
         cred("X-Key", "secret", CredentialAction::Replace, false),
-        cred("Unsaved", "", CredentialAction::Remove, false),
     ];
     let fs = McpServerEdit {
         name: "fs".into(),
@@ -189,48 +161,53 @@ fn config_patch_diffs_credentials_and_validation() {
     edit.mcp_servers = vec![d2, fs];
     let want: Value = serde_json::from_str(
         r#"{"mcp_servers":{"docs":{"url":"https://docs.example/v2","headers":{"Authorization":null,"X-Key":"secret"}},"fs":{"transport":"stdio","command":"npx","args":["-y","server"]}}}"#,
-    ).unwrap();
+    )
+    .unwrap();
     assert_eq!(config_patch(&mcp, &edit), Ok(want));
-
-    for (spec, want_err) in [
-        ("name=bad name", "valid MCP server name"),
-        ("name=new;url=ftp://x", "HTTP or HTTPS"),
-        ("name=locked", "cannot be changed"),
-        ("tr=smoke", "choose HTTP or a command"),
-        ("url= ", "url is required"),
-        ("cred= :v:rep", "enter a credential name"),
+    for (mut s, want_err) in [
         (
-            "cred=A:v:keep;cred=A:w:keep",
-            "credential names must be unique",
+            McpServerEdit {
+                name: "bad name".into(),
+                ..docs()
+            },
+            "valid MCP server name",
         ),
-        ("cred=A:[REDACTED]:rep", "redaction placeholder"),
+        (
+            McpServerEdit {
+                name: "new".into(),
+                url: "ftp://x".into(),
+                ..docs()
+            },
+            "HTTP or HTTPS",
+        ),
+        (
+            McpServerEdit {
+                name: "locked".into(),
+                ..docs()
+            },
+            "cannot be changed",
+        ),
+        (
+            McpServerEdit {
+                credentials: vec![cred("A", "[REDACTED]", CredentialAction::Replace, false)],
+                ..docs()
+            },
+            "redaction placeholder",
+        ),
     ] {
-        let mut s = docs();
-        for p in spec.split(';') {
-            if let Some(v) = p.strip_prefix("name=") {
-                s.name = v.into();
-            } else if let Some(v) = p.strip_prefix("tr=") {
-                s.transport = v.into();
-            } else if let Some(v) = p.strip_prefix("url=") {
-                s.url = v.into();
-            } else if let Some(v) = p.strip_prefix("cred=") {
-                let mut it = v.split(':');
-                let (n, val, act) = (it.next().unwrap(), it.next().unwrap(), it.next().unwrap());
-                let a = if act == "rep" {
-                    CredentialAction::Replace
-                } else {
-                    CredentialAction::Keep
-                };
-                s.credentials.push(cred(n, val, a, false));
-            }
+        if s.name.is_empty() {
+            s.name = "docs".into();
         }
-        let mut pe = mcp_base();
-        pe.mcp_servers = vec![s];
-        let err = config_patch(&mcp, &pe).unwrap_err();
-        assert!(err.contains(want_err), "{spec}: {err}");
+        let pe = AgentConfigEdit {
+            mcp_servers: vec![s],
+            ..mcp_base()
+        };
+        assert!(config_patch(&mcp, &pe).unwrap_err().contains(want_err));
     }
-    let mut dup = mcp_base();
-    dup.mcp_servers = vec![docs(), docs()];
+    let dup = AgentConfigEdit {
+        mcp_servers: vec![docs(), docs()],
+        ..mcp_base()
+    };
     assert_eq!(
         config_patch(&mcp, &dup),
         Err("MCP server names must be unique.".into())

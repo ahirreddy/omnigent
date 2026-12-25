@@ -11,7 +11,6 @@ import OmnigentPlatform
 #endif
 
 extension TranscriptTableRow {
-  /// Ordinary single tool cards share the same native header whether live or reopened.
   nonisolated var toolMember: TranscriptToolMember? {
     guard case .segment(let segment) = content else { return nil }
     let entry: ToolEntry
@@ -22,12 +21,10 @@ extension TranscriptTableRow {
     }
     return TranscriptToolMember(entry)
   }
-
   nonisolated var toolExecution: ToolEntry? {
     guard case .execution(let entry) = toolMember else { return nil }
     return entry
   }
-
   nonisolated var nativeToolKind: TranscriptTableCellKind? {
     if toolGroup != nil { return .toolSummary }
     switch toolMember {
@@ -43,7 +40,6 @@ nonisolated enum TranscriptToolMember {
   case execution(ToolEntry)
   case outbound(ToolEntry, OutboundSessionMessage)
   case routing(ToolEntry, Activity)
-
   init(_ entry: ToolEntry) {
     switch entry.specializedCard {
     case nil: self = .execution(entry)
@@ -51,13 +47,11 @@ nonisolated enum TranscriptToolMember {
     case .routing(let call): self = .routing(entry, call)
     }
   }
-
   var id: String {
     switch self {
     case .execution(let entry), .outbound(let entry, _), .routing(let entry, _): entry.id
     }
   }
-
   var disclosureKey: String {
     switch self {
     case .execution: "tool-\(id)"
@@ -86,7 +80,6 @@ struct TranscriptShellPresentation {
   let added: String
   let removed: String
   private(set) var failureCount: String?
-
   init(summary entries: [ToolEntry], running: Bool) {
     title = ToolTitle(body: ToolGroupView.title(entries, isRunning: running))
     symbol = "wrench.and.screwdriver"
@@ -94,10 +87,8 @@ struct TranscriptShellPresentation {
     let failed = entries.count(where: \.isFailure)
     status = running ? .running : (failed > 0 ? .failed : .completed)
     failureCount = !running && failed > 0 ? "\(failed) failed" : nil
-    added = ""
-    removed = ""
+    (added, removed) = ("", "")
   }
-
   init(_ entry: ToolEntry, diff: DiffSummary?) {
     let activity = entry.primary?.activity
     title = activity?.formattedTitle ?? ToolTitle(body: "Tool")
@@ -117,7 +108,6 @@ extension ToolEntry {
   func executionTime(at now: Date) -> String? {
     ToolExecutionTime.duration(of: self, now: now).map(ToolExecutionTime.label)
   }
-
   var inputToCopy: String? { call.map { $0.activity?.summary ?? "" } }
   var outputToCopy: String? { result.map { $0.activity?.detail("output") ?? $0.text } }
 }
@@ -129,7 +119,6 @@ extension ToolEntry {
     let width: CGFloat
     let environment: TranscriptTableEnvironment
     let disclosures: TranscriptDisclosures
-
     func makeView(reusing previous: NativeView?) -> NativeView {
       let context = environment.values ?? NativeViewContext()
       return ToolRowDetails(entry: entry, found: diff).makeView(
@@ -138,9 +127,6 @@ extension ToolEntry {
   }
 #endif
 
-// MARK: - TranscriptToolSummaryCell
-
-/// Native disclosure cell for a grouped tool row in regular chat.
 final class TranscriptToolSummaryCell: TranscriptNativeCellView, TranscriptFlashRow {
   private(set) var shown: TranscriptTableShown?
   var kind: TranscriptTableCellKind? { .toolSummary }
@@ -155,33 +141,26 @@ final class TranscriptToolSummaryCell: TranscriptNativeCellView, TranscriptFlash
   private var key = ""
   private var expanded = false
   private var styleSerial = -1
-  private var clock: Task<Void, Never>?
+  private let clock = TranscriptSecondClock()
   var flashView: NativeView?
   var flashingRowID: String?
   var flashFading: Task<Void, Never>?
-
   var flashFrame: CGRect {
     CGRect(
       x: header.frame.minX, y: 0, width: header.frame.width,
       height: max(0, idealHeight - Theme.Spacing.row)
     ).insetBy(dx: -Theme.Spacing.small, dy: -Theme.Spacing.small)
   }
-
   init(
     style: TranscriptNativeTextStyle, disclosures: TranscriptDisclosures, inWorkedFold: Bool = false
   ) {
-    self.inWorkedFold = inWorkedFold
-    self.style = style
-    self.disclosures = disclosures
+    (self.inWorkedFold, self.style, self.disclosures) = (inWorkedFold, style, disclosures)
     super.init(frame: .zero)
     configureAccessibility(role: .group)
     header.toggle.setPrimaryAction(target: self, action: #selector(toggle))
     addSubview(header)
   }
-
-  @available(*, unavailable)
   required init?(coder: NSCoder) { nil }
-
   func show(_ row: TranscriptTableRow, version: Int, width: CGFloat) {
     guard let group = row.toolGroup, let first = group.entries.first else { return }
     let entries = group.entries
@@ -205,7 +184,6 @@ final class TranscriptToolSummaryCell: TranscriptNativeCellView, TranscriptFlash
     if !inWorkedFold { showFlash(style.environment.values?.transcriptFocus?.flashedRowID) }
     updateClock()
   }
-
   @objc private func toggle() {
     guard shown != nil else { return }
     expanded.toggle()
@@ -213,7 +191,6 @@ final class TranscriptToolSummaryCell: TranscriptNativeCellView, TranscriptFlash
     render()
     notifyHeight()
   }
-
   private func render() {
     guard let shown, let presentation, let first = entries.first else { return }
     let metrics = style.toolCardMetrics(width: shown.width, grouped: inWorkedFold)
@@ -240,13 +217,11 @@ final class TranscriptToolSummaryCell: TranscriptNativeCellView, TranscriptFlash
     }
     placeDetails()
   }
-
   private func detailsResized() {
     let previous = idealHeight
     placeDetails()
     if idealHeight != previous { notifyHeight() }
   }
-
   private func placeDetails() {
     let origin = CGPoint(x: header.frame.minX, y: header.frame.maxY)
     let detailsHeight = details?.idealHeight ?? 0
@@ -255,30 +230,15 @@ final class TranscriptToolSummaryCell: TranscriptNativeCellView, TranscriptFlash
     idealHeight = ceil(origin.y + detailsHeight + (inWorkedFold ? 0 : Theme.Spacing.row))
     if flashingRowID != nil { flashView?.frame = flashFrame }
   }
-
   private func notifyHeight() { notifyRowSizeChanged() }
-
   private func updateClock() {
-    guard isAttachedToWindow, timing?.runs == true else {
-      clock?.cancel()
-      clock = nil
-      return
-    }
-    header.setDuration(timing?.label(at: Date()))
-    guard clock == nil else { return }
-    clock = Task { [weak self] in
-      while !Task.isCancelled {
-        do { try await Task.sleep(for: .seconds(1)) } catch { return }
-        guard let self else { return }
-        header.setDuration(timing?.label(at: Date()))
-      }
+    clock.update(running: isAttachedToWindow && timing?.runs == true, immediate: true) {
+      [weak self] in
+      self?.header.setDuration(self?.timing?.label(at: Date()))
     }
   }
-
   override func attachmentChanged() { updateClock() }
 }
-
-// MARK: - TranscriptToolGroupChildren
 
 typealias TranscriptToolChildCard = TranscriptShellCell
 
@@ -326,7 +286,6 @@ extension TranscriptToolMember {
   }
 }
 
-/// Expanded body of a tool group reusing standalone native tool cards.
 final class TranscriptToolGroupChildren: TranscriptFlippedView {
   private let style: TranscriptNativeTextStyle
   private let disclosures: TranscriptDisclosures
@@ -338,29 +297,22 @@ final class TranscriptToolGroupChildren: TranscriptFlippedView {
   private(set) var cards: [any TranscriptGroupCard] = []
   private(set) var idealHeight: CGFloat = 0
   var sizeChanged: (() -> Void)?
-
   init(style: TranscriptNativeTextStyle, disclosures: TranscriptDisclosures) {
-    self.style = style
-    self.disclosures = disclosures
+    (self.style, self.disclosures) = (style, disclosures)
     super.init(frame: .zero)
     addSubview(divider)
   }
-
-  @available(*, unavailable)
   required init?(coder: NSCoder) { nil }
-
   func show(_ entries: [ToolEntry], group next: TranscriptTableShown, width: CGFloat) {
     updating = true
     if group?.id != next.id || group?.version != next.version {
       members = entries.map(TranscriptToolMember.init)
     }
-    self.width = width
-    group = next
+    (self.width, group) = (width, next)
     showCards(version: next.version)
     updating = false
     place()
   }
-
   private func showCards(version: Int) {
     var existing = Dictionary(
       cards.map { ($0.shown?.id, $0) }, uniquingKeysWith: { first, _ in first })
@@ -380,14 +332,11 @@ final class TranscriptToolGroupChildren: TranscriptFlippedView {
     for card in existing.values { card.removeFromSuperview() }
     setCards(next)
   }
-
   private func setCards(_ next: [any TranscriptGroupCard]) {
     guard !next.elementsEqual(cards, by: { $0 === $1 }) else { return }
     cards = next
     setTranscriptAccessibilityOrder(next.isEmpty ? nil : next)
   }
-
-  /// A sizing cell may have measured these cards before the visible cell opened one.
   func refreshDisclosures() {
     guard !updating else { return }
     updating = true
@@ -401,9 +350,7 @@ final class TranscriptToolGroupChildren: TranscriptFlippedView {
     updating = false
     if changed { resized() }
   }
-
   private var cardWidth: CGFloat { max(0, width - Theme.Spacing.large) }
-
   private func place() {
     let values = style.environment.values
     let rtl = values?.layoutDirection == .rightToLeft
@@ -420,7 +367,6 @@ final class TranscriptToolGroupChildren: TranscriptFlippedView {
     }
     idealHeight = top
   }
-
   private func resized() {
     guard !updating else { return }
     let previous = idealHeight
@@ -429,24 +375,28 @@ final class TranscriptToolGroupChildren: TranscriptFlippedView {
   }
 }
 
-#if os(macOS)
-  extension TranscriptTableController {
-    func makeToolHost(_ kind: TranscriptTableCellKind) -> any TranscriptTableCell {
+extension TranscriptListController {
+  func makeToolHost(_ kind: TranscriptTableCellKind) -> any TranscriptNativeRowProtocol {
+    let view: any TranscriptNativeCellView & TranscriptNativeRowProtocol =
       switch kind {
-      case .smartRouting: TranscriptRoutingCard(style: textStyle, disclosures: folds.disclosures)
-      case .sentMessage: TranscriptSentMessageCell(style: textStyle, disclosures: folds.disclosures)
-      case .toolSummary: TranscriptToolSummaryCell(style: textStyle, disclosures: folds.disclosures)
-      default: TranscriptTableShellCell(style: textStyle, folds: folds)
+      case .smartRouting: TranscriptRoutingCard(style: textStyle, disclosures: disclosures)
+      case .sentMessage: TranscriptSentMessageCell(style: textStyle, disclosures: disclosures)
+      case .toolSummary: TranscriptToolSummaryCell(style: textStyle, disclosures: disclosures)
+      default: TranscriptShellCell(style: textStyle, disclosures: disclosures)
       }
-    }
+    #if os(iOS)
+      view.sizeChanged = { [weak self] in self?.scheduleRemeasure($0) }
+    #endif
+    return view
   }
+}
 
+#if os(macOS)
   extension TranscriptToolFileButton {
     fileprivate func configureFileButtonChrome() {
       isBordered = false
-      cell?.lineBreakMode = .byTruncatingHead
+      setLineBreakMode(.byTruncatingHead)
     }
-
     fileprivate func applyFileTitle(_ text: NSAttributedString, path: String) {
       attributedTitle = text
       setToolTip(path)
@@ -456,7 +406,6 @@ final class TranscriptToolGroupChildren: TranscriptFlippedView {
   final class TranscriptToolHeaderLabel: NSTextFieldCell {
     var frame: CGRect = .zero
     var isHidden = false
-
     func paint(in view: NSView) {
       var rect = frame
       rect.size.height = min(rect.height, ceil(cellSize.height))
@@ -469,58 +418,26 @@ final class TranscriptToolGroupChildren: TranscriptFlippedView {
     var frame: CGRect = .zero
     var isHidden = false
     private static var symbols: [String: NSImage] = [:]
-
     func show(_ name: String, tint: NSColor) {
-      let base =
-        Self.symbols[name] ?? NSImage(systemSymbolName: name, accessibilityDescription: nil)
+      let base = Self.symbols[name] ?? NativeImage.symbol(name)
       Self.symbols[name] = base
       imageScaling = .scaleProportionallyDown
       image = base?.withSymbolConfiguration(.init(paletteColors: [tint]))
     }
   }
 #else
-  extension TranscriptCollectionController {
-    func makeToolHost(_ kind: TranscriptTableCellKind) -> any TranscriptCollectionRowView {
-      let resized: (any TranscriptCollectionRowView) -> Void = { [weak self] in
-        self?.scheduleRemeasure($0)
-      }
-      switch kind {
-      case .smartRouting:
-        let view = TranscriptRoutingCard(style: textStyle, disclosures: disclosures)
-        view.sizeChanged = resized
-        return view
-      case .sentMessage:
-        let view = TranscriptSentMessageCell(style: textStyle, disclosures: disclosures)
-        view.sizeChanged = resized
-        return view
-      case .toolSummary:
-        let view = TranscriptToolSummaryCell(style: textStyle, disclosures: disclosures)
-        view.sizeChanged = resized
-        return view
-      default:
-        let view = TranscriptCollectionShellView(style: textStyle, disclosures: disclosures)
-        view.sizeChanged = resized
-        return view
-      }
-    }
-  }
-
   extension TranscriptToolFileButton {
     fileprivate func configureFileButtonChrome() {
       titleLabel?.numberOfLines = 1
-      titleLabel?.lineBreakMode = .byTruncatingHead
+      setLineBreakMode(.byTruncatingHead)
       setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
     }
-
     fileprivate func applyFileTitle(_ text: NSAttributedString, path _: String) {
       setAttributedTitle(text, for: .normal)
     }
   }
 #endif
 
-// MARK: - TranscriptToolFileButton
-
-/// Actionable file operand inside a tool header that refreshes when workspace links change.
 final class TranscriptToolFileButton: NativeButtonBase {
   private var toolTitle = ToolTitle(body: "")
   private weak var links: WorkspaceFileLinks?
@@ -528,7 +445,6 @@ final class TranscriptToolFileButton: NativeButtonBase {
   private var choice: ToolFileAction?
   private var watch = 0
   private var changed: ((ToolFileAction?) -> Void)?
-
   override init(frame: CGRect) {
     super.init(frame: frame)
     isHidden = true
@@ -536,10 +452,7 @@ final class TranscriptToolFileButton: NativeButtonBase {
     configureFileButtonChrome()
     setPrimaryAction(target: self, action: #selector(openFile))
   }
-
-  @available(*, unavailable)
   required init?(coder: NSCoder) { nil }
-
   func show(
     _ title: ToolTitle, links: WorkspaceFileLinks?, font: NativeFont,
     changed: @escaping (ToolFileAction?) -> Void
@@ -550,7 +463,6 @@ final class TranscriptToolFileButton: NativeButtonBase {
     self.changed = changed
     refresh()
   }
-
   private func refresh() {
     watch += 1
     let current = watch
@@ -585,27 +497,19 @@ final class TranscriptToolFileButton: NativeButtonBase {
     }
     changed?(choice)
   }
-
   @objc private func openFile() { choice?.open() }
 }
 
-// MARK: - TranscriptTableFoldToolGroup
-
-/// Reopened run of tools within a Worked fold, inset from the leading rule.
 final class TranscriptTableFoldToolGroup: TranscriptFlippedView {
   let group: TranscriptToolSummaryCell
   private let rule = NativeRule(.vertical)
-
   init(style: TranscriptNativeTextStyle, disclosures: TranscriptDisclosures) {
     group = TranscriptToolSummaryCell(style: style, disclosures: disclosures, inWorkedFold: true)
     super.init(frame: .zero)
     addSubview(rule)
     addSubview(group)
   }
-
-  @available(*, unavailable)
   required init?(coder: NSCoder) { nil }
-
   func show(_ row: TranscriptTableRow, version: Int, width: CGFloat, rightToLeft: Bool = false) {
     let indent = min(width, Theme.Spacing.medium)
     group.show(row, version: version, width: width - indent)

@@ -1,7 +1,4 @@
 //! Provider-native tool items: the inner `OpenAI` Responses item of a `native_tool` item.
-//!
-//! The inner shapes belong to the provider and vary by version, so the item keeps every field and
-//! exposes typed accessors for the parts clients show.
 
 use serde::{Serialize, Serializer};
 use serde_json::{Map, Value};
@@ -13,20 +10,13 @@ use crate::wire_enum::wire_enum;
 wire_enum! {
     /// The inner item `type` of a native tool call.
     pub enum NativeToolKind {
-        /// `web_search_call`.
-        WebSearchCall = "web_search_call",
-        /// `file_search_call`.
-        FileSearchCall = "file_search_call",
-        /// `code_interpreter_call`.
-        CodeInterpreterCall = "code_interpreter_call",
-        /// `computer_call`.
-        ComputerCall = "computer_call",
-        /// `image_generation_call`.
-        ImageGenerationCall = "image_generation_call",
-        /// `mcp_call`.
-        McpCall = "mcp_call",
-        /// `mcp_list_tools`.
-        McpListTools = "mcp_list_tools",
+        WebSearchCall = "web_search_call" => "`web_search_call`.",
+        FileSearchCall = "file_search_call" => "`file_search_call`.",
+        CodeInterpreterCall = "code_interpreter_call" => "`code_interpreter_call`.",
+        ComputerCall = "computer_call" => "`computer_call`.",
+        ImageGenerationCall = "image_generation_call" => "`image_generation_call`.",
+        McpCall = "mcp_call" => "`mcp_call`.",
+        McpListTools = "mcp_list_tools" => "`mcp_list_tools`.",
     }
 }
 
@@ -41,9 +31,7 @@ pub struct NativeToolItem {
 
 impl NativeToolItem {
     /// Decodes an inner provider item.
-    ///
     /// # Errors
-    ///
     /// The item has no string `type`.
     pub fn from_fields(fields: Map<String, Value>) -> Result<Self, DecodeError> {
         let Some(Value::String(item_type)) = fields.get("type") else {
@@ -89,8 +77,7 @@ impl NativeToolItem {
         self.string("server_label")
     }
 
-    /// The field that best describes what the call did (for example a web search query), before
-    /// sanitising. Use [`NativeToolItem::safe_summary`] for display.
+    /// The field that best describes what the call did (for example a web search query), before sanitising.
     #[must_use]
     pub fn summary_value(&self) -> Option<&Value> {
         let field = |key: &str| self.fields.get(key).filter(|value| !value.is_null());

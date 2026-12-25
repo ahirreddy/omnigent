@@ -12,17 +12,18 @@ import UniformTypeIdentifiers
   public import UIKit
 #endif
 
-// MARK: - Harness Setup Flow
-
 extension HarnessSetupSheet: PageContent {}
 extension HarnessesSettingsSection: PageContent {}
+extension HarnessFixSheet: PageContent {}
+extension HarnessDetailView: PageContent {}
+extension CreateAgentSheet: PageContent {}
+extension CustomAgentsSettingsSection: PageContent {}
 
 struct HarnessSetupTarget: Identifiable, Hashable {
   let harness: String
   let hostID: String
   var id: String { "\(hostID)/\(harness)" }
 }
-
 private func storeHarnessCredential(
   _ choice: HarnessCredentialChoice, in store: HarnessSetupStore,
   harness: String, label: String, hostID: String
@@ -33,7 +34,6 @@ private func storeHarnessCredential(
   else { return }
   Task { await store.storeCredential(input, harness: harness, label: label, hostID: hostID) }
 }
-
 private func harnessAuthHeader(
   _ title: String, spacing: CGFloat, in context: NativeViewContext,
   close: @escaping @MainActor () -> Void
@@ -43,18 +43,14 @@ private func harnessAuthHeader(
   top.append(context.formHeading(title), share: 1)
   return top
 }
-
 struct HarnessSetupContainer: PageAdapter {
   let store: HarnessSetupStore
   let target: HarnessSetupTarget
   let close: @MainActor () -> Void
   var local = NativeValue<HarnessFixStore?>.local(nil)
   var identity: AnyHashable { target }
-
   func render(in page: PageAdapterContent<Self>) {
-    page.load("catalog", key: identity) {
-      if store.catalog.value == nil { await store.load() }
-    }
+    page.load("catalog", key: identity) { if store.catalog.value == nil { await store.load() } }
     if let signIn = local.value,
       let detail = store.detail(harness: target.harness, name: state.name, hostID: target.hostID)
     {
@@ -65,13 +61,8 @@ struct HarnessSetupContainer: PageAdapter {
       page.show(HarnessSetupSheet(state: state, actions: actions))
     }
   }
-
   func stop() { store.dismissMessages() }
-
-  private var plan: HarnessSetupPlan? {
-    store.plan(harness: target.harness, hostID: target.hostID)
-  }
-
+  private var plan: HarnessSetupPlan? { store.plan(harness: target.harness, hostID: target.hostID) }
   private var state: HarnessSetupSheetState {
     HarnessSetupAdapter.sheet(
       plan,
@@ -80,18 +71,17 @@ struct HarnessSetupContainer: PageAdapter {
         isInstalling: store.isInstalling(harness: target.harness, hostID: target.hostID),
         isSaving: store.isSavingCredential, notice: store.notice, error: store.error?.message))
   }
-
   private var actions: HarnessSetupActions {
     let label = plan?.label ?? target.harness
     var actions = HarnessSetupActions(
-      install: {
-        Task { await store.install(harness: target.harness, label: label, hostID: target.hostID) }
+      install: asyncAction {
+        await store.install(harness: target.harness, label: label, hostID: target.hostID)
       },
       saveCredential: {
         storeHarnessCredential(
           $0, in: store, harness: target.harness, label: label, hostID: target.hostID)
       },
-      credentialFormOpened: { Task { await store.loadDetected(hostID: target.hostID) } },
+      credentialFormOpened: asyncAction { await store.loadDetected(hostID: target.hostID) },
       close: close)
     if store.authenticationChoices(harness: target.harness, hostID: target.hostID) != nil {
       actions.authenticate = { local.value = store.authenticationFlow() }
@@ -99,31 +89,24 @@ struct HarnessSetupContainer: PageAdapter {
     return actions
   }
 }
-
 /// Settings > Harnesses for one server: the host picker, each harness's readiness and Set Up.
 public struct HarnessesSettingsView: PageAdapter {
   private let connection: ConnectionStore
   private let navigator: SettingsNavigator?
-
   /// Creates the section.
   public init(connection: ConnectionStore, navigator: SettingsNavigator? = nil) {
-    self.connection = connection
-    self.navigator = navigator
+    (self.connection, self.navigator) = (connection, navigator)
   }
-
   /// Mounts the selected account’s harness inventory.
   public func makeView(in context: NativeViewContext = .init()) -> NativeView {
     PageAdapterContent(self, in: context)
   }
-
   /// Refreshes the mounted harness inventory for the selected account.
   public func update(_ view: NativeView, in context: NativeViewContext) {
     (view as? PageAdapterContent<Self>)?.apply(self, in: context)
   }
-
   var local: Void = ()
   var identity: AnyHashable { ObjectIdentifier(connection) }
-
   func render(in page: PageAdapterContent<Self>) {
     if let account = SettingsSearchAccount(connection) {
       page.show(
@@ -134,7 +117,6 @@ public struct HarnessesSettingsView: PageAdapter {
     }
   }
 }
-
 private struct ConnectedHarnessesSettings: PageAdapter {
   let connection: ConnectionStore
   let navigator: SettingsNavigator?
@@ -147,21 +129,25 @@ private struct ConnectedHarnessesSettings: PageAdapter {
     var detail: HarnessesSettingsRow?
     var requestedHarness: String?
     var accountRefresh = 0
+    @ObservationIgnored let noticeSlot = NativeSlot(content: nil)
+    @ObservationIgnored let bodySlot = NativeSlot(content: nil)
+    @ObservationIgnored var showingDetail = false
+    @ObservationIgnored lazy var root: NativeStack = {
+      let stack = NativeStack(views: [noticeSlot])
+      stack.append(bodySlot, share: 1)
+      return stack
+    }()
   }
-
   var local = Fields()
   var identity: AnyHashable { account }
-
   private struct AccountProbe: Hashable {
     var host: String
     var refresh: Int
   }
-
   func render(in page: PageAdapterContent<Self>) {
     page.load("harnesses", key: account) {
       guard let store = connection.harnessSetup() else { return }
-      local.store = store
-      local.fix = connection.harnessFix(setup: store)
+      (local.store, local.fix) = (store, connection.harnessFix(setup: store))
       await store.load()
       if !Task.isCancelled { openRequestedHarness() }
     }
@@ -179,19 +165,34 @@ private struct ConnectedHarnessesSettings: PageAdapter {
         await Task { await store.refreshAccounts(hostID: probe.host) }.value
       }
     }
-    let error = host.flatMap { store.accountErrors[$0]?.message }
-    let retry: @MainActor () -> Void = { local.accountRefresh += 1 }
-    func showWithNotice<Content: PageContent>(_ content: Content) {
-      page.show(AccountNotice(content: content, error: error, retry: retry))
+    let context = page.context
+    if let error = host.flatMap({ store.accountErrors[$0]?.message }) {
+      let row = NativeStack(.horizontal, spacing: 10, insets: .init(12))
+      row.append(
+        contentCaption(
+          "Couldn’t refresh harness accounts. \(error)", symbol: "exclamationmark.triangle",
+          in: context
+        ).named("harness-account-refresh-error"), share: 1)
+      row.append(ContentAction("Retry", in: context) { local.accountRefresh += 1 })
+      local.noticeSlot.content = row
+    } else {
+      local.noticeSlot.content = nil
     }
     if let fix = local.fix, let detail = local.detail, let host {
-      showWithNotice(
+      if !local.showingDetail { local.bodySlot.content = nil }
+      local.showingDetail = true
+      local.bodySlot.mount(
         HarnessDetailContainer(
           setup: store, fix: fix, harness: detail.id, name: detail.name, hostID: host,
-          back: { local.detail = nil }, setupTarget: NativeValue.constant(local).target))
+          back: { local.detail = nil }, setupTarget: NativeValue.bind(local, \.target)),
+        in: context)
     } else {
-      showWithNotice(HarnessesSettingsSection(state: state(store), actions: actions(store)))
+      if local.showingDetail { local.bodySlot.content = nil }
+      local.showingDetail = false
+      local.bodySlot.mount(
+        HarnessesSettingsSection(state: state(store), actions: actions(store)), in: context)
     }
+    page.show(local.root)
     guard let target = local.target else {
       page.dismissSheet()
       return
@@ -201,15 +202,12 @@ private struct ConnectedHarnessesSettings: PageAdapter {
       id: target.id, title: "Set Up Harness", size: CGSize(width: 520, height: 510),
       onDismiss: { local.target = nil })
   }
-
   private func takeFocus() {
     guard let focus = navigator?.takeHarnessFocus() else { return }
     if let host = focus.hostID { local.hostID = host }
-    local.detail = nil
-    local.requestedHarness = focus.harness
+    (local.detail, local.requestedHarness) = (nil, focus.harness)
     openRequestedHarness()
   }
-
   private func openRequestedHarness() {
     guard let harness = local.requestedHarness, let store = local.store, store.catalog.value != nil,
       let host = selectedHost(store)
@@ -219,13 +217,11 @@ private struct ConnectedHarnessesSettings: PageAdapter {
       $0.id == harness
     }
   }
-
   private func selectedHost(_ store: HarnessSetupStore) -> String? {
     let hosts = store.catalog.value?.hosts ?? []
-    if let hostID = local.hostID, hosts.contains(where: { $0.hostId == hostID }) { return hostID }
-    return hosts.first?.hostId
+    return local.hostID.flatMap { id in hosts.contains { $0.hostId == id } ? id : nil }
+      ?? hosts.first?.hostId
   }
-
   private func state(_ store: HarnessSetupStore) -> HarnessesSettingsState {
     let host = selectedHost(store)
     return HarnessesSettingsState(
@@ -236,7 +232,6 @@ private struct ConnectedHarnessesSettings: PageAdapter {
       rows: host.map { HarnessSetupAdapter.rows(store.inventory(hostID: $0)) } ?? [],
       isLoading: store.catalog.isLoading, errorMessage: store.catalog.errorMessage)
   }
-
   private func actions(_ store: HarnessSetupStore) -> HarnessesSettingsActions {
     HarnessesSettingsActions(
       selectHost: { local.hostID = $0 },
@@ -245,57 +240,13 @@ private struct ConnectedHarnessesSettings: PageAdapter {
           local.target = HarnessSetupTarget(harness: row.id, hostID: host)
         }
       },
-      refresh: {
-        Task {
-          await store.load()
-          local.accountRefresh += 1
-        }
+      refresh: asyncAction {
+        await store.load()
+        local.accountRefresh += 1
       },
       open: { local.detail = $0 })
   }
 }
-
-private struct AccountNotice<Content: PageContent>: PageContent {
-  let content: Content
-  let error: String?
-  let retry: @MainActor () -> Void
-
-  func makeView(in context: NativeViewContext) -> NativeView {
-    let panel = Panel(frame: .zero)
-    let stack = NativeStack(views: [panel.notice])
-    stack.append(panel.detail, share: 1)
-    panel.content = stack
-    update(panel, in: context)
-    return panel
-  }
-
-  func update(_ view: NativeView, in context: NativeViewContext) {
-    guard let panel = view as? Panel else { return }
-    if let error {
-      let row = NativeStack(.horizontal, spacing: 10, insets: .init(12))
-      row.append(
-        contentCaption(
-          "Couldn’t refresh harness accounts. \(error)", symbol: "exclamationmark.triangle",
-          in: context
-        ).named("harness-account-refresh-error"), share: 1)
-      row.append(ContentAction("Retry", in: context, action: retry))
-      panel.notice.content = row
-    } else {
-      panel.notice.content = nil
-    }
-    panel.detail.mount(content, in: context)
-  }
-
-  private final class Panel: NativeSlot {
-    let detail = NativeSlot(frame: .zero)
-    let notice = NativeSlot(frame: .zero)
-  }
-}
-
-// MARK: - Harness Authentication Flow
-
-extension HarnessFixSheet: PageContent {}
-
 struct HarnessAuthenticationFlow: PageAdapter {
   let setup: HarnessSetupStore
   let fix: HarnessFixStore
@@ -305,14 +256,16 @@ struct HarnessAuthenticationFlow: PageAdapter {
   @Observable final class Fields {
     var manual = false
     var prefersManaged = true
+    @ObservationIgnored let detectionSlot = NativeSlot(content: nil)
+    @ObservationIgnored let formSlot = NativeSlot(content: nil)
+    @ObservationIgnored let messagesSlot = NativeSlot(content: nil)
+    @ObservationIgnored var manualPane: NativeScrollPane?
   }
   var local = Fields()
   var identity: AnyHashable { "\(hostID)/\(detail.harness)" }
-
   private var choices: HarnessAuthenticationChoices? {
     setup.authenticationChoices(harness: detail.harness, hostID: hostID)
   }
-
   func render(in page: PageAdapterContent<Self>) {
     if choices != nil {
       page.load("credentials", key: hostID) { await setup.loadDetected(hostID: hostID) }
@@ -323,20 +276,32 @@ struct HarnessAuthenticationFlow: PageAdapter {
         return
       }
     }
-    let context = page.context
-    let title = "Authenticate \(detail.name)"
-    if let choices, local.manual || detectionSettled,
-      local.manual || !(choices.managedGateway || choices.personal)
+    let (context, title) = (page.context, "Authenticate \(detail.name)")
+    if let choices,
+      local.manual || (detectionSettled && !(choices.managedGateway || choices.personal))
     {
       let form = HarnessCredentialForm(
         hostName: detail.hostName, loginCommand: nil,
         adoptableSource: adoptableHarnessCredential(harness: detail.harness, detected: detected)?
           .source,
         isSaving: setup.isSavingCredential, save: save)
-      page.show(
-        ManualSignIn(
-          title: title, form: form, detectionError: detectionError, notice: setup.notice,
-          error: setup.error?.message, close: close))
+      if local.manualPane == nil {
+        let stack = NativeStack(
+          spacing: 12, insets: .init(16),
+          views: [
+            harnessAuthHeader(title, spacing: 10, in: context, close: close),
+            local.detectionSlot, local.formSlot, local.messagesSlot,
+          ])
+        local.manualPane = NativeScrollPane(content: stack)
+      }
+      local.formSlot.mount(form, in: context)
+      local.detectionSlot.content = detectionError.map { context.formDetail($0) }
+      local.messagesSlot.content = NativeStack(
+        spacing: 8,
+        views: [setup.notice, setup.error?.message].compactMap(\.self).map {
+          context.formDetail($0)
+        })
+      if let pane = local.manualPane { page.show(pane) }
       return
     }
     let column = NativeStack(
@@ -359,20 +324,16 @@ struct HarnessAuthenticationFlow: PageAdapter {
     }
     page.show(NativeScrollPane(content: column))
   }
-
   func stop() { fix.cancel() }
-
   private var detectionError: String? {
     guard case .failed(let error) = setup.detected[hostID] else { return nil }
     return "Couldn’t check credentials on \(detail.hostName). \(error.message)"
   }
-
   private var detectionSettled: Bool { !(setup.detected[hostID]?.isPending ?? true) }
-
   private var actions: HarnessFixActions {
     HarnessFixActions(
       confirmSwitch: { _ in },
-      checkAgain: { Task { await fix.checkAgain(detail: detail, hostID: hostID) } },
+      checkAgain: asyncAction { await fix.checkAgain(detail: detail, hostID: hostID) },
       retry: {
         if local.prefersManaged && choices?.managedGateway == true {
           fix.beginManagedGateway()
@@ -388,11 +349,9 @@ struct HarnessAuthenticationFlow: PageAdapter {
       },
       close: close)
   }
-
   private func prefersManaged(_ choices: HarnessAuthenticationChoices) -> Bool {
     choices.managedGateway && (local.prefersManaged || !choices.personal)
   }
-
   private func credentialChoices(
     _ choices: HarnessAuthenticationChoices, in context: NativeViewContext
   ) -> NativeView {
@@ -420,7 +379,6 @@ struct HarnessAuthenticationFlow: PageAdapter {
       }.named("harness-auth-manual"))
     return section
   }
-
   private func credentialCard(
     _ title: String, description: String, selected: Bool, in context: NativeViewContext,
     select: @escaping @MainActor () -> Void
@@ -431,15 +389,12 @@ struct HarnessAuthenticationFlow: PageAdapter {
     return NativeStack(
       spacing: 4, alignment: .start, views: [button, context.formDetail(description)])
   }
-
   private var detected: [DetectedCredential] { setup.detected[hostID]?.value ?? [] }
-
   private func personal() {
     Task {
       if choices?.personal == true { await fix.begin(.reconfigure, detail: detail, hostID: hostID) }
     }
   }
-
   private func save(_ choice: HarnessCredentialChoice) {
     guard choices != nil else { return }
     local.manual = true
@@ -447,46 +402,6 @@ struct HarnessAuthenticationFlow: PageAdapter {
       choice, in: setup, harness: detail.harness, label: detail.name, hostID: hostID)
   }
 }
-
-private struct ManualSignIn: PageContent {
-  let title: String
-  let form: HarnessCredentialForm
-  let detectionError: String?
-  let notice: String?
-  let error: String?
-  let close: @MainActor () -> Void
-
-  func makeView(in context: NativeViewContext) -> NativeView {
-    let panel = Panel(frame: .zero)
-    let stack = NativeStack(
-      spacing: 12, insets: .init(16),
-      views: [
-        harnessAuthHeader(title, spacing: 10, in: context, close: close), panel.detection,
-        panel.form, panel.messages,
-      ])
-    panel.content = NativeScrollPane(content: stack)
-    update(panel, in: context)
-    return panel
-  }
-
-  func update(_ view: NativeView, in context: NativeViewContext) {
-    guard let panel = view as? Panel else { return }
-    panel.form.mount(form, in: context)
-    panel.detection.content = detectionError.map { context.formDetail($0) }
-    panel.messages.content = NativeStack(
-      spacing: 8, views: [notice, error].compactMap(\.self).map { context.formDetail($0) })
-  }
-
-  private final class Panel: NativeSlot {
-    let detection = NativeSlot(frame: .zero)
-    let form = NativeSlot(frame: .zero)
-    let messages = NativeSlot(frame: .zero)
-  }
-}
-
-// MARK: - Harness Detail Flow
-
-extension HarnessDetailView: PageContent {}
 
 struct HarnessFixTarget: Identifiable, Equatable {
   let harness: String
@@ -513,7 +428,6 @@ struct HarnessDetailContainer: PageAdapter {
   var local = Fields()
   private var targetKey: String { "\(hostID)/\(harness)" }
   var identity: AnyHashable { targetKey }
-
   func render(in page: PageAdapterContent<Self>) {
     if let detail {
       page.show(HarnessDetailView(state: state(detail), actions: actions(detail)))
@@ -544,11 +458,9 @@ struct HarnessDetailContainer: PageAdapter {
       }
     }
   }
-
   private var detail: HarnessDetail? {
     setup.detail(harness: harness, name: name, hostID: hostID)
   }
-
   private func state(_ detail: HarnessDetail) -> HarnessDetailState {
     var state = HarnessFixAdapter.detail(
       detail, startup: fix.startup[targetKey],
@@ -568,11 +480,9 @@ struct HarnessDetailContainer: PageAdapter {
     }
     return state
   }
-
   private func actions(_ detail: HarnessDetail) -> HarnessDetailActions {
     var actions = HarnessDetailActions(
-      back: back,
-      fixWarning: { open(detail.warning?.mode ?? detail.mode, detail: detail) },
+      back: back, fixWarning: { open(detail.warning?.mode ?? detail.mode, detail: detail) },
       fixCredential: {
         if let action = detail.credentialAction {
           open(HarnessFixAdapter.mode(for: action, detail: detail), detail: detail)
@@ -588,22 +498,19 @@ struct HarnessDetailContainer: PageAdapter {
     }
     actions.closeSkill = { local.openSkill = nil }
     let servers = setup.catalogs[targetKey]?.value?.mcpServers ?? []
-    actions.probeServer = { id in
+    actions.probeServer = asyncAction { id in
       if let server = servers.first(where: { $0.id == id }) {
-        Task { await setup.loadMcpTools(server, harness: harness, hostID: hostID) }
+        await setup.loadMcpTools(server, harness: harness, hostID: hostID)
       }
     }
-    actions.setServerEnabled = { id, enabled in
+    actions.setServerEnabled = asyncAction { id, enabled in
       if let server = servers.first(where: { $0.id == id }) {
-        Task {
-          await setup.setMcpServerEnabled(
-            server, enabled: enabled, harness: harness, hostID: hostID)
-        }
+        await setup.setMcpServerEnabled(
+          server, enabled: enabled, harness: harness, hostID: hostID)
       }
     }
     return actions
   }
-
   private func open(_ mode: HarnessFixMode, detail: HarnessDetail) {
     local.notice = nil
     if mode == .reconfigure, setup.authenticationChoices(harness: harness, hostID: hostID) != nil {
@@ -619,13 +526,11 @@ struct HarnessDetailContainer: PageAdapter {
     local.fixTarget = HarnessFixTarget(harness: harness, name: name, hostID: hostID, mode: mode)
     Task { await fix.begin(mode, detail: detail, hostID: hostID) }
   }
-
   private struct FixPresentation: PageAdapter {
     let parent: HarnessDetailContainer
     let target: HarnessFixTarget
     var local: Void = ()
     var identity: AnyHashable { target.id }
-
     func render(in page: PageAdapterContent<Self>) {
       let (setup, fix) = (parent.setup, parent.fix)
       let current = setup.detail(harness: target.harness, name: target.name, hostID: target.hostID)
@@ -647,14 +552,13 @@ struct HarnessDetailContainer: PageAdapter {
       }
     }
   }
-
   private func fixActions(_ target: HarnessFixTarget, detail: HarnessDetail) -> HarnessFixActions {
     HarnessFixActions(
-      confirmSwitch: { email in
-        Task { await fix.confirmSwitch(detail: detail, hostID: target.hostID, email: email) }
+      confirmSwitch: asyncAction {
+        await fix.confirmSwitch(detail: detail, hostID: target.hostID, email: $0)
       },
-      checkAgain: { Task { await fix.checkAgain(detail: detail, hostID: target.hostID) } },
-      retry: { Task { await fix.begin(target.mode, detail: detail, hostID: target.hostID) } },
+      checkAgain: asyncAction { await fix.checkAgain(detail: detail, hostID: target.hostID) },
+      retry: asyncAction { await fix.begin(target.mode, detail: detail, hostID: target.hostID) },
       continueSetup: {
         local.fixTarget = nil
         local.nextSetup = HarnessSetupTarget(harness: target.harness, hostID: target.hostID)
@@ -666,11 +570,6 @@ struct HarnessDetailContainer: PageAdapter {
   }
 }
 
-// MARK: - Custom Agents Flow
-
-extension CreateAgentSheet: PageContent {}
-extension CustomAgentsSettingsSection: PageContent {}
-
 struct CreateAgentContainer: PageAdapter {
   let store: CustomAgentsStore
   var title = "Create Custom Agent"
@@ -680,15 +579,14 @@ struct CreateAgentContainer: PageAdapter {
   let created: @MainActor (ManagedAgent) -> Void
   var drafted: (@MainActor (AgentDraft) -> Void)?
   let cancel: @MainActor () -> Void
-
   var local: Void = ()
   var identity: AnyHashable { ObjectIdentifier(store) }
-
   func render(in page: PageAdapterContent<Self>) {
     let context = page.context
-    let importBundle: (@MainActor () -> Void)? =
-      allowsImport
-      ? { @MainActor in importAgentBundle(in: context, store: store, imported: created) } : nil
+    var importBundle: (@MainActor () -> Void)?
+    if allowsImport {
+      importBundle = { importAgentBundle(in: context, store: store, imported: created) }
+    }
     page.show(
       CreateAgentSheet(
         harnesses: CustomAgentsAdapter.harnesses, title: title, saveLabel: saveLabel,
@@ -702,10 +600,8 @@ struct CreateAgentContainer: PageAdapter {
             Task { if let agent = await store.create(draft) { created(agent) } }
           }
         },
-        importBundle: importBundle,
-        cancel: cancel))
+        importBundle: importBundle, cancel: cancel))
   }
-
   func stop() { store.dismissMessages() }
 }
 
@@ -732,18 +628,16 @@ struct CreateAgentContainer: PageAdapter {
     let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.gzip])
     let selection = AgentBundleSelection(frame: .zero)
     selection.isHidden = true
-    selection.finish = { url in
-      Task { await installAgentBundle(url, store: store, imported: imported) }
+    selection.finish = asyncAction {
+      await installAgentBundle($0, store: store, imported: imported)
     }
     // The picker keeps its delegate only while its sheet exists.
     picker.view.addSubview(selection)
     picker.delegate = selection
     anchor.presentFromFront(picker)
   }
-
   private final class AgentBundleSelection: UIView, UIDocumentPickerDelegate {
     var finish: (@MainActor (URL) -> Void)?
-
     func documentPicker(
       _ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]
     ) {
@@ -782,24 +676,18 @@ public struct CustomAgentsSettingsView: PageAdapter {
   }
   var local = Fields()
   var identity: AnyHashable { ObjectIdentifier(connection) }
-
   /// Creates the section.
   public init(connection: ConnectionStore, isSupported: Bool = true, canEdit: Bool = true) {
-    self.connection = connection
-    self.isSupported = isSupported
-    self.canEdit = canEdit
+    (self.connection, self.isSupported, self.canEdit) = (connection, isSupported, canEdit)
   }
-
   /// Mounts the agent catalog, including the editor and import sheet.
   public func makeView(in context: NativeViewContext = .init()) -> NativeView {
     PageAdapterContent(self, in: context)
   }
-
   /// Refreshes the mounted screen while retaining the current edit.
   public func update(_ view: NativeView, in context: NativeViewContext) {
     (view as? PageAdapterContent<Self>)?.apply(self, in: context)
   }
-
   func render(in page: PageAdapterContent<Self>) {
     guard isSupported else {
       page.dismissSheet()
@@ -811,8 +699,7 @@ public struct CustomAgentsSettingsView: PageAdapter {
     }
     page.load("catalog", key: identity) {
       guard let store = connection.customAgents() else { return }
-      local.store = store
-      local.editingID = nil
+      (local.store, local.editingID) = (store, nil)
       await store.load()
     }
     guard let store = local.store else {
@@ -841,12 +728,10 @@ public struct CustomAgentsSettingsView: PageAdapter {
       form, id: identity, title: form.title, size: CGSize(width: 580, height: 620),
       onDismiss: { local.isCreating = false })
   }
-
   private func edit(_ agentID: String, store: CustomAgentsStore) {
     local.editingID = agentID
     Task { await store.loadConfig(agentID) }
   }
-
   private func state(_ store: CustomAgentsStore) -> CustomAgentsSettingsState {
     let errors = [
       store.serverAgents.errorMessage, store.myAgents.errorMessage,
@@ -862,25 +747,22 @@ public struct CustomAgentsSettingsView: PageAdapter {
       errorMessage: errors.isEmpty ? nil : errors.joined(separator: "\n"),
       inUseMessage: store.inUseMessage)
   }
-
   private func actions(_ store: CustomAgentsStore) -> CustomAgentsSettingsActions {
-    let editAction: (@MainActor (CustomAgentRow) -> Void)? =
-      canEdit ? { @MainActor row in edit(row.id, store: store) } : nil
+    var editAction: (@MainActor (CustomAgentRow) -> Void)?
+    if canEdit { editAction = { edit($0.id, store: store) } }
     return CustomAgentsSettingsActions(
       create: {
         store.dismissMessages()
         local.isCreating = true
       },
       edit: editAction,
-      save: { form in
-        Task { if await store.save(CustomAgentsAdapter.edit(form)) { await store.load() } }
+      save: asyncAction {
+        if await store.save(CustomAgentsAdapter.edit($0)) { await store.load() }
       },
-      remove: { agentID, force in
-        Task {
-          if await store.remove(agentID, force: force) {
-            local.editingID = nil
-            await store.load()
-          }
+      remove: asyncAction { agentID, force in
+        if await store.remove(agentID, force: force) {
+          local.editingID = nil
+          await store.load()
         }
       },
       closeEditor: {

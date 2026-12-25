@@ -7,9 +7,7 @@ extension ComposerStore {
     case queue
     case steer
   }
-
   private var steerTiming: NativeTiming? { supportsSteering ? .steer : nil }
-
   /// Whether the session is attached to a harness with a native queue.
   public var tracksNativeQueue: Bool {
     let names = [
@@ -18,13 +16,11 @@ extension ComposerStore {
     ]
     return names.contains("claude-native") || names.contains("codex-native")
   }
-
   /// A retry is useful while the harness still offers the action after an unacknowledged start.
   public var queueStartNotice: String? {
     unconfirmedQueueStart?.stillOffered == true
       ? "Still queued. You can try Submit now again." : nil
   }
-
   /// A failed or superseded read leaves the last confirmed queue on screen.
   public func refreshNativeQueue() async {
     guard tracksNativeQueue else { return }
@@ -42,12 +38,8 @@ extension ComposerStore {
           unconfirmedQueueStart = nil
         }
       }
-    } catch {
-      guard !Task.isCancelled, revision == queueReadRevision else { return }
-      nativeQueueIsStale = true
-    }
+    } catch { if !Task.isCancelled, revision == queueReadRevision { nativeQueueIsStale = true } }
   }
-
   /// Asks the harness to start the input identified by its current action token.
   public func startNativeQueue(_ action: String) async {
     guard !nativeQueueIsStale, startingQueueAction == nil,
@@ -57,26 +49,21 @@ extension ComposerStore {
     unconfirmedQueueStart = nil
     startingQueueAction = action
     defer { startingQueueAction = nil }
-    do {
-      try await core.startHarnessQueue(sessionId: sessionID, action: action)
-    } catch {
+    do { try await core.startHarnessQueue(sessionId: sessionID, action: action) } catch {
       guard harnessRevision == submissionHarnessRevision else { return }
       unconfirmedQueueStart = .init(action: action)
     }
     await refreshNativeQueue()
   }
-
   /// Queues the draft (text, quotes, uploaded files and `@` paths) to send after the running turn.
   public func queueDraft() { enqueueDraft() }
-
   /// Transfers a mid-turn draft using a confirmed native mode. Commands keep their normal routing.
   public func submitDraftToHarness(queueAfterTurn: Bool) -> Bool {
-    if attachments.items.isEmpty
-      && (slashAction() != nil
-        || shellInput(text: text, permissionLevel: conversationFacts?()?.permissionLevel) != nil)
-    {
-      return false
-    }
+    guard
+      !attachments.items.isEmpty
+        || (slashAction() == nil
+          && shellInput(text: text, permissionLevel: conversationFacts?()?.permissionLevel) == nil)
+    else { return false }
     guard let modes = nativeSubmissionModes, queueAfterTurn ? modes.canQueue : modes.canSteer else {
       commandNotice = "This harness hasn't reported support for that submission mode."
       return true
@@ -85,12 +72,8 @@ extension ComposerStore {
     _ = beginMessage(nativeTiming: queueAfterTurn ? .queue : .steer)
     return true
   }
-
-  @discardableResult
-  private func tryQueue<Value>(_ body: () throws -> Value) -> Value? {
-    do {
-      return try body()
-    } catch let error as MessageQueue.Refusal {
+  @discardableResult private func tryQueue<Value>(_ body: () throws -> Value) -> Value? {
+    do { return try body() } catch let error as MessageQueue.Refusal {
       lastError = Self.queueError(error)
       return nil
     } catch {
@@ -98,9 +81,7 @@ extension ComposerStore {
       return nil
     }
   }
-
-  @discardableResult
-  private func enqueueDraft() -> Int? {
+  @discardableResult private func enqueueDraft() -> Int? {
     let message = withReviewComments(draftMessage)
     guard let extras = extrasToSend(),
       let queued = tryQueue({ try queue.enqueue(message, extras: extras) })
@@ -110,37 +91,29 @@ extension ComposerStore {
     lastError = nil
     return queued.id
   }
-
   /// Replaces a queued message's text.
   public func editQueued(_ id: Int, text: String) { tryQueue { try queue.edit(id, text: text) } }
-
   /// Removes a queued message and forgets its files.
   public func removeQueued(_ id: Int) {
     let holdID = queue.items.first { $0.id == id }?.extras.holdID
-    guard tryQueue({ try queue.remove(id) }) != nil else { return }
-    discardHeldFiles(holdID)
+    if tryQueue({ try queue.remove(id) }) != nil { discardHeldFiles(holdID) }
   }
-
   /// Reorders queued messages.
   public func moveQueued(fromOffsets offsets: IndexSet, toOffset destination: Int) {
     queue.move(fromOffsets: offsets, toOffset: destination)
   }
-
   /// Sends a queued message now: into the running turn, or again after a failure.
   public func sendQueuedNow(_ id: Int) async {
     if await deliver(id, nativeTiming: steerTiming) { await sendFollowUps() }
   }
-
   /// Takes the newest queued message out of the queue to edit it in the field.
   public func takeLastQueued() -> String? {
-    guard let last = queue.items.last, last.state != .sending,
-      restoreHeldFiles(last.extras.holdID)
+    guard let last = queue.items.last, last.state != .sending, restoreHeldFiles(last.extras.holdID)
     else { return nil }
     queue.removeNewest()
     for path in last.extras.mentions { addMention(path) }
     return last.text
   }
-
   /// Sends every queued message now, oldest first, steering the running turn (⌘Return).
   public func sendAllQueuedNow() async {
     for item in queue.items where item.state == .queued {
@@ -148,15 +121,11 @@ extension ComposerStore {
       guard queue.items.allSatisfy({ $0.id != item.id }) else { return }
     }
   }
-
   private func sendFollowUps() async {
     while !isSending, !isBlocked,
       let next = queue.items.first(where: { followUps.contains($0.id) }), next.state == .queued
-    {
-      guard await deliver(next.id) else { return }
-    }
+    { guard await deliver(next.id) else { return } }
   }
-
   /// A stop can deliver an idle event before it returns.
   public func stopSideChat(using stop: @MainActor () async -> Bool) async -> Bool {
     guard !isStoppingSideChat else { return false }
@@ -168,14 +137,12 @@ extension ComposerStore {
     clearDraft()
     return true
   }
-
   /// Sends the oldest queued message when no turn runs and nothing else is sending.
   public func drainQueue(isRunning: Bool) async {
     guard let next = queue.next(isRunning: isRunning, isBlocked: isSending || isBlocked)
     else { return }
     if await deliver(next.id) { await sendFollowUps() }
   }
-
   private func takeExtras() throws -> MessageQueue.Extras {
     let held = try core.holdAttachments(sessionId: sessionID)
     if held != nil { refreshAttachments() }
@@ -184,7 +151,6 @@ extension ComposerStore {
       files: held?.items.map { MessageQueue.File(name: $0.filename, isImage: $0.isImage) } ?? [],
       mentions: mentions)
   }
-
   private func restoreHeldFiles(_ holdID: UInt64?) -> Bool {
     guard let holdID else { return true }
     guard
@@ -196,14 +162,14 @@ extension ComposerStore {
     refreshAttachments()
     return true
   }
-
   private func discardHeldFiles(_ holdID: UInt64?) {
-    guard let holdID else { return }
-    recordingError { try core.discardHeldAttachments(sessionId: sessionID, hold: holdID) }
+    if let holdID {
+      recordingError { try core.discardHeldAttachments(sessionId: sessionID, hold: holdID) }
+    }
   }
-
-  @discardableResult
-  private func deliver(_ id: Int, nativeTiming: NativeTiming? = nil) async -> Bool {
+  @discardableResult private func deliver(
+    _ id: Int, nativeTiming: NativeTiming? = nil
+  ) async -> Bool {
     guard !isStoppingSideChat else { return false }
     guard !isSending, !isBlocked else {
       lastError = .InvalidState(message: "Wait for the current send to finish.")
@@ -234,8 +200,7 @@ extension ComposerStore {
       let failure = coreError(error)
       if nativeTiming == nil && failure.isHostOffline {
         queue.waitForHost(id)
-        commandNotice = failure.message
-        scheduleHostRecheck()
+        holdForOfflineHost(failure)
         return false
       }
       queue.finish(id, failure: Self.failureNote(failure))
@@ -244,37 +209,35 @@ extension ComposerStore {
       return awaitReceipt(for: message)
     }
   }
-
+  private func holdForOfflineHost(_ failure: CoreError) {
+    commandNotice = failure.message
+    scheduleHostRecheck()
+  }
   private func awaitReceipt(for message: MessageQueue.Item) -> Bool {
     onSendConfirmed = { [weak self] in
-      guard let self, queue.items.first(where: { $0.id == message.id })?.text == message.text else {
-        return
-      }
+      guard let self, queue.items.first(where: { $0.id == message.id })?.text == message.text
+      else { return }
       queue.finish(message.id, failure: nil)
       followUps.remove(message.id)
     }
     return settleConfirmedSend()
   }
-
   private func postMessage(
     _ text: String, extras: MessageQueue.Extras, harness: String?, timing: NativeTiming?
   ) async throws -> MessageSent {
     if let timing {
       return try await core.submitNativeMessage(
-        sessionId: sessionID, text: text, hold: extras.holdID,
-        harness: harness, paths: extras.mentions,
-        queueAfterTurn: timing == .queue)
+        sessionId: sessionID, text: text, hold: extras.holdID, harness: harness,
+        paths: extras.mentions, queueAfterTurn: timing == .queue)
     }
     return try await core.sendQueuedMessage(
-      sessionId: sessionID, text: text, hold: extras.holdID,
-      harness: harness, paths: extras.mentions)
+      sessionId: sessionID, text: text, hold: extras.holdID, harness: harness,
+      paths: extras.mentions)
   }
-
   private static func failureNote(_ failure: CoreError) -> String {
     failure.isDeliveryUncertain
       ? "It may have been sent. Check the conversation before retrying." : failure.message
   }
-
   private static func queueError(_ error: MessageQueue.Refusal) -> CoreError {
     switch error {
     case .empty: .InvalidState(message: "Type a message to queue.")
@@ -282,9 +245,6 @@ extension ComposerStore {
     case .sending: .InvalidState(message: "That message is being sent.")
     }
   }
-
-  // MARK: - Unsent
-
   func deliverMessage() async {
     guard !isSending else {
       if let queued = enqueueDraft() { followUps.insert(queued) }
@@ -292,7 +252,6 @@ extension ComposerStore {
     }
     await beginMessage(nativeTiming: nil)?.value
   }
-
   private func beginMessage(nativeTiming: NativeTiming?) -> Task<Void, Never>? {
     let message = withReviewComments(draftMessage)
     let attached = Set(reviewComments.map(\.id))
@@ -316,7 +275,6 @@ extension ComposerStore {
         await sendFollowUps()
         return
       }
-      // A message held for the host waits for it again when it goes out from the queue.
       withdrawFork?()
       transcript?.messageNotSent(pendingRow)
       guard nativeTiming == nil && failure.isHostOffline else {
@@ -336,54 +294,44 @@ extension ComposerStore {
       queue.hold(message, extras: extras)
       reviewComments.removeAll { attached.contains($0.id) }
       lastError = nil
-      commandNotice = failure.message
+      holdForOfflineHost(failure)
       draftStored?(savedDraft)
-      scheduleHostRecheck()
     }
   }
-
   private func extrasToSend() -> MessageQueue.Extras? { recordingError { try takeExtras() } }
-
   func showSending(_ message: String, extras: MessageQueue.Extras) -> String? {
     guard !forksSideChat(message, extras: extras) else { return nil }
     return transcript?.showSending(
       message, attachments: extras.files.map(PendingMessages.attachment))
   }
-
   func forksSideChat(_ message: String, extras: MessageQueue.Extras) -> Bool {
     extras.mentions.isEmpty
       && messageForksSideChat(harness: transcript?.header?.settings?.harness, text: message)
   }
-
   private func awaitsFork(
     _ message: String, extras: MessageQueue.Extras
   ) -> (@MainActor () -> Void)? {
-    forksSideChat(message, extras: extras) ? awaitSideChatFork?() : nil
+    guard forksSideChat(message, extras: extras) else { return nil }
+    return awaitSideChatFork?()
   }
-
-  func deliverCommand(
-    _ post: (ClientCore, String, String) async throws -> MessageSent
-  ) async {
+  func deliverCommand(_ post: (ClientCore, String, String) async throws -> MessageSent) async {
     guard !refusesDuringSend() else { return }
     defer { sendFinished?() }
     let text = draftMessage
     let unsent = UnsentSend(draft: fieldDraft)
     transcript?.commandPosted()
     beginDelivery(unsent)
-    let failure = await finishDelivery { _ = try await post($0, $1, text) }
-    if let failure {
+    if let failure = await finishDelivery({ _ = try await post($0, $1, text) }) {
       giveBack(unsent, failure: failure)
     } else {
       await sendFollowUps()
     }
   }
-
   func refusesDuringSend() -> Bool {
     guard isSending else { return false }
     lastError = .InvalidState(message: "Wait for the current send to finish.")
     return true
   }
-
   /// Puts the offered messages back in the field, oldest first, after what was typed since.
   public func restoreUnsent() {
     while let offer = unsentOffers.first {
@@ -392,7 +340,6 @@ extension ComposerStore {
       restore(fieldDraft.appending(offer.draft))
     }
   }
-
   /// Drops the offered messages and their files.
   public func discardUnsent() {
     guard !unsentOffers.isEmpty else { return }
@@ -401,15 +348,10 @@ extension ComposerStore {
     for offer in offers { discardHeldFiles(offer.extras.holdID) }
     draftStored?(savedDraft)
   }
-
   private func beginDelivery(_ unsent: UnsentSend) {
-    lastError = nil
-    commandNotice = nil
-    inFlight = unsent
+    (lastError, commandNotice, inFlight, isSending) = (nil, nil, unsent, true)
     clearDraft()
-    isSending = true
   }
-
   private func finishDelivery(_ post: (ClientCore, String) async throws -> Void) async -> CoreError?
   {
     defer {
@@ -418,6 +360,9 @@ extension ComposerStore {
     }
     do {
       try await post(core, sessionID)
+      inFlight = nil
+      draftStored?(savedDraft)
+      return nil
     } catch {
       await eventsBeforeAnswer()
       inFlight = nil
@@ -425,13 +370,8 @@ extension ComposerStore {
       lastError = failure
       return failure
     }
-    inFlight = nil
-    draftStored?(savedDraft)
-    return nil
   }
-
-  @discardableResult
-  private func giveBack(_ unsent: UnsentSend, failure: CoreError) -> Bool {
+  @discardableResult private func giveBack(_ unsent: UnsentSend, failure: CoreError) -> Bool {
     if fieldDraft.isEmpty, attachments.items.isEmpty, restoreHeldFiles(unsent.extras.holdID) {
       restore(unsent.draft)
       return true
@@ -442,7 +382,6 @@ extension ComposerStore {
     draftStored?(savedDraft)
     return false
   }
-
   /// The user reviewed an uncertain send; sending is allowed again.
   public func acknowledgeUncertainSend() {
     recordingError {
@@ -452,12 +391,9 @@ extension ComposerStore {
     }
     refreshBlocked()
   }
-
-  @discardableResult
-  func settleConfirmedSend() -> Bool {
-    guard let settle = onSendConfirmed, core.confirmReceivedSend(sessionId: sessionID) else {
-      return false
-    }
+  @discardableResult func settleConfirmedSend() -> Bool {
+    guard let settle = onSendConfirmed, core.confirmReceivedSend(sessionId: sessionID)
+    else { return false }
     onSendConfirmed = nil
     settle()
     if lastError?.isDeliveryUncertain == true { lastError = nil }
@@ -468,8 +404,6 @@ extension ComposerStore {
   }
 }
 
-// MARK: - UnsentSend
-
 /// A message that left the composer when Send was pressed and that the server has not accepted.
 public struct UnsentSend: Equatable, Sendable {
   let id = UUID()
@@ -478,14 +412,10 @@ public struct UnsentSend: Equatable, Sendable {
   let extras: MessageQueue.Extras
   /// Why it did not go out; `nil` while it is in flight.
   public internal(set) var failure: String?
-
   init(draft: SavedDraft, extras: MessageQueue.Extras = MessageQueue.Extras()) {
-    self.draft = draft
-    self.extras = extras
+    (self.draft, self.extras) = (draft, extras)
   }
 }
-
-// MARK: - PendingAttachment
 
 /// A file staged on the new-session form, uploaded to the session once it exists.
 public struct PendingAttachment: Identifiable, Equatable, Sendable {
@@ -497,41 +427,26 @@ public struct PendingAttachment: Identifiable, Equatable, Sendable {
   public let mediaType: String?
   /// The bytes.
   public let data: Data
-
   /// Creates a staged file.
   public init(filename: String, mediaType: String?, data: Data) {
-    id = UUID()
-    self.filename = filename
-    self.mediaType = mediaType
-    self.data = data
+    (id, self.filename, self.mediaType, self.data) = (UUID(), filename, mediaType, data)
   }
 }
 
-// MARK: - AttachmentUploadRequest
-
-@MainActor
-final class AttachmentUploadRequest: AttachmentTransport {
+@MainActor final class AttachmentUploadRequest: AttachmentTransport {
   private let http: any HttpTransport
   private let changed: @MainActor @Sendable () -> Void
   private var task: Task<HttpResponse, any Error>?
   private(set) var cancelled = false
-
   init(http: any HttpTransport, changed: @escaping @MainActor @Sendable () -> Void) {
-    self.http = http
-    self.changed = changed
+    (self.http, self.changed) = (http, changed)
   }
-
-  nonisolated func sendUpload(request: HttpRequest, progress: AttachmentProgress)
-    async
-    throws(TransportError) -> HttpResponse
-  {
-    try await send(request, progress: progress)
-  }
-
-  private func send(_ request: HttpRequest, progress: AttachmentProgress)
-    async
-    throws(TransportError) -> HttpResponse
-  {
+  nonisolated func sendUpload(
+    request: HttpRequest, progress: AttachmentProgress
+  ) async throws(TransportError) -> HttpResponse { try await send(request, progress: progress) }
+  private func send(
+    _ request: HttpRequest, progress: AttachmentProgress
+  ) async throws(TransportError) -> HttpResponse {
     guard !cancelled else { throw .Cancelled }
     changed()
     let task = Task { [http, changed] in
@@ -546,7 +461,6 @@ final class AttachmentUploadRequest: AttachmentTransport {
     defer { self.task = nil }
     do { return try await task.value } catch { throw TransportErrorMapping.map(error) }
   }
-
   func cancel() {
     cancelled = true
     task?.cancel()

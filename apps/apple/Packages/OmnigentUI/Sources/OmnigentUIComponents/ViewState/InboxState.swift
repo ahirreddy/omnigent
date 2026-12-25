@@ -11,17 +11,12 @@ nonisolated public struct InboxItem: Hashable, Sendable, Identifiable {
     case unread
     case suggestion
     case automationFailure
+    private static let titles: [Self: String] = [
+      .approval: "Approval needed", .question: "Question", .comment: "Comment", .unread: "Unread",
+      .suggestion: "Suggestion", .automationFailure: "Automation failed",
+    ]
     /// Display label.
-    public var title: String {
-      switch self {
-      case .approval: "Approval needed"
-      case .question: "Question"
-      case .comment: "Comment"
-      case .unread: "Unread"
-      case .suggestion: "Suggestion"
-      case .automationFailure: "Automation failed"
-      }
-    }
+    public var title: String { Self.titles[self] ?? "Unread" }
   }
   /// Stable item identifier.
   public var id: String
@@ -71,20 +66,15 @@ nonisolated public struct InboxItem: Hashable, Sendable, Identifiable {
   }
   /// Whether this request still awaits resolution.
   public var isUnresolved: Bool {
-    switch phase {
-    case .answered: return false
-    case .resolving, .failed: return true
-    case .pending: return decision.map { !$0.answered } ?? (kind == .approval || kind == .question)
-    }
+    phase == .pending
+      ? (decision.map { !$0.answered } ?? (kind == .approval || kind == .question))
+      : !phase.isAnswered
   }
   var canApprove: Bool {
-    guard !isReadOnly, isUnresolved, let decision, case .approval = decision.kind else {
-      return false
-    }
-    switch phase {
-    case .pending, .failed: return true
-    case .resolving, .answered: return false
-    }
+    guard !isReadOnly, isUnresolved, let decision, case .approval = decision.kind,
+      phase != .resolving, !phase.isAnswered
+    else { return false }
+    return true
   }
   var approvesDirectly: Bool { canApprove && decision?.permissions.plan == nil }
   /// Creates an Inbox item.
@@ -128,12 +118,8 @@ nonisolated public enum InboxFilter: String, Hashable, Sendable, CaseIterable, I
   public var id: Self { self }
   /// Display title.
   public var title: String {
-    switch self {
-    case .all: "All"
-    case .unread: "Unread"
-    case .awaiting: "Needs you"
-    case .advisor: "Omni Advisor"
-    }
+    self == .all
+      ? "All" : self == .unread ? "Unread" : self == .awaiting ? "Needs you" : "Omni Advisor"
   }
   /// Offered filter tabs given the Omni Advisor tab state and active selection.
   public static func offered(advisorTab: InboxAdvisorTab, chosen: Self) -> [Self] {
@@ -247,8 +233,6 @@ public struct InboxActions {
     respond: (@MainActor (DecisionCard, DecisionResponse) -> Void)? = nil
   ) { (self.open, self.markRead, self.reply, self.respond) = (open, markRead, reply, respond) }
 }
-
-// MARK: - InboxFeedState
 /// Agent-posted Inbox item backed by ``AgentInboxItemRecord``.
 @dynamicMemberLookup
 nonisolated public struct InboxSuggestion: Hashable, Sendable, CoreRecordWrapping {
@@ -274,9 +258,8 @@ nonisolated public struct InboxSuggestion: Hashable, Sendable, CoreRecordWrappin
   ) {
     var stored = record
     if isAdvisor { stored.kindLabel = "\(advisorName()) \u{00B7} \(record.kindLabel)" }
-    self.record = stored
-    (self.sourceTitle, self.dismissChoices) = (sourceTitle, dismissChoices)
-    self.isAdvisor = isAdvisor
+    (self.record, self.sourceTitle) = (stored, sourceTitle)
+    (self.dismissChoices, self.isAdvisor) = (dismissChoices, isAdvisor)
   }
 }
 /// Link on an agent-posted Inbox item.

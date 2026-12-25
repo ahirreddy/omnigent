@@ -1,13 +1,9 @@
 //! Raw downloads of a workspace file (`GET …/filesystem/{path}?download=true`).
-//!
-//! As the web's Download button and video player read them: the whole file with no size cap,
-//! or one byte range (`Range: bytes=a-b`, answered `206` with `Content-Range`). Ground truth:
-//! the server's `_stream_download_from_runner` and the runner's `_fs_download`, which always
-//! send `Content-Disposition: attachment` with the bytes.
 
 use super::error::{NotFoundMeaning, WorkspaceError, check};
 use super::path::WorkspacePath;
 use crate::http::HttpResponse;
+use crate::macros::pub_structs;
 
 /// Bytes `offset..offset + length` of a file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -27,25 +23,19 @@ impl ByteRange {
     }
 }
 
-/// What a download returned.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-#[cfg_attr(feature = "uniffi", uniffi(name = "WorkspaceFileDownload"))]
-pub struct FileDownload {
-    /// Environment-root-relative path.
-    pub path: WorkspacePath,
-    /// The runner's MIME guess for the file's name.
-    pub content_type: Option<String>,
-    /// Where [`FileDownload::bytes`] start in the file: the range's start, or 0 for the whole
-    /// file (also when the server ignored the range).
-    pub offset: u64,
-    /// The file's size, when the server said: the `Content-Range` total, or the whole body.
-    pub total_length: Option<u64>,
-    /// The bytes.
-    pub bytes: Vec<u8>,
+pub_structs! {
+    /// What a download returned.
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+    #[cfg_attr(feature = "uniffi", derive(uniffi::Record), uniffi(name = "WorkspaceFileDownload"))]
+    pub struct FileDownload {
+        pub path: WorkspacePath => "Environment-root-relative path.",
+        pub content_type: Option<String> => "The runner's MIME guess for the file's name.",
+        pub offset: u64 => "Where [`FileDownload::bytes`] start in the file: the range's start, or 0 for the whole file (also when the server ignored the range).",
+        pub total_length: Option<u64> => "The file's size, when the server said: the `Content-Range` total, or the whole body.",
+        pub bytes: Vec<u8> => "The bytes.",
+    }
 }
 
-/// The `first`, `last` and total of `Content-Range: bytes <first>-<last>/<total|*>`.
 fn content_range(value: &str) -> Option<(u64, u64, Option<u64>)> {
     let (unit, rest) = value.trim().split_once(' ')?;
     if !unit.eq_ignore_ascii_case("bytes") {
@@ -62,7 +52,6 @@ fn content_range(value: &str) -> Option<(u64, u64, Option<u64>)> {
     (first <= last && total.is_none_or(|total| last < total)).then_some((first, last, total))
 }
 
-/// Decodes the answer to a download of `requested`.
 pub(super) fn file_download(
     response: &HttpResponse,
     requested: &WorkspacePath,

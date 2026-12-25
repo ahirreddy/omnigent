@@ -10,14 +10,10 @@ import UniformTypeIdentifiers
   import UIKit
 #endif
 
-/// Workspace and embedded image sources. Private PR attachments have their own scoped reader.
 nonisolated enum MarkdownImageSource: Hashable {
-  /// A file in the session's workspace, as cited.
   case workspace(String)
-  /// A `data:image/…;base64,` URL.
   case data(mimeType: String, base64: Substring)
 
-  /// Largest image decoded from a `data:` URL.
   static let maxDataBytes = 10 * 1024 * 1024
   private static let rasterTypes: Set<String> = [
     "image/png", "image/jpeg", "image/jpg", "image/gif", "image/webp",
@@ -26,8 +22,7 @@ nonisolated enum MarkdownImageSource: Hashable {
   init?(_ source: String) {
     if source.prefix(5).lowercased() == "data:" {
       guard let comma = source.firstIndex(of: ","),
-        case let header = source[source.index(source.startIndex, offsetBy: 5)..<comma]
-          .lowercased(),
+        case let header = source[source.index(source.startIndex, offsetBy: 5)..<comma].lowercased(),
         header.hasSuffix(";base64"), Self.rasterTypes.contains(String(header.dropLast(7)))
       else { return nil }
       self = .data(
@@ -36,6 +31,11 @@ nonisolated enum MarkdownImageSource: Hashable {
     }
     guard let path = WorkspacePaths.linkedPath(source) else { return nil }
     self = .workspace(path)
+  }
+
+  var suggestedName: String? {
+    if case .workspace(let path) = self { return path }
+    return nil
   }
 
   @MainActor static func failureTarget(
@@ -47,27 +47,39 @@ nonisolated enum MarkdownImageSource: Hashable {
     return viewer.imageTarget(path)
   }
 
-  /// The decoded bytes of a `data:` URL.
+  @MainActor static func read(_ source: String, using links: WorkspaceFileLinks?) async throws
+    -> Data
+  {
+    switch Self(source) {
+    case .data(_, let base64): return try await Self.decode(base64)
+    case .workspace(let path):
+      guard let links, links.readsImages else { throw MarkdownImageError.unavailable }
+      return try await links.image(at: path)
+    case nil: throw MarkdownImageError.undecodable
+    }
+  }
+
   @concurrent static func decode(_ base64: Substring) async throws -> Data {
     try Task.checkCancellation()
     guard base64.utf8.count <= ((maxDataBytes + 2) / 3) * 4 else {
       throw MarkdownImageError.tooLarge
     }
-    guard let data = Data(base64Encoded: String(base64), options: .ignoreUnknownCharacters)
-    else { throw MarkdownImageError.undecodable }
+    guard let data = Data(base64Encoded: String(base64), options: .ignoreUnknownCharacters) else {
+      throw MarkdownImageError.undecodable
+    }
     guard data.count <= maxDataBytes else { throw MarkdownImageError.tooLarge }
     return data
   }
 }
 
-/// Why a markdown image could not be shown.
+/// Errors reported when a workspace image cannot be displayed.
 nonisolated public enum WorkspaceImageError: LocalizedError {
-  /// The source is not a path inside the session's workspace.
+  /// The source is outside the session workspace.
   case notInWorkspace
-  /// The file is not an image the platform decodes.
+  /// The file is not a supported image format.
   case notAnImage
 
-  /// What the image's placeholder says.
+  /// Localized placeholder text describing the failure.
   public var errorDescription: String? {
     switch self {
     case .notInWorkspace: "The image is not a file in this session's workspace."
@@ -76,11 +88,8 @@ nonisolated public enum WorkspaceImageError: LocalizedError {
   }
 }
 
-/// Why an inline image is not shown.
 nonisolated enum MarkdownImageError: LocalizedError {
-  case tooLarge
-  case undecodable
-  case unavailable
+  case tooLarge, undecodable, unavailable
 
   var errorDescription: String? {
     switch self {
@@ -91,7 +100,6 @@ nonisolated enum MarkdownImageError: LocalizedError {
   }
 }
 
-/// Displays a supported Markdown image and exposes the reason a read failed.
 struct MarkdownImageView {
   let source: String
   let alt: String
@@ -115,8 +123,7 @@ struct MarkdownImageView {
     let viewer = context.workspaceFileLinks
     let surface = NativeStack(
       .horizontal,
-      insets: ContentInsets(
-        horizontal: Theme.Spacing.medium, vertical: Theme.Spacing.small))
+      insets: ContentInsets(horizontal: Theme.Spacing.medium, vertical: Theme.Spacing.small))
     surface.backdrop = ThemeBackdrop(.card(tint: .hover), in: context, radius: Theme.Radius.small)
     let description: String
     let message: NativeView
@@ -124,9 +131,10 @@ struct MarkdownImageView {
       source, viewer: viewer, reader: context.workspaceImageLinks), let viewer
     {
       message = ContentAction(
-        URL(filePath: target.path).lastPathComponent, symbol: "photo",
-        in: context
-      ) { viewer.open(target) }
+        URL(filePath: target.path).lastPathComponent, symbol: "photo", in: context
+      ) {
+        viewer.open(target)
+      }
       message.identify("chat-image-open-file")
       description = "Open \(target.path)"
     } else {
@@ -141,27 +149,6 @@ struct MarkdownImageView {
   }
 }
 
-// The session-scoped byte reader shared by Markdown documents and retained transcript images.
-extension MarkdownImageSource {
-  var suggestedName: String? {
-    if case .workspace(let path) = self { return path }
-    return nil
-  }
-
-  @MainActor static func read(_ source: String, using links: WorkspaceFileLinks?) async throws
-    -> Data
-  {
-    switch Self(source) {
-    case .data(_, let base64): return try await Self.decode(base64)
-    case .workspace(let path):
-      guard let links, links.readsImages else { throw MarkdownImageError.unavailable }
-      return try await links.image(at: path)
-    case nil: throw MarkdownImageError.undecodable
-    }
-  }
-}
-
-/// An inline image with an original-size preview and a caller-provided load failure view.
 struct LoadedImageView {
   let id: String
   let alt: String
@@ -263,8 +250,7 @@ private final class ImageSlot: NativeSlot {
     private typealias Photo = MobileChatPhoto
 
     private func loadPhoto(from data: Data, suggestedName: String?, scale: CGFloat) async throws {
-      let loaded = try MobileChatPhoto(
-        data: data, suggestedName: suggestedName, scale: scale)
+      let loaded = try MobileChatPhoto(data: data, suggestedName: suggestedName, scale: scale)
       photo = loaded
       refresh()
       try await loaded.preparePreview()
@@ -289,15 +275,12 @@ private final class ImageSlot: NativeSlot {
 nonisolated enum ChatImageZoom {
   static let minimum: CGFloat = 0.25
   static let maximum: CGFloat = 8
-
   static func clamped(_ value: CGFloat) -> CGFloat { min(max(value, minimum), maximum) }
 
   static func inlineSize(_ natural: CGSize, width: CGFloat, reserved: CGFloat) -> CGSize {
-    let available = CGSize(width: min(max(width - reserved, 0), 560), height: 256)
-    let image = fitted(natural, in: available)
+    let image = fitted(natural, in: CGSize(width: min(max(width - reserved, 0), 560), height: 256))
     return CGSize(
-      width: min(width, max(28, ceil(image.width)) + reserved),
-      height: max(28, ceil(image.height)))
+      width: min(width, max(28, ceil(image.width)) + reserved), height: max(28, ceil(image.height)))
   }
 
   static func fitted(_ size: CGSize, in bounds: CGSize) -> CGSize {
@@ -307,7 +290,6 @@ nonisolated enum ChatImageZoom {
   }
 }
 
-/// Session-authorized images share a bounded cache. The last page releases its scope and pending reads.
 @MainActor
 final class ScopedImageCache {
   static let shared = ScopedImageCache()
@@ -420,10 +402,7 @@ final class ScopedImageCache {
       let key = queue.removeFirst()
       guard let read = pending[key]?.read else { continue }
       running[key] = Task {
-        do {
-          let bytes = try await read()
-          finish(key, result: .success(bytes))
-        } catch {
+        do { finish(key, result: .success(try await read())) } catch {
           finish(key, result: .failure(error))
         }
       }
@@ -446,7 +425,6 @@ final class ScopedImageCache {
   }
 }
 
-/// The image the reader already sees, retaining its original format and animated frames.
 nonisolated struct ChatImageExport {
   static var readableContentTypes: [UTType] { [.image] }
   let data: Data
@@ -478,19 +456,15 @@ nonisolated struct ChatImageExport {
     self = image
   }
 
-  func fileWrapper() -> FileWrapper {
-    FileWrapper(regularFileWithContents: data)
-  }
+  func fileWrapper() -> FileWrapper { FileWrapper(regularFileWithContents: data) }
 }
 
-/// Decodes only the pixels the inline preview needs. Enlargement and export use the original.
 nonisolated struct ChatImageThumbnail: Sendable {
   let pixels: CGImage
   let natural: CGSize
 
   @concurrent static func decode(_ data: Data, displayScale: CGFloat = 2) async -> Self? {
-    guard let source = Source(data) else { return nil }
-    return source.thumbnail(displayScale: displayScale)
+    Source(data)?.thumbnail(displayScale: displayScale)
   }
 
   nonisolated struct Source {
@@ -521,29 +495,23 @@ nonisolated struct ChatImageThumbnail: Sendable {
         kCGImageSourceThumbnailMaxPixelSize: max(1, ceil(maxPixels)),
       ]
       guard let pixels = CGImageSourceCreateThumbnailAtIndex(image, 0, options as CFDictionary)
-      else { return nil }
+      else {
+        return nil
+      }
       return ChatImageThumbnail(pixels: pixels, natural: natural)
     }
   }
 }
 
-/// Where a recording a message links to plays from (the web's `isVideoFile` and
-/// `isRemoteVideoUrl`): a workspace file, or a direct `http(s)` link to a video file.
 nonisolated enum MarkdownVideoSource: Hashable, Sendable {
-  /// A workspace file, as cited.
   case workspace(String)
-  /// A video file on the web.
   case remote(URL)
-
-  /// The names the web plays as video.
   static let extensions: Set<String> = ["mp4", "webm", "mov", "m4v", "ogv"]
 
   init?(_ destination: String) {
     let address = destination.hasPrefix("//") ? "https:" + destination : destination
     if let url = MarkdownParser.safeURL(address) {
-      guard url.scheme?.lowercased() != "mailto", Self.isVideoName(url.path()) else {
-        return nil
-      }
+      guard url.scheme?.lowercased() != "mailto", Self.isVideoName(url.path()) else { return nil }
       self = .remote(url)
       return
     }
@@ -553,7 +521,6 @@ nonisolated enum MarkdownVideoSource: Hashable, Sendable {
     self = .workspace(path)
   }
 
-  /// Whether a path or URL path names a video, read up to a `?` or `#`.
   static func isVideoName(_ path: String) -> Bool {
     let path = path.prefix { $0 != "?" && $0 != "#" }
     guard let file = path.split(separator: "/", omittingEmptySubsequences: false).last,
@@ -564,20 +531,17 @@ nonisolated enum MarkdownVideoSource: Hashable, Sendable {
 }
 
 nonisolated extension MarkdownBlock {
-  /// Text-only renderers label images and linked recordings.
   func mediaLabel(namingSource: Bool) -> String {
     switch self {
     case .image(let source, let alt):
       let name = alt.isEmpty && namingSource ? source : alt
       return name.isEmpty ? "[Image]" : "[Image: \(name)]"
-    case .videos(let videos):
-      return videos.map { "[Video: \($0.title)]" }.joined(separator: " ")
+    case .videos(let videos): return videos.map { "[Video: \($0.title)]" }.joined(separator: " ")
     default: return "[Media]"
     }
   }
 }
 
-/// Plays recordings side by side beneath the message that linked them.
 struct MarkdownVideoRow {
   let videos: [MarkdownVideoLink]
 
@@ -587,7 +551,6 @@ struct MarkdownVideoRow {
     return view
   }
 
-  /// The workspace listing must identify a file. Resolved aliases share its first preview.
   static func playable(_ videos: [MarkdownVideoLink], with links: WorkspaceFileLinks?)
     -> [MarkdownVideoLink]
   {
@@ -604,7 +567,6 @@ struct MarkdownVideoRow {
       return seen.insert(source).inserted ? MarkdownVideoLink(source, title: video.title) : nil
     }
   }
-
 }
 
 private final class VideoStrip: NativeSlot {
@@ -650,8 +612,6 @@ private final class VideoStrip: NativeSlot {
   }
 }
 
-/// The horizontal scroll pane measures its document without a width limit. Each player
-/// follows the viewport so a resize preserves playback and the reader's scroll position.
 private final class VideoPlayers: NativeLayoutView {
   private let players: [NativeView]
   private let viewport: () -> CGFloat?

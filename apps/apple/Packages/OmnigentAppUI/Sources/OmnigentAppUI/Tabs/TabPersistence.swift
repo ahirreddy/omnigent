@@ -10,11 +10,9 @@ public struct TabWindowState {
   public var page: SidebarDestination?
   /// Groups visited by this window, by session.
   public var groups: [String: TabGroupState]
-
   /// Records the current page and the groups visited in this window.
   public init(page: SidebarDestination?, groups: [String: TabGroupState] = [:]) {
-    self.page = page
-    self.groups = groups
+    (self.page, self.groups) = (page, groups)
   }
 }
 
@@ -24,11 +22,9 @@ public struct TabGroupState {
   public var snapshot: TabWindowSnapshot
   /// When they last changed.
   public var changedAt: Date?
-
   /// Pairs the current tabs with their last change time.
   public init(snapshot: TabWindowSnapshot, changedAt: Date?) {
-    self.snapshot = snapshot
-    self.changedAt = changedAt
+    (self.snapshot, self.changedAt) = (snapshot, changedAt)
   }
 }
 
@@ -40,21 +36,17 @@ public final class TabPersistence {
     /// What failed, for the user.
     public let description: String
   }
-
   /// Reads a window's tabs at write time; a throw keeps the window's previous records.
   public typealias Provider = @MainActor () throws -> TabWindowState
   /// Reads one session's tabs in a window, `nil` when the window has none for it.
   public typealias GroupProvider = @MainActor (String) -> TabGroupState?
-
   /// The file's format version; newer files are not read (and not overwritten).
   public static let version = 2
   /// How many sessions' tabs are kept; the least recently changed go first.
   public static let sessionLimit = 300
-
   /// The last failure.
   public private(set) var issue: Issue?
   @ObservationIgnored private var issueIsFromSaving = false
-
   @ObservationIgnored private let directory: URL
   @ObservationIgnored private let debounce: Duration
   typealias Write = @Sendable (TabFile, URL) throws -> Void
@@ -75,18 +67,13 @@ public final class TabPersistence {
   @ObservationIgnored private var servers: [String: String] = [:]
   @ObservationIgnored var removedAt: [String: Date] = [:]
   @ObservationIgnored private var mergedAt: [String: Date] = [:]
-
   /// Saves per-server files in `directory` after changes settle for `debounce`.
   public convenience init(directory: URL, debounce: Duration = .milliseconds(400)) {
     self.init(directory: directory, debounce: debounce) { try $0.write(to: $1) }
   }
-
   init(directory: URL, debounce: Duration, persist: @escaping Write) {
-    self.directory = directory
-    self.debounce = debounce
-    self.persist = persist
+    (self.directory, self.debounce, self.persist) = (directory, debounce, persist)
   }
-
   /// Claims a saved window for `window` on `server`.
   public func claim(window: UUID, server: String, viewerID: String? = nil) -> SidebarDestination? {
     let key = Self.key(server, viewerID: viewerID)
@@ -105,7 +92,6 @@ public final class TabPersistence {
     files[key] = file
     return adopted.page?.destination
   }
-
   /// A session's newest saved tabs: another open window's, or the file's.
   public func savedTabs(
     session sessionID: String, server: String, for window: UUID, viewerID: String? = nil
@@ -136,7 +122,6 @@ public final class TabPersistence {
     files[key]?.windows.first { $0.window == window }?.views[sessionID]?.restore(into: &snapshot)
     return snapshot
   }
-
   /// Registers a window's tabs for saving and saves them.
   public func register(
     window: UUID, server: String, viewerID: String? = nil, snapshot: @escaping Provider,
@@ -149,14 +134,12 @@ public final class TabPersistence {
     groupProviders[key, default: [:]][window] = group
     scheduleSave(server: server, viewerID: viewerID)
   }
-
   /// Stops saving a window, after saving its tabs.
   public func unregister(window: UUID, server: String, keepRecord: Bool, viewerID: String? = nil) {
     unregister(
       window: window, key: Self.key(server, viewerID: viewerID), server: server,
       keepRecord: keepRecord)
   }
-
   private func unregister(window: UUID, key: String, server: String, keepRecord: Bool) {
     write(key, server: server)
     retirePeer(window, in: key)
@@ -170,7 +153,6 @@ public final class TabPersistence {
       write(key, server: server)
     }
   }
-
   /// Saves `server`'s windows after the debounce interval.
   public func scheduleSave(server: String, viewerID: String? = nil) {
     let key = Self.key(server, viewerID: viewerID)
@@ -197,7 +179,6 @@ public final class TabPersistence {
     }
     pending[key] = (server, task)
   }
-
   /// A window closed for good: saves its tabs, stops saving it and drops its page.
   public func windowClosed(_ window: UUID) {
     for (key, windows) in providers where windows[window] != nil {
@@ -206,13 +187,11 @@ public final class TabPersistence {
       }
     }
   }
-
   /// Writes every pending change now, for example when the app quits or moves to the background.
   public func flush() {
     let accounts = failedWrites.merging(pending.mapValues(\.server)) { _, scheduled in scheduled }
     for (key, server) in accounts { write(key, server: server) }
   }
-
   func load(_ key: String, server: String) -> TabFile? {
     if let file = files[key] { return file }
     if unreadable.contains(key) { return nil }
@@ -238,7 +217,6 @@ public final class TabPersistence {
       return nil
     }
   }
-
   private func write(_ key: String, server: String) {
     pending.removeValue(forKey: key)?.task.cancel()
     guard let snapshot = snapshotForWrite(key, server: server) else { return }
@@ -246,7 +224,6 @@ public final class TabPersistence {
     let result = writer.sync { [persist] in Result { try persist(snapshot.file, url) } }
     didWrite(result, for: key, server: server, complete: snapshot.complete)
   }
-
   private func snapshotForWrite(_ key: String, server: String) -> (file: TabFile, complete: Bool)? {
     guard !unreadable.contains(key), var file = load(key, server: server) else { return nil }
     let now = Date()
@@ -282,7 +259,6 @@ public final class TabPersistence {
     files[key] = file
     return (file, complete)
   }
-
   private static func trim(
     _ records: inout [String: TabGroupRecord], limit: Int, onDrop: (String) -> Void = { _ in }
   ) {
@@ -294,7 +270,6 @@ public final class TabPersistence {
       onDrop(id)
     }
   }
-
   private func didWrite(
     _ result: Result<Void, any Error>, for key: String, server: String, complete: Bool
   ) {
@@ -307,7 +282,6 @@ public final class TabPersistence {
       report("Tabs could not be saved: \(error.localizedDescription)", saving: true)
     }
   }
-
   func merge(
     _ group: TabGroupState, of sessionID: String, into file: inout TabFile, key: String
   ) {
@@ -325,20 +299,13 @@ public final class TabPersistence {
       file.sessions[sessionID] = SessionTabGroups.isDefault(group.snapshot) ? nil : record
     }
   }
-
   func reportIssue(_ message: String) { report(message) }
-
   private func report(_ message: String, saving: Bool = false) {
-    issue = Issue(description: message)
-    issueIsFromSaving = saving
+    (issue, issueIsFromSaving) = (Issue(description: message), saving)
   }
-
   func fileURL(_ key: String) -> URL {
     directory.appending(path: "\(key).json", directoryHint: .notDirectory)
   }
-
-  // MARK: Accounts
-
   /// The store under `Application Support/<bundle id>`.
   public static func applicationSupport(bundleID: String, isDemo: Bool = false) throws
     -> TabPersistence
@@ -347,12 +314,10 @@ public final class TabPersistence {
       for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
     return TabPersistence(directory: directory(in: base, bundleID: bundleID, isDemo: isDemo))
   }
-
   static func directory(in base: URL, bundleID: String, isDemo: Bool) -> URL {
     base.appending(path: bundleID, directoryHint: .isDirectory)
       .appending(path: isDemo ? "Demo Tabs" : "Tabs", directoryHint: .isDirectory)
   }
-
   #if os(macOS)
     /// The only window left by the remembered account, without claiming its page before sign-in.
     public func savedWorkspace(for server: URL, defaults: UserDefaults) -> UUID? {
@@ -365,7 +330,6 @@ public final class TabPersistence {
       return record.window
     }
   #endif
-
   @discardableResult
   func adoptSingleUserHistory(server: String, viewerID: String, confirmed: Bool) -> Bool {
     guard confirmed, viewerID == "local" else { return false }
@@ -382,7 +346,6 @@ public final class TabPersistence {
     scheduleSave(server: server, viewerID: viewerID)
     return true
   }
-
   /// Forgets sessions' tabs: the sessions were archived or deleted.
   public func removeSessions(_ sessionIDs: Set<String>, server: String, viewerID: String? = nil) {
     let key = Self.key(server, viewerID: viewerID)
@@ -391,21 +354,17 @@ public final class TabPersistence {
     guard var file = load(key, server: server) else { return }
     let before = file.sessions.count + file.unavailable.count
     for id in sessionIDs {
-      file.sessions[id] = nil
-      file.unavailable[id] = nil
-      availablePeers["\(key)/\(id)"] = nil
+      (file.sessions[id], file.unavailable[id], availablePeers["\(key)/\(id)"]) = (nil, nil, nil)
     }
     files[key] = file
     if file.sessions.count + file.unavailable.count != before {
       scheduleSave(server: server, viewerID: viewerID)
     }
   }
-
   func retirePeer(_ window: UUID, in key: String) {
     guard let ids = files[key]?.unavailable.keys else { return }
     for id in ids { availablePeers["\(key)/\(id)"]?.remove(window) }
   }
-
   func suspendSessions(_ ids: Set<String>, window: UUID, server: String, viewerID: String) {
     let key = Self.key(server, viewerID: viewerID)
     guard var file = load(key, server: server) else { return }
@@ -429,8 +388,7 @@ public final class TabPersistence {
         }
       }
       if let record = file.sessions.removeValue(forKey: id) {
-        file.unavailable[id] = record
-        availablePeers[scope] = peers
+        (file.unavailable[id], availablePeers[scope]) = (record, peers)
       }
       if file.unavailable[id] != nil { changed = true }
     }
@@ -438,7 +396,6 @@ public final class TabPersistence {
     files[key] = file
     scheduleSave(server: server, viewerID: viewerID)
   }
-
   @discardableResult
   func reconcileUnavailable(_ listed: [String: Bool], server: String, viewerID: String) -> Bool {
     let key = Self.key(server, viewerID: viewerID)
@@ -446,8 +403,7 @@ public final class TabPersistence {
     var changed = false
     for (id, record) in file.unavailable {
       guard let archived = listed[id] else { continue }
-      file.unavailable[id] = nil
-      availablePeers["\(key)/\(id)"] = nil
+      (file.unavailable[id], availablePeers["\(key)/\(id)"]) = (nil, nil)
       if archived {
         removedAt["\(key)/\(id)"] = Date()
       } else if !SessionTabGroups.isDefault(record.snapshot) {
@@ -461,7 +417,6 @@ public final class TabPersistence {
     }
     return changed
   }
-
   static func key(_ server: String, viewerID: String? = nil) -> String {
     let text: String
     if let viewerID {
@@ -471,14 +426,9 @@ public final class TabPersistence {
     } else {
       text = ServerChoice.normalizedID(server)
     }
-    return SHA256.hash(data: Data(text.utf8)).prefix(12).map {
-      let hex = String($0, radix: 16)
-      return $0 < 16 ? "0\(hex)" : hex
-    }.joined()
+    return SHA256.hash(data: Data(text.utf8)).prefix(12).lowerHexString
   }
 }
-
-// MARK: - Tab File
 
 nonisolated struct TabFile: Codable, Sendable {
   var version: Int
@@ -487,7 +437,6 @@ nonisolated struct TabFile: Codable, Sendable {
   var windows: [TabWindowRecord] = []
   var sessions: [String: TabGroupRecord] = [:]
   var unavailable: [String: TabGroupRecord] = [:]
-
   func write(to url: URL) throws {
     try FileManager.default.createDirectory(
       at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -497,9 +446,13 @@ nonisolated struct TabFile: Codable, Sendable {
 
 nonisolated extension TabFile {
   private enum CodingKeys: String, CodingKey {
-    case version, server, windows, sessions, unavailable, adoptedLegacy
+    case version
+    case server
+    case windows
+    case sessions
+    case unavailable
+    case adoptedLegacy
   }
-
   init(from decoder: any Decoder) throws {
     let container = try decoder.container(keyedBy: CodingKeys.self)
     adoptedLegacy = try container.decodeIfPresent(Bool.self, forKey: .adoptedLegacy) ?? false
@@ -527,8 +480,13 @@ nonisolated struct TabWindowRecord: Codable, Sendable, Equatable {
 }
 
 nonisolated extension TabWindowRecord {
-  private enum CodingKeys: String, CodingKey { case window, launch, savedAt, page, views }
-
+  private enum CodingKeys: String, CodingKey {
+    case window
+    case launch
+    case savedAt
+    case page
+    case views
+  }
   init(from decoder: any Decoder) throws {
     let data = try decoder.container(keyedBy: CodingKeys.self)
     window = try data.decode(UUID.self, forKey: .window)
@@ -545,36 +503,28 @@ nonisolated struct TabWindowView: Equatable, Codable, Sendable {
   var layout: PaneLayout<String>?
   var alternatePanes: SavedTabPanes?
   var pages: [String: BrowserPage] = [:]
-
   struct BrowserPage: Equatable, Codable, Sendable {
     var id: UUID
     var title: String?
     var state: Data?
   }
-
   init(_ snapshot: TabWindowSnapshot) {
-    selectedID = snapshot.selectedID
-    split = snapshot.split
-    layout = snapshot.layout
-    alternatePanes = snapshot.alternatePanes
+    (selectedID, split) = (snapshot.selectedID, snapshot.split)
+    (layout, alternatePanes) = (snapshot.layout, snapshot.alternatePanes)
     for tab in snapshot.tabs {
       if case .browser(let id) = tab.content {
         pages[tab.id] = BrowserPage(id: id, title: tab.title, state: tab.browserState)
       }
     }
   }
-
   func restore(into snapshot: inout TabWindowSnapshot) {
-    snapshot.selectedID = selectedID
-    snapshot.split = split
-    snapshot.layout = layout
-    snapshot.alternatePanes = alternatePanes
+    (snapshot.selectedID, snapshot.split) = (selectedID, split)
+    (snapshot.layout, snapshot.alternatePanes) = (layout, alternatePanes)
     for index in snapshot.tabs.indices {
       guard case .browser = snapshot.tabs[index].content, let page = pages[snapshot.tabs[index].id]
       else { continue }
       snapshot.tabs[index].content = .browser(browserID: page.id)
-      snapshot.tabs[index].title = page.title
-      snapshot.tabs[index].browserState = page.state
+      (snapshot.tabs[index].title, snapshot.tabs[index].browserState) = (page.title, page.state)
     }
   }
 }
@@ -587,12 +537,10 @@ nonisolated struct TabGroupRecord: Codable, Sendable {
 
 nonisolated extension TabGroupRecord {
   private enum CodingKeys: String, CodingKey { case savedAt }
-
   init(from decoder: any Decoder) throws {
     savedAt = try decoder.container(keyedBy: CodingKeys.self).decode(Date.self, forKey: .savedAt)
     (snapshot, skipped) = try LenientSnapshot.decode(from: decoder)
   }
-
   func encode(to encoder: any Encoder) throws {
     var container = encoder.container(keyedBy: CodingKeys.self)
     try container.encode(savedAt, forKey: .savedAt)
@@ -606,9 +554,11 @@ nonisolated struct LegacyWindowRecord: Decodable, Sendable {
   var savedAt: Date
   var snapshot: TabWindowSnapshot
   var skipped: [String] = []
-
-  private enum CodingKeys: String, CodingKey { case window, launch, savedAt }
-
+  private enum CodingKeys: String, CodingKey {
+    case window
+    case launch
+    case savedAt
+  }
   init(from decoder: any Decoder) throws {
     let container = try decoder.container(keyedBy: CodingKeys.self)
     window = try container.decode(UUID.self, forKey: .window)
@@ -620,9 +570,14 @@ nonisolated struct LegacyWindowRecord: Decodable, Sendable {
 
 nonisolated enum LenientSnapshot {
   private enum CodingKeys: String, CodingKey {
-    case selectedID, tabs, closed, split, layout, alternatePanes, dismissedSideChats
+    case selectedID
+    case tabs
+    case closed
+    case split
+    case layout
+    case alternatePanes
+    case dismissedSideChats
   }
-
   static func decode(from decoder: any Decoder) throws -> (TabWindowSnapshot, [String]) {
     let container = try decoder.container(keyedBy: CodingKeys.self)
     let tabs = try container.decode([LenientTab].self, forKey: .tabs)
@@ -639,7 +594,6 @@ nonisolated enum LenientSnapshot {
     snapshot.alternatePanes = try? container.decode(SavedTabPanes.self, forKey: .alternatePanes)
     return (snapshot, (tabs + closed).compactMap(\.problem) + [split?.problem].compactMap(\.self))
   }
-
   static func encode(_ snapshot: TabWindowSnapshot, to encoder: any Encoder) throws {
     var container = encoder.container(keyedBy: CodingKeys.self)
     try container.encode(snapshot.tabs, forKey: .tabs)
@@ -658,7 +612,6 @@ nonisolated struct LenientSplit: Decodable {
   let split: TabSplitSnapshot?
   let problem: String?
   private enum CodingKeys: String, CodingKey { case version }
-
   init(from decoder: any Decoder) throws {
     do {
       let version = try decoder.container(keyedBy: CodingKeys.self)
@@ -677,7 +630,6 @@ nonisolated struct LenientSplit: Decodable {
 nonisolated private struct LenientTab: Decodable {
   let tab: AppTab?
   let problem: String?
-
   init(from decoder: any Decoder) throws {
     do {
       var decoded = try AppTab(from: decoder)
@@ -712,14 +664,11 @@ extension JSONDecoder {
   }
 }
 
-// MARK: - Tab Migration
-
 nonisolated enum TabMigration {
   struct Grouped: Equatable {
     var page: AppTabContent?
     var groups: [String: TabWindowSnapshot]
   }
-
   static func migrate(_ windows: [LegacyWindowRecord]) -> (
     windows: [TabWindowRecord], sessions: [String: TabGroupRecord]
   ) {
@@ -740,7 +689,6 @@ nonisolated enum TabMigration {
     }
     return (records, sessions)
   }
-
   static func group(_ snapshot: TabWindowSnapshot) -> Grouped {
     let owners = owners(of: snapshot.tabs)
     var groups: [String: TabWindowSnapshot] = [:]
@@ -757,7 +705,6 @@ nonisolated enum TabMigration {
     }
     return Grouped(page: page, groups: groups)
   }
-
   private static func owners(of tabs: [AppTab]) -> [String: String] {
     var owners: [String: String] = [:]
     var previous: String?
@@ -766,15 +713,13 @@ nonisolated enum TabMigration {
       if let sessionID = tab.content.sessionID {
         owners[tab.id] = sessionID
         for id in waiting { owners[id] = sessionID }
-        waiting = []
-        previous = sessionID
+        (waiting, previous) = ([], sessionID)
       } else if case .browser = tab.content {
         if let previous { owners[tab.id] = previous } else { waiting.append(tab.id) }
       }
     }
     return owners
   }
-
   private static func arranged(
     _ group: TabWindowSnapshot, from window: TabWindowSnapshot, sessionID: String,
     page: AppTabContent?
@@ -792,8 +737,7 @@ nonisolated enum TabMigration {
       if !trailing.isEmpty, trailing.count < ids.count {
         group.split = TabSplitSnapshot(
           trailingIDs: trailing, focused: split.focused,
-          otherSelectedID: other.flatMap { ids.contains($0) ? $0 : nil },
-          fraction: split.fraction)
+          otherSelectedID: other.flatMap { ids.contains($0) ? $0 : nil }, fraction: split.fraction)
       }
     }
     return group

@@ -8,66 +8,49 @@ import WebKit
   public import UIKit
 #endif
 
-/// The relay between an extension page's frame and its host: the host page reports the frame
-/// loading and every message from the extension, and takes the host's messages back. Only the
-/// host page's own main frame is heard; the extension's sandboxed frame never is.
+/// Relays lifecycle events and JSON messages between an extension frame and its host.
 @MainActor
 public final class ExtensionFrameChannel {
-  /// The frame loaded for the first time: the channel is open and waits for `init`.
+  /// The frame loaded for the first time and is ready for `init`.
   public var loaded: () -> Void = {}
-  /// The frame loaded again, which a page may not do.
+  /// The frame loaded again unexpectedly.
   public var reloaded: () -> Void = {}
-  /// The page's web content stopped.
+  /// The web content process terminated.
   public var stopped: () -> Void = {}
-  /// A message from the extension, as JSON text.
+  /// A JSON message received from the extension.
   public var received: (String) -> Void = { _ in }
   weak var webView: WKWebView?
 
-  /// Creates a channel.
+  /// Creates an extension frame channel.
   public init() {}
 
-  /// Hands the extension `message` (`init`) with the channel's other port.
+  /// Sends the `init` message to the extension and returns whether initialization succeeded.
   public func start(_ message: String) async -> Bool {
-    await call("return window.__omnigentHost.init(text) === true", text: message)
+    guard let webView else { return false }
+    let value = try? await webView.callAsyncJavaScript(
+      "return window.__omnigentHost.init(text) === true", arguments: ["text": message], in: nil,
+      contentWorld: .page)
+    return value as? Bool ?? false
   }
 
-  /// Sends `message` to the extension; messages arrive in the order sent.
+  /// Sends a JSON message to the extension in order.
   public func send(_ message: String) {
     guard let webView, let literal = Self.literal(message) else { return }
-    webView.evaluateJavaScript("window.__omnigentHost.post(\(literal))") { _, _ in
-      // The page is going away or reloading; its own load handling reports that.
-    }
+    webView.evaluateJavaScript("window.__omnigentHost.post(\(literal))") { _, _ in }
   }
 
   /// Closes the extension's end of the channel.
   public func close() {
     webView?.evaluateJavaScript("window.__omnigentHost && window.__omnigentHost.close()") { _, _ in
-      // Closing a page that already went away needs nothing more.
     }
   }
 
-  private func call(_ body: String, text: String) async -> Bool {
-    guard let webView else { return false }
-    do {
-      let value = try await webView.callAsyncJavaScript(
-        body, arguments: ["text": text], in: nil, contentWorld: .page)
-      return value as? Bool ?? false
-    } catch {
-      return false
-    }
-  }
-
-  /// `text` as a JavaScript string literal.
   nonisolated static func literal(_ text: String) -> String? {
-    guard let data = try? JSONEncoder().encode(text) else { return nil }
-    return String(bytes: data, encoding: .utf8)
+    (try? JSONEncoder().encode(text)).flatMap { String(bytes: $0, encoding: .utf8) }
   }
 
-  /// A message from the host page: `loaded`, `reloaded`, or a `message` with its text.
   func receive(_ body: Any) {
-    guard let fields = body as? [String: Any], let kind = fields["kind"] as? String else {
-      return
-    }
+    guard let fields = body as? [String: Any], let kind = fields["kind"] as? String else { return }
     switch kind {
     case "loaded": loaded()
     case "reloaded": reloaded()
@@ -78,74 +61,55 @@ public final class ExtensionFrameChannel {
   }
 }
 
-/// An extension page's web view: the host page framing the bundle, with no persistent data, no
-/// pop-up windows and no navigation away from it.
-struct ExtensionFrameView {
+struct ExtensionFrameView: NativeControlConfiguration {
   static let handlerName = "omnigentExtension"
+  typealias Coordinator = ExtensionFrameCoordinator
+  typealias Control = WKWebView
 
   let hostPage: String
   let title: String
   let channel: ExtensionFrameChannel
 
-  typealias Coordinator = ExtensionFrameCoordinator
   func makeCoordinator() -> ExtensionFrameCoordinator {
     ExtensionFrameCoordinator(channel: channel)
   }
 
-  private func makeWebView(_ coordinator: ExtensionFrameCoordinator) -> WKWebView {
+  func makeControl(context: Context) -> WKWebView {
     let configuration = WKWebViewConfiguration()
     configuration.websiteDataStore = .nonPersistent()
     configuration.preferences.javaScriptCanOpenWindowsAutomatically = false
     configuration.userContentController.add(
-      ExtensionMessageProxy(coordinator: coordinator), name: Self.handlerName)
+      ExtensionMessageProxy(coordinator: context.coordinator), name: Self.handlerName)
     let view = WKWebView(frame: .zero, configuration: configuration)
-    view.navigationDelegate = coordinator
-    view.uiDelegate = coordinator
+    (view.navigationDelegate, view.uiDelegate) = (context.coordinator, context.coordinator)
     view.configureAccessibility(label: title)
-    #if os(iOS)
-      view.isOpaque = false
-      view.backgroundColor = .clear
-    #endif
+    view.makeTransparentDrawing()
     channel.webView = view
     view.loadHTMLString(hostPage, baseURL: nil)
     return view
   }
 
-  fileprivate static func dismantle(_ view: WKWebView) {
+  func refresh(_ view: WKWebView, context: Context) {}
+
+  static func releaseControl(_ view: WKWebView, coordinator: ExtensionFrameCoordinator) {
     view.configuration.userContentController.removeScriptMessageHandler(forName: handlerName)
-    view.navigationDelegate = nil
-    view.uiDelegate = nil
+    (view.navigationDelegate, view.uiDelegate) = (nil, nil)
     view.stopLoading()
   }
 }
 
-extension ExtensionFrameView: NativeControlConfiguration {
-  typealias Control = WKWebView
-  func makeControl(context: Context) -> WKWebView { makeWebView(context.coordinator) }
-  func refresh(_ view: WKWebView, context: Context) {}
-  static func releaseControl(_ view: WKWebView, coordinator: ExtensionFrameCoordinator) {
-    dismantle(view)
-  }
-}
-
-/// Keeps the page on its host page and its frame, and hears the host page's main frame only.
 final class ExtensionFrameCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
   let channel: ExtensionFrameChannel
-
-  init(channel: ExtensionFrameChannel) {
-    self.channel = channel
-  }
+  init(channel: ExtensionFrameChannel) { self.channel = channel }
 
   func receive(_ message: WKScriptMessage) {
-    guard message.frameInfo.isMainFrame else { return }
-    channel.receive(message.body)
+    if message.frameInfo.isMainFrame { channel.receive(message.body) }
   }
 
   func webView(
     _ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
     decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void
   ) {
-    // The host page is `about:blank` and its frame `about:srcdoc`; nothing else may load.
     decisionHandler(navigationAction.request.url?.scheme == "about" ? .allow : .cancel)
   }
 
@@ -156,18 +120,12 @@ final class ExtensionFrameCoordinator: NSObject, WKNavigationDelegate, WKUIDeleg
     nil
   }
 
-  func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-    channel.stopped()
-  }
+  func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { channel.stopped() }
 }
 
-/// Holds the coordinator weakly: the content controller keeps its handlers alive.
 private final class ExtensionMessageProxy: NSObject, WKScriptMessageHandler {
   weak var coordinator: ExtensionFrameCoordinator?
-
-  init(coordinator: ExtensionFrameCoordinator) {
-    self.coordinator = coordinator
-  }
+  init(coordinator: ExtensionFrameCoordinator) { self.coordinator = coordinator }
 
   func userContentController(
     _ userContentController: WKUserContentController, didReceive message: WKScriptMessage
@@ -176,11 +134,7 @@ private final class ExtensionMessageProxy: NSObject, WKScriptMessageHandler {
   }
 }
 
-// MARK: - ExtensionPageView
-
-/// An extension's page, as the web's `ExtensionViewHost` shows it: a spinner while its bundle
-/// loads and the page activates, the page itself once it says it is ready, and why it could not
-/// start, with Retry.
+/// Hosts an extension page's loading, active, not-found, and retry states.
 public struct ExtensionPageView {
   let state: ExtensionPageState
   let channel: ExtensionFrameChannel
@@ -190,19 +144,10 @@ public struct ExtensionPageView {
   public init(
     state: ExtensionPageState, channel: ExtensionFrameChannel, actions: ExtensionPageActions
   ) {
-    self.state = state
-    self.channel = channel
-    self.actions = actions
+    (self.state, self.channel, self.actions) = (state, channel, actions)
   }
 
-  fileprivate var showsFrame: Bool {
-    switch state.phase {
-    case .activating, .ready: true
-    case .loading, .failed, .notFound: false
-    }
-  }
-
-  /// Builds an extension page with loading, retry and active states.
+  /// Builds an extension page with loading, retry, and active states.
   public func makeView(in context: NativeViewContext = .init()) -> NativeView {
     let page = ExtensionPageContent(frame: .zero)
     update(page, in: context)
@@ -231,63 +176,43 @@ private final class ExtensionPageContent: NativeLayoutView {
   func show(_ input: ExtensionPageView, in context: NativeViewContext) {
     let state = input.state
     describeContent(state.title)
-    if input.showsFrame, let hostPage = state.hostPage {
+    if state.phase == .activating || state.phase == .ready, let hostPage = state.hostPage {
       if mounted != state.mountID || channel !== input.channel {
-        mounted = state.mountID
-        channel = input.channel
-        let frame = ExtensionFrameView(
-          hostPage: hostPage, title: state.title, channel: input.channel)
-        frameSlot.content = frame.makeView(in: context).named("extension-page-frame")
+        (mounted, channel) = (state.mountID, input.channel)
+        frameSlot.content = ExtensionFrameView(
+          hostPage: hostPage, title: state.title, channel: input.channel
+        ).makeView(in: context).named("extension-page-frame")
       }
     } else {
-      mounted = nil
-      channel = nil
-      frameSlot.content = nil
+      (mounted, channel, frameSlot.content) = (nil, nil, nil)
     }
-    overlay.isHidden = state.phase == .ready
     switch state.phase {
     case .loading, .activating:
       let spinner = NativeSpinner(size: .small)
       spinner.configureAccessibility(label: "Loading extension")
-      let cover = NativeStack(.vertical, alignment: .center)
+      let cover = NativeStack.column(spacing: 0, alignment: .center)
       cover.backdrop = ThemeBackdrop(.canvas, in: context)
       cover.appendSpace()
       cover.append(spinner)
       cover.appendSpace()
-      overlay.content = cover.named("extension-page-loading")
-    case .ready:
-      overlay.content = nil
+      overlay.display(cover.named("extension-page-loading"))
+    case .ready: overlay.display(nil)
     case .failed(let message):
-      overlay.content = unavailable(
-        state.failureTitle, message: message, symbol: "exclamationmark.triangle",
-        retry: input.actions.retry, in: context
-      ).named("extension-page-error")
+      overlay.display(
+        contentErrorState(
+          symbol: "exclamationmark.triangle", title: state.failureTitle, message: message,
+          retryID: "extension-page-retry", in: context, retry: input.actions.retry
+        ).named("extension-page-error"))
     case .notFound:
-      overlay.content = unavailable(
-        "Page not found",
-        message: "The URL you followed doesn’t match any route in this app.",
-        symbol: "puzzlepiece.extension",
-        in: context
-      ).named("extension-page-not-found")
+      overlay.display(
+        contentErrorState(
+          symbol: "puzzlepiece.extension", title: "Page not found",
+          message: "The URL you followed doesn’t match any route in this app.", in: context
+        ).named("extension-page-not-found"))
     }
     if reported != context.colorScheme {
       reported = context.colorScheme
       input.actions.themeChanged(context.isDark)
     }
-  }
-
-  private func unavailable(
-    _ title: String, message: String, symbol: String,
-    retry: (@MainActor () -> Void)? = nil, in context: NativeViewContext
-  ) -> NativeView {
-    let body = NativeStack(
-      spacing: Theme.Spacing.medium, insets: .init(Theme.Spacing.large), alignment: .center)
-    body.append(contentIcon(symbol, size: 36))
-    body.append(context.formHeading(title))
-    body.append(contentLabel(message, font: context.font(.body), color: .secondaryText))
-    if let retry {
-      body.append(ContentAction("Retry", in: context, action: retry).named("extension-page-retry"))
-    }
-    return NativeScrollPane(content: body, centersShortContent: true)
   }
 }

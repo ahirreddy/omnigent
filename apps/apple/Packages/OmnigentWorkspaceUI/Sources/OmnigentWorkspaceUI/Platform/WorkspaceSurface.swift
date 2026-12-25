@@ -9,53 +9,34 @@ public import OmnigentPlatform
 /// Re-exported preference observer for callers importing `OmnigentWorkspaceUI`.
 public typealias StoredPreference = OmnigentPlatform.StoredPreference
 
-typealias WorkspaceRule = NativeRule
-typealias WorkspaceSymbol = NativeIcon
-
-/// A workspace presentation creates a platform view once and updates it in place.
+/// Workspace presentation that creates a platform view once and updates it in place.
 @MainActor
 public protocol WorkspaceScreen {
-  /// Creates and configures the content.
+  /// Creates and configures the content view.
   func makeView() -> NativeView
-  /// Creates the native content with the supplied appearance, renderers and actions.
+  /// Creates the native view with appearance, renderers, and actions.
   func makeView(in context: NativeViewContext) -> NativeView
-  /// Supplies a new model and any appearance overrides from the containing panel.
+  /// Updates an existing view with new model state and context overrides.
   func update(_ view: NativeView, context: NativeViewContext?)
 }
 
 extension WorkspaceScreen {
-  /// Creates a view with the caller's rendering options and actions.
+  /// Creates a view configured with `context`.
   public func makeView(in context: NativeViewContext) -> NativeView {
     let view = makeView()
     update(view, context: context)
     return view
   }
-
-  /// Updates the current view using explicit appearance and presentation values.
+  /// Updates `view` with explicit `context`.
   public func update(_ view: NativeView, in context: NativeViewContext) {
     update(view, context: context)
   }
-
-  /// Reuses a platform view with its current window and system appearance.
+  /// Updates `view` keeping its existing context.
   public func update(_ view: NativeView) { update(view, context: nil) }
-}
-
-class WorkspaceInteractiveRow: NativeLayoutView {
-  func performAccessibilityActivate() -> Bool { false }
-
-  #if os(macOS)
-    override func accessibilityPerformPress() -> Bool { performAccessibilityActivate() }
-  #else
-    override func accessibilityActivate() -> Bool { performAccessibilityActivate() }
-  #endif
-}
-
-extension WorkspaceScreen {
   func makeBoundView<Surface: WorkspaceSurface>(_ surface: Surface) -> NativeView {
     update(surface)
     return surface
   }
-
   func updateBoundView<Surface: WorkspaceSurface>(
     _ view: NativeView, as _: Surface.Type, context: NativeViewContext?,
     render: @escaping @MainActor (Surface) -> Void
@@ -65,26 +46,125 @@ extension WorkspaceScreen {
   }
 }
 
-/// Retains a single native control hierarchy and follows the models its controls read.
+protocol FrameSurface: WorkspaceSurface {
+  init(frame: CGRect)
+}
+
+protocol SurfaceScreen: WorkspaceScreen {
+  associatedtype Surface: FrameSurface
+  func render(in surface: Surface)
+}
+
+extension HTMLPreviewControls: FrameSurface {}
+extension MarkdownGrid: FrameSurface {}
+extension FilePreviewPane: FrameSurface {}
+extension ImagePreviewPane: FrameSurface {}
+extension PDFPane: FrameSurface {}
+extension ModelPane: FrameSurface {}
+extension SourcePane: FrameSurface {}
+extension DataTablePane: FrameSurface {}
+extension SpreadsheetPane: FrameSurface {}
+extension FileCommentsPane: FrameSurface {}
+extension CommentSheet: FrameSurface {}
+extension FileEditorPane: FrameSurface {}
+extension CodeEditorPane: FrameSurface {}
+
+extension SurfaceScreen {
+  func makeView() -> NativeView { makeBoundView(Surface(frame: .zero)) }
+  func update(_ view: NativeView, context: NativeViewContext?) {
+    updateBoundView(view, as: Surface.self, context: context) { render(in: $0) }
+  }
+}
+
+struct WorkspaceKeyBinding {
+  let input: String
+  var command = true
+  var shift = false
+  var option = false
+  var title: String?
+  var handleOnMac = false
+  let perform: @MainActor () -> Void
+
+  init(
+    _ input: String, command: Bool = true, shift: Bool = false, option: Bool = false,
+    title: String? = nil, handleOnMac: Bool = false, perform: @escaping @MainActor () -> Void
+  ) {
+    (
+      self.input, self.command, self.shift, self.option, self.title, self.handleOnMac, self.perform
+    ) =
+      (input, command, shift, option, title, handleOnMac, perform)
+  }
+}
+
+/// Retains a native control hierarchy and follows the models its controls read.
 @MainActor
 public class WorkspaceSurface: NativeObservedSurface {
-  enum SaveChoice { case save, discard, cancel }
-
+  enum SaveChoice {
+    case save
+    case discard
+    case cancel
+  }
   var rtl: Bool { isRightToLeft }
-
+  var workspaceKeyBindings: [WorkspaceKeyBinding] { [] }
+  var acceptsTouchFocus: Bool { false }
+  /// Arranges the surface contents within `rect`.
   public override func arrange(in rect: CGRect) { placeContents() }
+  func placeContents() { super.arrange(in: bounds) }
+  func performAccessibilityPress() -> Bool { false }
 
-  func placeContents() {}
-
-  #if os(iOS)
-    func attach(_ controller: UIViewController) { attachChildController(controller) }
-    func detach(_ controller: UIViewController) { detachChildController(controller) }
+  #if os(macOS)
+    /// Handles registered macOS key equivalents for this surface.
+    public override func performKeyEquivalent(with event: NSEvent) -> Bool {
+      let bindings = workspaceKeyBindings.filter(\.handleOnMac)
+      guard !bindings.isEmpty, context.isEnabled, !isHiddenOrHasHiddenAncestor,
+        let key = event.charactersIgnoringModifiers?.lowercased()
+      else { return super.performKeyEquivalent(with: event) }
+      let flags = event.modifierFlags.intersection([.control, .option, .command, .shift])
+      for binding in bindings {
+        var expected: NSEvent.ModifierFlags = []
+        if binding.command { expected.insert(.command) }
+        if binding.shift { expected.insert(.shift) }
+        if binding.option { expected.insert(.option) }
+        if flags == expected && key == binding.input {
+          binding.perform()
+          return true
+        }
+      }
+      return super.performKeyEquivalent(with: event)
+    }
+    /// Invokes accessibility press handling on macOS.
+    public override func accessibilityPerformPress() -> Bool {
+      performAccessibilityPress() || super.accessibilityPerformPress()
+    }
+  #else
+    /// Whether this surface accepts first-responder focus on touch platforms.
+    public override var canBecomeFirstResponder: Bool { acceptsTouchFocus }
+    /// Hardware keyboard commands exposed by this surface.
+    public override var keyCommands: [UIKeyCommand] {
+      workspaceKeyBindings.enumerated().map { index, binding in
+        var flags: UIKeyModifierFlags = []
+        if binding.command { flags.insert(.command) }
+        if binding.shift { flags.insert(.shift) }
+        if binding.option { flags.insert(.alternate) }
+        let command = UIKeyCommand(
+          title: binding.title ?? "", action: #selector(handleWorkspaceKey(_:)),
+          input: binding.input,
+          modifierFlags: flags, propertyList: index)
+        if let title = binding.title { command.discoverabilityTitle = title }
+        return command
+      }
+    }
+    @objc private func handleWorkspaceKey(_ command: UIKeyCommand) {
+      let bindings = workspaceKeyBindings
+      if let index = command.propertyList as? Int, bindings.indices.contains(index) {
+        bindings[index].perform()
+      }
+    }
   #endif
 
   @discardableResult
   func askToSave(
-    _ title: String, message: String? = nil,
-    answer: @escaping @MainActor (SaveChoice) -> Void
+    _ title: String, message: String? = nil, answer: @escaping @MainActor (SaveChoice) -> Void
   ) -> Bool {
     var presentation = context
     if presentation.presentationAnchor == nil { presentation.presentationAnchor = self }
@@ -94,33 +174,20 @@ public class WorkspaceSurface: NativeObservedSurface {
         NativeChoice("Save") { answer(.save) },
         NativeChoice("Don't Save", role: .destructive) { answer(.discard) },
         NativeChoice("Cancel", role: .cancel) { answer(.cancel) },
-      ],
-      animated: WorkspaceTheme.animates)
+      ], animated: WorkspaceTheme.animates)
   }
 }
 
-extension NativeLayoutView {
-  fileprivate func applyDirection(_ context: NativeViewContext) {
-    #if os(macOS)
-      applyLayoutDirection(context.layoutDirection)
-    #else
-      let direction: UISemanticContentAttribute =
-        context.isRightToLeft ? .forceRightToLeft : .forceLeftToRight
-      if semanticContentAttribute != direction {
-        semanticContentAttribute = direction
-        requestLayout()
-      }
-    #endif
+class WorkspaceMeasuredSurface: WorkspaceSurface {
+  func measure(_ width: CGFloat, place: Bool) -> CGSize { .zero }
+  override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
+    measure(limit.width ?? bounds.width, place: false)
   }
+  override func placeContents() { _ = measure(bounds.width, place: true) }
 }
 
-extension NativeScrollPane {
-  func use(_ context: NativeViewContext) { applyDirection(context) }
-}
-
-extension NativeWrapRow {
-  func use(_ context: NativeViewContext) { applyDirection(context) }
-}
+extension NativeScrollPane { func use(_ context: NativeViewContext) { applyDirection(context) } }
+extension NativeWrapRow { func use(_ context: NativeViewContext) { applyDirection(context) } }
 
 final class WorkspacePage: WorkspaceSurface {
   private var identity: ObjectIdentifier?
@@ -132,9 +199,9 @@ final class WorkspacePage: WorkspaceSurface {
     if let child, identity == type, self.path == path {
       screen.update(child, context: context)
     } else {
-      identity = type
-      self.path = path
-      install(screen.makeView(in: context))
+      (identity, self.path) = (type, path)
+      installChild(&child, screen.makeView(in: context))
+      requestLayout()
     }
   }
 
@@ -142,19 +209,10 @@ final class WorkspacePage: WorkspaceSurface {
     let status = child as? WorkspaceStatus ?? WorkspaceStatus(frame: .zero)
     identity = nil
     status.use(context)
-    install(status)
+    installChild(&child, status)
+    requestLayout()
     return status
   }
-
-  private func install(_ view: NativeView) {
-    guard child !== view else { return }
-    child?.removeFromSuperview()
-    child = view
-    addSubview(view)
-    requestLayout()
-  }
-
-  override func placeContents() { child?.place(in: bounds) }
 }
 
 struct WorkspaceSavePrompt {
@@ -163,14 +221,16 @@ struct WorkspaceSavePrompt {
   let complete: @MainActor (WorkspaceSurface.SaveChoice) async -> Void
 
   init(_ request: WorkspaceBrowserModel.DocumentClose, browser: WorkspaceBrowserModel) {
-    let count = request.edited.count
-    if count > 1 {
-      title = "Save changes to \(count) files?"
-      message = request.edited.map(\.path).joined(separator: "\n")
+    if request.edited.count > 1 {
+      (title, message) = (
+        "Save changes to \(request.edited.count) files?",
+        request.edited.map(\.path).joined(separator: "\n")
+      )
     } else {
       let name = request.edited.first.map { WorkspacePaths.name(of: $0.path) } ?? "the file"
-      title = "Save changes to \(name)?"
-      message = "Your changes will be lost if you don't save them."
+      (title, message) = (
+        "Save changes to \(name)?", "Your changes will be lost if you don't save them."
+      )
     }
     complete = { answer in
       if answer == .cancel {
@@ -182,8 +242,7 @@ struct WorkspaceSavePrompt {
   }
 
   init(_ visit: WorkspaceFileVisit, browser: WorkspaceBrowserModel) {
-    title = "Save changes before leaving this file?"
-    message = nil
+    (title, message) = ("Save changes before leaving this file?", nil)
     complete = { answer in
       if answer == .cancel {
         browser.pendingFileVisit = nil
@@ -201,11 +260,11 @@ final class WorkspaceStatus: WorkspaceSurface {
     font: WorkspaceTextStyle.small.font, secondary: true)
   private let icon = NativeIcon()
   private let action = WorkspaceButton("Try Again")
+  private let spinner = NativeSpinner(size: .small, spinning: false)
   private var performAction: (() -> Void)?
   private var progress: LoadingCaptionView?
   private var showsSelectableDetail = false
   private var isInline = false
-  private let spinner = NativeSpinner(size: .small, spinning: false)
 
   override init(frame: CGRect) {
     super.init(frame: frame)
@@ -219,10 +278,8 @@ final class WorkspaceStatus: WorkspaceSurface {
     guard progress?.title != text else { return }
     let caption = progress ?? LoadingCaptionView(title: text)
     caption.title = text
-    progress = caption
-    display(caption, when: true)
-    title.isHidden = true
-    showsSelectableDetail = false
+    installChild(&progress, caption)
+    (title.isHidden, showsSelectableDetail) = (true, false)
     for child in [message, selectableDetail, action, icon] as [NativeView] {
       child.removeFromSuperview()
     }
@@ -232,8 +289,8 @@ final class WorkspaceStatus: WorkspaceSurface {
 
   func failure(_ error: WorkspaceFailure, retry: (() -> Void)? = nil) {
     show(
-      error.presentationTitle, symbol: error.symbol, detail: error.displayMessage,
-      selectable: true, perform: retry)
+      error.presentationTitle, symbol: error.symbol, detail: error.displayMessage, selectable: true,
+      perform: retry)
   }
 
   func show(
@@ -241,14 +298,11 @@ final class WorkspaceStatus: WorkspaceSurface {
     button: String = "Try Again", buttonID: String? = nil, inline: Bool = false,
     perform: (() -> Void)? = nil
   ) {
-    progress?.removeFromSuperview()
-    progress = nil
+    installChild(&progress, nil)
     display(icon, when: symbol != nil)
     icon.show(symbol: symbol)
     title.isHidden = false
-    title.value = text
-    message.value = detail
-    selectableDetail.text = detail
+    (title.value, message.value, selectableDetail.text) = (text, detail, detail)
     showsSelectableDetail = selectable && !detail.isEmpty && !inline
     configureInline(inline, loading: inline && symbol == nil)
     display(message, when: !detail.isEmpty && !showsSelectableDetail)
@@ -277,19 +331,16 @@ final class WorkspaceStatus: WorkspaceSurface {
     display(spinner, when: loading)
   }
 
-  private func placeInlineHint() {
-    let available = max(0, bounds.width - 32)
-    let headingWidth = max(0, available - 20)
-    let height = max(14, title.height(for: headingWidth))
-    let symbol: NativeView = spinner.isSpinning ? spinner : icon
-    position(symbol, leading: 16, top: 6 + floor((height - 14) / 2), width: 14, height: 14)
-    position(title, leading: 36, top: 6, width: headingWidth, height: height)
-    message.place(x: 16, y: height + 10, width: available, height: message.height(for: available))
-  }
-
   override func placeContents() {
     if isInline {
-      placeInlineHint()
+      let available = max(0, bounds.width - 32)
+      let headingWidth = max(0, available - 20)
+      let height = max(14, title.height(for: headingWidth))
+      position(
+        spinner.isSpinning ? spinner : icon, leading: 16, top: 6 + floor((height - 14) / 2),
+        width: 14, height: 14)
+      position(title, leading: 36, top: 6, width: headingWidth, height: height)
+      message.place(x: 16, y: height + 10, width: available, height: message.height(for: available))
       return
     }
     if let progress {
@@ -302,21 +353,18 @@ final class WorkspaceStatus: WorkspaceSurface {
     let header = title.height(for: width)
     let button: CGFloat = action.invoke == nil ? 0 : max(36, action.intrinsicContentSize.height)
     let limit = max(0, bounds.height - iconHeight - header - button - 20)
-    let detailHeight =
-      showsSelectableDetail ? selectableDetail.height(for: width) : message.height(for: width)
-    let detail = min(limit, detailHeight)
-    let height = iconHeight + header + detail + button + (detail > 0 ? 8 : 0)
-    var top = max(0, floor((bounds.height - height) / 2))
+    let detailView: NativeView = showsSelectableDetail ? selectableDetail : message
+    let detail = min(
+      limit,
+      showsSelectableDetail ? selectableDetail.height(for: width) : message.height(for: width))
+    var top = max(
+      0, floor((bounds.height - (iconHeight + header + detail + button + (detail > 0 ? 8 : 0))) / 2)
+    )
     icon.place(x: bounds.midX - 15, y: top, width: 30, height: 30)
     top += iconHeight
     title.place(x: left, y: top, width: width, height: header)
     top += header + (detail > 0 ? 8 : 0)
-    let rect = CGRect(x: left, y: top, width: width, height: detail)
-    if showsSelectableDetail {
-      selectableDetail.place(in: rect)
-    } else {
-      message.place(in: rect)
-    }
+    detailView.place(x: left, y: top, width: width, height: detail)
     let span = min(width, action.intrinsicContentSize.width + 12)
     action.place(x: bounds.midX - span / 2, y: top + detail + 4, width: span, height: button)
   }
@@ -326,8 +374,7 @@ final class WorkspaceNotice: NativeCardView {
   private let icon = NativeIcon(pointSize: 12)
   private let message = WorkspaceLabel(style: .caption, secondary: true)
   private let row = NativeStack(
-    .horizontal, spacing: 6, insets: ContentInsets(horizontal: 10, vertical: 5),
-    alignment: .center)
+    .horizontal, spacing: 6, insets: ContentInsets(horizontal: 10, vertical: 5), alignment: .center)
 
   init(frame: CGRect = .zero) {
     super.init(cornerRadius: 0, borderWidth: 0)
@@ -343,7 +390,5 @@ final class WorkspaceNotice: NativeCardView {
     invalidateMeasurement()
   }
 
-  func height(for width: CGFloat) -> CGFloat {
-    max(24, contentSizeThatFits(width: width).height)
-  }
+  func height(for width: CGFloat) -> CGFloat { max(24, contentSizeThatFits(width: width).height) }
 }

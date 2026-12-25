@@ -8,68 +8,45 @@ import OmnigentPlatform
   import AppKit
 #endif
 
-/// A part of a settled message beside its text that a text cell draws beside the message.
 enum TranscriptTableAccessory: Hashable {
-    /// The message's attachments: uploaded images inline, everything else as chips.
-    case attachments([Attachment])
-    /// A prompt's @-mentioned workspace files and folders, as chips above its text.
-    case mentions([UserPrompt.Mention])
-    /// A long prompt's "Show full prompt" button, or "Collapse prompt" once it shows whole.
-    case promptToggle(title: String, collapses: Bool)
-    /// What a design-tool message was about, under its words.
-    case designSubject(DesignRequest)
-    /// "Interrupted": under an answer's text, or under a prompt's bubble.
-    case interrupted
-    case preparing
-    case responding
-    /// The server could not deliver the prompt.
-    case startupDelivery(StartupDelivery)
-    /// A content part this app can't show: one quiet line that opens to any safe text.
-    case unsupported(Activity)
-    /// "From @sender" over an open message another session sent, with its collapse button.
-    case origin(sessionID: String)
-    /// A collapsed message from another session: its sender and first line.
-    case collapsedOrigin(sessionID: String, preview: String)
-
-    var togglesOrigin: Bool {
-      switch self {
-      case .origin, .collapsedOrigin: true
-      default: false
-      }
+  case attachments([Attachment])
+  case mentions([UserPrompt.Mention])
+  case promptToggle(title: String, collapses: Bool)
+  case designSubject(DesignRequest)
+  case interrupted
+  case preparing
+  case responding
+  case startupDelivery(StartupDelivery)
+  case unsupported(Activity)
+  case origin(sessionID: String)
+  case collapsedOrigin(sessionID: String, preview: String)
+  var togglesOrigin: Bool {
+    switch self {
+    case .origin, .collapsedOrigin: true
+    default: false
     }
   }
+}
 
 #if os(macOS)
-  /// One accessory at the width its stack offers it, sized as that stack sizes it: as wide as
-  /// it lays out there, and as tall.
   struct TranscriptTableAccessoryRoot: TranscriptTablePieceContent {
     var accessory: TranscriptTableAccessory?
-    /// The message it belongs to; a view reused for another message starts its state afresh.
     var rowID: String
     var width: CGFloat
-    /// What a button in it does.
     var action: (@MainActor () -> Void)?
     let environment: TranscriptTableEnvironment
-
     func makeView(reusing previous: NativeView?) -> NativeView {
       guard let accessory else { return NativeSlot(frame: .zero) }
-      return makeAccessory(accessory, in: environment.values ?? NativeViewContext())
-    }
-
-    private func makeAccessory(_ accessory: TranscriptTableAccessory, in context: NativeViewContext)
-      -> NativeView
-    {
-      switch accessory {
+      let context = environment.values ?? NativeViewContext()
+      return switch accessory {
       case .attachments(let attachments):
         AttachmentStrip(attachments: attachments).makeView(in: context)
-      case .mentions(let mentions):
-        AttachedPathChips(mentions: mentions).makeView(in: context)
+      case .mentions(let mentions): AttachedPathChips(mentions: mentions).makeView(in: context)
       case .promptToggle(let title, let collapses):
         UserPromptToggle(title: title, collapses: collapses) { action?() }.makeView(in: context)
       case .designSubject(let request):
         DesignRequestSubject(request: request).makeView(in: context)
-      case .interrupted:
-        InterruptedLabel(rowID: rowID).makeView(in: context)
+      case .interrupted: InterruptedLabel(rowID: rowID).makeView(in: context)
       case .preparing, .responding:
         RespondingLabel(preparing: accessory == .preparing).makeView(in: context)
       case .startupDelivery(let outcome):
@@ -84,8 +61,6 @@ enum TranscriptTableAccessory: Hashable {
       }
     }
   }
-
-  /// A reusable part of a message, sized at the width offered by its bubble or column.
   @MainActor
   protocol TranscriptTableAccessorySurface: NSView {
     var accessory: TranscriptTableAccessory? { get }
@@ -95,7 +70,6 @@ enum TranscriptTableAccessory: Hashable {
     func show(_ accessory: TranscriptTableAccessory, rowID: String, width: CGFloat)
   }
 
-  /// A reusable AppKit container for one message accessory.
   final class TranscriptTableAccessoryView: TranscriptTablePieceView<TranscriptTableAccessoryRoot>,
     TranscriptTableAccessorySurface
   {
@@ -104,12 +78,8 @@ enum TranscriptTableAccessory: Hashable {
         rootView: TranscriptTableAccessoryRoot(
           accessory: nil, rowID: "", width: 0, environment: environment))
     }
-
     var accessory: TranscriptTableAccessory? { rootView.accessory }
-    /// What a button in it does: set once by the cell, which knows the message it shows.
     var onToggle: (@MainActor () -> Void)?
-
-    /// Shows message `rowID`'s `accessory` offered `width`, unless it shows it already.
     func show(_ accessory: TranscriptTableAccessory, rowID: String, width: CGFloat) {
       let root = rootView
       guard accessory != root.accessory || rowID != root.rowID || width != root.width else {
@@ -122,36 +92,27 @@ enum TranscriptTableAccessory: Hashable {
     }
   }
 
-  // MARK: - TranscriptTableNativeAccessories
-
-  /// The visible row and its offscreen measurement choose the same control.
   enum TranscriptTableAccessoryRenderer: Hashable {
-    case hosted, promptToggle, status, responding, fileAttachments, mentions, sessionOrigin,
-      annotation
-
+    case hosted
+    case promptToggle
+    case status
+    case responding
+    case fileAttachments
+    case mentions
+    case sessionOrigin
+    case annotation
     init(_ accessory: TranscriptTableAccessory, style: TranscriptTableTextStyle, width _: CGFloat) {
+      let fixed = style.usesNativeTableGrid && style.environment.values?.legibilityWeight != .bold
       switch accessory {
-      case .promptToggle:
-        self = .promptToggle
-      case .interrupted, .startupDelivery:
-        self = .status
-      case .responding, .preparing:
-        self = .responding
-      case .designSubject, .unsupported:
-        self = .annotation
-      case .origin, .collapsedOrigin:
-        self = Self.usesFixedMetrics(style) ? .sessionOrigin : .hosted
-      case .attachments:
-        self = Self.usesFixedMetrics(style) ? .fileAttachments : .hosted
-      case .mentions:
-        self = Self.usesFixedMetrics(style) ? .mentions : .hosted
+      case .promptToggle: self = .promptToggle
+      case .interrupted, .startupDelivery: self = .status
+      case .responding, .preparing: self = .responding
+      case .designSubject, .unsupported: self = .annotation
+      case .origin, .collapsedOrigin: self = fixed ? .sessionOrigin : .hosted
+      case .attachments: self = fixed ? .fileAttachments : .hosted
+      case .mentions: self = fixed ? .mentions : .hosted
       }
     }
-
-    private static func usesFixedMetrics(_ style: TranscriptTableTextStyle) -> Bool {
-      style.usesNativeTableGrid && style.environment.values?.legibilityWeight != .bold
-    }
-
     func accepts(_ view: any TranscriptTableAccessorySurface) -> Bool {
       switch self {
       case .annotation: view is MacMessageAnnotation
@@ -164,7 +125,6 @@ enum TranscriptTableAccessory: Hashable {
       case .responding: view is TranscriptRespondingView
       }
     }
-
     func surface(
       keeping prior: (any TranscriptTableAccessorySurface)?, in parent: NSView,
       style: TranscriptTableTextStyle, changed: @escaping () -> Void
@@ -176,7 +136,6 @@ enum TranscriptTableAccessory: Hashable {
       surface.sizeChanged = changed
       return surface
     }
-
     func make(style: TranscriptTableTextStyle) -> any TranscriptTableAccessorySurface {
       switch self {
       case .annotation: MacMessageAnnotation(style: style)
@@ -191,15 +150,12 @@ enum TranscriptTableAccessory: Hashable {
     }
   }
 
-  /// Places a table accessory in a standalone message. Adaptive chips and cards keep their
-  /// regular stack layout when the fixed AppKit metrics do not apply.
   final class MacMessageAccessory: NativeLayoutView {
     private let surface: any TranscriptTableAccessorySurface
     private let accessory: TranscriptTableAccessory
     private let rowID: String
     private let rtl: Bool
     private var offeredWidth: CGFloat?
-
     init?(
       _ accessory: TranscriptTableAccessory, rowID: String = "", in context: NativeViewContext,
       onToggle: (@MainActor () -> Void)? = nil
@@ -212,21 +168,16 @@ enum TranscriptTableAccessory: Hashable {
       guard renderer != .hosted else { return nil }
       surface = renderer.make(style: style)
       self.accessory = accessory
-      self.rowID = rowID
-      rtl = context.isRightToLeft
+      (self.rowID, rtl) = (rowID, context.isRightToLeft)
       super.init(frame: .zero)
       surface.onToggle = onToggle
       surface.sizeChanged = { [weak self] in self?.invalidateMeasurement() }
       addSubview(surface)
     }
-
-    @available(*, unavailable)
     required init?(coder: NSCoder) { nil }
-
     override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
       measure(width: limit.width ?? Theme.transcriptWidth)
     }
-
     override func arrange(in rect: CGRect) {
       let size = measure(width: rect.width)
       surface.place(
@@ -234,7 +185,6 @@ enum TranscriptTableAccessory: Hashable {
           x: rtl ? rect.maxX - size.width : rect.minX, y: rect.minY,
           width: size.width, height: size.height))
     }
-
     private func measure(width: CGFloat) -> CGSize {
       if offeredWidth != width {
         offeredWidth = width
@@ -253,27 +203,21 @@ enum TranscriptTableAccessory: Hashable {
     }
   }
 
-  /// The borderless Show full prompt / Collapse prompt action inside a message bubble.
   final class TranscriptTablePromptToggle: NSButton, TranscriptTableAccessorySurface {
     private(set) var accessory: TranscriptTableAccessory?
     var onToggle: (@MainActor () -> Void)?
     var sizeChanged: (() -> Void)?
     private(set) var idealSize = CGSize.zero
     private let environment: TranscriptTableEnvironment
-
     init(environment: TranscriptTableEnvironment) {
       self.environment = environment
       super.init(frame: .zero)
       isBordered = false
       cell?.wraps = true
       lineBreakMode = .byWordWrapping
-      target = self
-      action = #selector(toggle)
+      setPrimaryAction(target: self, action: #selector(toggle))
     }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
-
+    required init?(coder: NSCoder) { nil }
     func show(_ accessory: TranscriptTableAccessory, rowID: String, width: CGFloat) {
       guard case .promptToggle(let title, let collapses) = accessory else { return }
       let values = environment.values ?? NativeViewContext()
@@ -291,45 +235,35 @@ enum TranscriptTableAccessory: Hashable {
         let color = isEnabled ? NSColor.controlAccentColor : .disabledControlTextColor
         attributedTitle = NSAttributedString(
           string: title, attributes: [.font: labelFont, .foregroundColor: color])
-        setAccessibilityLabel(title)
-        setAccessibilityIdentifier(collapses ? nil : "user-prompt-show-more")
+        configureAccessibility(label: title)
+        identify(collapses ? nil : "user-prompt-show-more")
       }
       idealSize = attributedTitle.accessorySize(width: width)
     }
-
     @objc private func toggle() { onToggle?() }
   }
 
-  /// A read-only status with one VoiceOver label and a decorative SF Symbol.
-  final class TranscriptTableStatusLabel: NSView, TranscriptTableAccessorySurface {
+  final class TranscriptTableStatusLabel: TranscriptFlippedView, TranscriptTableAccessorySurface {
     private(set) var accessory: TranscriptTableAccessory?
     var onToggle: (@MainActor () -> Void)?
     var sizeChanged: (() -> Void)?
     private(set) var idealSize = CGSize.zero
     private let environment: TranscriptTableEnvironment
-    private let glyph = NSImageView()
-    let label = NSTextField(wrappingLabelWithString: "")
+    private let glyph = NativeIcon(tintColor: .secondaryLabel)
+    let label = NativeLabel("", secondary: true)
     private var symbol: TranscriptTableCaptionLabel?
     private var symbolWeight: NSFont.Weight?
-
     init(environment: TranscriptTableEnvironment) {
       self.environment = environment
       super.init(frame: .zero)
-      label.textColor = .secondaryLabelColor
       label.isSelectable = false
-      label.setAccessibilityElement(false)
+      label.configureAccessibility(isElement: false)
       glyph.imageAlignment = .alignLeft
-      glyph.contentTintColor = .secondaryLabelColor
-      glyph.setAccessibilityElement(false)
       addSubview(glyph)
       addSubview(label)
-      setAccessibilityElement(true)
-      setAccessibilityRole(.staticText)
+      configureAccessibility(role: .staticText, isElement: true)
     }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
-
+    required init?(coder: NSCoder) { nil }
     func show(_ accessory: TranscriptTableAccessory, rowID: String, width: CGFloat) {
       let values = environment.values ?? NativeViewContext()
       var resource: LocalizedStringResource
@@ -352,21 +286,18 @@ enum TranscriptTableAccessory: Hashable {
       }
       resource.locale = values.locale
       let title = String(localized: resource)
-      let face = font
       let weight: NSFont.Weight = values.legibilityWeight == .bold ? .semibold : .regular
-      if self.accessory != accessory || label.font != face || symbolWeight != weight {
-        label.font = face
+      if self.accessory != accessory || label.font != font || symbolWeight != weight {
+        label.font = font
         symbolWeight = weight
-        symbol = TranscriptTableCaptionLabel(symbol: image, font: face, weight: weight)
+        symbol = TranscriptTableCaptionLabel(symbol: image, font: font, weight: weight)
         glyph.image = symbol?.image
       }
       self.accessory = accessory
-      if label.stringValue != title { label.stringValue = title }
-      setAccessibilityLabel(title)
-      setAccessibilityIdentifier(identifier)
-      place(width: max(0, width), font: face, rtl: values.layoutDirection == .rightToLeft)
+      label.value = title
+      configureAccessibility(id: identifier, label: title)
+      place(width: max(0, width), font: font, rtl: values.layoutDirection == .rightToLeft)
     }
-
     private func place(width: CGFloat, font: NSFont, rtl: Bool) {
       guard let symbol else { return }
       let interrupted = accessory == .interrupted
@@ -374,16 +305,14 @@ enum TranscriptTableAccessory: Hashable {
       let column = interrupted ? TranscriptTurnStatusColumn.columnWidth : imageWidth
       let leading = min(max(0, width - 1), column + Theme.Spacing.small)
       let imageSpan = min(leading, imageWidth)
-      label.alignment = rtl ? .right : .left
+      label.align(rtl ? .right : .left)
       let text = label.attributedStringValue.accessorySize(width: width - leading)
       let height: CGFloat
       if interrupted {
         height = max(text.height, symbol.imageFrame.height)
       } else {
-        // The delivery symbol aligns with the first baseline, rounding its two sides separately.
-        let line = ceil(font.ascender - font.descender + font.leading)
         let first = max(symbol.height, ceil(font.ascender) + ceil(font.leading - font.descender))
-        height = ceil(first + text.height - line)
+        height = ceil(first + text.height - font.lineHeight)
       }
       idealSize = CGSize(width: leading + text.width, height: height)
       let textTop = interrupted ? (height - text.height) / 2 : symbol.textTop
@@ -394,13 +323,8 @@ enum TranscriptTableAccessory: Hashable {
         x: rtl ? idealSize.width - imageSpan : 0, y: interrupted ? 0 : symbol.imageFrame.minY,
         width: imageSpan, height: interrupted ? height : symbol.imageFrame.height)
     }
-
-    override var isFlipped: Bool { true }
   }
 
-  // MARK: - TranscriptTableSessionOrigin
-
-  /// Sender link and independent disclosure for an incoming cross-session message.
   final class TranscriptTableSessionOrigin: TranscriptFlippedView, TranscriptTableAccessorySurface {
     private(set) var accessory: TranscriptTableAccessory?
     var onToggle: (@MainActor () -> Void)?
@@ -418,38 +342,29 @@ enum TranscriptTableAccessory: Hashable {
     private var watchingID: String?
     private var observation = 0
     private static let font = TranscriptTableCaptionLabel.font
-    private static let tint = NSImage.SymbolConfiguration(paletteColors: [.secondaryLabelColor])
     private static let rightImage = TranscriptTableFoldButton.chevronImage?.withSymbolConfiguration(
-      tint)
-    private static let originImage = NSImage(
-      systemSymbolName: "arrow.turn.down.right", accessibilityDescription: nil
-    )?.withSymbolConfiguration(
-      .init(pointSize: NSFont.preferredFont(forTextStyle: .caption2).pointSize, weight: .regular))?
-      .withSymbolConfiguration(tint)
-    private static let upImage = NSImage(
-      systemSymbolName: "chevron.up", accessibilityDescription: nil)?
-      .withSymbolConfiguration(.init(pointSize: font.pointSize, weight: .semibold))?
-      .withSymbolConfiguration(tint)
-
+      .init(paletteColors: [.secondaryLabelColor]))
+    private static let originImage = NativeImage.symbol(
+      "arrow.turn.down.right", pointSize: NSFont.preferredFont(forTextStyle: .caption2).pointSize,
+      tint: .secondaryLabel)
+    private static let upImage = NativeImage.symbol(
+      "chevron.up", pointSize: font.pointSize, weight: .semibold, tint: .secondaryLabel)
     init(style: TranscriptTableTextStyle) {
       self.style = style
       super.init(frame: .zero)
       for button in [sender, disclosure] {
         button.isBordered = false
         button.title = ""
-        button.target = self
-        button.setAccessibilityElement(true)
+        button.configureAccessibility(isElement: true)
         button.cell?.setAccessibilityElement(false)
         addSubview(button)
       }
       sender.alignment = .left
       sender.cell?.lineBreakMode = .byTruncatingTail
-      sender.action = #selector(open)
-      disclosure.action = #selector(toggle)
-      setAccessibilityRole(.group)
+      sender.setPrimaryAction(target: self, action: #selector(open))
+      disclosure.setPrimaryAction(target: self, action: #selector(toggle))
+      configureAccessibility(role: .group)
     }
-
-    @available(*, unavailable)
     required init?(coder: NSCoder) { nil }
 
     private struct Content: Equatable {
@@ -460,7 +375,6 @@ enum TranscriptTableAccessory: Hashable {
       let canOpen: Bool
       let enabled: Bool
       let locale: Locale
-
       init?(_ accessory: TranscriptTableAccessory?, environment: TranscriptTableEnvironment) {
         switch accessory {
         case .origin(let sessionID): (id, detail) = (sessionID, nil)
@@ -478,9 +392,13 @@ enum TranscriptTableAccessory: Hashable {
     }
 
     private struct Geometry {
-      let icon, from, sender, preview, arrow, disclosure: CGRect
+      let icon: CGRect
+      let from: CGRect
+      let sender: CGRect
+      let preview: CGRect
+      let arrow: CGRect
+      let disclosure: CGRect
       let size: CGSize
-
       init(_ content: Content, width: CGFloat) {
         let font = TranscriptTableSessionOrigin.font
         func textWidth(_ text: String) -> CGFloat {
@@ -522,14 +440,12 @@ enum TranscriptTableAccessory: Hashable {
         size = CGSize(width: max(sender.maxX, arrow.maxX), height: top + height)
       }
     }
-
     static func measure(
       _ accessory: TranscriptTableAccessory, width: CGFloat, environment: TranscriptTableEnvironment
     ) -> CGSize {
       guard let content = Content(accessory, environment: environment) else { return .zero }
       return Geometry(content, width: width).size
     }
-
     func show(_ accessory: TranscriptTableAccessory, rowID: String, width: CGFloat) {
       if self.rowID != rowID || self.accessory != accessory {
         sender.cancelPress()
@@ -540,13 +456,11 @@ enum TranscriptTableAccessory: Hashable {
       offeredWidth = width
       refresh()
     }
-
     override func attachmentChanged() {
       watchingID = nil
       observation += 1
       if isAttachedToWindow { refresh() }
     }
-
     private func refresh() {
       let id: String
       switch accessory {
@@ -577,12 +491,9 @@ enum TranscriptTableAccessory: Hashable {
       guard let content,
         displayed != content || displayedWidth != offeredWidth || displayedStyle != style.serial
       else { return }
-      displayed = content
-      displayedWidth = offeredWidth
-      displayedStyle = style.serial
+      (displayed, displayedWidth, displayedStyle) = (content, offeredWidth, style.serial)
       render(content)
     }
-
     private func render(_ content: Content) {
       let values = style.environment.values ?? NativeViewContext()
       let link = Theme.link.resolve(in: values)
@@ -592,28 +503,26 @@ enum TranscriptTableAccessory: Hashable {
           .font: Self.font, .foregroundColor: content.canOpen ? link : NSColor.secondaryLabelColor,
         ])
       sender.isEnabled = content.enabled && content.canOpen
-      sender.setAccessibilityRole(content.canOpen ? .button : .staticText)
-      sender.setAccessibilityLabel("From \(content.title)")
-      sender.setAccessibilityIdentifier(content.canOpen ? "message-origin-open-\(content.id)" : nil)
-      sender.toolTip = content.canOpen ? content.name.map { "Open \($0)" } : nil
+      sender.configureAccessibility(
+        label: "From \(content.title)", role: content.canOpen ? .button : .staticText)
+      sender.identify(content.canOpen ? "message-origin-open-\(content.id)" : nil)
+      sender.setToolTip(content.canOpen ? content.name.map { "Open \($0)" } : nil)
       let collapsed = content.detail != nil
       disclosure.isEnabled = content.enabled
-      disclosure.setAccessibilityLabel(
-        collapsed
+      disclosure.configureAccessibility(
+        id: collapsed ? "expand-session-message" : "collapse-session-message",
+        label: collapsed
           ? String(localized: "Show message", locale: content.locale)
           : String(localized: "Collapse message", locale: content.locale))
-      disclosure.setAccessibilityValue(content.detail)
-      disclosure.setAccessibilityIdentifier(
-        collapsed ? "expand-session-message" : "collapse-session-message")
-      setAccessibilityIdentifier(collapsed ? "collapsed-session-message" : "message-origin")
+      disclosure.setAccessibilityValueOptional(content.detail)
+      identify(collapsed ? "collapsed-session-message" : "message-origin")
       let geometry = Geometry(content, width: offeredWidth)
       self.geometry = geometry
       sender.frame = geometry.sender
       disclosure.frame = geometry.disclosure
       idealSize = geometry.size
-      needsDisplay = true
+      setNeedsRedraw()
     }
-
     private static let captionAttributes: [NSAttributedString.Key: Any] = {
       let paragraph = NSMutableParagraphStyle()
       paragraph.lineBreakMode = .byTruncatingTail
@@ -621,7 +530,6 @@ enum TranscriptTableAccessory: Hashable {
         .font: font, .foregroundColor: NSColor.secondaryLabelColor, .paragraphStyle: paragraph,
       ]
     }()
-
     override func draw(_ dirtyRect: NSRect) {
       guard let geometry, let displayed else { return }
       func drawSymbol(_ image: NSImage?, in frame: CGRect) {
@@ -638,20 +546,17 @@ enum TranscriptTableAccessory: Hashable {
       displayed.detail?.draw(in: geometry.preview, withAttributes: Self.captionAttributes)
       drawSymbol(displayed.detail == nil ? Self.upImage : Self.rightImage, in: geometry.arrow)
     }
-
     @objc private func open() {
       guard let id = displayed?.id, let values = style.environment.values, values.isEnabled,
         values.conversationActions.sessionTitle?(id) != nil
       else { return }
       values.conversationActions.openSession?(id)
     }
-
     @objc private func toggle() {
       if style.environment.values?.isEnabled != false { onToggle?() }
     }
   }
 
-  /// Focused transcript action that consumes Space before the table treats it as Page Down.
   final class TranscriptLinkButton: MacPressButton {
     private func activates(_ event: NSEvent) -> Bool {
       guard event.keyCode == 49,
@@ -661,11 +566,9 @@ enum TranscriptTableAccessory: Hashable {
       if !event.isARepeat { _ = accessibilityPerformPress() }
       return true
     }
-
     override func keyDown(with event: NSEvent) {
       if !activates(event) { super.keyDown(with: event) }
     }
-
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
       activates(event) || super.performKeyEquivalent(with: event)
     }

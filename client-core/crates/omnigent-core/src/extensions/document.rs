@@ -1,5 +1,4 @@
-//! The documents an extension page runs in: the bundle's sandboxed `srcdoc` document, as the
-//! web's `buildExtensionDocument` writes it, and the native host page that frames it.
+//! The documents an extension page runs in: the bundle's sandboxed `srcdoc` document, as the web's `buildExtensionDocument` writes it, and the native host page that frames it.
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -8,11 +7,6 @@ use serde_json::json;
 use super::ExtensionIdentity;
 
 /// The bundle's sandboxed document.
-///
-/// A `#root`, a content security policy that allows only the nonce'd bootstrap and inline
-/// styles (no network, forms or base URL), and the bootstrap, which sets
-/// `__OMNIGENT_EXTENSION__` to `identity` and adds the styles and script, base64-encoded so no
-/// bundle text can end the document's own script.
 #[must_use]
 #[cfg_attr(feature = "uniffi", uniffi::export(name = "extension_document"))]
 pub fn build_extension_document(
@@ -59,15 +53,7 @@ script.textContent=d('{encoded_script}');document.body.append(script)}})();"
     )
 }
 
-/// The native host page: `document` in a frame sandboxed to scripts only (no same origin, so no
-/// network, storage or access to this page), and the relay between that frame and the app.
-///
-/// The extension SDK takes its `init` only from its parent window, so this page opens the
-/// `MessageChannel`: once the frame loads it tells the app (`loaded`; a second load is
-/// `reloaded`), posts `init` with the channel's other port when the app hands it over
-/// (`__omnigentHost.init`), sends the app's messages down the channel (`post`), and passes every
-/// message from the extension to the app as JSON text. The app takes messages from this page's
-/// main frame only.
+/// The native host page: `document` in a frame sandboxed to scripts only (no same origin, so no network, storage or access to this page), and the relay between that frame and the app.
 #[must_use]
 #[cfg_attr(feature = "uniffi", uniffi::export(name = "extension_host_page"))]
 pub fn build_host_page(document: &str, title: &str, nonce: &str) -> String {

@@ -10,22 +10,17 @@ import OmnigentUIComponents
   import UIKit
 #endif
 
-// MARK: - Phone Settings Router
-
 enum PhoneSettingsPage: String, Hashable, CaseIterable, Identifiable {
   case general
   case appearance
   case notifications
   case terminal
-
   var id: Self { self }
   var title: String { rawValue.capitalized }
-
   init?(tab: String) {
     guard let match = Self.allCases.first(where: { $0.title == tab }) else { return nil }
     self = match
   }
-
   var systemImage: String {
     switch self {
     case .general: "gearshape"
@@ -40,7 +35,6 @@ struct PhoneSettingsRoute: Equatable {
   enum Page: Equatable {
     case app(PhoneSettingsPage)
     case server(ServerSettingsPane)
-
     init?(launchName name: String) {
       if let page = PhoneSettingsPage(rawValue: name) {
         self = .app(page)
@@ -51,24 +45,17 @@ struct PhoneSettingsRoute: Equatable {
       }
     }
   }
-
   let serverURL: String?
   let page: Page?
-
   init(_ destination: SettingsDestination, sceneServer: String?) {
     switch destination {
     case .tab(let id):
-      serverURL = sceneServer
-      page = PhoneSettingsPage(tab: id).flatMap { $0 == .general ? nil : .app($0) }
-    case .server(let url, let pane):
-      serverURL = url ?? sceneServer
-      page = pane.map(Page.server)
-    case .harness(let url, _):
-      serverURL = url ?? sceneServer
-      page = .server(.harnesses)
-    case .search:
-      serverURL = sceneServer
-      page = nil
+      (serverURL, page) = (
+        sceneServer, PhoneSettingsPage(tab: id).flatMap { $0 == .general ? nil : .app($0) }
+      )
+    case .server(let url, let pane): (serverURL, page) = (url ?? sceneServer, pane.map(Page.server))
+    case .harness(let url, _): (serverURL, page) = (url ?? sceneServer, .server(.harnesses))
+    case .search: (serverURL, page) = (sceneServer, nil)
     }
   }
 }
@@ -87,41 +74,32 @@ final class PhoneSettingsRouter {
   @ObservationIgnored let appearance = AppearanceSettingsPresenter()
   @ObservationIgnored let notifications = NotificationSettingsPresenter()
   @ObservationIgnored private var pendingPage: PhoneSettingsRoute.Page?
-
   init() {
     openAt = OpenSettingsDestinationAction { [weak self] in self?.open($0) }
     screen.open = { [weak self] in self?.open(.tab(SettingsNavigator.generalTab)) }
     appearance.open = { [weak self] in self?.open(.tab(SettingsNavigator.appearanceTab)) }
     notifications.open = { [weak self] in self?.open(.tab(SettingsNavigator.notificationsTab)) }
   }
-
   func open(_ destination: SettingsDestination) {
     let route = PhoneSettingsRoute(destination, sceneServer: sceneServer())
     show(route.page, server: route.serverURL)
     if case .harness(_, let focus) = destination { navigator.focusHarness(focus) }
     if case .search = destination { isSearching = true }
   }
-
   func show(_ page: PhoneSettingsRoute.Page?, server: String?) {
     navigator.show(.server(url: server, pane: nil))
     if isPresented {
       path = page.map { [$0] } ?? []
     } else {
       // Push once the root list is on screen (`screenAppeared()`).
-      path = []
-      pendingPage = page
-      isPresented = true
+      (path, pendingPage, isPresented) = ([], page, true)
     }
   }
-
   func screenAppeared() {
     guard let page = pendingPage else { return }
-    pendingPage = nil
-    path = [page]
+    (pendingPage, path) = (nil, [page])
   }
 }
-
-// MARK: - Phone Settings Navigation & Host
 
 #if os(iOS)
   final class PhoneSettingsNavigation: NativeLayoutView, UINavigationControllerDelegate {
@@ -140,25 +118,20 @@ final class PhoneSettingsRouter {
     private weak var navigation: UINavigationController?
     private weak var root: UIViewController?
     private var pushed: PhoneSettingsRoute.Page?
-
     init(settings: PhoneSettingsView, in context: NativeViewContext) {
-      self.settings = settings
-      router = settings.router
+      (self.settings, router) = (settings, settings.router)
       let values = context.setting(\.settingsRevealRequest, settings.reveal)
       self.context = values
       list = settings.serverList(in: values)
       super.init(frame: .zero)
       accessibilityIdentifier = "settings-screen"
-      search.placeholder = "Search Settings"
-      search.delegate = self
+      (search.placeholder, search.delegate) = ("Search Settings", self)
       search.searchTextField.accessibilityIdentifier = "settings-search"
-      results.showsSeparators = true
-      results.activationPolicy = .singleClick
+      (results.showsSeparators, results.activationPolicy) = (true, .singleClick)
       results.tableView.keyboardDismissMode = .onDrag
       results.configureUIKitCell = { cell, entry, _ in
         var line = cell.defaultContentConfiguration()
-        line.text = entry.title
-        line.secondaryText = entry.location
+        (line.text, line.secondaryText) = (entry.title, entry.location)
         cell.contentConfiguration = line
         cell.accessibilityIdentifier = "settings-search-result-\(entry.id)"
         cell.accessibilityLabel = [entry.title, entry.location, entry.keys].compactMap(\.self)
@@ -176,9 +149,7 @@ final class PhoneSettingsRouter {
       filter.observe { [weak self] in self?.searchChanged() }
       attachmentDidChange = { [weak self] attached in if attached { self?.attach() } }
     }
-
     deinit { loading?.cancel() }
-
     override func arrange(in rect: CGRect) {
       let height = min(rect.height, search.sizeThatFits(rect.size).height)
       search.place(in: CGRect(x: 0, y: 0, width: rect.width, height: height))
@@ -186,13 +157,10 @@ final class PhoneSettingsRouter {
       list.place(in: body)
       results.place(in: body)
     }
-
     private func attach() {
       guard root == nil, let root = containingController, let navigation = root.navigationController
       else { return }
-      self.root = root
-      self.navigation = navigation
-      navigation.delegate = self
+      (self.root, self.navigation, navigation.delegate) = (root, navigation, self)
       configure(root, title: "Settings")
       Task { [weak self] in
         guard let self, isAttachedToWindow else { return }
@@ -213,7 +181,6 @@ final class PhoneSettingsRouter {
         }
       }
     }
-
     private func configure(_ controller: UIViewController, title: String) {
       controller.title = title
       controller.navigationItem.largeTitleDisplayMode = .never
@@ -223,7 +190,6 @@ final class PhoneSettingsRouter {
       item.accessibilityIdentifier = "settings-done"
       controller.navigationItem.rightBarButtonItem = item
     }
-
     private func show(_ next: PhoneSettingsRoute.Page?) {
       guard let navigation, let root, pushed != next else { return }
       let animate = !context.accessibilityReduceMotion && navigation.transitionCoordinator == nil
@@ -248,7 +214,6 @@ final class PhoneSettingsRouter {
       pushed = next
       navigation.setViewControllers([root, screen], animated: animate)
     }
-
     func navigationController(
       _ navigationController: UINavigationController, didShow viewController: UIViewController,
       animated: Bool
@@ -258,17 +223,14 @@ final class PhoneSettingsRouter {
         router.path.removeAll()
       }
     }
-
     private final class Detail: UIViewController {
-      let body = NativeSlot(frame: .zero)
+      let body = NativeSlot(content: nil)
       var reveal: NativeSettingsReveal?
-
       override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .systemBackground
         view.addSubview(body)
       }
-
       override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         var frame = view.safeAreaLayoutGuide.layoutFrame
@@ -276,7 +238,6 @@ final class PhoneSettingsRouter {
           0, min(frame.maxY, view.keyboardLayoutGuide.layoutFrame.minY) - frame.minY)
         body.place(in: frame)
       }
-
       override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         reveal?.reveal(in: body)
@@ -288,8 +249,7 @@ final class PhoneSettingsRouter {
     private func searchChanged() {
       let query = router.searchQuery
       if search.text != query { search.text = query }
-      results.isHidden = query.isEmpty
-      list.isHidden = !query.isEmpty
+      (results.isHidden, list.isHidden) = (query.isEmpty, !query.isEmpty)
       if query.isEmpty {
         loading?.cancel()
         loading = nil
@@ -308,26 +268,21 @@ final class PhoneSettingsRouter {
       }
       results.apply(rows: matches)
     }
-
     private func setSearching(_ active: Bool, on searchBar: UISearchBar) {
       router.isSearching = active
       searchBar.setShowsCancelButton(active, animated: !context.accessibilityReduceMotion)
     }
-
     func searchBarTextDidBeginEditing(_ searchBar: UISearchBar) {
       setSearching(true, on: searchBar)
     }
     func searchBarTextDidEndEditing(_ searchBar: UISearchBar) { setSearching(false, on: searchBar) }
-
     func searchBarCancelButtonClicked(_ searchBar: UISearchBar) {
       router.searchQuery = ""
       searchBar.resignFirstResponder()
     }
-
     func searchBar(_ searchBar: UISearchBar, textDidChange searchText: String) {
       router.searchQuery = searchText
     }
-
     func searchBarSearchButtonClicked(_ searchBar: UISearchBar) {
       if let match = matches.first { settings.pick(match, in: context) }
     }
@@ -347,17 +302,13 @@ final class PhoneSettingsRouter {
         Self.perfPages.map { "settings.\($0)" },
         action: { [weak self] in self?.openForMeasurement($0) })
     #endif
-
     init(
       supervision: PhoneSupervision, connection: ConnectionStore?,
       selection: NativeValue<SidebarDestination?>
     ) {
-      self.supervision = supervision
-      self.connection = connection
-      _selection = selection
+      (self.supervision, self.connection, _selection) = (supervision, connection, selection)
       router.sceneServer = { [weak self] in self?.connection?.supervisedServerURL }
     }
-
     func update(_ context: inout NativeViewContext, connection: ConnectionStore?) {
       self.connection = connection
       context.openSettingsAt = router.openAt
@@ -381,7 +332,6 @@ final class PhoneSettingsRouter {
         }
       #endif
     }
-
     private func present(_ shown: Bool) {
       guard shown else {
         sheet?.dismiss()
@@ -394,19 +344,17 @@ final class PhoneSettingsRouter {
       sheet = context.presentSheet(
         "Settings", size: CGSize(width: 610, height: 760), showsDone: false,
         onDismiss: { [weak self] in
-          self?.sheet = nil
-          self?.router.isPresented = false
-          self?.router.isSearching = false
-          self?.router.searchQuery = ""
-          self?.router.path.removeAll()
+          guard let self else { return }
+          (sheet, router.isPresented, router.isSearching, router.searchQuery) = (
+            nil, false, false, ""
+          )
+          router.path.removeAll()
         }, content: { settings.makeView(in: $0) })
     }
-
     #if DEBUG
       private static let perfPages =
         ["close", "usage", "root"] + PhoneSettingsPage.allCases.map(\.rawValue)
         + ServerSettingsPane.allCases.map(\.rawValue)
-
       private func openFromLaunchArguments() {
         if let server = connection?.supervisedServerURL,
           let name = UserDefaults.standard.string(forKey: "OmnigentOpenSettings")
@@ -414,13 +362,11 @@ final class PhoneSettingsRouter {
           openPage(named: name, server: server)
         }
       }
-
       private func openForMeasurement(_ hook: String) {
         openPage(
           named: String(hook.dropFirst("settings.".count)),
           server: connection?.supervisedServerURL)
       }
-
       private func openPage(named name: String, server: String?) {
         switch name {
         case "close": router.isPresented = false
@@ -429,13 +375,11 @@ final class PhoneSettingsRouter {
         }
       }
     #endif
-
     private func openSession(_ server: URL, _ sessionID: String) {
       guard let current = connection?.supervisedServerURL,
         SupervisionConnections.key(current) == SupervisionConnections.key(server.absoluteString)
       else { return }
-      router.isPresented = false
-      selection = .session(sessionID)
+      (router.isPresented, selection) = (false, .session(sessionID))
     }
   }
 
@@ -446,11 +390,9 @@ final class PhoneSettingsRouter {
     let theme: ThemePreferences?
     let openSession: @MainActor (URL, String) -> Void
     let reveal = NativeValue<SettingsReveal?>.local(nil)
-
     func makeView(in context: NativeViewContext) -> NativeView {
       PhoneSettingsNavigation(settings: self, in: context)
     }
-
     func serverList(in context: NativeViewContext) -> NativeView {
       let rows = pages.map { page in
         let row = NativeStack(.horizontal, spacing: 10, alignment: .center)
@@ -468,15 +410,12 @@ final class PhoneSettingsRouter {
       container.pushPane = { router.path = [.server($0)] }
       return container.makeView(in: context)
     }
-
     private var pages: [PhoneSettingsPage] {
       PhoneSettingsPage.allCases.filter { $0 != .appearance || theme != nil }
     }
-
     private var serverConnections: [ConnectionStore] {
       SupervisionConnections.shared.connections(including: connection)
     }
-
     var searchEntries: [SettingsSearchEntry] {
       SettingsSearchIndex.entries(
         SettingsSearchScope(
@@ -485,10 +424,8 @@ final class PhoneSettingsRouter {
             navigator: router.navigator, connections: serverConnections),
           isMac: false))
     }
-
     func pick(_ entry: SettingsSearchEntry, in context: NativeViewContext) {
-      router.searchQuery = ""
-      router.isSearching = false
+      (router.searchQuery, router.isSearching) = ("", false)
       switch entry.target {
       case .category(let title):
         guard let page = PhoneSettingsPage(tab: title) else { return }
@@ -505,7 +442,6 @@ final class PhoneSettingsRouter {
       }
       reveal.value = entry.anchor.map { SettingsReveal(anchor: $0) }
     }
-
     func content(_ page: PhoneSettingsPage, in context: NativeViewContext) -> NativeView {
       switch page {
       case .general:

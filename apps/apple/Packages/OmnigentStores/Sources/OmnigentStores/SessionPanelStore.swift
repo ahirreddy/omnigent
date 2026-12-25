@@ -4,8 +4,7 @@ public import OmnigentCoreFFI
 public import OmnigentWorkspaceUI
 
 /// The right panel's server data for one session.
-@Observable
-public final class SessionPanelStore {
+@Observable public final class SessionPanelStore: CoreBackedStore {
   /// The session.
   public let sessionID: String
   /// The server's panel features, once read.
@@ -58,15 +57,6 @@ public final class SessionPanelStore {
   /// The workspace-scoped PR info, shared by chat reference readers.
   public internal(set) var referenceInfo: PullRequestInfo?
   @ObservationIgnored private var readingReferenceInfo = false
-
-  /// Reads the checkout identity only when a message contains a PR reference.
-  public func loadChatReferenceInfo() async {
-    guard referenceInfo == nil, !readingReferenceInfo else { return }
-    readingReferenceInfo = true
-    defer { readingReferenceInfo = false }
-    referenceInfo = try? await core.pullRequestInfo(sessionId: sessionID, prUrl: nil)
-  }
-
   /// The open pull request's patch, parsed, pinned to the revision the detail shows.
   public internal(set) var files: CreationLoad<PullRequestFiles> = .idle
   /// The open pull request's changed-file list, pinned to the same revision.
@@ -109,23 +99,17 @@ public final class SessionPanelStore {
   public internal(set) var linkedHostOffline = false
   /// The open pull request's inline review threads, read while the Changes tab shows.
   public internal(set) var reviewThreads: CreationLoad<ReviewThreadsPage> = .idle
-  var readStack: CreationLoad<PullRequestStack?> = .idle
-  var readStackScope: String?
+  var stackLoad = ScopedLoad<PullRequestStack?>()
   var comparedStackBasis: PullRequestStackDiffBasis?
   var comparedStackPatch: CreationLoad<PullRequestFiles> = .idle
   var comparingStackGeneration = 0
   var stackChoiceRevision = 0
   var automaticStackDiff: @MainActor () -> Bool = { false }
-  var stackReadGeneration = 0
   var confirmedStackScope: String?
   var stackMergesOnProvider = false
-  var queueRead: CreationLoad<PullRequestMergeQueue> = .idle
-  var queueReadScope: String?
-  var queueGeneration = 0
+  var queueLoad = ScopedLoad<PullRequestMergeQueue>()
   var threadReadScope: String?
-  var privateReview: CreationLoad<PendingReviewPage> = .idle
-  var privateReviewScope: String?
-  var reviewReadGeneration = 0
+  var reviewLoad = ScopedLoad<PendingReviewPage>()
   var draftRecoveryRevision = 0
   /// The lines a new review thread is being written on, and its text.
   public internal(set) var newReviewThread: ReviewThreadDraft?
@@ -135,7 +119,6 @@ public final class SessionPanelStore {
   public internal(set) var browserTarget: BrowserTarget?
   /// Why the browser choice could not be read.
   public internal(set) var browserTargetError: CoreError?
-
   let core: ClientCore
   private var generation = 0
   var detailGeneration = 0
@@ -157,29 +140,28 @@ public final class SessionPanelStore {
   @ObservationIgnored public var detachReviewComment: (@MainActor (String) -> Void)?
   let writeHolds: PullRequestWriteHolds
   let preferences: UserDefaults
-
   init(
     sessionID: String, core: ClientCore,
     pollTimer: any PullRequestPollTimer = SystemPullRequestPollTimer(),
     viewedMarks: PullRequestViewedMarks = .shared, preferences: UserDefaults = .standard,
     writeHolds: PullRequestWriteHolds = .shared
   ) {
-    self.sessionID = sessionID
-    self.core = core
-    self.pollTimer = pollTimer
-    self.viewedMarks = viewedMarks
-    self.preferences = preferences
-    self.writeHolds = writeHolds
+    (self.sessionID, self.core, self.pollTimer) = (sessionID, core, pollTimer)
+    (self.viewedMarks, self.preferences, self.writeHolds) = (viewedMarks, preferences, writeHolds)
     diffLayout =
       preferences.string(forKey: Self.diffLayoutKey).flatMap(DiffLayoutMode.init) ?? .unified
   }
-
+  /// Reads the checkout identity only when a message contains a PR reference.
+  public func loadChatReferenceInfo() async {
+    guard referenceInfo == nil, !readingReferenceInfo else { return }
+    readingReferenceInfo = true
+    defer { readingReferenceInfo = false }
+    referenceInfo = try? await core.pullRequestInfo(sessionId: sessionID, prUrl: nil)
+  }
   /// Whether the server stores pull requests; `false` until the features are read.
   public var offersPullRequests: Bool { features?.pullRequests == true }
-
   /// Whether the session workspace can be searched by content.
   public var offersContentSearch: Bool { features?.contentSearch == true }
-
   /// Reads the panel features once; a failure is kept and retried on the next call.
   public func loadFeatures() async {
     let scope = featureScope()
@@ -191,27 +173,22 @@ public final class SessionPanelStore {
         hostPullRequestMethods = .loaded(Set(methods))
       }
       featuresError = nil
-    } catch is CancellationError {
-      return
-    } catch {
+    } catch is CancellationError { return } catch {
       if featureScope() == scope { featuresError = coreError(error) }
     }
   }
-
   /// Reads the linked pull requests when the server stores them.
   public func reloadPullRequests() async {
     await loadHostPullRequestMethods()
     await readPullRequests()
     resumePollingIfRested()
   }
-
-  @discardableResult
-  private func readPullRequests() async -> Bool {
+  @discardableResult private func readPullRequests() async -> Bool {
     await loadFeatures()
     guard offersPullRequests else { return false }
     let current = generation + 1
-    await loadSlot(on: self, \.pullRequests, options: .keepExisting, generation: \.generation) {
-      try await core.sessionPullRequests(sessionId: sessionID)
+    await loadSlot(\.pullRequests, options: .keepExisting, generation: \.generation) {
+      try await $0.sessionPullRequests(sessionId: sessionID)
     }
     guard current == generation else { return false }
     async let live = refreshLiveConditions()
@@ -219,19 +196,11 @@ public final class SessionPanelStore {
     await refreshListStats()
     return await live
   }
-
   func scopedKey(url: String? = nil, suffix: String? = nil) -> String? {
     guard let url = url ?? openPullRequest, let key = writeKey(url) else { return nil }
     let account = detail.value?.selectedAccount ?? ""
     return suffix.map { "\(key):\(account):\($0)" } ?? "\(key):\(account)"
   }
-
-  func scopedLoad<Value>(
-    _ value: CreationLoad<Value>, scope: String?, read: String?
-  ) -> CreationLoad<Value> {
-    scope != nil && scope == read ? value : .idle
-  }
-
   func loadForOpenPR<Value>(
     _ slot: ReferenceWritableKeyPath<SessionPanelStore, CreationLoad<Value>>,
     _ fetch: (String) async throws -> Value
@@ -241,29 +210,26 @@ public final class SessionPanelStore {
     let result = await CreationLoad.fetch { try await fetch(url) }
     if openPullRequest == url { self[keyPath: slot] = result }
   }
-
   func loadScopedPR<Value>(
-    _ slot: ScopedPRSlot<Value>, scope: String, options: LoadOptions = [],
+    _ slot: ReferenceWritableKeyPath<SessionPanelStore, ScopedLoad<Value>>, scope: String,
+    current: KeyPath<SessionPanelStore, String?>, options: LoadOptions = [],
     _ fetch: (Int) async throws -> Value
   ) async -> Value? {
-    self[keyPath: slot.generation] += 1
-    let ticket = self[keyPath: slot.generation]
-    let sameScope = self[keyPath: slot.scope] == scope
-    let current = sameScope ? self[keyPath: slot.value] : .idle
-    let wantsLoading =
-      options.contains(.keepExisting) ? !current.isLoaded : (!sameScope || current == .idle)
-    if wantsLoading { self[keyPath: slot.value] = .loading }
-    self[keyPath: slot.scope] = scope
-    let result = await CreationLoad.fetch { try await fetch(ticket) }
-    guard self[keyPath: slot.generation] == ticket, self[keyPath: slot.current] == scope else {
-      return nil
+    self[keyPath: slot].generation += 1
+    let ticket = self[keyPath: slot].generation
+    let existing = self[keyPath: slot].scope == scope ? self[keyPath: slot].value : .idle
+    if options.contains(.keepExisting) ? !existing.isLoaded : existing == .idle {
+      self[keyPath: slot].value = .loading
     }
-    if shouldWriteLoad(result, over: self[keyPath: slot.value], options) {
-      self[keyPath: slot.value] = result
+    self[keyPath: slot].scope = scope
+    let result = await CreationLoad.fetch { try await fetch(ticket) }
+    guard self[keyPath: slot].generation == ticket, self[keyPath: current] == scope
+    else { return nil }
+    if shouldWriteLoad(result, over: self[keyPath: slot].value, options) {
+      self[keyPath: slot].value = result
     }
     return result.value
   }
-
   /// Re-reads the pull requests when they were read before, and the open one.
   public func refreshPullRequestsIfShown() async {
     guard pullRequests != .idle else { return }
@@ -272,11 +238,14 @@ public final class SessionPanelStore {
   }
 }
 
-struct ScopedPRSlot<Value: Sendable & Equatable> {
-  let value: ReferenceWritableKeyPath<SessionPanelStore, CreationLoad<Value>>
-  let scope: ReferenceWritableKeyPath<SessionPanelStore, String?>
-  let current: KeyPath<SessionPanelStore, String?>
-  let generation: ReferenceWritableKeyPath<SessionPanelStore, Int>
+struct ScopedLoad<Value: Sendable & Equatable>: Equatable {
+  var value: CreationLoad<Value> = .idle
+  var scope: String?
+  var generation = 0
+  func value(for current: String?) -> CreationLoad<Value> {
+    current != nil && current == scope ? value : .idle
+  }
+  mutating func reset() { (generation, scope, value) = (generation + 1, nil, .idle) }
 }
 
 extension ConnectionStore {
@@ -289,15 +258,13 @@ extension ConnectionStore {
       return PanelFeatureScope(server: server, revision: panelFeatureRevision)
     }
     store.hostAvailability = { [weak self] in
-      guard let online = self?.openConversation(sessionID)?.header?.settings?.hostOnline else {
-        return .unknown
-      }
-      return online ? .online : .offline
+      self?.openConversation(sessionID)?.header?.settings?.hostOnline.map {
+        $0 ? .online : .offline
+      } ?? .unknown
     }
     store.automaticStackDiff = { [weak self] in
-      guard let pages = self?.pages, let flag = pages.featureDefault(.stackDiff) else {
-        return false
-      }
+      guard let pages = self?.pages, let flag = pages.featureDefault(.stackDiff)
+      else { return false }
       return pages.override(for: .stackDiff).resolved(flag.enabled)
     }
     store.viewedScope = { [weak self] in
@@ -308,31 +275,25 @@ extension ConnectionStore {
 }
 
 extension SessionPanelStore {
-  // MARK: - Lifecycle
-
   var hasLifecycleHost: Bool { usesHostPullRequests && detail.value?.provider == "github" }
-
   /// Lifecycle transitions appropriate to the exact pull request and the methods its host serves.
   public var offeredLifecycleChanges: [PullRequestLifecycleChange] {
     guard hasLifecycleHost, let status = detail.value?.pullRequest?.status else { return [] }
+    let canState = servesPullRequestMethod("SetPullRequestState")
     switch status {
     case .open, .draft:
-      var choices: [PullRequestLifecycleChange] = []
-      if servesPullRequestMethod("SetPullRequestDraft") {
-        choices.append(status == .draft ? .markReady : .makeDraft)
-      }
-      if servesPullRequestMethod("SetPullRequestState") { choices.append(.close) }
-      return choices
-    case .closed: return servesPullRequestMethod("SetPullRequestState") ? [.reopen] : []
+      return
+        (servesPullRequestMethod("SetPullRequestDraft")
+        ? [status == .draft ? PullRequestLifecycleChange.markReady : .makeDraft] : [])
+        + (canState ? [.close] : [])
+    case .closed: return canState ? [.reopen] : []
     case .merged, .unknown: return []
     }
   }
-
   /// Sends the chosen transition once through the route on which it was offered.
   @discardableResult public func changeLifecycle(
     _ change: PullRequestLifecycleChange, on url: String
   ) async -> Bool {
-    guard openPullRequest == url, offeredLifecycleChanges.contains(change) else { return false }
     let evidence: PullRequestWriteEvidence =
       switch change {
       case .close: .openState(open: false)
@@ -340,13 +301,11 @@ extension SessionPanelStore {
       case .makeDraft: .draftState(draft: true)
       case .markReady: .draftState(draft: false)
       }
-    let changed: Void? = await edit(.lifecycle, evidence: evidence) { core, session in
-      guard self.openPullRequest == url, self.offeredLifecycleChanges.contains(change) else {
-        throw CoreError.InvalidState(
-          message: "The pull request changed. Refresh before continuing.")
-      }
-      try await core.changePullRequestLifecycle(sessionId: session, prUrl: url, change: change)
-    }
+    let changed: Void? = await guardedEdit(
+      .lifecycle, evidence: evidence,
+      staleMessage: "The pull request changed. Refresh before continuing.",
+      while: openPullRequest == url && offeredLifecycleChanges.contains(change)
+    ) { try await $0.changePullRequestLifecycle(sessionId: $1, prUrl: url, change: change) }
     if changed != nil, openPullRequest == url {
       await reloadDetail()
       await reloadPullRequests()
@@ -354,39 +313,29 @@ extension SessionPanelStore {
     }
     return changed != nil
   }
-
   /// The host can read native or branch-derived stack members.
   public var offersPullRequestStack: Bool {
     hasLifecycleHost
       && (servesPullRequestMethod("GetPullRequestNativeStack")
         || servesPullRequestMethod("GetPullRequestStack"))
   }
-
   /// Identifies this stack read across changes of server, viewer, session, PR and provider account.
   public var stackScope: String? { offersPullRequestStack ? scopedKey() : nil }
-
   /// Stack members can only be shown under the account that read them.
-  public var pullRequestStack: CreationLoad<PullRequestStack?> {
-    scopedLoad(readStack, scope: stackScope, read: readStackScope)
-  }
-
+  public var pullRequestStack: CreationLoad<PullRequestStack?> { stackLoad.value(for: stackScope) }
   func loadStackIfNeeded() async {
     if offersPullRequestStack, pullRequestStack == .idle { await refreshPullRequestStack() }
   }
-
   /// Reads native positions first, then branch relationships if the provider has no native stack.
   public func refreshPullRequestStack() async {
     guard let url = openPullRequest, let scope = stackScope else { return }
-    let slot = ScopedPRSlot(
-      value: \.readStack, scope: \.readStackScope, current: \.stackScope,
-      generation: \.stackReadGeneration)
-    _ = await loadScopedPR(slot, scope: scope, options: .keepExisting) { ticket in
+    _ = await loadScopedPR(\.stackLoad, scope: scope, current: \.stackScope, options: .keepExisting)
+    { ticket in
       var stack: PullRequestStack?
       if servesPullRequestMethod("GetPullRequestNativeStack") {
         stack = try await core.pullRequestStack(sessionId: sessionID, prUrl: url, native: true)
-        guard ticket == stackReadGeneration, stackScope == scope else { throw CancellationError() }
-        confirmedStackScope = scope
-        stackMergesOnProvider = stack != nil
+        guard ticket == stackLoad.generation, stackScope == scope else { throw CancellationError() }
+        (confirmedStackScope, stackMergesOnProvider) = (scope, stack != nil)
       }
       if stack == nil, servesPullRequestMethod("GetPullRequestStack") {
         stack = try await core.pullRequestStack(sessionId: sessionID, prUrl: url, native: false)
@@ -394,9 +343,6 @@ extension SessionPanelStore {
       return stack
     }
   }
-
-  // MARK: - Features
-
   func readFeatures(forJournal: Bool = false, refresh: Bool = false) async throws -> PanelFeatures {
     guard let scope = featureScope() else { throw CancellationError() }
     if !refresh, loadedFeatureScope == scope, let features, let featuresReadAt,
@@ -406,9 +352,7 @@ extension SessionPanelStore {
       return features
     }
     let advertised: PanelFeatures
-    do {
-      advertised = try await core.panelFeatures()
-    } catch {
+    do { advertised = try await core.panelFeatures() } catch {
       guard featureScope() == scope else { throw CancellationError() }
       featuresReadAt = nil
       if !forJournal || !inspectorReadFeatures || loadedFeatureScope != scope {
@@ -421,30 +365,20 @@ extension SessionPanelStore {
       hostPullRequestMethods = .idle
     }
     inspectorReadFeatures = !forJournal || (loadedFeatureScope == scope && inspectorReadFeatures)
-    loadedFeatureScope = scope
-    featuresReadAt = .now
-    advertisedFeatures = advertised
+    (loadedFeatureScope, featuresReadAt, advertisedFeatures) = (scope, .now, advertised)
     return advertised
   }
-
-  // MARK: - Browser Target
-
   /// Whether the server lets session agents drive a browser through Chrome DevTools.
   public var offersAgentBrowser: Bool { features?.agentBrowserDevtools == true }
-
   /// Reads which browser the session's agent drives, where the server offers the agent browser.
   public func loadBrowserTarget() async {
     await loadFeatures()
     guard offersAgentBrowser else { return }
-    do {
-      let target = try await core.browserTarget(sessionId: sessionID)
+    await runCatching(error: \.browserTargetError) {
+      let target = try await $0.browserTarget(sessionId: sessionID)
       if browserTarget != target { browserTarget = target }
-      browserTargetError = nil
-    } catch {
-      browserTargetError = coreError(error)
     }
   }
-
   /// Points the session's agent at `target`.
   public func setBrowserTarget(_ target: BrowserTarget) async -> CoreError? {
     let previous = browserTarget
@@ -464,8 +398,6 @@ struct PanelFeatureScope: Equatable {
   var revision: UInt64 = 0
 }
 
-// MARK: - Discovery
-
 /// How the user ordered the PR list.
 public enum PullRequestListOrder: Hashable, Sendable {
   case session
@@ -473,9 +405,9 @@ public enum PullRequestListOrder: Hashable, Sendable {
   case updated
 }
 
-@Observable final class BranchPullRequestChoices {
+@Observable private final class BranchPullRequestChoices {
   enum Selection: Equatable {
-    case none
+    case declined
     case pullRequest(String)
   }
   static let shared = BranchPullRequestChoices()
@@ -484,58 +416,48 @@ public enum PullRequestListOrder: Hashable, Sendable {
 
 extension SessionPanelStore {
   private var listScope: String? { usesHostPullRequests ? writeKey("list") : nil }
-
+  private var branchChoice: BranchPullRequestChoices.Selection? {
+    get { branchChoiceScope.flatMap { BranchPullRequestChoices.shared.values[$0] } }
+    set {
+      if let key = branchChoiceScope { BranchPullRequestChoices.shared.values[key] = newValue }
+    }
+  }
   /// The checked-out branch and candidates are visible only to the viewer who read them.
   public var currentBranch: String? { observedListScope == listScope ? discoveredBranch : nil }
   /// Current candidates or a failure retryable from the list.
   public var branchCandidates: CreationLoad<BranchPullRequests> {
-    scopedLoad(discoveredPulls, scope: listScope, read: observedListScope)
+    listScope != nil && observedListScope == listScope ? discoveredPulls : .idle
   }
-
   /// The session, account and branch for which a choice was offered.
   public var branchChoiceScope: String? {
     guard let key = listScope, let branch = currentBranch else { return nil }
     return [key, branch, branchReader ?? ""].map { "\($0.utf8.count):\($0)" }.joined()
   }
-
   /// An explicit choice of none is retained until the user changes their mind.
-  public var declinedBranchCandidates: Bool {
-    branchChoiceScope.map {
-      BranchPullRequestChoices.shared.values[$0] == BranchPullRequestChoices.Selection.none
-    } ?? false
-  }
-
+  public var declinedBranchCandidates: Bool { branchChoice == .declined }
   /// The unique authoritative match, or the candidate selected by the user for this branch.
   public var chosenBranchPullRequest: DiscoveredPullRequest? {
-    guard let result = branchCandidates.value, let key = branchChoiceScope else { return nil }
-    if let choice = BranchPullRequestChoices.shared.values[key] {
-      switch choice {
-      case .none: return nil
-      case .pullRequest(let url):
-        if let row = result.candidates.first(where: { $0.url == url }) { return row }
-      }
+    guard let result = branchCandidates.value, branchChoiceScope != nil else { return nil }
+    switch branchChoice {
+    case .declined: return nil
+    case .pullRequest(let url):
+      if let row = result.candidates.first(where: { $0.url == url }) { return row }
+    case nil: break
     }
     return result.candidates.count == 1 && !result.hasMore ? result.candidates.first : nil
   }
-
   /// Selects a visible candidate or explicitly says this branch has none of them.
   public func chooseBranchPullRequest(_ url: String?) {
-    guard let key = branchChoiceScope else { return }
-    guard let url else {
-      BranchPullRequestChoices.shared.values[key] = BranchPullRequestChoices.Selection.none
-      return
+    if let url {
+      if branchCandidates.value?.candidates.contains(where: { $0.url == url }) == true {
+        branchChoice = .pullRequest(url)
+      }
+    } else {
+      branchChoice = .declined
     }
-    guard branchCandidates.value?.candidates.contains(where: { $0.url == url }) == true else {
-      return
-    }
-    BranchPullRequestChoices.shared.values[key] = .pullRequest(url)
   }
-
   /// Removes the temporary choice so the branch candidates can be chosen again.
-  public func forgetBranchChoice() {
-    if let key = branchChoiceScope { BranchPullRequestChoices.shared.values[key] = nil }
-  }
-
+  public func forgetBranchChoice() { branchChoice = nil }
   /// The stored list, with the host's confirmed branch in place of any inferred association.
   public var displayedPullRequests: CreationLoad<SessionPullRequests> {
     guard var list = pullRequests.value else { return pullRequests }
@@ -555,7 +477,6 @@ extension SessionPanelStore {
     if listOrder != .session { list.pullRequests = sortedPullRequests(list.pullRequests) }
     return .loaded(list)
   }
-
   private func refreshBranchCandidates() async {
     guard let scope = writeKey("list"), reportedHostAvailability != .offline,
       servesPullRequestMethod("GetPullRequest")
@@ -567,9 +488,7 @@ extension SessionPanelStore {
     do {
       let info = try await core.pullRequestInfo(sessionId: sessionID, prUrl: nil)
       guard generation == branchGeneration, scope == writeKey("list") else { return }
-      readOverview = true
-      baseRemoteScope = scope
-      workspaceBaseChoices = info.baseRemotes
+      (readOverview, baseRemoteScope, workspaceBaseChoices) = (true, scope, info.baseRemotes)
       guard discoverBranches else { return }
       try await readBranchCandidates(info, scope: scope, generation: generation)
     } catch {
@@ -580,44 +499,39 @@ extension SessionPanelStore {
       if discoveredPulls.value == nil { discoveredPulls = .failed(coreError(error)) }
     }
   }
-
-  private func readBranchCandidates(_ info: PullRequestInfo, scope: String, generation: Int)
-    async throws
-  {
+  private func readBranchCandidates(
+    _ info: PullRequestInfo, scope: String, generation: Int
+  ) async throws {
     if currentBranch != info.branch || branchReader != info.selectedAccount {
       discoveredPulls = .idle
     }
     observedListScope = scope
     guard info.provider == "github" else {
-      discoveredBranch = nil
-      discoveredPulls = .idle
+      (discoveredBranch, discoveredPulls) = (nil, .idle)
       return
     }
-    discoveredBranch = info.branch
-    branchReader = info.selectedAccount
+    (discoveredBranch, branchReader) = (info.branch, info.selectedAccount)
     guard let branch = info.branch, !branch.isEmpty else { return }
     let result = try await core.branchPullRequests(sessionId: sessionID, branch: branch)
     guard generation == branchGeneration, scope == listScope else { return }
     if discoveredPulls != .loaded(result) { discoveredPulls = .loaded(result) }
   }
-
   /// Workspace remotes offered by the currently connected viewer's host.
   public var workspaceBaseRemotes: [PullRequestBaseRemote] {
-    guard let scope = baseRemoteScope, scope == writeKey("list"),
-      offersPullRequests, servesPullRequestMethod("GetPullRequest"),
-      reportedHostAvailability != .offline, workspaceBaseChoices.count > 1
+    guard let scope = baseRemoteScope, scope == writeKey("list"), offersPullRequests,
+      servesPullRequestMethod("GetPullRequest"), reportedHostAvailability != .offline,
+      workspaceBaseChoices.count > 1
     else { return [] }
     return workspaceBaseChoices
   }
-
   /// Sets the checkout's base. A fresh host read reconciles a lost acknowledgement.
   public func setBaseRemote(_ remote: PullRequestBaseRemote) async {
     guard let scope = baseRemoteScope, workspaceBaseRemotes.contains(remote), !remote.selected,
       pendingEdit == nil
     else { return }
-    let result = await edit(.baseRemote) { core, session in
-      try await core.setPullRequestBaseRemote(
-        sessionId: session, remote: remote.name, repository: remote.repository)
+    let result = await edit(.baseRemote) {
+      try await $0.setPullRequestBaseRemote(
+        sessionId: $1, remote: remote.name, repository: remote.repository)
     }
     guard writeKey("list") == scope else { return }
     if let result {
@@ -626,12 +540,10 @@ extension SessionPanelStore {
     }
     await reloadPullRequests()
   }
-
   /// Resolves a full link.
   public func findPullRequest(_ text: String) async throws -> DiscoveredPullRequest {
-    guard listScope != nil, servesPullRequestMethod("LookupPullRequest") else {
-      throw CoreError.InvalidState(message: "This host cannot look up pull requests.")
-    }
+    guard listScope != nil, servesPullRequestMethod("LookupPullRequest")
+    else { throw CoreError.InvalidState(message: "This host cannot look up pull requests.") }
     let scope = listScope
     var link = text.trimmed
     if let number = UInt64(link.trimmingCharacters(in: CharacterSet(charactersIn: "#"))), number > 0
@@ -643,22 +555,14 @@ extension SessionPanelStore {
       link = "https://\(host)/\(repo)/pull/\(number)"
     }
     let result = try await core.lookupPullRequest(sessionId: sessionID, prUrl: link)
-    guard listScope == scope else {
-      throw CoreError.InvalidState(message: "The selected server or viewer changed.")
-    }
+    guard listScope == scope
+    else { throw CoreError.InvalidState(message: "The selected server or viewer changed.") }
     return result
   }
-
-  // MARK: - List Stats
-
   /// List-row counts and times bound to the signed-in viewer.
   public var listStats: [String: PullRequestListStat] {
-    guard usesHostPullRequests, let viewer = viewedScope?(), viewer == statsViewer else {
-      return [:]
-    }
-    return currentStats
+    usesHostPullRequests && viewedScope?() == statsViewer && statsViewer != nil ? currentStats : [:]
   }
-
   private func sortedPullRequests(_ requests: [SessionPullRequest]) -> [SessionPullRequest] {
     let stats = listStats
     let order = listOrder
@@ -676,7 +580,6 @@ extension SessionPanelStore {
       return left.offset < right.offset
     }.map(\.element)
   }
-
   private func refreshListStats() async {
     guard usesHostPullRequests, servesPullRequestMethod("GetPullRequestListStats"),
       let viewer = viewedScope?(), let linked = displayedPullRequests.value?.pullRequests
@@ -685,8 +588,7 @@ extension SessionPanelStore {
     let generation = statsGeneration
     let urls = Set(linked.filter { $0.provider == "github" }.map(\.url))
     var found = listStats.filter { urls.contains($0.key) }
-    let hosts = Dictionary(grouping: urls) { URL(string: $0)?.host?.lowercased() }
-    for group in hosts.values {
+    for group in Dictionary(grouping: urls, by: { URL(string: $0)?.host?.lowercased() }).values {
       for start in stride(from: 0, to: group.count, by: 25) {
         let batch = Array(group[start..<min(group.count, start + 25)])
         if let stats = try? await core.pullRequestListStats(sessionId: sessionID, prUrls: batch) {
@@ -699,7 +601,6 @@ extension SessionPanelStore {
     statsViewer = viewer
     if currentStats != found { currentStats = found }
   }
-
   /// The host-search results followed by choices already listed for this repository.
   public var availableReviewerChoices: CreationLoad<ReviewCandidates> {
     guard let scope = publicationScope, reviewerSearchScope == scope,
@@ -710,7 +611,6 @@ extension SessionPanelStore {
     }
     return .loaded(found)
   }
-
   /// Searches only the current account's host.
   public func searchReviewers(_ text: String) async {
     guard let scope = publicationScope, let url = openPullRequest,
@@ -725,30 +625,26 @@ extension SessionPanelStore {
     }
     guard
       let found = try? await core.searchPullRequestReviewers(
-        sessionId: sessionID, prUrl: url, text: query),
-      !Task.isCancelled, generation == reviewerSearchGeneration, scope == publicationScope
+        sessionId: sessionID, prUrl: url, text: query), !Task.isCancelled,
+      generation == reviewerSearchGeneration, scope == publicationScope
     else { return }
     reviewerSearchScope = scope
     reviewerSearchResult = found
   }
-
   /// A stable viewer, PR and provider account scope for Markdown completion results.
   public var editorCompletionScope: String? {
     servesPullRequestMethod("SearchCompletions") ? publicationScope : nil
   }
-
   /// Returns only results for the authenticated PR that requested the search.
-  public func editorCompletions(references: Bool, text: String) async
-    -> [PullRequestEditorCompletion]
-  {
+  public func editorCompletions(
+    references: Bool, text: String
+  ) async -> [PullRequestEditorCompletion] {
     guard let scope = editorCompletionScope, let url = openPullRequest else { return [] }
     let candidates = try? await core.pullRequestCompletions(
       sessionId: sessionID, prUrl: url, references: references, query: text)
     return editorCompletionScope == scope ? candidates ?? [] : []
   }
 }
-
-// MARK: - Polling
 
 /// Who keeps the session's pull requests fresh while it is on screen.
 nonisolated public enum PullRequestWatcher: Hashable, Sendable {
@@ -757,9 +653,7 @@ nonisolated public enum PullRequestWatcher: Hashable, Sendable {
 }
 
 /// What the poll waits on; a test passes one it fires by hand.
-nonisolated public protocol PullRequestPollTimer: Sendable {
-  func wait(_ duration: Duration) async
-}
+nonisolated public protocol PullRequestPollTimer: Sendable { func wait(_ duration: Duration) async }
 
 nonisolated struct SystemPullRequestPollTimer: PullRequestPollTimer {
   func wait(_ duration: Duration) async { await sleepUnlessCancelled(for: duration) }
@@ -783,11 +677,9 @@ extension SessionPanelStore {
     watchers[watcher] = remaining > 0 ? remaining : nil
     restartPolling()
   }
-
   func restartPolling() {
     pollTask?.cancel()
-    pollTask = nil
-    pollRests = false
+    (pollTask, pollRests) = (nil, false)
     guard !watchers.isEmpty else { return }
     let timer = pollTimer
     // A detail that already found the host offline starts with the backoff.
@@ -800,13 +692,10 @@ extension SessionPanelStore {
         guard !Task.isCancelled, let self else { return }
         progress = await pollDue(progress, after: delay)
       }
-      guard !Task.isCancelled else { return }
-      self?.pollRests = true
+      if !Task.isCancelled { self?.pollRests = true }
     }
   }
-
   func resumePollingIfRested() { if pollRests { restartPolling() } }
-
   private var detailPollInterval: Duration? {
     guard watchers[.panel] != nil, openPullRequest != nil else { return nil }
     if hostRecovery == .repository { return .seconds(2) }
@@ -814,13 +703,12 @@ extension SessionPanelStore {
       .milliseconds($0)
     }
   }
-
   private var listPollInterval: Duration? {
-    let panelList = watchers[.panel] != nil && openPullRequest == nil
-    guard panelList || watchers[.composer] != nil, offersPullRequests else { return nil }
+    guard (watchers[.panel] != nil && openPullRequest == nil) || watchers[.composer] != nil,
+      offersPullRequests
+    else { return nil }
     return pullRequestLinkedPollMs(statuses: linkedStatuses).map { .milliseconds($0) }
   }
-
   private var linkedStatuses: [PullRequestStatus] {
     (pullRequests.value?.pullRequests ?? []).map {
       switch liveConditions[$0.url] {
@@ -830,21 +718,20 @@ extension SessionPanelStore {
       }
     }
   }
-
   private func nextPollDelay(_ progress: PullRequestPollProgress) -> Duration? {
     if progress.offlineRetries > 0 {
-      return pullRequestHostOfflineRetryMs(attempt: progress.offlineRetries - 1)
-        .map { .milliseconds($0) }
+      return pullRequestHostOfflineRetryMs(attempt: progress.offlineRetries - 1).map {
+        .milliseconds($0)
+      }
     }
     return [
       detailPollInterval.map { max($0 - progress.sinceDetail, .zero) },
       listPollInterval.map { max($0 - progress.sinceList, .zero) },
     ].compactMap(\.self).min()
   }
-
-  private func pollDue(_ progress: PullRequestPollProgress, after delay: Duration) async
-    -> PullRequestPollProgress
-  {
+  private func pollDue(
+    _ progress: PullRequestPollProgress, after delay: Duration
+  ) async -> PullRequestPollProgress {
     var next = progress
     next.sinceDetail += delay
     next.sinceList += delay
@@ -862,7 +749,6 @@ extension SessionPanelStore {
     next.offlineRetries = offline ? progress.offlineRetries + 1 : 0
     return next
   }
-
   private func refreshForWatcher(_ watcher: PullRequestWatcher) async {
     if watcher == .panel, openPullRequest != nil {
       await reloadDetail(refreshingFiles: false)
@@ -870,7 +756,6 @@ extension SessionPanelStore {
       await reloadPullRequests()
     }
   }
-
   private func untilCancelled() async {
     let (stream, continuation) = AsyncStream<Never>.makeStream()
     await withTaskCancellationHandler {
@@ -879,23 +764,18 @@ extension SessionPanelStore {
       continuation.finish()
     }
   }
-
-  // MARK: - Host Recovery
-
   /// The session's live host signal, when the server reports one.
   public var reportedHostAvailability: SessionHostAvailability { hostAvailability() }
-
   /// Records only an actual offline-to-online transition, including across repeated observations.
-  @discardableResult public func observeHostAvailability(_ availability: SessionHostAvailability)
-    -> Bool
-  {
+  @discardableResult public func observeHostAvailability(
+    _ availability: SessionHostAvailability
+  ) -> Bool {
     guard availability != .unknown else { return false }
     let returned = lastHostAvailability == .offline && availability == .online
     lastHostAvailability = availability
     if returned { hostReturnedAt = .now }
     return returned
   }
-
   func observeHostRead(_ result: CreationLoad<PullRequestInfo>) {
     guard usesHostPullRequests else { return }
     if let error = result.error, error.isHostOffline || error.isConnectivityProblem {
@@ -905,10 +785,8 @@ extension SessionPanelStore {
     if failedHostReads > 0, result.value != nil { hostReturnedAt = .now }
     failedHostReads = 0
   }
-
   /// A brief network interruption keeps the last successful PR on screen quietly.
   public var showsLastLoadedHostDetail: Bool { detailRefreshError != nil && failedHostReads >= 2 }
-
   /// Whether the PR detail needs a reconnect, retry, or repository startup state.
   public var hostRecovery: PullRequestHostRecovery? {
     guard usesHostPullRequests, detail.value?.pullRequest == nil else { return nil }

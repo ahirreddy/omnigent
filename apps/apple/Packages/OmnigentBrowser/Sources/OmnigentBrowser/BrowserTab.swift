@@ -44,19 +44,14 @@ public final class BrowserTabState {
   public package(set) var isMuted = false
   /// Page zoom; 1 is 100%.
   public package(set) var zoomFactor: Double = 1
-
   /// Creates empty state.
   public init() {}
-
   package func enqueue(_ prompt: BrowserPrompt) { pendingPrompts.append(prompt) }
-
   package func remove(_ prompt: BrowserPromptBase) {
     pendingPrompts.removeAll { $0.base === prompt }
   }
-
   /// Clears the blocked-popup notice.
   public func dismissBlockedPopup() { lastBlockedPopup = nil }
-
   package func report(_ error: BrowserError) { lastError = error }
 }
 
@@ -68,111 +63,66 @@ nonisolated public struct BrowserFindResult: Hashable, Sendable {
   public let matchCount: Int?
   /// One-based index of the highlighted match, when the engine reports it.
   public let activeMatch: Int?
-
   /// Creates a result.
   public init(matchFound: Bool, matchCount: Int?, activeMatch: Int?) {
-    self.matchFound = matchFound
-    self.matchCount = matchCount
-    self.activeMatch = activeMatch
+    (self.matchFound, self.matchCount, self.activeMatch) = (matchFound, matchCount, activeMatch)
   }
 }
 
 /// One browsing context hosted by a specific engine.
 public protocol BrowserTab: AnyObject {
-  /// The engine rendering this tab.
   var engineKind: BrowserEngineKind { get }
-  /// The storage profile this tab uses.
   var profile: BrowserProfile { get }
-  /// Observable navigation state.
   var state: BrowserTabState { get }
-  /// The native view to embed. Each tab owns exactly one.
   var platformView: BrowserPlatformView { get }
-  /// The view that takes typing for the page: `platformView`, or the view inside it that does.
   var keyboardView: BrowserPlatformView { get }
-
-  /// Starts a main-frame navigation.
   func load(_ url: URL)
-  /// Navigates back in history if possible.
   func goBack()
-  /// Navigates forward in history if possible.
   func goForward()
-  /// Reloads the current page.
   func reload()
-  /// Reloads; `ignoringCache` revalidates every resource (hard reload).
   func reload(ignoringCache: Bool)
-  /// Stops the current load.
   func stopLoading()
-  /// Evaluates a script in the main frame and returns its completion value.
   func evaluateJavaScript(_ script: String) async throws(BrowserError) -> BrowserScriptValue
-  /// Evaluates a script in the main frame's isolated world, hidden from page scripts.
   func evaluateIsolatedJavaScript(_ script: String) async throws(BrowserError)
     -> BrowserScriptValue
-  /// Whether `evaluateIsolatedJavaScript` runs apart from the page's scripts.
   var evaluatesInIsolatedWorld: Bool { get }
-  /// Captures the visible page as PNG data.
   func takeSnapshotPNG() async throws(BrowserError) -> Data
-  /// Highlights the next match for `text`.
   func find(_ text: String, forward: Bool, caseSensitive: Bool) async throws(BrowserError)
     -> BrowserFindResult
-  /// Clears find-in-page highlights.
   func stopFinding()
-  /// Opens the engine's web inspector.
   func showDevTools() throws(BrowserError)
-  /// Sets the page zoom (1 is 100%); `state.zoomFactor` follows.
   func setZoomFactor(_ factor: Double)
-  /// Mutes or unmutes the tab; `state.isMuted` follows.
   func setAudioMuted(_ muted: Bool)
-  /// The back/forward list, for session restore.
   var navigationHistory: BrowserNavigationHistory { get }
-  /// Opaque engine history state (e.g. WebKit `interactionState`), or `nil`.
   var engineRestoreData: Data? { get }
-  /// Applies `engineRestoreData` from an earlier tab of the same engine, before anything loads.
   func restoreEngineState(_ data: Data) -> Bool
-  /// Shows the print panel for the page.
   func printPage() async throws(BrowserError)
-  /// A URL showing the page's source, for a new tab.
   func viewSourceURL() async throws(BrowserError) -> URL
-  /// Tears down the engine view. Idempotent.
   func close()
-
-  /// Receives prompts, popups and downloads.
   var delegate: (any BrowserTabDelegate)? { get set }
-  /// Which page-opened windows are allowed.
   var popupPolicy: BrowserPopupPolicy { get set }
-  /// Where the tab may navigate. Nil allows everything. Set before the first load to cover it.
   var urlPolicy: (any BrowserURLPolicy)? { get set }
-  /// Input for agents, kept apart from user input.
   var agentInput: any BrowserAgentInput { get }
 }
 
 extension BrowserTab {
   /// Engines whose `platformView` takes typing itself need no view of their own for it.
   public var keyboardView: BrowserPlatformView { platformView }
-
   /// Engines without an isolated world run the script in the page's.
   public func evaluateIsolatedJavaScript(_ script: String) async throws(BrowserError)
     -> BrowserScriptValue
-  {
-    try await evaluateJavaScript(script)
-  }
-
+  { try await evaluateJavaScript(script) }
   /// Engines without an isolated world share the page's.
   public var evaluatesInIsolatedWorld: Bool { false }
 }
 
 /// Receives the browser UI a tab's page asks for, from any engine.
 public protocol BrowserTabDelegate: AnyObject {
-  /// The page needs an answer.
   func tab(_ tab: any BrowserTab, didRequest prompt: BrowserPrompt)
-  /// The engine withdrew a prompt (the page navigated, the tab closed). Dismiss its UI.
   func tab(_ tab: any BrowserTab, didCancel prompt: BrowserPrompt)
-  /// The page opened a new tab or window that keeps an opener relationship. Show it or close it.
   func tab(_ tab: any BrowserTab, didOpen popup: BrowserPopup)
-  /// The popup policy stopped a window the page tried to open.
   func tab(_ tab: any BrowserTab, didBlock popup: BrowserBlockedPopup)
-  /// A download started after its prompt was answered.
   func tab(_ tab: any BrowserTab, didStart download: BrowserDownload)
-  /// Items the app adds to a page's context menu.
   func tab(_ tab: any BrowserTab, contextMenuItemsFor context: BrowserContextMenuContext)
     -> [BrowserContextMenuItem]
 }
@@ -181,9 +131,7 @@ extension BrowserTabDelegate {
   /// No extra items by default.
   public func tab(_ tab: any BrowserTab, contextMenuItemsFor context: BrowserContextMenuContext)
     -> [BrowserContextMenuItem]
-  {
-    []
-  }
+  { [] }
 }
 
 /// What was under the pointer when a context menu opened.
@@ -194,12 +142,9 @@ nonisolated public struct BrowserContextMenuContext: Sendable, Hashable {
   public let selectionText: String
   /// Whether the target is editable.
   public let isEditable: Bool
-
   /// Creates a context.
   public init(linkURL: URL?, selectionText: String, isEditable: Bool) {
-    self.linkURL = linkURL
-    self.selectionText = selectionText
-    self.isEditable = isEditable
+    (self.linkURL, self.selectionText, self.isEditable) = (linkURL, selectionText, isEditable)
   }
 }
 
@@ -209,36 +154,26 @@ public struct BrowserContextMenuItem {
   public let title: String
   /// Runs when chosen.
   public let action: () -> Void
-
   /// Creates an item.
   public init(title: String, action: @escaping () -> Void) {
-    self.title = title
-    self.action = action
+    (self.title, self.action) = (title, action)
   }
 }
 
 /// Where a page asked a new tab or window to open.
 nonisolated public enum BrowserPopupDisposition: String, Sendable, Hashable {
-  /// A foreground tab.
   case foregroundTab
-  /// A background tab.
   case backgroundTab
-  /// A popup window with its own size.
   case popup
-  /// A new window.
   case window
-
   /// Whether the app should give it a window rather than a tab.
   public var wantsWindow: Bool { self == .popup || self == .window }
 }
 
 /// Which page-opened windows a tab allows. Engines enforce it synchronously.
 nonisolated public enum BrowserPopupPolicy: String, Sendable, Hashable, CaseIterable {
-  /// Every window.open opens.
   case allow
-  /// Only opens after a user gesture (click, key press). The default.
   case requireUserGesture
-  /// Nothing opens; each attempt is reported.
   case block
 }
 
@@ -254,17 +189,14 @@ public struct BrowserPopup {
   public let disposition: BrowserPopupDisposition
   /// The size the page asked for, in points.
   public let requestedSize: CGSize?
-
   /// Creates a popup.
   public init(
     tab: any BrowserTab, opener: any BrowserTab, targetURL: URL?,
     disposition: BrowserPopupDisposition, requestedSize: CGSize?
   ) {
-    self.tab = tab
-    self.opener = opener
-    self.targetURL = targetURL
-    self.disposition = disposition
-    self.requestedSize = requestedSize
+    (self.tab, self.opener, self.targetURL, self.disposition, self.requestedSize) = (
+      tab, opener, targetURL, disposition, requestedSize
+    )
   }
 }
 
@@ -276,27 +208,22 @@ nonisolated public struct BrowserBlockedPopup: Sendable, Hashable, Identifiable 
   public let url: URL?
   /// Why it was blocked.
   public let reason: String
-
   /// Creates a record.
-  public init(url: URL?, reason: String) {
-    id = UUID()
-    self.url = url
-    self.reason = reason
-  }
+  public init(url: URL?, reason: String) { (id, self.url, self.reason) = (UUID(), url, reason) }
 }
 
 /// Mouse buttons available to trusted page input.
 nonisolated public enum BrowserAgentButton: String, Hashable, Sendable {
-  case left, middle, right
+  case left
+  case middle
+  case right
 }
 
 extension BrowserAgentInput {
   /// Engines without DevTools have nothing to hold: no CDP agent can reach their pages.
   public func holdForAgent(_ held: Bool) {}
-
   /// Engines without DevTools have no target id.
   public func devToolsTargetID() throws(BrowserError) -> String? { nil }
-
   /// Secondary buttons, hover and drag require a renderer-direct engine.
   public func click(at point: CGPoint, button: BrowserAgentButton, count: Int)
     async throws(BrowserError)
@@ -311,78 +238,48 @@ extension BrowserAgentInput {
   /// Refuses drag when the engine lacks trusted pointer movement.
   public func drag(from start: CGPoint, to end: CGPoint, remeasure: () async throws -> CGPoint)
     throws(BrowserError) -> Bool
-  {
-    throw .agentActionFailed("This engine cannot drag with trusted input.")
-  }
+  { throw .agentActionFailed("This engine cannot drag with trusted input.") }
 }
 
 /// Input an agent sends to a tab's page.
 public protocol BrowserAgentInput: AnyObject {
-  /// Whether input reaches the renderer as trusted input events (Chromium).
   var isRendererDirect: Bool { get }
-  /// Whether the page needs its view in a window to render and take input.
   var needsHostWindow: Bool { get }
-  /// Configures an offscreen agent page at `viewport` (points) for direct input.
   func prepareForAgent(viewport: CGSize)
-  /// Keeps a hidden user tab rendering and responsive while an agent drives it via CDP.
   func holdForAgent(_ held: Bool)
-  /// Chrome DevTools target ID for agent CDP connections, or `nil` if unsupported.
   func devToolsTargetID() async throws(BrowserError) -> String?
-  /// Clicks at `point` in page coordinates (CSS pixels from the viewport's top-left).
   func click(at point: CGPoint, clickCount: Int) async throws(BrowserError)
-  /// Clicks a page with the requested button and click count.
   func click(at point: CGPoint, button: BrowserAgentButton, count: Int) async throws(BrowserError)
-  /// Moves the renderer's pointer over a page element.
   func hover(at point: CGPoint) async throws(BrowserError)
-  /// Drags within one renderer without moving the system pointer.
   func drag(from start: CGPoint, to end: CGPoint, remeasure: () async throws -> CGPoint)
     async throws(BrowserError) -> Bool
-  /// Scrolls by `deltaX`/`deltaY` CSS pixels at `point`; positive `deltaY` scrolls down.
   func scroll(at point: CGPoint, deltaX: Double, deltaY: Double) async throws(BrowserError)
-  /// Inserts text into the focused element as one input event.
   func insertText(_ text: String) async throws(BrowserError)
-  /// Presses and releases a key.
   func press(_ key: BrowserAgentKey, modifiers: BrowserAgentModifiers) async throws(BrowserError)
 }
 
 /// Keys an agent can press.
 nonisolated public enum BrowserAgentKey: Sendable, Hashable {
-  /// Return.
   case enter
-  /// Tab.
   case tab
-  /// Escape.
   case escape
-  /// Delete backward.
   case backspace
-  /// Forward delete.
   case delete
-  /// Arrow left.
   case arrowLeft
-  /// Arrow right.
   case arrowRight
-  /// Arrow up.
   case arrowUp
-  /// Arrow down.
   case arrowDown
-  /// Home.
   case home
-  /// End.
   case end
-  /// Page up.
   case pageUp
-  /// Page down.
   case pageDown
-  /// A printable character.
   case character(Character)
-
   private static let named: [String: Self] = [
     "enter": .enter, "return": .enter, "tab": .tab, "escape": .escape, "esc": .escape,
     "backspace": .backspace, "delete": .delete, "arrowleft": .arrowLeft,
     "arrowright": .arrowRight, "arrowup": .arrowUp, "arrowdown": .arrowDown, "home": .home,
     "end": .end, "pageup": .pageUp, "pagedown": .pageDown, "space": .character(" "),
   ]
-
   /// Parses a DOM `KeyboardEvent.key`-style name ("Enter", "ArrowDown", "a").
   public init?(name: String) {
     if let key = Self.named[name.lowercased()] {
@@ -393,7 +290,6 @@ nonisolated public enum BrowserAgentKey: Sendable, Hashable {
       return nil
     }
   }
-
   /// The DOM `key` value.
   public var domKey: String {
     switch self {
@@ -421,7 +317,6 @@ nonisolated public struct BrowserAgentModifiers: OptionSet, Sendable, Hashable {
   public let rawValue: Int
   /// Creates modifiers from raw bits.
   public init(rawValue: Int) { self.rawValue = rawValue }
-
   /// Shift.
   public static let shift = Self(rawValue: 1 << 0)
   /// Control.
@@ -430,7 +325,6 @@ nonisolated public struct BrowserAgentModifiers: OptionSet, Sendable, Hashable {
   public static let option = Self(rawValue: 1 << 2)
   /// Command (Meta).
   public static let command = Self(rawValue: 1 << 3)
-
   /// Parses names such as "Shift", "Control", "Alt", "Meta". Unknown names return nil.
   public init?(names: [String]) {
     var result: Self = []
@@ -449,9 +343,7 @@ nonisolated public struct BrowserAgentModifiers: OptionSet, Sendable, Hashable {
 
 /// A URL policy hook for tabs, used by `AgentBrowserController`: where an agent may navigate.
 nonisolated public protocol BrowserURLPolicy: Sendable {
-  /// Declarative rules the engine enforces itself.
   var rules: BrowserURLRules { get }
-  /// Whether `url` may load.
   func evaluate(_ url: URL) -> BrowserURLDecision
 }
 
@@ -462,9 +354,7 @@ nonisolated extension BrowserURLPolicy {
 
 /// A policy decision.
 nonisolated public enum BrowserURLDecision: Sendable, Hashable {
-  /// The URL may load.
   case allow
-  /// The URL may not load, and why.
   case deny(String)
 }
 
@@ -480,29 +370,22 @@ nonisolated public struct BrowserURLRules: BrowserURLPolicy, Codable, Hashable {
   public var blockPrivateAddresses: Bool
   /// Allows localhost and loopback addresses despite `blockPrivateAddresses` and `allow`.
   public var allowLoopback: Bool
-
   /// Creates rules. The defaults suit agents: web schemes only, no private addresses.
   public init(
     schemes: [String] = ["http", "https"], allow: [String] = [], deny: [String] = [],
     blockPrivateAddresses: Bool = true, allowLoopback: Bool = false
   ) {
-    self.schemes = schemes.map { $0.lowercased() }
-    self.allow = allow
-    self.deny = deny
-    self.blockPrivateAddresses = blockPrivateAddresses
-    self.allowLoopback = allowLoopback
+    (self.schemes, self.allow, self.deny, self.blockPrivateAddresses, self.allowLoopback) = (
+      schemes.map { $0.lowercased() }, allow, deny, blockPrivateAddresses, allowLoopback
+    )
   }
-
   /// Rules that allow everything.
   public static let unrestricted = Self(schemes: [], blockPrivateAddresses: false)
-
   /// Itself.
   public var rules: Self { self }
-
-  /// See the type documentation for the order of checks.
+  /// Evaluates `url` against scheme, deny, loopback, private-IP, and allow rules.
   public func evaluate(_ url: URL) -> BrowserURLDecision {
-    let text = url.absoluteString
-    if text == "about:blank" || text == "about:srcdoc" { return .allow }
+    if url.absoluteString == "about:blank" || url.absoluteString == "about:srcdoc" { return .allow }
     let scheme = url.scheme?.lowercased() ?? ""
     if !schemes.isEmpty, !schemes.contains(scheme) {
       return .deny("The scheme \"\(scheme)\" is not allowed.")
@@ -525,7 +408,6 @@ nonisolated public struct BrowserURLRules: BrowserURLPolicy, Codable, Hashable {
     }
     return .allow
   }
-
   /// Whether `host` is `pattern` or one of its subdomains. A leading "*." or "." is ignored.
   public static func host(_ host: String, matches pattern: String) -> Bool {
     var normalized = pattern.lowercased()
@@ -538,38 +420,34 @@ nonisolated public struct BrowserURLRules: BrowserURLPolicy, Codable, Hashable {
     let lower = host.lowercased()
     return lower == normalized || lower.hasSuffix("." + normalized)
   }
-
   /// "localhost", its subdomains, 127.0.0.0/8 and ::1.
   public static func isLoopback(_ host: String) -> Bool {
     let lower = unbracketed(host.lowercased())
     if lower == "localhost" || lower.hasSuffix(".localhost") { return true }
-    let octets = ipv4(lower)
+    let octets = ipBytes(lower, family: AF_INET, count: 4)
     if !octets.isEmpty { return octets[0] == 127 }
-    let bytes = ipv6(lower)
+    let bytes = ipBytes(lower, family: AF_INET6, count: 16)
     return !bytes.isEmpty && bytes.dropLast().allSatisfy { $0 == 0 } && bytes[15] == 1
   }
-
   /// IP literals outside public unicast space.
   public static func isPrivateAddressLiteral(_ host: String) -> Bool {
     let lower = unbracketed(host.lowercased())
-    let octets = ipv4(lower)
+    let octets = ipBytes(lower, family: AF_INET, count: 4)
     if !octets.isEmpty { return isPrivate(octets) }
-    let bytes = ipv6(lower)
+    let bytes = ipBytes(lower, family: AF_INET6, count: 16)
     guard !bytes.isEmpty else { return false }
     if bytes[0..<10].allSatisfy({ $0 == 0 }), bytes[10] == 0xFF, bytes[11] == 0xFF {
       return isPrivate(Array(bytes[12..<16]))
     }
-    if bytes[0] & 0xE0 != 0x20 {
-      return true  // Only 2000::/3 is global unicast.
-    }
+    if bytes[0] & 0xE0 != 0x20 { return true }  // Only 2000::/3 is global unicast.
     return bytes[0] == 0x20 && bytes[1] == 0x01 && bytes[2] == 0x0D && bytes[3] == 0xB8
   }
-
   private static func isPrivate(_ octets: [UInt8]) -> Bool {
     let (first, second, third) = (octets[0], octets[1], octets[2])
     switch (first, second) {
-    case (0, _), (10, _), (127, _), (169, 254), (192, 168): return true
-    case (100, 64...127), (172, 16...31), (198, 18...19): return true
+    case (0, _), (10, _), (127, _), (169, 254), (192, 168), (100, 64...127), (172, 16...31),
+      (198, 18...19):
+      return true
     default: break
     }
     if (first, second) == (192, 0), third == 0 || third == 2 { return true }
@@ -578,20 +456,11 @@ nonisolated public struct BrowserURLRules: BrowserURLPolicy, Codable, Hashable {
     }
     return first >= 224
   }
-
   private static func unbracketed(_ host: String) -> String {
     host.hasPrefix("[") && host.hasSuffix("]") ? String(host.dropFirst().dropLast()) : host
   }
-
-  private static func ipv4(_ host: String) -> [UInt8] {
-    var address = in_addr()
-    guard inet_pton(AF_INET, host, &address) == 1 else { return [] }
-    return withUnsafeBytes(of: address.s_addr) { Array($0) }
-  }
-
-  private static func ipv6(_ host: String) -> [UInt8] {
-    var address = in6_addr()
-    guard inet_pton(AF_INET6, host, &address) == 1 else { return [] }
-    return withUnsafeBytes(of: address) { Array($0) }
+  private static func ipBytes(_ host: String, family: Int32, count: Int) -> [UInt8] {
+    var bytes = [UInt8](repeating: 0, count: count)
+    return inet_pton(family, host, &bytes) == 1 ? bytes : []
   }
 }

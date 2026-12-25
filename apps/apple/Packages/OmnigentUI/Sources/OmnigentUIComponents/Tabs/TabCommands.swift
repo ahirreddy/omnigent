@@ -11,56 +11,56 @@ public import OmnigentPlatform
   import UniformTypeIdentifiers
 #endif
 
-/// What the key window's tabs can do from the menu bar and the keyboard. A `nil` action disables its item.
+/// Menu bar and keyboard tab commands for the active window.
 public struct TabCommandActions {
-  /// New tab (Command-T).
+  /// Opens a new tab.
   public var newTab: @MainActor () -> Void
-  /// Close the selected tab (Command-W); `nil` when the window has no tab.
+  /// Closes the selected tab.
   public var closeTab: (@MainActor () -> Void)?
-  /// Reopen the last closed tab (Shift-Command-T).
+  /// Reopens the most recently closed tab.
   public var reopenClosedTab: (@MainActor () -> Void)?
-  /// Select the tab at a position, 0-based; 8 selects the last tab (Command-1 through 9).
+  /// Selects a tab by 0-based index (8 selects the last tab).
   public var selectTab: @MainActor (Int) -> Void
-  /// The next tab, wrapping (Control-Tab).
+  /// Selects the next tab.
   public var selectNextTab: (@MainActor () -> Void)?
-  /// The previous tab, wrapping (Control-Shift-Tab).
+  /// Selects the previous tab.
   public var selectPreviousTab: (@MainActor () -> Void)?
-  /// Pin or unpin the selected tab.
+  /// Pins or unpins the selected tab.
   public var togglePinned: (@MainActor () -> Void)?
-  /// Duplicate the selected tab.
+  /// Duplicates the selected tab.
   public var duplicateTab: (@MainActor () -> Void)?
-  /// Move the selected tab to a new window.
+  /// Moves the selected tab to a new window.
   public var moveTabToNewWindow: (@MainActor () -> Void)?
-  /// Show every tab in a list (Shift-Command-\\).
+  /// Opens the tab overview.
   public var showAllTabs: (@MainActor () -> Void)?
-  /// Open a browser tab (Option-Command-B).
+  /// Opens a browser tab.
   public var openBrowser: (@MainActor () -> Void)?
-  /// Show the selected session's terminal, or back to its chat (Control-`).
+  /// Toggles between chat and terminal mode.
   public var toggleTerminal: (@MainActor () -> Void)?
-  /// How many tabs are open, for enabling Command-1 through 9.
+  /// Open tab count.
   public var count: Int
-  /// Whether the window can split; the split items are hidden when it cannot (compact widths).
+  /// Whether the window supports split panes.
   public var supportsSplit = false
-  /// Whether the window is split, for the toggle's title.
+  /// Whether the window is currently split.
   public var isSplit = false
-  /// Whether pane navigation follows the numbers in a tiled layout.
+  /// Whether pane navigation uses numbered tiled layouts.
   public var hasNumberedLayout = false
-  /// Split the selected pane right or down.
+  /// Splits the selected pane right or down.
   public var splitPane: (@MainActor (TerminalSplitAxis) -> Void)?
-  /// Show or hide the split workspace.
+  /// Shows or hides the split workspace.
   public var toggleSplit: (@MainActor () -> Void)?
-  /// Focus a pane (Option-Command-Left and Right Arrow); `nil` when the window is not split.
+  /// Focuses a split pane.
   public var focusPane: (@MainActor (TabPane) -> Void)?
-  /// Move the selected tab to the other pane, splitting the window when it is not.
+  /// Moves the selected tab to the other pane.
   public var moveTabToOtherPane: (@MainActor () -> Void)?
-  /// Start a shell in the selected session and show it (Option-Command-T).
+  /// Starts a shell in the selected session.
   public var newShell: (@MainActor () -> Void)?
-  /// The page shown before this one, or a browser tab's previous page (Command-[).
+  /// Navigates back in history.
   public var goBack: (@MainActor () -> Void)?
-  /// The page Back left, or a browser tab's next page (Command-]).
+  /// Navigates forward in history.
   public var goForward: (@MainActor () -> Void)?
 
-  /// Handles Close Tab, including a protected selection. An empty window may handle Close itself.
+  /// Handles Close Tab, falling through to Close Window only when no tabs are open.
   @MainActor public func handleCloseTab() -> Bool {
     if let closeTab {
       closeTab()
@@ -77,9 +77,9 @@ public struct TabCommandActions {
     selectNextTab: (@MainActor () -> Void)? = nil,
     selectPreviousTab: (@MainActor () -> Void)? = nil,
     togglePinned: (@MainActor () -> Void)? = nil, duplicateTab: (@MainActor () -> Void)? = nil,
-    moveTabToNewWindow: (@MainActor () -> Void)? = nil,
-    showAllTabs: (@MainActor () -> Void)? = nil, openBrowser: (@MainActor () -> Void)? = nil,
-    toggleTerminal: (@MainActor () -> Void)? = nil, count: Int = 0
+    moveTabToNewWindow: (@MainActor () -> Void)? = nil, showAllTabs: (@MainActor () -> Void)? = nil,
+    openBrowser: (@MainActor () -> Void)? = nil, toggleTerminal: (@MainActor () -> Void)? = nil,
+    count: Int = 0
   ) {
     self.newTab = newTab
     self.closeTab = closeTab
@@ -98,40 +98,40 @@ public struct TabCommandActions {
 }
 
 extension NativeViewContext {
-  /// The key window's tab commands.
+  /// Tab commands for the key window.
   public var tabCommands: TabCommandActions? {
     get { self[TabCommandsOption.self] }
     set { self[TabCommandsOption.self] = newValue }
   }
-
   private enum TabCommandsOption: NativeContextKey {
     static let defaultValue: TabCommandActions? = nil
   }
-  /// A page's own Back, such as an automation's page returning to the list; Back takes it
-  /// before the window's history.
+
+  /// Page-local Back action consulted before window history.
   public var pageBack: PageBackAction? {
     get { self[PageBackOption.self] }
     set { self[PageBackOption.self] = newValue }
   }
+  private enum PageBackOption: NativeContextKey { static let defaultValue: PageBackAction? = nil }
 
-  private enum PageBackOption: NativeContextKey {
-    static let defaultValue: PageBackAction? = nil
+  /// Shared tracker for tab strip drags and workspace pane drop targets.
+  public var tabDragTracker: TabDragTracker? {
+    get { self[TrackerKey.self] }
+    set { self[TrackerKey.self] = newValue }
   }
+  private enum TrackerKey: NativeContextKey { static let defaultValue: TabDragTracker? = nil }
 }
 
-/// What a page's own Back does (see ``NativeViewContext/pageBack``).
+/// Page-local Back navigation action.
 public struct PageBackAction {
-  /// Goes back within the page.
+  /// Performs Back navigation within the current page.
   public let perform: @MainActor () -> Void
 
   /// Creates a page-local Back action.
-  public init(_ perform: @escaping @MainActor () -> Void) {
-    self.perform = perform
-  }
+  public init(_ perform: @escaping @MainActor () -> Void) { self.perform = perform }
 }
 
 extension OmnigentCommands {
-  /// The primary chat cannot close. Command-W only falls through to the window when it has no tabs.
   func close(_ actions: TabCommandActions?) -> [WindowMenuCommand] {
     let close = actions?.closeTab ?? ((actions?.count ?? 0) == 0 ? closeWindow : nil)
     var items = [WindowMenuCommand("Close Tab", AppShortcuts.closeTab, close)]
@@ -152,12 +152,9 @@ extension OmnigentCommands {
     ]
     for index in 0..<9 {
       let title = index == 8 ? "Select Last Tab" : "Select Tab \(index + 1)"
-      let canSelect = (actions?.count ?? 0) > (index == 8 ? 0 : index)
-      let select: (@MainActor () -> Void)?
-      if let actions, canSelect {
+      var select: (@MainActor () -> Void)?
+      if let actions, actions.count > (index == 8 ? 0 : index) {
         select = { actions.selectTab(index) }
-      } else {
-        select = nil
       }
       items.append(.init(title, AppShortcuts.selectTab(index), select))
     }
@@ -185,8 +182,6 @@ extension OmnigentCommands {
       items.append(.init("Split Right", nil, { split(.columns) }, symbol: "rectangle.split.2x1"))
       items.append(.init("Split Down", nil, { split(.rows) }, symbol: "rectangle.split.1x2"))
     }
-    let previous = actions.hasNumberedLayout ? "Focus Previous Pane" : "Focus Left Pane"
-    let next = actions.hasNumberedLayout ? "Focus Next Pane" : "Focus Right Pane"
     func focus(_ pane: TabPane) -> (@MainActor () -> Void)? {
       guard let focus = actions.focusPane else { return nil }
       return { focus(pane) }
@@ -195,17 +190,19 @@ extension OmnigentCommands {
       .init(
         actions.isSplit ? "Hide Split View" : "Show Split View", AppShortcuts.toggleSplit,
         actions.toggleSplit),
-      .init(previous, AppShortcuts.focusLeftPane, focus(.leading)),
-      .init(next, AppShortcuts.focusRightPane, focus(.trailing)),
+      .init(
+        actions.hasNumberedLayout ? "Focus Previous Pane" : "Focus Left Pane",
+        AppShortcuts.focusLeftPane, focus(.leading)),
+      .init(
+        actions.hasNumberedLayout ? "Focus Next Pane" : "Focus Right Pane",
+        AppShortcuts.focusRightPane, focus(.trailing)),
     ]
   }
 }
 
-// MARK: - TabContextMenuItems
-
-/// The strip and the touch overview resolve the same menu commands for each tab.
+/// Shared menu entry representation for tab context menus and new-tab menus.
 public enum TabMenuEntry {
-  /// A command and its current availability in the tab menu.
+  /// Leaf command item with title, optional metadata, and handler.
   public struct Item {
     let title: String
     var subtitle: String?
@@ -215,7 +212,7 @@ public enum TabMenuEntry {
     var enabled = true
     let run: @MainActor () -> Void
 
-    /// Creates a menu command with an optional symbol and help text.
+    /// Creates a menu command item.
     public init(
       title: String, symbol: String? = nil, identifier: String? = nil, help: String? = nil,
       enabled: Bool = true, run: @escaping @MainActor () -> Void
@@ -256,7 +253,9 @@ extension TabContextMenu {
         .action(
           .init(
             title: "Rename Session\u{2026}", symbol: "pencil", identifier: "tab-menu-rename-session"
-          ) { rename(tab.id) }))
+          ) {
+            rename(tab.id)
+          }))
     }
     if let mode = tab.viewMode, let setMode = actions.setViewMode {
       let other: SessionViewMode = mode == .chat ? .terminal : .chat
@@ -265,14 +264,18 @@ extension TabContextMenu {
           .init(
             title: "Show \(other.title)", symbol: other.systemImage,
             identifier: "tab-menu-view-mode"
-          ) { setMode(tab.id, other) }))
+          ) {
+            setMode(tab.id, other)
+          }))
     }
     if tab.canMoveToNewWindow, let move = actions.moveToNewWindow {
       entries.append(
         .action(
           .init(
             title: "Move Tab to New Window", symbol: "macwindow.badge.plus", enabled: tab.isClosable
-          ) { move(tab.id) }))
+          ) {
+            move(tab.id)
+          }))
     }
     entries += panes
     if let link = tab.link {
@@ -342,46 +345,30 @@ extension TabContextMenu {
             title: isSplit ? "Move to \(target.label) Pane" : "Open in Split View",
             symbol: "rectangle.split.2x1",
             identifier: isSplit ? "tab-menu-other-pane" : "tab-menu-split"
-          ) {
-            show(tab.id, target)
-          }))
+          ) { show(tab.id, target) }))
     }
     return entries
   }
 }
 
-// MARK: - TabDragTracker
-
-extension NativeViewContext {
-  /// The window’s shared tracker for strip drags and workspace drop targets.
-  public var tabDragTracker: TabDragTracker? {
-    get { self[TrackerKey.self] }
-    set { self[TrackerKey.self] = newValue }
-  }
-
-  private enum TrackerKey: NativeContextKey {
-    static let defaultValue: TabDragTracker? = nil
-  }
-}
-
-/// Tracks a tab dragged out of the strip so the content can preview and take the drop. The
-/// shell puts one in the environment; the strip reports the pointer, the split view its frame.
+/// Tracks a tab dragged out of the strip for pane drop previews.
 @Observable
 public final class TabDragTracker {
-  /// How much of each side of a single pane is a drop target that splits the window.
   static let edgeShare = 0.3
 
-  /// The dragged tab, while it is over the content.
+  /// Dragged tab identifier while over the content area.
   public private(set) var draggedID: String?
-  /// Its pane in a split window.
   private(set) var draggedPane: TabPane?
-  /// The pointer, in global coordinates, while it is below the strip.
   private(set) var location: CGPoint?
-  /// The other pane, while the tab is over that pane's section of the strip.
   private(set) var section: TabPane?
-  /// The content area, in global coordinates.
   @ObservationIgnored var contentFrame: CGRect = .zero
   @ObservationIgnored var tileLayout: PaneLayout<String>?
+  @ObservationIgnored var isSplit = false
+  var dividerX: CGFloat?
+
+  /// Creates a tab drag tracker.
+  public init() {}
+
   var tileTarget: TabTileDrop? {
     guard let tileLayout, let location, contentFrame.contains(location),
       let drop = TabTileDrop.find(
@@ -391,20 +378,12 @@ public final class TabDragTracker {
     else { return nil }
     return drop
   }
-  /// The content shows two panes.
-  @ObservationIgnored var isSplit = false
-  /// Where the panes' divider is, in global coordinates, so the strip's sections line up.
-  var dividerX: CGFloat?
 
-  /// Creates a tracker.
-  public init() {}
-
-  /// The pane a release would show the dragged tab in. In a split it is the other pane, under
-  /// the pointer or under the strip section the tab is over; else either edge of the content.
+  /// Target pane for releasing the dragged tab, if any.
   public var target: TabPane? {
     if let section { return section }
-    guard tileLayout == nil else { return nil }
-    guard let location, contentFrame.width > 0, contentFrame.contains(location) else {
+    guard tileLayout == nil, let location, contentFrame.width > 0, contentFrame.contains(location)
+    else {
       return nil
     }
     if isSplit {
@@ -416,7 +395,6 @@ public final class TabDragTracker {
     return share > 1 - Self.edgeShare ? .trailing : nil
   }
 
-  /// Updates the active drag target and global pointer location.
   func update(id: String, pane: TabPane?, location: CGPoint?, section: TabPane? = nil) {
     if draggedID != id { draggedID = id }
     if draggedPane != pane { draggedPane = pane }
@@ -424,7 +402,6 @@ public final class TabDragTracker {
     if self.section != section { self.section = section }
   }
 
-  /// The drag ended.
   func end() {
     draggedID = nil
     draggedPane = nil
@@ -433,21 +410,33 @@ public final class TabDragTracker {
   }
 }
 
-/// The text a tab drags as on iPad, so only a tab from this app's strip drops into a pane.
 nonisolated enum TabDropPayload {
   static let prefix = "omnigent-tab:"
-
   static func text(for id: String) -> String { prefix + id }
-
   static func tabID(in text: String) -> String? {
     text.hasPrefix(prefix) ? String(text.dropFirst(prefix.count)) : nil
   }
 }
 
-// MARK: - TabHoverCard & TabReorderDrag
+enum TabMetrics {
+  static let height: CGFloat = TabPlatform.tabBarHeight
+  static let stripHeight: CGFloat = TabPlatform.tabStripHeight
+  static let pinnedWidth: CGFloat = 38
+  static let minWidth: CGFloat = 140
+  static let compactMinWidth: CGFloat = 96
+  static let sectionMinWidth: CGFloat = 180
+  static let closeSize: CGFloat = 20
+  static let touchTarget: CGFloat = 44
+  static let maxWidth: CGFloat = 224
+  static let selectedWidth: CGFloat = 200
+  static let spacing: CGFloat = 2
 
-extension TabItemView {
-  /// The selected tab includes the live session status in its tooltip.
+  static func pinnedGroupWidth(count: Int) -> CGFloat {
+    CGFloat(count) * Self.pinnedWidth + CGFloat(max(0, count - 1)) * Self.spacing
+  }
+}
+
+enum TabItemView {
   static func help(_ tab: TabItemState, liveStatus: String?) -> String {
     var parts = [tab.displayTitle]
     if let number = tab.paneNumber { parts.append("Pane \(number)") }
@@ -455,10 +444,35 @@ extension TabItemView {
     if let status = tab.statusDetail ?? liveStatus ?? tab.status.label { parts.append(status) }
     return parts.joined(separator: " \u{00B7} ")
   }
+
+  static func accessibilityLabel(_ tab: TabItemState) -> String {
+    var parts = [tab.displayTitle]
+    if let number = tab.paneNumber { parts.insert("Pane \(number)", at: 0) }
+    if let agent = tab.agentControl { parts.append(agent.label) }
+    return parts.joined(separator: ", ")
+  }
+
+  static func accessibilityValue(_ tab: TabItemState, isVisibleInOtherPane: Bool) -> String {
+    var parts = [tab.kind.label]
+    if tab.paneNumber == nil, let pane = tab.pane { parts.append("\(pane.label) pane") }
+    if isVisibleInOtherPane { parts.append("Shown") }
+    if let status = tab.status.label { parts.append(status) }
+    if tab.isPinned { parts.append("Pinned") }
+    if tab.isReadOnly { parts.append("Read only") }
+    if tab.isPlayingAudio { parts.append("Playing audio") }
+    return parts.joined(separator: ", ")
+  }
+}
+
+struct TabContextMenu {
+  let tab: TabItemState
+  let actions: TabActions
+  let canCloseToRight: Bool
+  var isSplit = false
+  var numberedPanes: [TabItemState] = []
 }
 
 #if os(macOS)
-  /// The strip's pointer preview. Only metadata already available to the tab is displayed.
   struct TabHoverDetails: Equatable {
     let title: String
     let symbol: String
@@ -476,22 +490,18 @@ extension TabItemView {
       }
       if tab.isPinned { context.append("Pinned") }
       self.context = context.joined(separator: " · ")
+      let site =
+        [.browser, .agentBrowser, .remoteBrowser].contains(tab.kind)
+        ? tab.link?.host(percentEncoded: false) : nil
       var lines: [String] = []
-      var site: String?
-      if [.browser, .agentBrowser, .remoteBrowser].contains(tab.kind) {
-        site = tab.link?.host(percentEncoded: false)
-      }
       for case let line? in [
         tab.subtitle, site, tab.statusDetail ?? liveStatus ?? tab.status.label,
         tab.agentControl?.label,
-      ] where !line.isEmpty && line != title && !lines.contains(line) {
-        lines.append(line)
-      }
+      ] where !line.isEmpty && line != title && !lines.contains(line) { lines.append(line) }
       details = lines
     }
   }
 
-  /// An anchored preview in the content of the tab's existing window, outside the toolbar.
   enum TabHoverCard {
     final class Anchor: NSView {
       var details: TabHoverDetails?
@@ -515,7 +525,7 @@ extension TabItemView {
               forName: name, object: ownerWindow, queue: .main, using: dismissForNotification))
         }
         pending = Task { [weak self] in
-          do { try await Task.sleep(for: .milliseconds(600)) } catch { return }
+          guard (try? await Task.sleep(for: .milliseconds(600))) != nil else { return }
           self?.show()
         }
         monitor = NSEvent.addLocalMonitorForEvents(
@@ -572,7 +582,6 @@ extension TabItemView {
     }
   }
 #else
-  /// Only one strip or overview accepts a reorder, even when two windows show the same session.
   nonisolated struct TabReorderDrag: Codable, Transferable {
     let scope: UUID
     let tab: String
@@ -590,67 +599,3 @@ extension TabItemView {
     }
   }
 #endif
-
-// MARK: - TabItemView
-
-enum TabMetrics {
-  static let height: CGFloat = TabPlatform.tabBarHeight
-  static let stripHeight: CGFloat = TabPlatform.tabStripHeight
-  static let pinnedWidth: CGFloat = 38
-
-  static func pinnedGroupWidth(count: Int) -> CGFloat {
-    CGFloat(count) * Self.pinnedWidth + CGFloat(max(0, count - 1)) * Self.spacing
-  }
-
-  /// A background tab's narrowest: its icon, a status mark and about fourteen characters. Below
-  /// this the strip scrolls.
-  static let minWidth: CGFloat = 140
-  /// Room for an icon and a short title in the phone navigation bar.
-  static let compactMinWidth: CGFloat = 96
-  /// A split strip section's narrowest, so the pane's tab keeps a readable title.
-  static let sectionMinWidth: CGFloat = 180
-  /// The close button's glyph frame: the Mac's 20 pt minimum. Touch extends its hit area to
-  /// ``touchTarget`` without changing the layout.
-  static let closeSize: CGFloat = 20
-  /// The smallest touch target (HIG).
-  static let touchTarget: CGFloat = 44
-  static let maxWidth: CGFloat = 224
-  /// The selected tab's width once the others shrink below it.
-  static let selectedWidth: CGFloat = 200
-  static let spacing: CGFloat = 2
-}
-
-/// Accessibility metadata shared by the desktop and touch controls.
-enum TabItemView {
-  /// The tab's VoiceOver label including pane number and agent control badge.
-  static func accessibilityLabel(_ tab: TabItemState) -> String {
-    var parts = [tab.displayTitle]
-    if let number = tab.paneNumber { parts.insert("Pane \(number)", at: 0) }
-    if let agent = tab.agentControl { parts.append(agent.label) }
-    return parts.joined(separator: ", ")
-  }
-
-  /// The tab's VoiceOver value describing kind, pane, status, and indicators.
-  static func accessibilityValue(_ tab: TabItemState, isVisibleInOtherPane: Bool) -> String {
-    var parts = [tab.kind.label]
-    if tab.paneNumber == nil, let pane = tab.pane {
-      parts.append("\(pane.label) pane")
-    }
-    if isVisibleInOtherPane { parts.append("Shown") }
-    if let status = tab.status.label { parts.append(status) }
-    if tab.isPinned { parts.append("Pinned") }
-    if tab.isReadOnly { parts.append("Read only") }
-    if tab.isPlayingAudio { parts.append("Playing audio") }
-    return parts.joined(separator: ", ")
-  }
-}
-
-/// Pin, Duplicate, Move to New Window, the split view, Copy Link and the Close commands. A tab
-/// that cannot close keeps the items, disabled, as menus do on the Mac.
-struct TabContextMenu {
-  let tab: TabItemState
-  let actions: TabActions
-  let canCloseToRight: Bool
-  var isSplit = false
-  var numberedPanes: [TabItemState] = []
-}

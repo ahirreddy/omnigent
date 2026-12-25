@@ -1,10 +1,3 @@
-//! The session client's error taxonomy.
-//!
-//! Port of `NativeLab`'s `LocalServerClientError` and `SessionClientError`, merged: every REST
-//! session operation fails with one [`SessionError`]. Messages are the user-facing text the
-//! Swift client showed; detail fields are for logs and never carry credentials or bodies that
-//! could.
-
 use crate::attachments::{DraftError, UploadError};
 use crate::auth::errors::HostedAuthError;
 use crate::config::session::ConfigurationError;
@@ -20,13 +13,13 @@ pub enum SessionError {
     /// No connection, or it ended (sign-out, a `401`, or a disconnect while in flight).
     #[error("Connect to the server before loading sessions.")]
     NotConnected,
-    /// A session, host or other id that cannot be a path segment. Nothing was sent.
+    /// A session, host or other id that cannot be a path segment.
     #[error("The session identifier is invalid. Refresh the session list.")]
     InvalidIdentifier {
         /// The rejected value.
         value: String,
     },
-    /// A page limit outside `1..=1000`. Nothing was sent.
+    /// A page limit outside `1..=1000`.
     #[error("Request between 1 and 1,000 items per page.")]
     InvalidPageLimit {
         /// The rejected limit.
@@ -41,13 +34,13 @@ pub enum SessionError {
         /// What was wrong, for logs.
         detail: String,
     },
-    /// A 3xx on a read. Redirects are never followed.
+    /// A 3xx on a read.
     #[error("The server redirected this request. Use the direct API address.")]
     RedirectNotAllowed {
         /// The 3xx status.
         status: u16,
     },
-    /// HTTP 401. The connection has ended; sign in again.
+    /// HTTP 401.
     #[error("Sign in again or provide a valid bearer token for this server.")]
     Unauthorized {
         /// The server's `error` text, when present.
@@ -82,7 +75,7 @@ pub enum SessionError {
     /// A read was cancelled.
     #[error("The request was cancelled.")]
     Cancelled,
-    /// A write whose outcome is unknown. It is never retried automatically.
+    /// A write whose outcome is unknown.
     #[error(
         "The server may have accepted this action, but confirmation was lost. Check the conversation before trying again."
     )]
@@ -93,8 +86,7 @@ pub enum SessionError {
     /// The session's live stream is not open and hydrated yet.
     #[error("Wait for the live connection to finish syncing before sending.")]
     StreamNotReady,
-    /// The session's host is offline (HTTP 503 `host_offline`). The server recorded nothing, so
-    /// the message is kept to send again once the host reconnects.
+    /// The session's host is offline (HTTP 503 `host_offline`).
     #[error("{message}")]
     HostOffline {
         /// The server's explanation.
@@ -106,14 +98,13 @@ pub enum SessionError {
         /// What to do about it.
         reason: String,
     },
-    /// The server declined the message (a policy denial). The draft is kept.
+    /// The server declined the message (a policy denial).
     #[error("The server declined this message. Your draft has been preserved.")]
     MessageDenied {
         /// The server's reason, when given.
         reason: Option<String>,
     },
-    /// The live link to the server is down, so a list-row edit was not attempted. Nothing was
-    /// sent or kept to send later.
+    /// The live link to the server is down, so a list-row edit was not attempted.
     #[error("You are offline, so this change was not made. Try again once the connection is back.")]
     Offline,
     /// The caller cannot edit this session.
@@ -128,7 +119,7 @@ pub enum SessionError {
     /// The session is archived.
     #[error("Restore this session before sending a message.")]
     Archived,
-    /// A field the user entered cannot be sent. Nothing was sent.
+    /// A field the user entered cannot be sent.
     #[error("{reason}")]
     InvalidInput {
         /// What to fix.
@@ -170,8 +161,7 @@ pub enum SessionError {
 }
 
 impl SessionError {
-    /// How a send that failed with this error ends in the submission ledger: only an unknown
-    /// outcome is [`SubmissionOutcome::Uncertain`]; everything else definitely did not deliver.
+    /// Maps failures to [`SubmissionOutcome`] for the submission ledger.
     #[must_use]
     pub const fn submission_outcome(&self) -> SubmissionOutcome {
         match self {
@@ -183,7 +173,7 @@ impl SessionError {
         }
     }
 
-    /// Whether the connection ended and the user must sign in again.
+    /// Whether the connection ended and sign-in is required.
     #[must_use]
     pub const fn requires_sign_in(&self) -> bool {
         matches!(
@@ -209,50 +199,25 @@ impl From<HostedAuthError> for SessionError {
     }
 }
 
-impl From<ConfigurationError> for SessionError {
-    fn from(error: ConfigurationError) -> Self {
-        Self::Configuration(error)
-    }
+macro_rules! impl_from_error {
+    ($($ty:ty => $variant:ident),+ $(,)?) => {
+        $(
+            impl From<$ty> for SessionError {
+                fn from(error: $ty) -> Self {
+                    Self::$variant(error)
+                }
+            }
+        )+
+    };
 }
 
-impl From<CreationError> for SessionError {
-    fn from(error: CreationError) -> Self {
-        Self::Creation(error)
-    }
-}
-
-impl From<DecisionError> for SessionError {
-    fn from(error: DecisionError) -> Self {
-        Self::Decision(error)
-    }
-}
-
-impl From<LedgerError> for SessionError {
-    fn from(error: LedgerError) -> Self {
-        Self::Ledger(error)
-    }
-}
-
-impl From<DraftError> for SessionError {
-    fn from(error: DraftError) -> Self {
-        Self::Draft(error)
-    }
-}
-
-impl From<UploadError> for SessionError {
-    fn from(error: UploadError) -> Self {
-        Self::Upload(error)
-    }
-}
-
-impl From<crate::client::browser::BrowserActionError> for SessionError {
-    fn from(error: crate::client::browser::BrowserActionError) -> Self {
-        Self::BrowserAction(error)
-    }
-}
-
-impl From<SyncError> for SessionError {
-    fn from(error: SyncError) -> Self {
-        Self::Sync(error)
-    }
-}
+impl_from_error!(
+    ConfigurationError => Configuration,
+    CreationError => Creation,
+    DecisionError => Decision,
+    LedgerError => Ledger,
+    DraftError => Draft,
+    UploadError => Upload,
+    crate::client::browser::BrowserActionError => BrowserAction,
+    SyncError => Sync,
+);

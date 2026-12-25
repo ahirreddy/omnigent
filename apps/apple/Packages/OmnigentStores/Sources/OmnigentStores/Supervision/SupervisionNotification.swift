@@ -16,7 +16,6 @@ nonisolated public enum SupervisionCategory: String, CaseIterable, Hashable, Sen
   case approvalWithReply = "omnigent.approval.reply"
   case question = "omnigent.question"
   case update = "omnigent.update"
-
   /// The actions, in the order they show.
   public var actions: [SupervisionAction] {
     switch self {
@@ -26,7 +25,6 @@ nonisolated public enum SupervisionCategory: String, CaseIterable, Hashable, Sen
     case .update: []
     }
   }
-
   /// The category for `card`: what the notification can answer without opening the app.
   public static func of(_ card: DecisionCard) -> Self {
     switch card.kind {
@@ -52,7 +50,6 @@ nonisolated public struct SupervisionPayload: Hashable, Sendable {
   /// The only version this client reads.
   public static let version = 1
   static let maximumIdentifierLength = 256
-
   /// The canonical server URL the request belongs to.
   public var serverURL: String
   /// The session the decision is resolved through (it carries the card).
@@ -63,29 +60,16 @@ nonisolated public struct SupervisionPayload: Hashable, Sendable {
   public var decisionID: String?
   /// What happened.
   public var kind: SupervisionKind
-
   /// Creates a payload.
   public init(
     serverURL: String, sessionID: String, openSessionID: String? = nil, decisionID: String?,
     kind: SupervisionKind
   ) {
-    self.serverURL = serverURL
-    self.sessionID = sessionID
-    self.openSessionID = openSessionID ?? sessionID
-    self.decisionID = decisionID
-    self.kind = kind
+    (self.serverURL, self.sessionID, self.openSessionID) = (
+      serverURL, sessionID, openSessionID ?? sessionID
+    )
+    (self.decisionID, self.kind) = (decisionID, kind)
   }
-
-  /// The `userInfo` dictionary.
-  public var userInfo: [String: any Sendable] {
-    var payload: [String: any Sendable] = [
-      "version": Self.version, "server_url": serverURL, "session_id": sessionID,
-      "open_session_id": openSessionID, "kind": kind.rawValue,
-    ]
-    if let decisionID { payload["decision_id"] = decisionID }
-    return [Self.userInfoKey: payload]
-  }
-
   /// The payload as strings, for the Mac's notification center.
   public var context: [String: String] {
     var context = [
@@ -95,52 +79,47 @@ nonisolated public struct SupervisionPayload: Hashable, Sendable {
     context["decision_id"] = decisionID
     return context
   }
-
+  /// The `userInfo` dictionary.
+  public var userInfo: [String: any Sendable] {
+    var payload: [String: any Sendable] = context
+    payload["version"] = Self.version
+    return [Self.userInfoKey: payload]
+  }
   /// Reads ``context``.
   public init(context: [String: String]) throws(SupervisionError) {
     var payload: [String: Any] = context
     payload["version"] = Self.version
     try self.init(userInfo: [Self.userInfoKey: payload])
   }
-
   /// Reads a payload written by ``userInfo`` or sent by a server.
   public init(userInfo: [AnyHashable: Any]) throws(SupervisionError) {
-    guard let payload = userInfo[Self.userInfoKey] as? [String: Any] else {
-      throw .malformedPayload("no omnigent payload")
-    }
-    guard payload["version"] as? Int == Self.version else {
-      throw .malformedPayload("unsupported version")
-    }
-    guard let serverURL = payload["server_url"] as? String, URL(string: serverURL) != nil else {
-      throw .malformedPayload("no server_url")
-    }
+    guard let payload = userInfo[Self.userInfoKey] as? [String: Any]
+    else { throw .malformedPayload("no omnigent payload") }
+    guard payload["version"] as? Int == Self.version
+    else { throw .malformedPayload("unsupported version") }
+    guard let serverURL = payload["server_url"] as? String, URL(string: serverURL) != nil
+    else { throw .malformedPayload("no server_url") }
     guard let rawKind = payload["kind"] as? String, let kind = SupervisionKind(rawValue: rawKind)
     else { throw .malformedPayload("unknown kind") }
-    let sessionID = try Self.identifier(payload["session_id"], field: "session_id")
-    let openSessionID: String? =
-      if let raw = payload["open_session_id"] {
-        try Self.identifier(raw, field: "open_session_id")
-      } else {
-        nil
-      }
-    let decisionID: String? =
-      if let raw = payload["decision_id"] {
-        try Self.identifier(raw, field: "decision_id")
-      } else {
-        nil
-      }
     self.init(
-      serverURL: serverURL, sessionID: sessionID, openSessionID: openSessionID,
-      decisionID: decisionID, kind: kind)
+      serverURL: serverURL,
+      sessionID: try Self.identifier(payload["session_id"], field: "session_id"),
+      openSessionID: try Self.optionalIdentifier(
+        payload["open_session_id"], field: "open_session_id"),
+      decisionID: try Self.optionalIdentifier(payload["decision_id"], field: "decision_id"),
+      kind: kind)
   }
-
+  private static func optionalIdentifier(
+    _ value: Any?, field: String
+  ) throws(SupervisionError) -> String? {
+    if let value { try identifier(value, field: field) } else { nil }
+  }
   private static func identifier(_ value: Any?, field: String) throws(SupervisionError) -> String {
     guard let value = value as? String, !value.isEmpty, value.count <= maximumIdentifierLength,
       value.unicodeScalars.allSatisfy(isIdentifierScalar)
     else { throw .malformedPayload("invalid \(field)") }
     return value
   }
-
   private static func isIdentifierScalar(_ scalar: Unicode.Scalar) -> Bool {
     scalar.isASCII
       && (CharacterSet.alphanumerics.contains(scalar) || scalar == "-" || scalar == "_")
@@ -150,7 +129,6 @@ nonisolated public struct SupervisionPayload: Hashable, Sendable {
 /// What a supervision notification shows.
 nonisolated public struct SupervisionContent: Hashable, Sendable {
   static let maximumTitleLength = 80
-
   /// Request identifier; a newer notification for the same request replaces the older one.
   public var identifier: String
   /// Groups a session's notifications (a sub-agent's go with its parent).
@@ -163,7 +141,6 @@ nonisolated public struct SupervisionContent: Hashable, Sendable {
   public var category: SupervisionCategory
   /// Routing identifiers.
   public var payload: SupervisionPayload
-
   /// The notification for one pending decision.
   public static func decision(
     _ card: DecisionCard, serverURL: String, sessionID: String, openSessionID: String,
@@ -185,7 +162,6 @@ nonisolated public struct SupervisionContent: Hashable, Sendable {
         serverURL: serverURL, sessionID: sessionID, openSessionID: openSessionID,
         decisionID: card.id, kind: kind))
   }
-
   /// The notification for a turn that finished or failed.
   public static func turnEnded(
     _ kind: SupervisionKind, serverURL: String, sessionID: String, sessionTitle: String?
@@ -199,7 +175,6 @@ nonisolated public struct SupervisionContent: Hashable, Sendable {
       payload: SupervisionPayload(
         serverURL: serverURL, sessionID: sessionID, decisionID: nil, kind: kind))
   }
-
   /// Tells the user an action from a notification did not happen.
   public static func failure(
     _ error: SupervisionError, payload: SupervisionPayload, sessionTitle: String?
@@ -212,11 +187,9 @@ nonisolated public struct SupervisionContent: Hashable, Sendable {
         serverURL: payload.serverURL, sessionID: payload.sessionID,
         openSessionID: payload.openSessionID, decisionID: nil, kind: payload.kind))
   }
-
   static func thread(serverURL: String, sessionID: String) -> String {
     "\(serverURL)/c/\(sessionID)"
   }
-
   static func title(_ sessionTitle: String?) -> String {
     let trimmed = sessionTitle?.trimmed ?? ""
     guard !trimmed.isEmpty else { return "Omnigent" }
@@ -236,7 +209,6 @@ nonisolated public enum SupervisionError: Error, Hashable, Sendable {
   case needsApp
   case authenticationFailed
   case failed(String)
-
   /// For display in a follow-up notification. Never includes the request's text.
   public var message: String {
     switch self {
@@ -255,9 +227,9 @@ nonisolated public enum SupervisionError: Error, Hashable, Sendable {
 /// Turns a text reply into a decision answer.
 nonisolated public enum SupervisionReply {
   /// The answer for `text` on `card`.
-  public static func response(for card: DecisionCard, text: String) throws(SupervisionError)
-    -> DecisionResponse
-  {
+  public static func response(
+    for card: DecisionCard, text: String
+  ) throws(SupervisionError) -> DecisionResponse {
     let reply = text.trimmed
     guard !reply.isEmpty else { throw .emptyReply }
     switch card.kind {
@@ -277,11 +249,9 @@ nonisolated public enum SupervisionReply {
     case .form(let fields):
       guard let field = singleTextField(fields) else { throw .needsApp }
       return .form(values: [field.key: .text(value: reply)])
-    case .externalPage, .unsupported:
-      throw .needsApp
+    case .externalPage, .unsupported: throw .needsApp
     }
   }
-
   static func singleTextField(_ fields: [FormField]) -> FormField? {
     guard fields.count == 1, let field = fields.first, field.kind == .text, !field.isSecret
     else { return nil }
@@ -289,21 +259,19 @@ nonisolated public enum SupervisionReply {
   }
 }
 
-// MARK: - SupervisionActions
-
 /// The core calls supervision needs: the decisions a session waits on now, and answering one.
 public protocol SupervisionDecisionSource: AnyObject {
   var supervisedServerURL: String? { get }
   func pendingDecisions(sessionID: String) async throws(SupervisionError) -> [DecisionCard]
-  func resolve(sessionID: String, decisionID: String, response: DecisionResponse)
+  func resolve(
+    sessionID: String, decisionID: String, response: DecisionResponse)
     async throws(SupervisionError)
 }
 
 /// Runs a notification's Approve, Deny or Reply.
 public enum SupervisionActionRouter {
   /// Performs `action` on the request `payload` names.
-  @discardableResult
-  public static func perform(
+  @discardableResult public static func perform(
     _ action: SupervisionAction, text: String?, payload: SupervisionPayload,
     source: any SupervisionDecisionSource
   ) async throws(SupervisionError) -> DecisionResponse {
@@ -311,19 +279,17 @@ public enum SupervisionActionRouter {
     guard let server = source.supervisedServerURL, ServerURLMatch.same(server, payload.serverURL)
     else { throw .notConnected }
     let cards = try await source.pendingDecisions(sessionID: payload.sessionID)
-    guard let card = cards.first(where: { $0.id == decisionID && !$0.answered }) else {
-      throw .requestGone
-    }
+    guard let card = cards.first(where: { $0.id == decisionID && !$0.answered })
+    else { throw .requestGone }
     guard SupervisionCategory.of(card).actions.contains(action) else { throw .actionNotOffered }
     let response = try response(for: action, card: card, text: text)
     try await source.resolve(
       sessionID: payload.sessionID, decisionID: decisionID, response: response)
     return response
   }
-
-  static func response(for action: SupervisionAction, card: DecisionCard, text: String?)
-    throws(SupervisionError) -> DecisionResponse
-  {
+  static func response(
+    for action: SupervisionAction, card: DecisionCard, text: String?
+  ) throws(SupervisionError) -> DecisionResponse {
     switch action {
     case .approve: .approve
     case .deny: .decline
@@ -334,7 +300,6 @@ public enum SupervisionActionRouter {
 
 nonisolated enum ServerURLMatch {
   static func same(_ lhs: String, _ rhs: String) -> Bool { normalized(lhs) == normalized(rhs) }
-
   private static func normalized(_ url: String) -> String {
     var value = url.lowercased()
     while value.hasSuffix("/") { value.removeLast() }
@@ -348,19 +313,14 @@ nonisolated public struct SupervisionLedger: Hashable, Sendable {
   public static let capacity = 512
   /// Entries, oldest first.
   public private(set) var entries: [String]
-
   /// Creates a ledger.
   public init(entries: [String] = []) { self.entries = Array(entries.suffix(Self.capacity)) }
-
   /// Records `content` and reports whether it is new.
   public mutating func admit(_ content: SupervisionContent) -> Bool {
-    let key = content.identifier
-    guard !entries.contains(key) else { return false }
-    entries.append(key)
-    if entries.count > Self.capacity { entries.removeFirst(entries.count - Self.capacity) }
+    guard !entries.contains(content.identifier) else { return false }
+    entries.appendCapped(content.identifier, limit: Self.capacity)
     return true
   }
-
   /// Forgets `content`, for example after a failed post, so a later pass tries again.
   public mutating func forget(_ content: SupervisionContent) {
     entries.removeAll { $0 == content.identifier }
@@ -368,26 +328,20 @@ nonisolated public struct SupervisionLedger: Hashable, Sendable {
 }
 
 /// Which supervision notifications the user wants (Settings › Notifications on iPhone and iPad).
-@Observable
-public final class SupervisionPreferences {
+@Observable public final class SupervisionPreferences {
   static let prefix = "omnigent.supervision.notify."
-
   @ObservationIgnored private let defaults: UserDefaults
   private var enabled: [SupervisionKind: Bool]
-
   /// Reads the preferences. Every kind is on by default.
   public init(defaults: UserDefaults = .standard) {
     self.defaults = defaults
-    var enabled: [SupervisionKind: Bool] = [:]
-    for kind in SupervisionKind.allCases {
-      enabled[kind] = defaults.object(forKey: Self.prefix + kind.rawValue) as? Bool ?? true
-    }
-    self.enabled = enabled
+    enabled = Dictionary(
+      uniqueKeysWithValues: SupervisionKind.allCases.map {
+        ($0, defaults.object(forKey: Self.prefix + $0.rawValue) as? Bool ?? true)
+      })
   }
-
   /// Whether `kind` notifies.
   public func isEnabled(_ kind: SupervisionKind) -> Bool { enabled[kind] ?? true }
-
   /// Turns `kind` on or off.
   public func set(_ kind: SupervisionKind, enabled isEnabled: Bool) {
     enabled[kind] = isEnabled
@@ -408,38 +362,31 @@ public enum SupervisionNotifier {
       SupervisionContent.decision(
         $0, serverURL: server, sessionID: sessionID, openSessionID: openSessionID,
         sessionTitle: sessionTitle)
-    }
-    .filter { isEnabled($0.payload.kind) }
+    }.filter { isEnabled($0.payload.kind) }
   }
 }
 
 extension ConnectionStore: SupervisionDecisionSource {
   /// The canonical URL of the server.
   public var supervisedServerURL: String? { connectedServer?.baseUrl ?? discovery?.baseUrl }
-
   /// The decisions `sessionID` waits on now, through the core.
-  public func pendingDecisions(sessionID: String) async throws(SupervisionError)
-    -> [DecisionCard]
-  {
+  public func pendingDecisions(sessionID: String) async throws(SupervisionError) -> [DecisionCard] {
     try await supervisionCall { try await $0.pendingDecisions(sessionId: sessionID) }
   }
-
   /// Answers `decisionID` through the core, which re-checks it first.
-  public func resolve(sessionID: String, decisionID: String, response: DecisionResponse)
-    async throws(SupervisionError)
-  {
+  public func resolve(
+    sessionID: String, decisionID: String, response: DecisionResponse
+  ) async throws(SupervisionError) {
     try await supervisionCall {
       try await $0.resolveDecision(sessionId: sessionID, decisionId: decisionID, response: response)
     }
   }
-
   private func supervisionCall<Value>(
     _ body: (ClientCore) async throws -> Value
   ) async throws(SupervisionError) -> Value {
     guard let core else { throw .notConnected }
     do { return try await body(core) } catch { throw Self.supervisionError(error) }
   }
-
   static func supervisionError(_ error: any Error) -> SupervisionError {
     let error = coreError(error)
     if error.requiresSignIn { return .notConnected }

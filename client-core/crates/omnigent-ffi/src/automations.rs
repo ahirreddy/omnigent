@@ -237,50 +237,33 @@ fn trigger_event_record(
 
 export_fns! {
     /// Returns why sharing an automation is disabled, if applicable.
-    fn automation_share_disabled_reason(
-        sharing_disabled: bool,
-        shareable: bool,
-        can_clone: bool,
-    ) -> Option<String> => core::automation_share_disabled_reason(sharing_disabled, shareable, can_clone)
-        .map(str::to_owned);
+    fn automation_share_disabled_reason(sharing_disabled: bool, shareable: bool, can_clone: bool) -> Option<String>
+        => core::automation_share_disabled_reason(sharing_disabled, shareable, can_clone).map(str::to_owned);
     /// Returns the post-clone status message for `clone`.
-    fn automation_clone_message(clone: Automation) -> String
-        => core::automation_clone_message(&clone).to_owned();
+    fn automation_clone_message(clone: Automation) -> String => core::automation_clone_message(&clone).to_owned();
     /// Returns why a cost limit input cannot be saved, if invalid.
     fn cost_limit_problem(text: String) -> Option<String> => core::parse_cost_limit(&text).err();
     /// Formats a cost limit for display.
-    fn describe_cost_limit(max_cost_usd: Option<String>) -> String => max_cost_usd
-        .and_then(|text| text.parse::<f64>().ok())
-        .map_or_else(|| "No limit".to_owned(), core::format_cost_usd);
+    fn describe_cost_limit(max_cost_usd: Option<String>) -> String
+        => max_cost_usd.and_then(|t| t.parse::<f64>().ok()).map_or_else(|| "No limit".to_owned(), core::format_cost_usd);
     /// Validates `model` against `now` and `limits`.
-    fn validate_schedule(
-        model: ScheduleModel,
-        now: i64,
-        allow_past_end: bool,
-        limits: ScheduleLimits,
-    ) -> Option<String> => rules::validate_schedule(&model, now, allow_past_end, limits.into());
+    fn validate_schedule(model: ScheduleModel, now: i64, allow_past_end: bool, limits: ScheduleLimits) -> Option<String>
+        => rules::validate_schedule(&model, now, allow_past_end, limits.into());
     /// Returns the smallest allowed interval for `frequency`.
     fn minimum_schedule_interval(frequency: ScheduleFrequency, limits: ScheduleLimits) -> u16
         => rules::minimum_schedule_interval(frequency, limits.into());
     /// Returns the default daily schedule model.
     fn default_schedule_model() -> ScheduleModel => ScheduleModel::default();
     /// Returns the newest status text written by an automation run's agent.
-    fn automation_run_status_text(steps: AutomationRunSteps) -> Option<RunStatusText> => {
-        run_steps::latest_status_text(&steps.statuses).map(|found| RunStatusText {
-            status: found.status,
-            label: found.status.label().to_owned(),
-            text: found.text,
-        })
-    };
+    fn automation_run_status_text(steps: AutomationRunSteps) -> Option<RunStatusText>
+        => run_steps::latest_status_text(&steps.statuses).map(|found| RunStatusText {
+            status: found.status, label: found.status.label().to_owned(), text: found.text,
+        });
     /// Returns whether an automation run supports task controls.
     fn automation_run_takes_actions(steps: AutomationRunSteps) -> bool => steps.takes_actions();
     /// Converts automation run steps into a `WorkflowRun`.
-    fn automation_run_workflow_run(
-        steps: AutomationRunSteps,
-        session_id: String,
-        started_at: i64,
-        session_working: bool,
-    ) -> WorkflowRun => steps.as_workflow_run(&session_id, started_at, session_working);
+    fn automation_run_workflow_run(steps: AutomationRunSteps, session_id: String, started_at: i64, session_working: bool) -> WorkflowRun
+        => steps.as_workflow_run(&session_id, started_at, session_working);
 }
 
 export_fns! {
@@ -288,77 +271,44 @@ export_fns! {
     fn trigger_sources() -> Vec<TriggerSource> => TriggerSource::ALL.to_vec();
     /// Builds the editor template for `source`.
     fn trigger_template(source: TriggerSource) -> TriggerTemplate => {
-        let template = triggers_core::trigger_template(source);
+        let t = triggers_core::trigger_template(source);
         TriggerTemplate {
-            source,
-            title: template.title.to_owned(),
-            description: template.description.to_owned(),
-            name: template.name.to_owned(),
-            events: template.events.iter().map(|e| trigger_event_record(source, e)).collect(),
-            scope_label: template.scope_label.to_owned(),
-            scope_placeholder: template.scope_placeholder.to_owned(),
-            scope_operators: template.scope_operators.iter().map(|&operator| TriggerScopeOperatorChoice {
-                operator,
-                label: operator.label().to_owned(),
+            source, title: t.title.to_owned(), description: t.description.to_owned(), name: t.name.to_owned(),
+            events: t.events.iter().map(|e| trigger_event_record(source, e)).collect(),
+            scope_label: t.scope_label.to_owned(), scope_placeholder: t.scope_placeholder.to_owned(),
+            scope_operators: t.scope_operators.iter().map(|&op| TriggerScopeOperatorChoice {
+                operator: op, label: op.label().to_owned(),
             }).collect(),
-            fields: template.fields.iter().map(|field| TriggerConditionField {
-                id: field.id.to_owned(),
-                label: field.label.to_owned(),
-                operators: field.operators.iter().map(|&operator| TriggerOperatorChoice {
-                    operator,
-                    label: field.operator_label(operator).to_owned(),
-                    is_valueless: operator.is_valueless(),
+            fields: t.fields.iter().map(|f| TriggerConditionField {
+                id: f.id.to_owned(), label: f.label.to_owned(),
+                operators: f.operators.iter().map(|&op| TriggerOperatorChoice {
+                    operator: op, label: f.operator_label(op).to_owned(), is_valueless: op.is_valueless(),
                 }).collect(),
-                placeholder: field.placeholder.to_owned(),
-                name_placeholder: field.name_placeholder.map(str::to_owned),
+                placeholder: f.placeholder.to_owned(), name_placeholder: f.name_placeholder.map(str::to_owned),
             }).collect(),
-            instructions_placeholder: template.instructions_placeholder.to_owned(),
-            link_back_label: template.link_back_label.to_owned(),
-            item_plural: template.item_plural.to_owned(),
-            tools_example: template.tools_example.to_owned(),
-            service_name: source.service_name().to_owned(),
+            instructions_placeholder: t.instructions_placeholder.to_owned(),
+            link_back_label: t.link_back_label.to_owned(), item_plural: t.item_plural.to_owned(),
+            tools_example: t.tools_example.to_owned(), service_name: source.service_name().to_owned(),
         }
     };
     /// Returns the session link placeholder carried by triggers.
-    fn trigger_session_link_placeholder() -> String
-        => triggers_core::SESSION_LINK_ID_PLACEHOLDER.to_owned();
+    fn trigger_session_link_placeholder() -> String => triggers_core::SESSION_LINK_ID_PLACEHOLDER.to_owned();
     /// Strips the saved header line from a trigger prompt.
-    fn strip_trigger_header(prompt: String) -> String
-        => triggers_core::strip_trigger_header(&prompt).to_owned();
+    fn strip_trigger_header(prompt: String) -> String => triggers_core::strip_trigger_header(&prompt).to_owned();
     /// Recombines user instructions with a trigger system prompt.
     fn combine_trigger_prompt(user_prompt: String, system_prompt: Option<String>) -> String
         => triggers_core::combine_trigger_prompt(&user_prompt, system_prompt.as_deref());
     /// Computes step rows and available actions for a workflow run.
-    fn workflow_run_steps(
-        run: WorkflowRun,
-        session_working: bool,
-        stopping: bool,
-        owned: bool,
-    ) -> Vec<RunStep> => runs::run_step_actions(&run, session_working, stopping, owned)
-        .into_iter()
-        .zip(1_u32..)
-        .map(|((item, action), number)| RunStep {
-            id: item.step.id,
-            number,
-            name: item.step.name,
-            state: item.state,
-            goal: item.step.goal,
-            action,
-            action_title: action.map(|action| action.title().to_owned()),
-        })
-        .collect();
+    fn workflow_run_steps(run: WorkflowRun, session_working: bool, stopping: bool, owned: bool) -> Vec<RunStep>
+        => runs::run_step_actions(&run, session_working, stopping, owned).into_iter().zip(1_u32..).map(|((item, action), number)| RunStep {
+            id: item.step.id, number, name: item.step.name, state: item.state, goal: item.step.goal,
+            action, action_title: action.map(|a| a.title().to_owned()),
+        }).collect();
     /// Returns the starter session shown for a workflow run.
-    fn workflow_run_starter_shown(
-        run: WorkflowRun,
-        parent_session_id: Option<String>,
-    ) -> Option<RunStarter> => runs::run_starter_shown(&run, parent_session_id.as_deref());
+    fn workflow_run_starter_shown(run: WorkflowRun, parent_session_id: Option<String>) -> Option<RunStarter>
+        => runs::run_starter_shown(&run, parent_session_id.as_deref());
     /// Computes the plan run control from journal entries.
-    fn plan_run_control(
-        entries: Vec<JournalEntry>,
-        session_working: bool,
-        awaiting_user: bool,
-        stopping: bool,
-    ) -> Option<PlanRunControl> => {
+    fn plan_run_control(entries: Vec<JournalEntry>, session_working: bool, awaiting_user: bool, stopping: bool) -> Option<PlanRunControl> => {
         let plan = journal::current_plan(&entries)?;
         let progress = journal::tasks::step_progress(&plan.steps, &entries, session_working, awaiting_user);
         let revision = journal::plan_graph_revision(&entries);
@@ -368,11 +318,8 @@ export_fns! {
     fn journal_plan_steps(entries: Vec<JournalEntry>) -> Vec<PlanStep>
         => journal::current_plan(&entries).map(|plan| plan.steps.clone()).unwrap_or_default();
     /// Resolves what saving a workflow description draft does.
-    fn workflow_description_edit(
-        draft: String,
-        current: String,
-        proposed: Option<String>,
-    ) -> DescriptionEdit => proposal::description_edit(&draft, &current, proposed.as_deref());
+    fn workflow_description_edit(draft: String, current: String, proposed: Option<String>) -> DescriptionEdit
+        => proposal::description_edit(&draft, &current, proposed.as_deref());
     /// Returns the skill invocation prefix for `harness`.
     fn skill_invocation_prefix(harness: Option<String>) -> String
         => omnigent_core::slash::skill_invocation_prefix(harness.as_deref()).to_owned();
@@ -434,11 +381,7 @@ session_methods! {
     /// Clones a workflow's saved plan into a new workflow.
     fwd clone_workflow(id: String = r) -> WorkflowDetail;
     /// Saves reviewed workflow plan steps and optional description.
-    fwd save_workflow_plan(
-        id: String = r,
-        steps: Vec<PlanStep> = r,
-        description: Option<DescriptionWrite> = a,
-    ) -> WorkflowDetail;
+    fwd save_workflow_plan(id: String = r, steps: Vec<PlanStep> = r, description: Option<DescriptionWrite> = a) -> WorkflowDetail;
     /// Updates a workflow's description.
     fwd save_workflow_description(id: String = r, description: String = r) -> WorkflowDetail;
     /// Associates a planning session with a workflow.
@@ -446,18 +389,9 @@ session_methods! {
     /// Deletes one of the caller's workflows.
     fwd delete_workflow(id: String = r) -> ();
     /// Lists a page of runs for a workflow.
-    fwd workflow_runs(
-        id: String = r,
-        before: Option<String> = d,
-        session_id: Option<String> = d,
-    ) -> WorkflowRunPage;
+    fwd workflow_runs(id: String = r, before: Option<String> = d, session_id: Option<String> = d) -> WorkflowRunPage;
     /// Lists descendant runs under a workflow run.
-    fwd workflow_run_descendants(
-        workflow_id: String = r,
-        run_id: String = r,
-        session_id: String = r,
-        after: Option<String> = d,
-    ) -> WorkflowRunPage;
+    fwd workflow_run_descendants(workflow_id: String = r, run_id: String = r, session_id: String = r, after: Option<String> = d) -> WorkflowRunPage;
     /// Finds the position of a journal entry in `session_id`.
     fwd journal_entry_position(session_id: String = r, entry_id: String = r) -> Option<i64>;
     /// Lists access grants on workflow `id`.
@@ -465,35 +399,16 @@ session_methods! {
     /// Shares workflow `id` with `user_id`.
     fwd grant_workflow_access(id: String = r, user_id: String = r) -> ();
     /// Sends a message scoped to a workflow run.
-    fwd send_workflow_run_message(
-        session_id: String = r,
-        workflow_run_id: String = r,
-        text: String = r,
-    ) -> () => unit;
+    fwd send_workflow_run_message(session_id: String = r, workflow_run_id: String = r, text: String = r) -> () => unit;
     /// Revokes `user_id`'s access to workflow `id`.
     fwd revoke_workflow_access(id: String = r, user_id: String = r) -> ();
-}
-
-#[uniffi::export]
-impl ClientCore {
     /// Reads which top-level pages and features the server offers.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`CoreError::Session`].
-    pub async fn server_pages(&self) -> Result<ServerPages, CoreError> {
-        let (pages, branding) = self
-            .sessions()
-            .server_pages_and_branding()
-            .await
-            .map_err(CoreError::from)?;
+    async fn server_pages() -> ServerPages => raw |this| {
+        let (pages, branding) = this.sessions().server_pages_and_branding().await.map_err(CoreError::from)?;
         let ui_feature_defaults = pages
             .ui_feature_defaults
             .advertised()
-            .map(|(name, enabled)| UiFeatureDefault {
-                name: name.to_owned(),
-                enabled,
-            })
+            .map(|(name, enabled)| UiFeatureDefault { name: name.to_owned(), enabled })
             .collect();
         Ok(map_struct!(pages => ServerPages {
             same: [
@@ -519,35 +434,16 @@ impl ClientCore {
                 sibling_session_destinations: Some(pages.sibling_destinations),
             },
         }))
-    }
-
+    };
     /// Clones an automation under a new id with its settings and schedule.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`CoreError::Session`].
-    pub async fn clone_automation(&self, automation: Automation) -> Result<Automation, CoreError> {
-        self.sessions()
-            .clone_automation(&automation)
-            .await
-            .map_err(|error| {
-                let shown = core::automation_clone_failure(&error);
-                match CoreError::from(error) {
-                    CoreError::Session {
-                        kind,
-                        detail,
-                        requires_sign_in,
-                        delivery_uncertain,
-                        ..
-                    } => CoreError::Session {
-                        kind,
-                        message: shown,
-                        detail,
-                        requires_sign_in,
-                        delivery_uncertain,
-                    },
-                    other => other,
+    async fn clone_automation(automation: Automation) -> Automation => raw |this|
+        this.sessions().clone_automation(&automation).await.map_err(|error| {
+            let shown = core::automation_clone_failure(&error);
+            match CoreError::from(error) {
+                CoreError::Session { kind, detail, requires_sign_in, delivery_uncertain, .. } => {
+                    CoreError::Session { kind, message: shown, detail, requires_sign_in, delivery_uncertain }
                 }
-            })
-    }
+                other => other,
+            }
+        });
 }

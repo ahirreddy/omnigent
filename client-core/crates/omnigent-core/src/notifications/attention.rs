@@ -1,29 +1,11 @@
-//! Which sessions to notify about, and when. Port of the web `useIdleNotifications` hook and
-//! `idleTransitions.ts`, with time injected.
-//!
-//! - **Turn end:** a session going `running` → `idle`/`failed` is deferred by
-//!   [`IDLE_SETTLE_MS`]. Agents that work in steps go idle between steps; going back to `running`
-//!   within the window cancels the cue, so a multi-step task notifies once at the end. After a
-//!   turn-end notification, further turn ends stay silent until the user views the session.
-//!   Snapshots come seconds apart, so a turn can start and end between two of them: an
-//!   `idle`/`failed` row whose `turns_started` grew since the last snapshot also ended a turn.
-//! - **Elicitation:** a rise in `pending_elicitations_count` notifies immediately and cancels any
-//!   deferred turn end for that session.
-//! - **Runner offline:** a session whose `runner_online` is `false` never notifies. With no live
-//!   runner the only status flips are the server reconciling a dead session, not real work.
-//! - **Viewed session:** nothing notifies for the session the user is looking at (window focused
-//!   and that session open), checked again when a deferred cue comes due.
-//! - Archived sessions never notify. The first observation only seeds state.
-//!
-//! The host calls [`AttentionTracker::observe`] with every list or `/v1/sessions/updates`
-//! snapshot, schedules a wake-up at [`AttentionTracker::next_deadline_ms`], and then calls
-//! [`AttentionTracker::due`]. Use one tracker per [`super::NotificationScope`].
+//! Which sessions to notify about, and when.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use omnigent_protocol::{Field, SessionListItem, SessionStatus};
 
 use super::route::NotificationKind;
+use crate::macros::pub_structs;
 
 /// How long a session must stay idle after a turn ends before it is notified.
 pub const IDLE_SETTLE_MS: u64 = 10_000;
@@ -49,15 +31,14 @@ impl ViewContext {
     }
 }
 
-/// A notification to show now.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AttentionNotification {
-    /// The session to open on tap.
-    pub session_id: String,
-    /// What happened: `Approval`, `Completed` or `Failed`.
-    pub kind: NotificationKind,
-    /// The session title, when known; the host falls back to its own label.
-    pub title: Option<String>,
+pub_structs! {
+    /// A notification to show now.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct AttentionNotification {
+        pub session_id: String => "The session to open on tap.",
+        pub kind: NotificationKind => "What happened: `Approval`, `Completed` or `Failed`.",
+        pub title: Option<String> => "The session title, when known; the host falls back to its own label.",
+    }
 }
 
 impl AttentionNotification {
@@ -111,11 +92,7 @@ impl AttentionTracker {
         Self::default()
     }
 
-    /// Applies a full session-list snapshot at `now_ms`. Returns the notifications to show now
-    /// (new elicitations); turn ends are deferred until [`AttentionTracker::due`].
-    ///
-    /// `can_notify` is false while notification permission is missing: history still advances,
-    /// so granting permission later does not replay old transitions.
+    /// Applies a full session-list snapshot at `now_ms`.
     pub fn observe(
         &mut self,
         rows: &[SessionListItem],
@@ -172,13 +149,10 @@ impl AttentionTracker {
         asks
     }
 
-    /// Whether the last snapshot showed `row`'s session running.
     fn was_running(&self, row: &SessionListItem) -> bool {
         self.statuses.get(&row.id) == Some(&SessionStatus::Running)
     }
 
-    /// Whether `row`'s session started a turn since the last snapshot, seen running or not. A
-    /// session first seen now, or a server that does not count turns, has no prior count.
     fn started_turn(&self, row: &SessionListItem) -> bool {
         match (self.turns_started.get(&row.id), row.turns_started.value()) {
             (Some(prior), Some(count)) => count > prior,
@@ -186,8 +160,6 @@ impl AttentionTracker {
         }
     }
 
-    /// Updates history from `rows` and drops state for sessions that left the list, resumed, or
-    /// are being viewed.
     fn record(&mut self, rows: &[SessionListItem], view: &ViewContext) {
         self.statuses = rows
             .iter()
@@ -227,8 +199,7 @@ impl AttentionTracker {
         self.deferred.values().map(|deferred| deferred.due_ms).min()
     }
 
-    /// Turn ends whose settle window has passed at `now_ms`, unless the session is now viewed or
-    /// its runner went offline meanwhile.
+    /// Turn ends whose settle window has passed at `now_ms`, unless the session is now viewed or its runner went offline meanwhile.
     pub fn due(&mut self, view: &ViewContext, now_ms: u64) -> Vec<AttentionNotification> {
         let (due, waiting): (BTreeMap<_, _>, BTreeMap<_, _>) = std::mem::take(&mut self.deferred)
             .into_iter()
@@ -252,10 +223,6 @@ impl AttentionTracker {
 }
 
 /// Sessions that count toward the app badge.
-///
-/// A session counts when it is not archived, not actively viewed, and either waiting for input or
-/// unseen (`is_unseen` is the host's last-seen check). Recomputed from the full list, so it
-/// survives restarts.
 pub fn unread_badge_ids(
     rows: &[SessionListItem],
     view: &ViewContext,

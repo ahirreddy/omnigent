@@ -1,21 +1,15 @@
 //! One pull request's live detail, read from the session's host through the server.
-//!
-//! `GET /v1/sessions/{id}/resources/github[?pr_url=]` answers `session.github.info`; its changed
-//! files, patches and commits are [`changes`]'. Every git provider answers under the `github` name.
-//!
-//! The host answers these, so they fail while it is offline: a `503` whose `error.code` is
-//! `runner_unavailable` reads as [`SessionError::HostOffline`] with [`HOST_OFFLINE`]. A `404` from
-//! the info route means the session has no workspace (or a host older than the route), which
-//! [`PullRequestInfo`] reports as [`PullRequestAvailability::Unavailable`] rather than an error.
 
 use serde_json::{Map, Value};
 
-use super::json::{as_object, opt_array, opt_bool, opt_object, opt_str, opt_u64, req_str};
+use super::json::{
+    as_object, nested_str, opt_array, opt_bool, opt_bool_or, opt_object, opt_objects, opt_str,
+    opt_str_trimmed, opt_strings, opt_u64, req_str, req_u64,
+};
 use super::pull_requests::{PullRequestStatus, SessionPullRequest};
-use super::requests::{rejection_message, validate_identifier};
-use super::{ClientCore, SessionError, lock};
-use crate::auth::mode::error_text;
-use crate::http::{HttpTransport, TransportError};
+use super::requests::{malformed, rejection_message, validate_identifier};
+use super::{ClientCore, SessionError};
+use crate::http::HttpTransport;
 
 #[path = "pull_request_changes.rs"]
 pub mod changes;
@@ -30,8 +24,7 @@ use polling::PullRequestPolling;
 pub const HOST_OFFLINE: &str =
     "The session's host is offline. Send a message to reconnect it, then refresh.";
 
-/// Where a pull request stands, as the web's status chip names it. Merge conflicts and failing
-/// checks lead because they need the user.
+/// Where a pull request stands, as the web's status chip names it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum PullRequestCondition {
@@ -299,8 +292,7 @@ pub struct PullRequestDetail {
     pub auto_merge: Option<AutoMerge>,
 }
 
-/// What the panel can do with the selected PR. A host that predates `capabilities` is GitHub
-/// with its account picker, base-remote choice, line counts and linked-PR diff, as on the web.
+/// What the panel can do with the selected PR.
 #[allow(
     clippy::struct_excessive_bools,
     reason = "independent capability flags the host reports"
@@ -341,7 +333,6 @@ pub struct PullRequestCapabilities {
 }
 
 impl PullRequestCapabilities {
-    /// What a host that sends no `capabilities` offers.
     const LEGACY_GITHUB: Self = Self {
         label_editing: false,
         merging: false,
@@ -441,14 +432,12 @@ pub struct PullRequestAccount {
     pub state: Option<String>,
 }
 
-/// `session.github.info`: the session's linked PRs, the selected one's detail, and what the
-/// panel can do with it.
+/// `session.github.info`: the session's linked PRs, the selected one's detail, and what the panel can do with it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PullRequestInfo {
     /// Whether there is a PR to show, or why not.
     pub availability: PullRequestAvailability,
-    /// The provider's id (`github`, `gitlab`, `azure_devops`); `None` when no provider serves
-    /// the workspace. A host that predates the field serves GitHub.
+    /// The provider's id (`github`, `gitlab`, `azure_devops`); `None` when no provider serves the workspace.
     pub provider: Option<String>,
     /// The provider's name ("GitHub").
     pub provider_name: Option<String>,
@@ -478,7 +467,7 @@ pub struct PullRequestInfo {
     pub accounts: Vec<PullRequestAccount>,
     /// The account the host reads and writes this PR as.
     pub selected_account: Option<String>,
-    /// Checkout-scoped choices. Empty unless the host explicitly offers them to this viewer.
+    /// Checkout-scoped choices.
     pub base_remotes: Vec<PullRequestBaseRemote>,
     /// What the provider calls a PR ("merge request"); `None` for GitHub's "pull request".
     pub request_name: Option<String>,
@@ -531,27 +520,14 @@ fn check_bucket(value: &str) -> Option<CheckBucket> {
     }
 }
 
-fn each_object<'a>(
-    object: &'a Map<String, Value>,
-    key: &str,
-) -> Result<Vec<&'a Map<String, Value>>, String> {
-    opt_array(object, key)?
-        .into_iter()
-        .flatten()
-        .map(|value| as_object(value, key))
-        .collect()
-}
-
 fn decode_checks(object: Option<&Map<String, Value>>) -> Result<PullRequestChecks, String> {
     let Some(object) = object else {
         return Ok(PullRequestChecks::default());
     };
     let count = |key: &str| opt_u64(object, key).map(Option::unwrap_or_default);
     let mut runs = Vec::new();
-    for run in each_object(object, "runs")? {
-        let bucket = opt_str(run, "bucket")?;
-        // A bucket this client does not know stays out of every count's breakdown.
-        if let Some(bucket) = bucket.as_deref().and_then(check_bucket) {
+    for run in opt_objects(object, "runs")? {
+        if let Some(bucket) = opt_str(run, "bucket")?.as_deref().and_then(check_bucket) {
             runs.push(CheckRun {
                 name: opt_str(run, "name")?.unwrap_or_default(),
                 bucket,
@@ -566,7 +542,7 @@ fn decode_checks(object: Option<&Map<String, Value>>) -> Result<PullRequestCheck
         cancelled: count("cancelled")?,
         skipped: count("skipped")?,
         total: count("total")?,
-        partial: opt_bool(object, "partial")?.unwrap_or(false),
+        partial: opt_bool_or(object, "partial", false)?,
         runs,
     })
 }
@@ -574,13 +550,12 @@ fn decode_checks(object: Option<&Map<String, Value>>) -> Result<PullRequestCheck
 /// Decodes the labels of a PR or a repository.
 ///
 /// # Errors
-///
 /// A description of the first malformed label.
 pub fn decode_labels(
     object: &Map<String, Value>,
     key: &str,
 ) -> Result<Vec<PullRequestLabel>, String> {
-    each_object(object, key)?
+    opt_objects(object, key)?
         .into_iter()
         .map(|label| {
             Ok(PullRequestLabel {
@@ -595,13 +570,12 @@ pub fn decode_labels(
 /// Decodes a PR's reviewers.
 ///
 /// # Errors
-///
 /// A description of the first malformed reviewer.
 pub fn decode_reviewers(
     object: &Map<String, Value>,
     key: &str,
 ) -> Result<Vec<PullRequestReviewer>, String> {
-    each_object(object, key)?
+    opt_objects(object, key)?
         .into_iter()
         .map(|reviewer| {
             Ok(PullRequestReviewer {
@@ -616,7 +590,6 @@ pub fn decode_reviewers(
 /// Decodes one conversation comment.
 ///
 /// # Errors
-///
 /// A description of the first malformed field.
 pub fn decode_comment(comment: &Map<String, Value>) -> Result<PullRequestComment, String> {
     Ok(PullRequestComment {
@@ -628,11 +601,9 @@ pub fn decode_comment(comment: &Map<String, Value>) -> Result<PullRequestComment
     })
 }
 
-/// Decodes the PR's commits and force pushes; an event of a kind this client does not know is
-/// left out.
 fn decode_timeline(object: &Map<String, Value>) -> Result<Vec<PullRequestTimelineEvent>, String> {
     let mut events = Vec::new();
-    for event in each_object(object, "timeline_events")? {
+    for event in opt_objects(object, "timeline_events")? {
         let kind = match opt_str(event, "kind")?.as_deref() {
             Some("commit") => TimelineEventKind::Commit,
             Some("force_push") => TimelineEventKind::ForcePush {
@@ -653,8 +624,6 @@ fn decode_timeline(object: &Map<String, Value>) -> Result<Vec<PullRequestTimelin
     Ok(events)
 }
 
-/// The web's status rule: conflicts, then failing checks, then draft, running checks, and
-/// ready only when GitHub reports the PR cleanly mergeable with every check read.
 fn condition(detail: &PullRequestDetail) -> PullRequestCondition {
     match detail.status {
         PullRequestStatus::Merged => return PullRequestCondition::Merged,
@@ -689,12 +658,11 @@ impl PullRequestDetail {
     /// Decodes the info payload's `pr`.
     ///
     /// # Errors
-    ///
     /// A description of the first field with the wrong shape.
     pub fn from_value(value: &Value) -> Result<Self, String> {
         let object = as_object(value, "pr")?;
-        let number = opt_u64(object, "number")?.ok_or_else(|| "`number` is missing".to_owned())?;
-        let is_draft = opt_bool(object, "is_draft")?.unwrap_or(false);
+        let number = req_u64(object, "number")?;
+        let is_draft = opt_bool_or(object, "is_draft", false)?;
         let auto_merge = opt_object(object, "auto_merge")?
             .map(|auto| -> Result<AutoMerge, String> {
                 Ok(AutoMerge {
@@ -715,16 +683,16 @@ impl PullRequestDetail {
             head_sha: opt_str(object, "head_sha")?,
             base_sha: opt_str(object, "base_sha")?,
             head_repository_url: opt_str(object, "head_repository_url")?,
-            body: opt_str(object, "body")?.filter(|body| !body.trim().is_empty()),
+            body: opt_str_trimmed(object, "body")?,
             checks: decode_checks(opt_object(object, "checks")?)?,
-            checks_supported: opt_bool(object, "checks_supported")?.unwrap_or(true),
-            comments: each_object(object, "comments")?
+            checks_supported: opt_bool_or(object, "checks_supported", true)?,
+            comments: opt_objects(object, "comments")?
                 .into_iter()
                 .map(decode_comment)
                 .collect::<Result<_, _>>()?,
-            comments_partial: opt_bool(object, "comments_partial")?.unwrap_or(false),
+            comments_partial: opt_bool_or(object, "comments_partial", false)?,
             timeline_events: decode_timeline(object)?,
-            timeline_partial: opt_bool(object, "timeline_partial")?.unwrap_or(false),
+            timeline_partial: opt_bool_or(object, "timeline_partial", false)?,
             reviewers: object
                 .contains_key("reviewers")
                 .then(|| decode_reviewers(object, "reviewers"))
@@ -800,81 +768,56 @@ fn availability(
     })
 }
 
-/// `auth.accounts`, or a host's legacy top-level `accounts`.
 fn decode_accounts(object: &Map<String, Value>) -> Result<Vec<PullRequestAccount>, String> {
     let auth = opt_object(object, "auth")?;
-    let source = if auth.is_some_and(|auth| auth.contains_key("accounts")) {
-        auth
-    } else {
-        Some(object)
-    };
-    let Some(source) = source else {
-        return Ok(Vec::new());
-    };
-    each_object(source, "accounts")?
+    let source = auth
+        .filter(|a| a.contains_key("accounts"))
+        .unwrap_or(object);
+    opt_objects(source, "accounts")?
         .into_iter()
         .map(|account| {
             Ok(PullRequestAccount {
                 login: req_str(account, "login")?,
-                active: opt_bool(account, "active")?.unwrap_or(false),
+                active: opt_bool_or(account, "active", false)?,
                 state: opt_str(account, "state")?,
             })
         })
         .collect()
 }
 
-/// `auth.selected_account`, or a host's legacy top-level `selected_account`.
 fn selected_account(object: &Map<String, Value>) -> Result<Option<String>, String> {
-    let from_auth = opt_object(object, "auth")?
-        .map(|auth| opt_str(auth, "selected_account"))
-        .transpose()?
-        .flatten();
-    Ok(match from_auth {
+    let login = match nested_str(object, "auth", "selected_account")? {
         Some(login) => Some(login),
         None => opt_str(object, "selected_account")?,
-    }
-    .filter(|login| !login.is_empty()))
-}
-
-fn strings(object: &Map<String, Value>, key: &str) -> Result<Vec<String>, String> {
-    opt_array(object, key)?
-        .into_iter()
-        .flatten()
-        .map(|value| {
-            value
-                .as_str()
-                .map(str::to_owned)
-                .ok_or_else(|| format!("`{key}` holds a non-string"))
-        })
-        .collect()
+    };
+    Ok(login.filter(|login| !login.is_empty()))
 }
 
 impl PullRequestInfo {
     /// Decodes a `session.github.info` body.
     ///
     /// # Errors
-    ///
     /// A description of the first field with the wrong shape.
     pub fn from_value(value: &Value) -> Result<Self, String> {
         let object = as_object(value, "session.github.info")?;
         let pull_request = opt_object(object, "pr")?
-            .map(|_| PullRequestDetail::from_value(&object["pr"]))
+            .and_then(|_| object.get("pr"))
+            .map(PullRequestDetail::from_value)
             .transpose()?;
-        let warnings = strings(object, "warnings")?;
-        let display = opt_object(object, "provider_display")?;
+        let warnings = opt_strings(object, "warnings")?;
         let offered = opt_object(object, "capabilities")?;
         let capabilities = PullRequestCapabilities::decode(offered)?;
         let base_remotes = if offered.is_some()
             && capabilities.base_remote_selection
             && opt_bool(object, "owner_only_changes")? != Some(true)
         {
-            each_object(object, "workspace_base_remotes")?
+            opt_objects(object, "workspace_base_remotes")?
                 .into_iter()
                 .map(|remote| {
                     Ok(PullRequestBaseRemote {
                         name: req_str(remote, "name")?,
                         repository: req_str(remote, "repository")?,
-                        selected: opt_bool(remote, "selected")?.unwrap_or(false),
+                        selected: opt_bool_or(remote, "selected", false)?,
                     })
                 })
                 .collect::<Result<Vec<_>, String>>()?
@@ -882,7 +825,7 @@ impl PullRequestInfo {
             Vec::new()
         };
         let mut all_warnings = warnings.clone();
-        all_warnings.extend(strings(object, "discovery_warnings")?);
+        all_warnings.extend(opt_strings(object, "discovery_warnings")?);
         let linked = opt_array(object, "prs")?
             .into_iter()
             .flatten()
@@ -895,28 +838,16 @@ impl PullRequestInfo {
         Ok(Self {
             availability: availability(object, pull_request.as_ref(), !warnings.is_empty())?,
             provider,
-            provider_name: display
-                .map(|display| opt_str(display, "display_name"))
-                .transpose()?
-                .flatten(),
-            number_prefix: display
-                .map(|display| opt_str(display, "number_prefix"))
-                .transpose()?
-                .flatten()
+            provider_name: nested_str(object, "provider_display", "display_name")?,
+            number_prefix: nested_str(object, "provider_display", "number_prefix")?
                 .unwrap_or_else(|| "#".to_owned()),
             branch: opt_str(object, "branch")?,
-            workspace_host: opt_object(object, "workspace_repo")?
-                .map(|repo| opt_str(repo, "host"))
-                .transpose()?
-                .flatten(),
-            repository: opt_object(object, "repo")?
-                .map(|repo| opt_str(repo, "name_with_owner"))
-                .transpose()?
-                .flatten(),
+            workspace_host: nested_str(object, "workspace_repo", "host")?,
+            repository: nested_str(object, "repo", "name_with_owner")?,
             base_ref: opt_str(object, "base_ref")?,
             selected_url: opt_str(object, "selected_pr_url")?
                 .or_else(|| pull_request.as_ref().map(|pr| pr.url.clone())),
-            tracking_available: opt_bool(object, "tracking_available")?.unwrap_or(false),
+            tracking_available: opt_bool_or(object, "tracking_available", false)?,
             polling: PullRequestPolling::of(object, pull_request.as_ref(), &linked)?,
             linked,
             warnings: all_warnings,
@@ -925,10 +856,7 @@ impl PullRequestInfo {
             accounts: decode_accounts(object)?,
             base_remotes,
             selected_account: selected_account(object)?,
-            request_name: display
-                .map(|display| opt_str(display, "request_name"))
-                .transpose()?
-                .flatten()
+            request_name: nested_str(object, "provider_display", "request_name")?
                 .filter(|name| !name.trim().is_empty()),
         })
     }
@@ -968,7 +896,6 @@ impl PullRequestInfo {
     }
 }
 
-/// The path of one of the session's `…/resources/github/{resource}` routes.
 pub(super) fn github_resource(session_id: &str, resource: &str) -> Result<String, SessionError> {
     validate_identifier(session_id)?;
     Ok(format!(
@@ -976,7 +903,6 @@ pub(super) fn github_resource(session_id: &str, resource: &str) -> Result<String
     ))
 }
 
-/// The `pr_url` query of a request about one PR.
 pub(super) fn pr_query(pr_url: Option<&str>) -> Vec<(&'static str, String)> {
     pr_url
         .map(|url| vec![("pr_url", url.to_owned())])
@@ -984,12 +910,6 @@ pub(super) fn pr_query(pr_url: Option<&str>) -> Vec<(&'static str, String)> {
 }
 
 impl<T: HttpTransport> ClientCore<T> {
-    /// `GET` a route the session's host answers, keeping the reason of a refusal: a `4xx`
-    /// (and a `5xx` that explains itself) is [`SessionError::Rejected`] with the server's text.
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     pub(super) async fn host_resource_read(
         &self,
         path: &str,
@@ -998,12 +918,6 @@ impl<T: HttpTransport> ClientCore<T> {
         self.host_resource_read_at(path, &[], query).await
     }
 
-    /// [`Self::host_resource_read`] of `path` with `segments` appended, each escaped as one
-    /// path segment.
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     pub(super) async fn host_resource_read_at(
         &self,
         path: &str,
@@ -1020,26 +934,7 @@ impl<T: HttpTransport> ClientCore<T> {
         if !segments.is_empty() {
             prepared.request.url = changes::append_segments(&prepared.request.url, segments)?;
         }
-        let result = self
-            .send_routed(prepared.request, prepared.addressing)
-            .await;
-        let response = {
-            let mut state = lock(&self.state);
-            if state.epoch != prepared.epoch || !state.is_connected() {
-                return Err(SessionError::NotConnected);
-            }
-            let response = result.map_err(|error| match error {
-                TransportError::Cancelled => SessionError::Cancelled,
-                other => SessionError::Transport(other),
-            })?;
-            if response.status == 401 {
-                state.authentication_failed();
-                return Err(SessionError::Unauthorized {
-                    reason: error_text(&response.body),
-                });
-            }
-            response
-        };
+        let response = self.send_checked(prepared, None).await?;
         let body: Option<Value> = serde_json::from_slice(&response.body).ok();
         match response.status {
             200 | 202 => body.ok_or_else(|| SessionError::MalformedResponse {
@@ -1069,18 +964,10 @@ impl<T: HttpTransport> ClientCore<T> {
         }
     }
 
-    /// The session's linked PRs and the detail of `pr_url` (the host's default PR when `None`),
-    /// read live from the session's host.
+    /// The session's linked PRs and the detail of `pr_url` (the host's default PR when `None`), read live from the session's host.
     ///
     /// # Errors
-    ///
-    /// [`SessionError::InvalidIdentifier`] before any request; [`SessionError::Rejected`] with
-    /// the host's reason; [`SessionError::HostOffline`]; the read errors; and
-    /// [`SessionError::MalformedResponse`].
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
+    /// [`SessionError::InvalidIdentifier`] before any request; [`SessionError::Rejected`] with the host's reason; [`SessionError::HostOffline`]; the read errors; and [`SessionError::MalformedResponse`].
     pub async fn pull_request_info(
         &self,
         session_id: &str,
@@ -1089,11 +976,7 @@ impl<T: HttpTransport> ClientCore<T> {
         validate_identifier(session_id)?;
         let path = format!("/v1/sessions/{session_id}/resources/github");
         let result = match self.host_resource_read(&path, &pr_query(pr_url)).await {
-            Ok(value) => PullRequestInfo::from_value(&value).map_err(|detail| {
-                SessionError::MalformedResponse {
-                    detail: format!("{path}: {detail}"),
-                }
-            }),
+            Ok(value) => PullRequestInfo::from_value(&value).map_err(malformed(&path)),
             Err(SessionError::Rejected {
                 status: 404,
                 message,

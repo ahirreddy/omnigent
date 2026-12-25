@@ -7,13 +7,13 @@ public import OmnigentPlatform
   import UIKit
 #endif
 
-/// A session the account can tag in a question's typed answer.
+/// Session choice that can be tagged in a question answer.
 nonisolated public struct AnswerSession: Identifiable, Hashable, Sendable {
-  /// The server session id.
+  /// Server session identifier.
   public let id: String
-  /// The title safe to display in a session marker.
+  /// Display title sanitized for session markers.
   public let title: String
-  /// Whether the session was spawned by the answering agent.
+  /// Whether the session is a subagent spawned by the answering agent.
   public let isSubagent: Bool
 
   /// Creates a session choice from the server's id and title.
@@ -24,9 +24,7 @@ nonisolated public struct AnswerSession: Identifiable, Hashable, Sendable {
     self.isSubagent = isSubagent
   }
 
-  var marker: String {
-    "[Session: \"\(title)\" id=\(id) subagent=\(isSubagent ? "yes" : "no")]"
-  }
+  var marker: String { "[Session: \"\(title)\" id=\(id) subagent=\(isSubagent ? "yes" : "no")]" }
 
   var hasValidID: Bool {
     !id.isEmpty
@@ -37,12 +35,12 @@ nonisolated public struct AnswerSession: Identifiable, Hashable, Sendable {
   }
 }
 
-/// Loaded sidebar rows and title search for the current conversation's server.
+/// Local session list and server title search for question answers.
 public struct AnswerSessionDirectory: Sendable {
   let loaded: @MainActor @Sendable () -> [AnswerSession]
   let search: @MainActor @Sendable (String) async -> [AnswerSession]
 
-  /// Supplies the local session list and the server's title search.
+  /// Creates a session directory backed by loaded rows and remote title search.
   public init(
     loaded: @escaping @MainActor @Sendable () -> [AnswerSession],
     search: @escaping @MainActor @Sendable (String) async -> [AnswerSession]
@@ -53,7 +51,7 @@ public struct AnswerSessionDirectory: Sendable {
 }
 
 extension NativeViewContext {
-  /// The current conversation's session picker for question answers.
+  /// Current conversation's session picker for question answers.
   public var answerSessionDirectory: AnswerSessionDirectory? {
     get { self[AnswerSessionDirectoryOption.self] }
     set { self[AnswerSessionDirectoryOption.self] = newValue }
@@ -66,7 +64,6 @@ extension NativeViewContext {
 
 nonisolated struct AnswerSessionTag: Hashable {
   let session: AnswerSession
-  /// Visible label including a disambiguating suffix when two tagged sessions share a title.
   let label: String
 
   init(session: AnswerSession, existing: [Self]) {
@@ -100,7 +97,6 @@ nonisolated struct AnswerSessionTag: Hashable {
     case session(id: String, title: String, subagent: Bool)
   }
 
-  /// Only an actual tagged answer carries the tool hint at the very end.
   static func splitSubmitted(_ text: String) -> [Part] {
     let end = text.trimmingSuffix(while: \.isWhitespace)
     guard let hint = end.range(of: "[Tagged sessions:", options: .backwards),
@@ -138,8 +134,7 @@ nonisolated struct AnswerSessionTag: Hashable {
       }
     }
     result = result.trimmingCharacters(in: .whitespacesAndNewlines)
-    if result.hasSuffix(hint) { return result }
-    return result + "\n\n" + hint
+    return result.hasSuffix(hint) ? result : result + "\n\n" + hint
   }
 }
 
@@ -260,7 +255,6 @@ final class AnswerSessionField: NativeSlot {
   }
 }
 
-/// Reuses visible rows even when an empty query matches the entire sidebar.
 private final class AnswerSuggestions: NativeLayoutView {
   private(set) var rows: [AnswerSession] = []
   private var rowsByID: [String: AnswerSession] = [:]
@@ -269,12 +263,7 @@ private final class AnswerSuggestions: NativeLayoutView {
   private let list: NativeListView<Int, String>
 
   override init(frame: CGRect) {
-    #if os(macOS)
-      let height: CGFloat = 26
-    #else
-      let height: CGFloat = 44
-    #endif
-    list = NativeListView(style: .plain, scrolls: true, rowHeight: .fixed(height))
+    list = NativeListView(style: .plain, scrolls: true, rowHeight: .fixed(Self.rowHeight))
     super.init(frame: frame)
     list.acceptsFirstResponder = false
     list.selectionMode = .single(allowsEmpty: true)
@@ -285,31 +274,14 @@ private final class AnswerSuggestions: NativeLayoutView {
     list.onActivate = { [weak self] id, _ in
       if let session = self?.rowsByID[id] { self?.pick?(session) }
     }
-    list.makeRow = { _ in
-      #if os(macOS)
-        return NativeLabel("", lines: 1)
-      #else
-        let row = NativeStack(
-          .horizontal, spacing: Theme.Spacing.small,
-          insets: .init(horizontal: Theme.Spacing.medium, vertical: 0), alignment: .center)
-        row.append(NativeIcon(symbol: "bubble.left", pointSize: 15, tintColor: .secondaryLabel))
-        row.append(NativeLabel("", lines: 1), share: 1)
-        return row
-      #endif
-    }
+    list.makeRow = { _ in Self.makeSuggestionRow() }
     list.configureRow = { [weak self] view, id, _ in
-      guard let session = self?.rowsByID[id] else { return }
-      #if os(macOS)
-        (view as? NativeLabel)?.value = session.title
-      #else
-        (view.subviews.last as? NativeLabel)?.value = session.title
-      #endif
+      if let session = self?.rowsByID[id] {
+        Self.configureSuggestionRow(view, title: session.title)
+      }
     }
     addSubview(list)
   }
-
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
 
   func show(_ next: [AnswerSession], reset: Bool = false) {
     guard reset || rows != next else { return }
@@ -333,8 +305,31 @@ private final class AnswerSuggestions: NativeLayoutView {
   override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
     list.preferredSize(in: ControlSizeLimit(width: limit.width ?? 240, height: limit.height))
   }
-
-  override func arrange(in rect: CGRect) {
-    list.place(in: rect)
-  }
 }
+
+#if os(macOS)
+  extension AnswerSuggestions {
+    fileprivate static let rowHeight: CGFloat = 26
+    fileprivate static func makeSuggestionRow() -> NativeView { NativeLabel("", lines: 1) }
+    fileprivate static func configureSuggestionRow(_ view: NativeView, title: String) {
+      (view as? NativeLabel)?.value = title
+    }
+  }
+#else
+  extension AnswerSuggestions {
+    fileprivate static let rowHeight: CGFloat = 44
+
+    fileprivate static func makeSuggestionRow() -> NativeView {
+      let row = NativeStack(
+        .horizontal, spacing: Theme.Spacing.small,
+        insets: .init(horizontal: Theme.Spacing.medium, vertical: 0), alignment: .center)
+      row.append(NativeIcon(symbol: "bubble.left", pointSize: 15, tintColor: .secondaryLabel))
+      row.append(NativeLabel("", lines: 1), share: 1)
+      return row
+    }
+
+    fileprivate static func configureSuggestionRow(_ view: NativeView, title: String) {
+      (view.subviews.last as? NativeLabel)?.value = title
+    }
+  }
+#endif

@@ -19,19 +19,16 @@ nonisolated extension ApprovalRisk: @retroactive Comparable, @retroactive CaseIt
   public static let allCases: [ApprovalRisk] = [
     .readOnly, .ask, .autoEdit, .autoApprove, .fullAccess,
   ]
+  private static let symbols: [Self: String] = [
+    .readOnly: "lock.shield", .ask: "shield", .autoEdit: "shield.lefthalf.filled",
+    .autoApprove: "checkmark.shield", .fullAccess: "shield.slash",
+  ]
   /// Orders lower risk levels first.
-  public static func < (lhs: Self, rhs: Self) -> Bool { lhs.metadata.rank < rhs.metadata.rank }
-  /// Shield-family SF Symbol.
-  public var systemImage: String { metadata.symbol }
-  private var metadata: (rank: Int, symbol: String) {
-    switch self {
-    case .readOnly: (0, "lock.shield")
-    case .ask: (1, "shield")
-    case .autoEdit: (2, "shield.lefthalf.filled")
-    case .autoApprove: (3, "checkmark.shield")
-    case .fullAccess: (4, "shield.slash")
-    }
+  public static func < (lhs: Self, rhs: Self) -> Bool {
+    (allCases.firstIndex(of: lhs) ?? 0) < (allCases.firstIndex(of: rhs) ?? 0)
   }
+  /// Shield-family SF Symbol.
+  public var systemImage: String { Self.symbols[self] ?? "shield" }
 }
 nonisolated extension ApprovalModeOption: @retroactive Identifiable {
   /// Wire value identifier.
@@ -133,10 +130,7 @@ public struct ComposerPasteTarget {
   /// Creates a paste target bound to `owner`.
   public init(
     owner: AnyObject, stage: @escaping @MainActor (String, String?, Data, Bool) -> String?
-  ) {
-    self.owner = ObjectIdentifier(owner)
-    self.stage = stage
-  }
+  ) { (self.owner, self.stage) = (ObjectIdentifier(owner), stage) }
 }
 /// Secondary composer actions; `nil` hides the corresponding control.
 public struct ComposerExtraActions {
@@ -223,10 +217,7 @@ public struct ComposerExtraActions {
   /// Installs chip removal for programmatic commands and undoable editor edits.
   public mutating func setMentionRemoval(
     _ remove: @escaping @MainActor (String, UndoManager?) -> Void
-  ) {
-    removeMention = { remove($0, nil) }
-    removeMentionWithUndo = remove
-  }
+  ) { (removeMention, removeMentionWithUndo) = ({ remove($0, nil) }, remove) }
   /// Creates secondary composer actions.
   public init(
     selectHost: (@MainActor (ComposerHost) -> Void)? = nil,
@@ -239,18 +230,16 @@ public struct ComposerExtraActions {
     removeQueued: (@MainActor (QueuedMessage) -> Void)? = nil,
     moveQueued: (@MainActor (IndexSet, Int) -> Void)? = nil,
     recallPrevious: (@MainActor () -> String?)? = nil, queueDraft: (@MainActor () -> Void)? = nil,
-    reconnect: (@MainActor () -> Void)? = nil,
-    dismissCommandNotice: (@MainActor () -> Void)? = nil,
+    reconnect: (@MainActor () -> Void)? = nil, dismissCommandNotice: (@MainActor () -> Void)? = nil,
     createAgent: (@MainActor () -> Void)? = nil, importAgentBundle: (@MainActor () -> Void)? = nil
   ) {
-    (self.selectHost, self.connectHost) = (selectHost, connectHost)
-    (self.selectApprovalMode, self.newSideChat) = (selectApprovalMode, newSideChat)
-    (self.setGoal, self.togglePlan, self.isPlanOn) = (setGoal, togglePlan, isPlanOn)
-    (self.editQueued, self.sendQueuedNow) = (editQueued, sendQueuedNow)
-    (self.removeQueued, self.moveQueued) = (removeQueued, moveQueued)
-    (self.recallPrevious, self.queueDraft) = (recallPrevious, queueDraft)
-    (self.reconnect, self.dismissCommandNotice) = (reconnect, dismissCommandNotice)
-    (self.createAgent, self.importAgentBundle) = (createAgent, importAgentBundle)
+    (self.dismissCommandNotice, self.importAgentBundle) = (dismissCommandNotice, importAgentBundle)
+    (self.selectApprovalMode, self.recallPrevious) = (selectApprovalMode, recallPrevious)
+    (self.sendQueuedNow, self.removeQueued, self.isPlanOn) = (sendQueuedNow, removeQueued, isPlanOn)
+    (self.connectHost, self.newSideChat, self.createAgent) = (connectHost, newSideChat, createAgent)
+    (self.selectHost, self.togglePlan, self.editQueued) = (selectHost, togglePlan, editQueued)
+    (self.moveQueued, self.queueDraft, self.reconnect) = (moveQueued, queueDraft, reconnect)
+    self.setGoal = setGoal
   }
 }
 /// Tokens used in context and total context window size.
@@ -262,8 +251,6 @@ nonisolated public struct ContextTokens: Hashable, Sendable {
   /// Creates token counts.
   public init(used: Int, window: Int) { (self.used, self.window) = (used, window) }
 }
-
-// MARK: - ComposerIndicators
 /// Session goal displayed in the composer tray pill and goal sheet.
 nonisolated public struct ComposerGoal: Hashable, Sendable {
   /// Goal objective text.
@@ -286,31 +273,26 @@ nonisolated public struct ComposerGoal: Hashable, Sendable {
     (self.objective, self.status, self.usage) = (objective, status, usage)
     (self.tokenBudget, self.canPause, self.canResume) = (tokenBudget, canPause, canResume)
   }
+  private static let symbols = [
+    "complete": "checkmark.circle", "completed": "checkmark.circle", "paused": "pause.circle",
+    "blocked": "exclamationmark.circle", "budgetLimited": "exclamationmark.circle",
+    "usageLimited": "exclamationmark.circle",
+  ]
   /// Display label for ``status``.
   public var statusLabel: String {
-    switch status {
-    case "budgetLimited": "Budget limited"
-    case "usageLimited": "Usage limited"
-    default: status.prefix(1).uppercased() + status.dropFirst()
-    }
+    status == "budgetLimited"
+      ? "Budget limited" : status == "usageLimited" ? "Usage limited" : status.sentenceCased
   }
   /// SF Symbol reflecting goal state.
-  public var symbol: String {
-    switch status {
-    case "complete", "completed": "checkmark.circle"
-    case "paused": "pause.circle"
-    case "blocked", "budgetLimited", "usageLimited": "exclamationmark.circle"
-    default: "target"
-    }
-  }
+  public var symbol: String { Self.symbols[status] ?? "target" }
   /// Full status and objective string.
   public var detail: String { "Goal (\(statusLabel)): \(objective)" }
   /// Formats token and duration usage for display.
   public static func usage(tokensUsed: UInt64, tokenBudget: UInt64?, seconds: UInt64) -> String {
-    let used = tokensUsed.formatted()
-    let tokens = tokenBudget.map { "\(used) / \($0.formatted()) tokens" } ?? "\(used) tokens"
-    let minutes = seconds / 60
-    return minutes > 0 ? "\(tokens) \u{00B7} \(minutes.formatted()) min" : tokens
+    let tokens =
+      tokenBudget.map { "\(tokensUsed.formatted()) / \($0.formatted()) tokens" }
+      ?? "\(tokensUsed.formatted()) tokens"
+    return seconds >= 60 ? "\(tokens) \u{00B7} \((seconds / 60).formatted()) min" : tokens
   }
 }
 /// One running background task listed in the composer tray.
@@ -359,14 +341,13 @@ nonisolated public struct ComposerTaskIndicators: Hashable, Sendable {
       (count([.launching, .working]), "active"), (count([.needsYou]), "awaiting input"),
       (count([.disconnected]), "disconnected"),
       (errors, errors == 1 ? "needs attention" : "need attention"),
-    ].filter { $0.0 > 0 }.map { "\($0.0) \($0.1)" }
+    ].compactMap { $0.0 > 0 ? "\($0.0) \($0.1)" : nil }
     let total = "\(subagents.count) sub-agent\(subagents.count == 1 ? "" : "s")"
     return parts.isEmpty ? total : "\(total): \(parts.joined(separator: ", "))"
   }
   var subagentAlert: AgentTreeActivity? {
-    if subagents.contains(where: { $0.status == .failed }) { return .failed }
-    if subagents.contains(where: { $0.status == .needsYou }) { return .needsYou }
-    return nil
+    subagents.contains { $0.status == .failed }
+      ? .failed : subagents.contains { $0.status == .needsYou } ? .needsYou : nil
   }
 }
 /// Actions for composer tray indicators.
@@ -389,8 +370,6 @@ public struct ComposerIndicatorActions {
     (self.openSubagent, self.openGoal) = (openSubagent, openGoal)
   }
 }
-
-// MARK: - ComposerQueue
 /// Message queued while the agent works, along with attached files and mentions.
 nonisolated public struct QueuedMessage: Hashable, Sendable, Identifiable {
   /// Queue delivery state.
@@ -407,9 +386,7 @@ nonisolated public struct QueuedMessage: Hashable, Sendable, Identifiable {
     /// Whether this file is an image.
     public var isImage: Bool
     /// Creates a queued file entry.
-    public init(name: String, isImage: Bool = false) {
-      (self.name, self.isImage) = (name, isImage)
-    }
+    public init(name: String, isImage: Bool = false) { (self.name, self.isImage) = (name, isImage) }
   }
   /// Stable message identifier.
   public var id: String
@@ -425,8 +402,7 @@ nonisolated public struct QueuedMessage: Hashable, Sendable, Identifiable {
   public init(
     id: String, text: String, state: State = .queued, files: [File] = [], mentions: [String] = []
   ) {
-    (self.id, self.text, self.state, self.files) = (id, text, state, files)
-    self.mentions = mentions
+    (self.id, self.text, self.state, self.files, self.mentions) = (id, text, state, files, mentions)
   }
 }
 /// Actions for draft quote blocks.
@@ -470,9 +446,8 @@ public struct PendingSubmission {
     startsAll: Bool = false, isEnabled: Bool = true, unavailableReason: String? = nil,
     submit: @escaping @MainActor () -> Void
   ) {
-    (self.startsAll, self.unavailableReason) = (startsAll, unavailableReason)
+    (self.startsAll, self.unavailableReason, self.submit) = (startsAll, unavailableReason, submit)
     self.isEnabled = isEnabled && unavailableReason == nil
-    self.submit = submit
   }
   func title(locale: Locale) -> String { Self.title(startsAll: startsAll, locale: locale) }
   static func title(startsAll: Bool, locale: Locale) -> String {
@@ -481,8 +456,6 @@ public struct PendingSubmission {
       : String(localized: "Submit now", locale: locale)
   }
 }
-
-// MARK: - DesignRequestRow
 /// Pending Browser design tool request displayed above the composer field.
 nonisolated public struct DesignRequestRow: Hashable, Sendable, Identifiable {
   /// Design tool that created the request.

@@ -8,7 +8,6 @@ import cmark_gfm_extensions
   import AppKit
 #else
   import UIKit
-  import UniformTypeIdentifiers
 #endif
 
 final class WorkspaceRichMarkdownEditor: WorkspaceSurface {
@@ -45,8 +44,7 @@ final class WorkspaceRichMarkdownEditor: WorkspaceSurface {
       render()
     }
     find.close = { [weak self] in self?.closeFind() }
-    addSubview(toolbar)
-    addSubview(sections)
+    addSubviews([toolbar, sections])
   }
 
   func show(
@@ -56,13 +54,9 @@ final class WorkspaceRichMarkdownEditor: WorkspaceSurface {
     use(context)
     onSelection = selection
     let initial = editor !== model.editor
-    self.renderer = renderer
-    editor = model.editor
+    (self.renderer, editor) = (renderer, model.editor)
     if initial || revision != model.editor.textRevision {
-      revision = model.editor.textRevision
-      active = nil
-      requested = nil
-      match = nil
+      (revision, active, requested, match) = (model.editor.textRevision, nil, nil, nil)
       document.replace(model.editor.text)
       select(nil)
       if initial {
@@ -74,10 +68,7 @@ final class WorkspaceRichMarkdownEditor: WorkspaceSurface {
     if initial || focusedComment != model.focusedComment {
       focusedComment = model.focusedComment
       if let focusedComment, let target = document.selection(for: focusedComment) {
-        match = nil
-        active = target.block
-        requested = target
-        pendingReveal = target.block
+        (match, active, requested, pendingReveal) = (nil, target.block, target, target.block)
       }
     }
     if finding { find.view.use(context) }
@@ -97,8 +88,8 @@ final class WorkspaceRichMarkdownEditor: WorkspaceSurface {
     if identities != nextIDs {
       identities = nextIDs
       sections.show(
-        count: blocks.count, spacing: 10, padding: 16, maximumWidth: 792,
-        estimate: 128, context: context
+        count: blocks.count, spacing: 10, padding: 16, maximumWidth: 792, estimate: 128,
+        context: context
       ) { [weak self] index in
         let view = MarkdownBlockView(frame: .zero)
         self?.update(view, index: index)
@@ -119,13 +110,11 @@ final class WorkspaceRichMarkdownEditor: WorkspaceSurface {
   private func update(_ view: MarkdownBlockView, index: Int) {
     guard let editor, let renderer, document.blocks.indices.contains(index) else { return }
     let block = document.blocks[index]
-    let selection = match ?? requested
-    let marks = find.results.ranges[block.id] ?? []
     let current = find.results.active
     let display = MarkdownBlockDisplay(
       document: document, block: block, editor: editor, renderer: renderer, controller: controller,
       editing: block.id == (match?.block ?? active), finding: finding,
-      selection: selection, marks: marks,
+      selection: match ?? requested, marks: find.results.ranges[block.id] ?? [],
       current: current?.block == block.id ? current?.range : nil,
       sourceMatch: find.results.sourceBlocks.contains(block.id), query: find.results.query,
       onSelection: { [weak self] in self?.select($0) },
@@ -135,18 +124,13 @@ final class WorkspaceRichMarkdownEditor: WorkspaceSurface {
 
   private func begin(_ block: MarkdownEditingBlock) {
     if finding { find.dismiss() }
-    finding = false
-    match = nil
-    requested = nil
-    active = block.id
+    (finding, match, requested, active) = (false, nil, nil, block.id)
     select(nil)
     render()
   }
 
   private func finish() {
-    match = nil
-    requested = nil
-    active = nil
+    (match, requested, active) = (nil, nil, nil)
     document.replace(document.source)
     select(nil)
     render()
@@ -170,46 +154,35 @@ final class WorkspaceRichMarkdownEditor: WorkspaceSurface {
         rows: rows, columns: columns, editing: block, selection: controller.selectedRange,
         selectedSource: selected)
     else { return }
-    active = nil
-    match = nil
-    requested = nil
+    (active, match, requested, pendingReveal) = (nil, nil, nil, table.id)
     editor.textEdited { [document] in document.source }
     document.rememberTableChange(from: before, editor: editor, undo: undoManager)
     select(nil)
-    pendingReveal = table.id
     render()
   }
 
-  @objc private func openFind() {
+  private func openFind() {
     finding = true
     display(find.view, when: true)
     find.open(document, controller: controller, context: context)
   }
 
   private func closeFind() {
-    match = nil
-    finding = false
+    (match, finding) = (nil, false)
     find.dismiss()
     render()
   }
 
-  #if os(iOS)
-    override var canBecomeFirstResponder: Bool { true }
-    override var keyCommands: [UIKeyCommand] {
-      [
-        UIKeyCommand(input: "f", modifierFlags: .command, action: #selector(openFind)),
-        UIKeyCommand(input: "g", modifierFlags: .command, action: #selector(nextMatch)),
-        UIKeyCommand(
-          input: "g", modifierFlags: [.command, .shift], action: #selector(previousMatch)),
-        UIKeyCommand(input: "b", modifierFlags: .command, action: #selector(bold)),
-        UIKeyCommand(input: "i", modifierFlags: .command, action: #selector(italic)),
-      ]
-    }
-    @objc private func nextMatch() { find.step(true) }
-    @objc private func previousMatch() { find.step(false) }
-    @objc private func bold() { controller.apply(.bold) }
-    @objc private func italic() { controller.apply(.italic) }
-  #endif
+  override var acceptsTouchFocus: Bool { true }
+  override var workspaceKeyBindings: [WorkspaceKeyBinding] {
+    [
+      WorkspaceKeyBinding("f") { [weak self] in self?.openFind() },
+      WorkspaceKeyBinding("g") { [weak self] in self?.find.step(true) },
+      WorkspaceKeyBinding("g", shift: true) { [weak self] in self?.find.step(false) },
+      WorkspaceKeyBinding("b") { [weak self] in self?.controller.apply(.bold) },
+      WorkspaceKeyBinding("i") { [weak self] in self?.controller.apply(.italic) },
+    ]
+  }
 
   override func placeContents() {
     let width = bounds.width
@@ -240,14 +213,22 @@ struct MarkdownBlockDisplay {
   let onSelection: (NSRange?) -> Void
   let begin: () -> Void
   let finish: () -> Void
-
   var sourceMarks: Bool {
     !editing && !marks.isEmpty
       && (current != nil || sourceMatch || (!block.isTable && renderer.renderMatches == nil))
   }
 }
 
-final class MarkdownBlockView: WorkspaceSurface, PreviewSectionViewport {
+final class MarkdownBlockView: WorkspaceMeasuredSurface, PreviewSectionViewport {
+  private struct Rendered: Equatable {
+    let text: String
+    let renderer: String
+    let query: String?
+    let dark: Bool
+    let size: InterfaceTextSize
+    let rtl: Bool
+    let enabled: Bool
+  }
   private let action = WorkspaceButton("", iconOnly: true)
   private let caption = WorkspaceButton("")
   private var displaysText = false
@@ -261,46 +242,40 @@ final class MarkdownBlockView: WorkspaceSurface, PreviewSectionViewport {
   private var toggleAction: (() -> Void)?
   private var viewport: CGRect?
 
-  private struct Rendered: Equatable {
-    let text: String
-    let renderer: String
-    let query: String?
-    let dark: Bool
-    let size: InterfaceTextSize
-    let rtl: Bool
-    let enabled: Bool
-  }
-
   func visible(in rect: CGRect) {
     viewport = rect
-    if let table { table.visible(in: rect.offsetBy(dx: 0, dy: -table.frame.minY)) }
+    table?.visible(in: rect.offsetBy(dx: 0, dy: -(table?.frame.minY ?? 0)))
   }
 
   func show(_ model: MarkdownBlockDisplay) {
     begin = model.begin
-    if model.editing {
-      edit(model)
-    } else {
-      source?.removeFromSuperview()
-      source = nil
-    }
+    if model.editing { edit(model) } else { installChild(&source, nil) }
     if model.sourceMarks {
-      showMarks(model)
+      let text = model.block.source
+      let label = WorkspaceLabel(
+        inline: WorkspaceMarkdownFind.marking(
+          AttributedString(text), source: text, ranges: model.marks, current: model.current))
+      label.font = WorkspaceTextStyle.code.font
+      label.identify("workspace.markdown.find-source.\(model.block.id)")
+      installChild(&marked, label)
     } else {
-      marked?.removeFromSuperview()
-      marked = nil
+      installChild(&marked, nil)
     }
     if !model.editing && model.block.isTable {
-      showTable(model)
+      let view = table ?? MarkdownGrid(frame: .zero)
+      installChild(&table, view)
+      WorkspaceMarkdownTable(
+        document: model.document, block: model.block, editor: model.editor,
+        renderer: model.renderer, findQuery: model.marks.isEmpty ? nil : model.query,
+        onSelection: model.onSelection, onRemove: model.finish
+      ).update(view, context: context)
     } else {
-      table?.removeFromSuperview()
-      table = nil
+      installChild(&table, nil)
     }
     if table == nil && (!model.editing || model.block.isDiagram) {
       render(model)
     } else {
-      preview?.removeFromSuperview()
-      preview = nil
+      installChild(&preview, nil)
       cache = nil
     }
     updateAction(model)
@@ -309,65 +284,33 @@ final class MarkdownBlockView: WorkspaceSurface, PreviewSectionViewport {
 
   private func edit(_ model: MarkdownBlockDisplay) {
     let editor = source ?? CodeEditorPane(frame: .zero)
-    let code = CodeEditorTextView(
-      editor: model.editor, language: .markdown, controller: model.controller,
-      copiesMarkdown: true, markdownDocument: model.document, markdownBlock: model.block,
-      requestedSelection: model.selection, focusOnAttach: !model.finding,
-      findRanges: model.marks, activeFindRange: model.current, onSelection: model.onSelection)
-    code.update(editor, context: context)
-    let label = model.block.isDiagram ? "Diagram source" : "Edit Markdown block"
-    editor.identify(nil, label: label)
+    CodeEditorTextView(
+      editor: model.editor, language: .markdown, controller: model.controller, copiesMarkdown: true,
+      markdownDocument: model.document, markdownBlock: model.block,
+      requestedSelection: model.selection, focusOnAttach: !model.finding, findRanges: model.marks,
+      activeFindRange: model.current, onSelection: model.onSelection
+    ).update(editor, context: context)
+    editor.identify(nil, label: model.block.isDiagram ? "Diagram source" : "Edit Markdown block")
     let lines = model.block.source.split(separator: "\n", omittingEmptySubsequences: false).count
     sourceHeight = max(66, min(540, CGFloat(lines) * 22 + 24))
-    source = editor
-    display(editor, when: true)
-  }
-
-  private func showMarks(_ model: MarkdownBlockDisplay) {
-    let text = model.block.source
-    let value = WorkspaceMarkdownFind.marking(
-      AttributedString(text), source: text, ranges: model.marks, current: model.current)
-    let label = WorkspaceLabel(inline: value)
-    label.font = WorkspaceTextStyle.code.font
-    label.identify("workspace.markdown.find-source.\(model.block.id)")
-    marked?.removeFromSuperview()
-    marked = label
-    addSubview(label)
-  }
-
-  private func showTable(_ model: MarkdownBlockDisplay) {
-    let view = table ?? MarkdownGrid(frame: .zero)
-    table = view
-    display(view, when: true)
-    WorkspaceMarkdownTable(
-      document: model.document, block: model.block, editor: model.editor, renderer: model.renderer,
-      findQuery: model.marks.isEmpty ? nil : model.query, onSelection: model.onSelection,
-      onRemove: model.finish
-    ).update(view, context: context)
+    installChild(&source, editor)
   }
 
   private func render(_ model: MarkdownBlockDisplay) {
     let query = !model.editing && !model.marks.isEmpty && !model.sourceMarks ? model.query : nil
     let next = Rendered(
-      text: model.block.source, renderer: model.renderer.id, query: query,
-      dark: context.isDark, size: context.dynamicTypeSize, rtl: rtl, enabled: context.isEnabled)
+      text: model.block.source, renderer: model.renderer.id, query: query, dark: context.isDark,
+      size: context.dynamicTypeSize, rtl: rtl, enabled: context.isEnabled)
     guard cache != next else { return }
     cache = next
-    let view: NativeView
-    if let query, let renderMatches = model.renderer.renderMatches {
-      view = renderMatches(next.text, query, context)
-    } else {
-      view = model.renderer.render(next.text, context)
-    }
-    preview?.removeFromSuperview()
-    preview = view
-    addSubview(view)
+    let view =
+      query.flatMap { query in model.renderer.renderMatches?(next.text, query, context) }
+      ?? model.renderer.render(next.text, context)
+    installChild(&preview, view)
     view.addDoubleTap(target: self, action: #selector(doubleClick))
   }
 
-  @objc private func doubleClick() {
-    if context.isEnabled && source == nil { begin?() }
-  }
+  @objc private func doubleClick() { if context.isEnabled && source == nil { begin?() } }
 
   private func updateAction(_ model: MarkdownBlockDisplay) {
     let block = model.block
@@ -389,13 +332,7 @@ final class MarkdownBlockView: WorkspaceSurface, PreviewSectionViewport {
     button.setMacImageLeading(displaysText)
   }
 
-  override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
-    measure(limit.width ?? bounds.width, place: false)
-  }
-
-  override func placeContents() { _ = measure(bounds.width, place: true) }
-
-  private func measure(_ width: CGFloat, place: Bool) -> CGSize {
+  override func measure(_ width: CGFloat, place: Bool) -> CGSize {
     var top: CGFloat = 0
     func row(_ child: NativeView, height: CGFloat? = nil) {
       let measured = height ?? child.contentSizeThatFits(width: width).height
@@ -419,8 +356,8 @@ final class MarkdownBlockView: WorkspaceSurface, PreviewSectionViewport {
 
 enum MarkdownBlockStyle {
   static func apply(to storage: NSTextStorage, range: NSRange, font: NativeFont) {
-    let text = storage.mutableString
-    unsafe text.enumerateSubstrings(in: range, options: .byLines) { line, lineRange, _, _ in
+    unsafe storage.mutableString.enumerateSubstrings(in: range, options: .byLines) {
+      line, lineRange, _, _ in
       guard let line, !line.isEmpty else { return }
       let hashes = line.prefix { $0 == "#" }.count
       let heading = (1...6).contains(hashes) && line.dropFirst(hashes).first == " " ? hashes : 0
@@ -465,20 +402,16 @@ final class MarkdownToolbar: WorkspaceSurface {
     [.bold, .italic, .strikethrough, .code, .link],
     [.bulletList, .numberedList, .taskList],
   ]
-
   private let strip = NativeScrollPane(content: NativeLayoutView(frame: .zero), axis: .horizontal)
   private var formats: [[WorkspaceButton]] = []
   private var rules: [NativeView] = []
   private let popover = WorkspacePopover()
   private let table = WorkspaceButton(
-    "Insert Table", symbol: "tablecells",
-    id: "workspace.editor.insertTable", iconOnly: true)
+    "Insert Table", symbol: "tablecells", id: "workspace.editor.insertTable", iconOnly: true)
   private let copyButton = WorkspaceButton(
-    "Copy Markdown", symbol: "doc.on.doc",
-    id: "workspace.editor.copyMarkdown")
+    "Copy Markdown", symbol: "doc.on.doc", id: "workspace.editor.copyMarkdown")
   private let search = WorkspaceButton(
-    "Find", symbol: "magnifyingglass",
-    id: "workspace.editor.find", iconOnly: true)
+    "Find", symbol: "magnifyingglass", id: "workspace.editor.find", iconOnly: true)
   var copyDocument: (() -> Void)?
   var insertTable: ((Int, Int) -> Void)?
   var find: (() -> Void)?
@@ -500,19 +433,18 @@ final class MarkdownToolbar: WorkspaceSurface {
           let button = WorkspaceButton(
             format.title, symbol: format.systemImage,
             id: "workspace.editor.format.\(format.rawValue)", iconOnly: true
-          ) { [weak self] in
-            self?.controller?.apply(format)
-          }
+          ) { [weak self] in self?.controller?.apply(format) }
           if format == .bold || format == .italic {
             button.setMacKey(format == .bold ? "b" : "i", command: true)
-            button.setMacHelp(format == .bold ? "Bold (Command-B)" : "Italic (Command-I)")
+            if platformValue(mac: true, touch: false) {
+              button.setHelp(format == .bold ? "Bold (Command-B)" : "Italic (Command-I)")
+            }
           }
           return button
         })
       rules.append(NativeRule(.vertical))
     }
-    strip.content.addSubview(table)
-    strip.content.addSubview(copyButton)
+    strip.content.addSubviews([table, copyButton])
     table.invoke = { [weak self] in self?.chooseTable() }
     copyButton.invoke = { [weak self] in self?.copySource() }
     search.invoke = { [weak self] in self?.find?() }
@@ -521,16 +453,13 @@ final class MarkdownToolbar: WorkspaceSurface {
   func show(_ controller: CodeEditorController, formatting: Bool, context: NativeViewContext) {
     use(context)
     strip.use(context)
-    self.controller = controller
-    self.formatting = formatting
+    (self.controller, self.formatting) = (controller, formatting)
     for button in formats.flatMap({ $0 }) {
       button.isEnabled = context.isEnabled
       strip.content.display(button, when: formatting)
     }
     for rule in rules { strip.content.display(rule, when: formatting) }
-    table.isEnabled = context.isEnabled
-    copyButton.isEnabled = context.isEnabled
-    search.isEnabled = context.isEnabled
+    for button in [table, copyButton, search] { button.isEnabled = context.isEnabled }
     display(search, when: find != nil)
   }
 
@@ -618,8 +547,7 @@ final class MarkdownEditorFindBar {
     _ document: MarkdownEditingDocument, controller: CodeEditorController,
     context: NativeViewContext
   ) {
-    self.controller = controller
-    self.document = document
+    (self.controller, self.document) = (controller, document)
     view.use(context)
     view.field.focus()
     refresh(reveal: true)
@@ -628,10 +556,7 @@ final class MarkdownEditorFindBar {
   func dismiss() {
     observation.cancel()
     for block in document?.blocks ?? [] { block.findProjection = nil }
-    document = nil
-    results = MarkdownFindResults()
-    index = 0
-    view.field.value = ""
+    (document, results, index, view.field.value) = (nil, MarkdownFindResults(), 0, "")
     view.removeFromSuperview()
   }
 
@@ -680,9 +605,7 @@ public enum WorkspaceMarkdownFind {
 
   static func marking(
     _ text: AttributedString, source: String, ranges: [NSRange], current: NSRange? = nil
-  )
-    -> AttributedString
-  {
+  ) -> AttributedString {
     var marked = text
     for span in ranges {
       guard let range = Range(span, in: source),
@@ -698,18 +621,7 @@ public enum WorkspaceMarkdownFind {
 enum MarkdownClipboard {
   static func copy(_ source: String, selection: NSRange) {
     let text = selectedSource(source, range: selection)
-    let html = renderedHTML(text)
-    #if os(macOS)
-      let item = NSPasteboardItem()
-      item.setString(text, forType: .string)
-      if let html { item.setString(html, forType: .html) }
-      NSPasteboard.general.clearContents()
-      NSPasteboard.general.writeObjects([item])
-    #else
-      var item: [String: Any] = [UTType.utf8PlainText.identifier: Data(text.utf8)]
-      if let html { item[UTType.html.identifier] = Data(html.utf8) }
-      UIPasteboard.general.items = [item]
-    #endif
+    OmnigentPlatform.Pasteboard.copyMarkdown(text: text, html: renderedHTML(text))
   }
 
   static func selectedSource(_ source: String, range: NSRange) -> String {
@@ -720,8 +632,7 @@ enum MarkdownClipboard {
         markdown: source, options: .init(appliesSourcePositionAttributes: true))
     else { return slice }
     let sourceLength = source.utf16.count
-    var prefix = ""
-    var suffix = ""
+    var (prefix, suffix) = ("", "")
     for run in parsed.runs {
       guard let position = run.markdownSourcePosition,
         let start = NSRange(position, in: source)?.location
@@ -732,17 +643,14 @@ enum MarkdownClipboard {
         let runRange = Range(NSRange(location: start, length: end - start), in: source),
         source[runRange] == content
       else { continue }
-      var left = ""
-      var right = ""
-      if let link = run.link {
-        left = "["
-        right = "](<" + link.absoluteString.replacingOccurrences(of: ">", with: "%3E") + ">)"
-      }
+      var left = run.link == nil ? "" : "["
+      var right =
+        run.link.map { "](<\($0.absoluteString.replacingOccurrences(of: ">", with: "%3E"))>)" }
+        ?? ""
       for (intent, marker): (InlinePresentationIntent, String) in [
         (.stronglyEmphasized, "**"), (.emphasized, "*"), (.strikethrough, "~~"), (.code, "`"),
       ] where run.inlinePresentationIntent?.contains(intent) == true {
-        left += marker
-        right = marker + right
+        (left, right) = (left + marker, marker + right)
       }
       if (start..<end).contains(range.location) { prefix = left }
       if range.upperBound > start && range.upperBound <= end { suffix = right }
@@ -779,37 +687,5 @@ enum WorkspaceMarkdownParser {
     guard let document = unsafe cmark_parser_finish(parser) else { return nil }
     defer { unsafe cmark_node_free(document) }
     return unsafe read(parser, document)
-  }
-}
-
-final class MarkdownCopyTextView: PlatformTextView {
-  var copiesMarkdown = false
-  var focusWhenAttached = false
-
-  private func focusIfPending() {
-    guard focusWhenAttached, isAttachedToWindow else { return }
-    focusWhenAttached = false
-    focusKeyboard()
-  }
-
-  #if os(macOS)
-    override func viewDidMoveToWindow() {
-      super.viewDidMoveToWindow()
-      focusIfPending()
-    }
-  #else
-    override func didMoveToWindow() {
-      super.didMoveToWindow()
-      focusIfPending()
-    }
-  #endif
-
-  override func copy(_ sender: Any?) {
-    let range = currentSelection
-    guard copiesMarkdown, range.length > 0 else {
-      super.copy(sender)
-      return
-    }
-    MarkdownClipboard.copy(plainText, selection: range)
   }
 }

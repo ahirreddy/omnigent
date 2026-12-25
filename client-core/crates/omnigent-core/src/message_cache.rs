@@ -1,17 +1,4 @@
-//! The device's saved copy of what the server returned: each opened session's snapshot and
-//! history items, and the session list's rows, so a session seen before opens without network.
-//!
-//! Sans-IO: this module names the files, encodes and decodes them, and decides what to evict.
-//! The host reads and writes the files. Under the cache root, per server and per account
-//! (hashed, so no URL, user id or session id becomes a file name):
-//!
-//! - `<server>/<account>/sessions.json`: the session list's rows and the projects.
-//! - `<server>/<account>/conversations/<session>.json`: one session's snapshot and items.
-//! - `<server>/last-account.json`: the account that last connected, for an offline start that
-//!   names none.
-//!
-//! What a file holds is the user's data: no error here carries any of it, only which part of a
-//! file failed and how.
+//! The device's saved copy of what the server returned: each opened session's snapshot and history items, and the session list's rows, so a session seen before opens without network.
 
 use omnigent_protocol::{
     ConversationItem, DecodeError, FromWire, SessionListItem, SessionSnapshot,
@@ -28,7 +15,6 @@ use crate::server_url;
 pub const FORMAT_VERSION: u64 = 1;
 /// The most the saved conversations of every server and account may take on disk.
 pub const MAX_CACHE_BYTES: u64 = 512 * 1024 * 1024;
-/// Maximum bytes of one conversation, including its header and cursor.
 const MAX_CONVERSATION_BYTES: usize = 64 * 1024 * 1024;
 /// The most items one saved conversation keeps; the oldest go first.
 pub const MAX_SAVED_ITEMS: usize = 10_000;
@@ -38,12 +24,10 @@ pub const CONVERSATIONS_DIR: &str = "conversations";
 pub const LIST_FILE: &str = "sessions.json";
 /// The last-connected account's file in a server's folder.
 pub const LAST_ACCOUNT_FILE: &str = "last-account.json";
-/// The API root the server's manifest last named, in its folder: a connect reads `/v1/info`
-/// there beside the manifest, and again only when the manifest names another.
+/// The API root the server's manifest last named, in its folder: a connect reads `/v1/info` there beside the manifest, and again only when the manifest names another.
 pub const ENDPOINT_FILE: &str = "endpoint.json";
 
-/// Why the saved copy could not be used. Messages name the part of a file and the failure,
-/// never what the file holds.
+/// Why the saved copy could not be used.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum CacheError {
     /// A file could not be read.
@@ -89,7 +73,6 @@ pub const ACCOUNT_ROLE: &str = "the last signed-in account";
 /// The role of the endpoint file, for messages.
 pub const ENDPOINT_ROLE: &str = "the server's API address";
 
-/// Lower-case hex of the first 16 bytes of `text`'s SHA-256: a file name that reveals nothing.
 fn hashed(text: &str) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut hex = String::with_capacity(32);
@@ -104,9 +87,6 @@ fn hashed(text: &str) -> String {
 }
 
 /// The folder name of `server_url`'s saved copy.
-///
-/// The URL is normalized as connecting does (a Databricks workspace by its API root), so a typed
-/// and a canonical URL share it. `None` for a URL that does not normalize.
 #[must_use]
 pub fn server_key(server_url: &str) -> Option<String> {
     let url = server_url::normalize(server_url, true).ok()?;
@@ -210,8 +190,7 @@ pub struct SavedConversation {
 }
 
 impl SavedConversation {
-    /// What to save of a session the sync holds: its `history`, with the `streamed` items the
-    /// stream committed after the newest page was read, at most [`MAX_SAVED_ITEMS`] of them.
+    /// What to save of a session the sync holds: its `history`, with the `streamed` items the stream committed after the newest page was read, at most [`MAX_SAVED_ITEMS`] of them.
     #[must_use]
     pub fn new(
         saved_at_ms: u64,
@@ -242,8 +221,7 @@ impl SavedConversation {
         self.older.iter().chain(&self.newest)
     }
 
-    /// Retains a contiguous older prefix another window already saved. This snapshot owns
-    /// everything from its first item onward, including edits, removals and the newest page.
+    /// Retains a contiguous older prefix another window already saved.
     pub fn retain_older_from(&mut self, prior: &Self) {
         if self.session.id != prior.session.id || self.older_cursor.is_none() {
             return;
@@ -274,8 +252,6 @@ impl SavedConversation {
         self.older = prefix;
     }
 
-    /// Drops the oldest items past [`MAX_SAVED_ITEMS`]. Paging then goes on from the oldest
-    /// kept item: the server's `after` cursor is the id of a page's oldest item.
     fn capped(mut self) -> Self {
         let total = self.older.len() + self.newest.len();
         let Some(excess) = total
@@ -297,8 +273,7 @@ impl SavedConversation {
     }
 }
 
-/// The session list as saved: the rows of every page, pin and folder read loaded, and the
-/// projects the folders are drawn from.
+/// The session list as saved: the rows of every page, pin and folder read loaded, and the projects the folders are drawn from.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SavedSessionList {
     /// When it was saved, ms since the Unix epoch.
@@ -307,8 +282,7 @@ pub struct SavedSessionList {
     pub rows: Vec<SessionListItem>,
     /// The projects as last read; `None` before a read landed (and in older files).
     pub projects: Option<SavedProjects>,
-    /// The account the rows were read for, which decides the ones it owns (its folders' rows)
-    /// before a connection confirms it; `None` in older files.
+    /// The account the rows were read for, which decides the ones it owns (its folders' rows) before a connection confirms it; `None` in older files.
     pub viewer_id: Option<String>,
 }
 
@@ -355,7 +329,6 @@ fn corrupt(what: &str, cause: impl Into<String>) -> CacheError {
     }
 }
 
-/// A decode failure without the decoder's message, which can quote the data.
 fn decode_cause(error: &DecodeError) -> String {
     match error {
         DecodeError::Syntax { .. } => "not valid JSON".to_owned(),
@@ -367,7 +340,6 @@ fn decode_cause(error: &DecodeError) -> String {
     }
 }
 
-/// The header fields every file starts with.
 fn envelope(saved_at_ms: u64) -> Map<String, Value> {
     let mut fields = Map::new();
     fields.insert("version".to_owned(), Value::from(FORMAT_VERSION));
@@ -379,7 +351,6 @@ fn to_bytes(what: &str, fields: Map<String, Value>) -> Result<Vec<u8>, CacheErro
     serde_json::to_vec(&Value::Object(fields)).map_err(|error| encode_error(what, &error))
 }
 
-/// A file's fields after its version and save time are checked.
 fn open_envelope(what: &str, bytes: &[u8]) -> Result<(Map<String, Value>, u64), CacheError> {
     let value: Value = serde_json::from_slice(bytes).map_err(|error| {
         corrupt(
@@ -431,7 +402,6 @@ fn decode_list_of<T: FromWire>(
 /// A saved conversation's file.
 ///
 /// # Errors
-///
 /// [`CacheError::Encode`] when a part does not encode.
 pub fn encode_conversation(saved: &SavedConversation) -> Result<Vec<u8>, CacheError> {
     encode_conversation_with_limit(saved, MAX_CONVERSATION_BYTES)
@@ -494,7 +464,6 @@ fn encode_conversation_with_limit(
 /// Decodes `session_id`'s saved conversation.
 ///
 /// # Errors
-///
 /// [`CacheError::Corrupt`] for a file that is not this format, or holds another session.
 pub fn decode_conversation(
     bytes: &[u8],
@@ -526,7 +495,6 @@ pub fn decode_conversation(
 /// A saved session list's file.
 ///
 /// # Errors
-///
 /// [`CacheError::Encode`] when a row does not encode.
 pub fn encode_list(list: &SavedSessionList) -> Result<Vec<u8>, CacheError> {
     let what = LIST_ROLE;
@@ -557,7 +525,6 @@ pub fn encode_list(list: &SavedSessionList) -> Result<Vec<u8>, CacheError> {
 /// Decodes a saved session list.
 ///
 /// # Errors
-///
 /// [`CacheError::Corrupt`] for a file that is not this format.
 pub fn decode_list(bytes: &[u8]) -> Result<SavedSessionList, CacheError> {
     let what = LIST_ROLE;
@@ -577,7 +544,6 @@ pub fn decode_list(bytes: &[u8]) -> Result<SavedSessionList, CacheError> {
     })
 }
 
-/// A saved list's projects; `None` when it saved none.
 fn decode_projects(fields: &mut Map<String, Value>) -> Result<Option<SavedProjects>, CacheError> {
     let what = LIST_ROLE;
     let Some(projects) = fields.remove("projects") else {
@@ -617,7 +583,6 @@ fn decode_projects(fields: &mut Map<String, Value>) -> Result<Option<SavedProjec
 /// The last-account file naming `account_key`.
 ///
 /// # Errors
-///
 /// [`CacheError::Encode`] when it does not encode.
 pub fn encode_last_account(account_key: &str, saved_at_ms: u64) -> Result<Vec<u8>, CacheError> {
     let mut fields = envelope(saved_at_ms);
@@ -628,25 +593,22 @@ pub fn encode_last_account(account_key: &str, saved_at_ms: u64) -> Result<Vec<u8
 /// The account key a last-account file names.
 ///
 /// # Errors
-///
 /// [`CacheError::Corrupt`] for a file that is not this format or names no account folder.
 pub fn decode_last_account(bytes: &[u8]) -> Result<String, CacheError> {
-    let what = ACCOUNT_ROLE;
-    let (mut fields, _) = open_envelope(what, bytes)?;
+    let (mut fields, _) = open_envelope(ACCOUNT_ROLE, bytes)?;
     match fields.remove("account") {
         Some(Value::String(account))
             if account.len() == 32 && account.bytes().all(|byte| byte.is_ascii_hexdigit()) =>
         {
             Ok(account)
         }
-        _ => Err(corrupt(what, "no account folder")),
+        _ => Err(corrupt(ACCOUNT_ROLE, "no account folder")),
     }
 }
 
 /// The endpoint file naming `base_url`.
 ///
 /// # Errors
-///
 /// [`CacheError::Encode`] when it does not encode.
 pub fn encode_endpoint(base_url: &str, saved_at_ms: u64) -> Result<Vec<u8>, CacheError> {
     let mut fields = envelope(saved_at_ms);
@@ -657,7 +619,6 @@ pub fn encode_endpoint(base_url: &str, saved_at_ms: u64) -> Result<Vec<u8>, Cach
 /// The API root an endpoint file names.
 ///
 /// # Errors
-///
 /// [`CacheError::Corrupt`] for a file that is not this format or names no address.
 pub fn decode_endpoint(bytes: &[u8]) -> Result<String, CacheError> {
     let (mut fields, _) = open_envelope(ENDPOINT_ROLE, bytes)?;
@@ -678,8 +639,7 @@ pub struct CachedFile {
     pub keep: bool,
 }
 
-/// The indexes of the `files` to delete, the least recently used first, so the rest take at
-/// most `cap` bytes. A kept file is never chosen, even when the rest still exceed the cap.
+/// The indexes of the `files` to delete, the least recently used first, so the rest take at most `cap` bytes.
 #[must_use]
 pub fn evictions(files: &[CachedFile], cap: u64) -> Vec<usize> {
     let mut total = files

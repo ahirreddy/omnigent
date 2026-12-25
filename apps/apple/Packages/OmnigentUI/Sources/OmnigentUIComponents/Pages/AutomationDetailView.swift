@@ -7,20 +7,19 @@ public import OmnigentPlatform
   public import UIKit
 #endif
 
-/// The automation, launch configuration and run history.
+/// The automation, launch configuration, and run history.
 public struct AutomationDetailView {
   fileprivate let state: AutomationDetailState
   fileprivate let actions: AutomationDetailActions
 
   /// Pairs an automation snapshot with its available actions.
   public init(state: AutomationDetailState, actions: AutomationDetailActions) {
-    self.state = state
-    self.actions = actions
+    (self.state, self.actions) = (state, actions)
   }
 
   /// Builds the automation detail page.
   public func makeView(in context: NativeViewContext = .init()) -> NativeView {
-    let page = AutomationDetails(frame: .zero)
+    let page = AutomationDetails()
     update(page, in: context)
     return page
   }
@@ -30,16 +29,15 @@ public struct AutomationDetailView {
     guard let page = view as? AutomationDetails else { return }
     page.show(self, in: context)
     context.pagePaletteActions(on: page) { [weak page] in
-      guard let page else { return [] }
-      return page.input?.paletteActions(in: page.context) ?? []
+      page.flatMap { $0.input?.paletteActions(in: $0.context) } ?? []
     }
   }
 
   fileprivate func paletteActions(in context: NativeViewContext) -> [PagePaletteAction] {
-    let toggle: (@MainActor () -> Void)?
-    if let set = actions.setPaused { toggle = { set(!state.isPaused) } } else { toggle = nil }
-    let delete: (@MainActor () -> Void)?
-    if actions.delete != nil { delete = { confirmDelete(in: context) } } else { delete = nil }
+    var toggle: (@MainActor () -> Void)?
+    if let set = actions.setPaused { toggle = { set(!state.isPaused) } }
+    var delete: (@MainActor () -> Void)?
+    if actions.delete != nil { delete = { confirmDelete(in: context) } }
     return AutomationPaletteActions(
       id: state.id, name: state.name, paused: state.isPaused, trigger: state.isTrigger,
       editable: !state.isReadOnly && !state.isBusy, shareable: state.canShare,
@@ -50,129 +48,110 @@ public struct AutomationDetailView {
 
   private func confirmDelete(in context: NativeViewContext) {
     guard let delete = actions.delete, !state.isReadOnly, !state.isBusy else { return }
-    context.confirm(
-      "Delete this automation?",
-      message: "“\(state.name)” stops running. Sessions it started stay.",
-      accept: "Delete", destructive: true, action: delete)
+    AutomationStyle.confirmDelete(name: state.name, in: context, action: delete)
   }
 
   fileprivate func heading(in context: NativeViewContext) -> NativeView {
-    let column = NativeStack(spacing: Theme.Spacing.medium)
-    if let back = actions.back {
-      let link = ContentAction("Automations", symbol: "chevron.backward", in: context, action: back)
-      link.explain("Back to Automations")
-      column.append(NativeStack(.horizontal, views: [link.named("automation-detail-back")]))
-    }
-    let name = NativeStack(
+    let name = NativeStack.column(
       spacing: Theme.Spacing.extraSmall,
-      views: [
-        context.pageHeading(state.name).named("automation-detail-title")
+      [
+        context.pageHeading(state.name).named("automation-detail-title"),
+        state.sharedBy.map {
+          context.formDetail("Shared by \($0)").named("automation-detail-owner")
+        },
       ])
-    if let owner = state.sharedBy {
-      name.append(context.formDetail("Shared by \(owner)").named("automation-detail-owner"))
+    let controls = buttons(in: context)
+    let toggle: NativeView? = actions.setPaused.map { setPaused in
+      let control = NativeToggle(
+        isOn: !state.isPaused, label: state.isPaused ? "Resume automation" : "Pause automation",
+        id: "automation-detail-active", onChange: { setPaused(!$0) })
+      control.isEnabled = context.isEnabled && !state.isReadOnly && !state.isBusy
+      if state.isReadOnly {
+        control.setToolTip(state.isPaused ? OwnerOnlyReason.resume : OwnerOnlyReason.pause)
+      }
+      control.setSmallControlSize()
+      return control
     }
-    let buttons = buttons(in: context)
-    if context.layoutWidth == .compact {
-      column.append(name)
-      column.append(buttons)
-    } else {
-      column.append(ContentPair(name, buttons, minimumLeading: 170))
-    }
-    let status = NativeStack(.horizontal, spacing: Theme.Spacing.small)
-    if let toggle = actions.setPaused {
-      status.append(pauseToggle(in: context, setPaused: toggle))
-    }
-    let badge = inspectorBadge(
-      state.isPaused ? "Paused" : "Active",
-      tint: state.isPaused ? .secondary : .success, in: context)
-    status.append(badge.named("automation-detail-state"))
-    let schedule = contentLabel(
-      state.scheduleText, font: context.font(.callout), color: .secondaryText)
-    status.append(schedule.named("automation-detail-schedule"), share: 1)
-    column.append(status)
-    return column
-  }
-
-  private func pauseToggle(
-    in context: NativeViewContext, setPaused: @escaping @MainActor (Bool) -> Void
-  ) -> NativeToggle {
-    let toggle = NativeToggle(
-      isOn: !state.isPaused,
-      label: state.isPaused ? "Resume automation" : "Pause automation",
-      id: "automation-detail-active",
-      onChange: { setPaused(!$0) })
-    toggle.isEnabled = context.isEnabled && !state.isReadOnly && !state.isBusy
-    if state.isReadOnly {
-      toggle.setToolTip(state.isPaused ? OwnerOnlyReason.resume : OwnerOnlyReason.pause)
-    }
-    #if os(macOS)
-      toggle.controlSize = .small
-    #endif
-    return toggle
+    let status = NativeStack.row([
+      toggle,
+      inspectorBadge(
+        state.isPaused ? "Paused" : "Active", tint: state.isPaused ? .secondary : .success,
+        in: context
+      ).named("automation-detail-state"),
+    ])
+    status.append(
+      context.text(state.scheduleText, style: .callout, color: .secondaryText)
+        .named("automation-detail-schedule"), share: 1)
+    let compact = context.layoutWidth == .compact
+    return NativeStack.column(
+      spacing: Theme.Spacing.medium,
+      [
+        actions.back.map {
+          context.backRow("Automations", id: "automation-detail-back", action: $0)
+        },
+        compact ? name : ContentPair(name, controls, minimumLeading: 170),
+        compact ? controls : nil, status,
+      ])
   }
 
   private func buttons(in context: NativeViewContext) -> NativeView {
-    let bar = NativeStack(.horizontal, spacing: Theme.Spacing.small)
-    let enabled = context.isEnabled && !state.isBusy && !state.isReadOnly
-    if state.isReadOnly
+    let enabled = !state.isBusy && !state.isReadOnly
+    let shareReason = state.isReadOnly ? OwnerOnlyReason.share : state.shareDisabledReason
+    let showShare =
+      state.isReadOnly
       || state.canShare && (state.shareDisabledReason != nil || actions.share != nil)
-    {
-      let reason = state.isReadOnly ? OwnerOnlyReason.share : state.shareDisabledReason
-      let share = ContentAction(
-        "Share automation", symbol: "square.and.arrow.up", iconOnly: true, in: context
-      ) { actions.share?() }
-      share.isEnabled = context.isEnabled && reason == nil && actions.share != nil
-      share.explain(reason ?? "Share automation")
-      bar.append(share.pageButton().named("automation-detail-share"))
-    }
-    if let edit = actions.edit {
-      let button = ContentAction(
-        "Edit automation", symbol: "pencil", iconOnly: true, in: context, action: edit)
-      button.isEnabled = enabled
-      if state.isReadOnly { button.explain(OwnerOnlyReason.edit) }
-      bar.append(button.pageButton().named("automation-detail-edit"))
-    }
-    if actions.delete != nil {
-      let button = ContentAction("Delete automation", symbol: "trash", iconOnly: true, in: context)
-      { confirmDelete(in: context) }
-      button.isEnabled = enabled
-      if state.isReadOnly { button.explain(OwnerOnlyReason.delete) }
-      bar.append(button.pageButton().named("automation-detail-delete"))
-    }
-    if let run = actions.runNow, !state.isTrigger {
-      if state.isBusy { bar.append(NativeSpinner(size: .small)) }
-      let button = ContentAction(
-        state.isBusy ? "In progress" : "Run now", symbol: state.isBusy ? nil : "play.fill",
-        in: context, action: run)
-      button.isEnabled = enabled
-      if state.isReadOnly { button.explain(OwnerOnlyReason.runNow) }
-      bar.append(button.pageButton(primary: true).named("automation-detail-run-now"))
-    }
-    return bar
+    return NativeStack.row([
+      showShare
+        ? context.button(
+          "Share automation", symbol: "square.and.arrow.up", iconOnly: true, style: .secondary,
+          help: shareReason ?? "Share automation", id: "automation-detail-share",
+          enabled: shareReason == nil && actions.share != nil
+        ) { actions.share?() } : nil,
+      actions.edit.map {
+        context.button(
+          "Edit automation", symbol: "pencil", iconOnly: true, style: .secondary,
+          help: state.isReadOnly ? OwnerOnlyReason.edit : nil, id: "automation-detail-edit",
+          enabled: enabled, action: $0)
+      },
+      actions.delete != nil
+        ? context.button(
+          "Delete automation", symbol: "trash", iconOnly: true, style: .secondary,
+          help: state.isReadOnly ? OwnerOnlyReason.delete : nil, id: "automation-detail-delete",
+          enabled: enabled
+        ) { confirmDelete(in: context) } : nil,
+      actions.runNow != nil && !state.isTrigger && state.isBusy ? NativeSpinner(size: .small) : nil,
+      !state.isTrigger
+        ? actions.runNow.map {
+          context.button(
+            state.isBusy ? "In progress" : "Run now", symbol: state.isBusy ? nil : "play.fill",
+            style: .primary, help: state.isReadOnly ? OwnerOnlyReason.runNow : nil,
+            id: "automation-detail-run-now", enabled: enabled, action: $0)
+        } : nil,
+    ])
   }
 
   fileprivate func origin(_ title: String, in context: NativeViewContext) -> NativeView {
-    let section = NativeStack(
-      spacing: Theme.Spacing.small, views: [context.formHeading("Starts from")])
     if let id = state.startsFromSessionID, let open = actions.openSession {
-      let link = ContentAction(title, in: context) { open(id) }
-      section.append(NativeStack(.horizontal, views: [link.named("automation-detail-starts-from")]))
-      section.append(context.formDetail("Each run starts with a copy of this session’s history."))
-    } else {
-      section.append(context.formDetail(title).named("automation-detail-starts-from"))
+      return NativeStack.column([
+        context.formHeading("Starts from"),
+        NativeStack.row([
+          context.button(title, id: "automation-detail-starts-from") { open(id) }
+        ]),
+        context.formDetail("Each run starts with a copy of this session’s history."),
+      ])
     }
-    return section
+    return NativeStack.column([
+      context.formHeading("Starts from"),
+      context.formDetail(title).named("automation-detail-starts-from"),
+    ])
   }
 
   fileprivate func configuration(in context: NativeViewContext) -> NativeView {
-    let grid = context.pageGrid(
-      state.configuration, columns: 2, spacing: Theme.Spacing.large
-    ) { field in
-      let item = NativeStack(
+    let grid = context.pageGrid(state.configuration, columns: 2, spacing: Theme.Spacing.large) {
+      field in
+      let item = NativeStack.column(
         spacing: Theme.Spacing.tiny,
-        views: [
-          context.formDetail(field.label), reviewText(field.value, font: context.font(.body)),
-        ])
+        [context.formDetail(field.label), reviewText(field.value, font: context.font(.body))])
       item.describeContent("\(field.label), \(field.value)")
       return item.named("automation-detail-config-\(field.label)")
     }
@@ -181,17 +160,15 @@ public struct AutomationDetailView {
   }
 }
 
-private final class AutomationDetails: AdaptivePage {
+private final class AutomationDetails: ScrollPage {
   private(set) var input: AutomationDetailView?
-  private let page = PageColumn(spacing: Theme.Spacing.extraLarge)
   private let expanded = NativeValue.local(false)
   private let rows = RequestCardList<AutomationRunContent>(frame: .zero)
   private let divider = contentDivider()
-  private let history = NativeStack(spacing: Theme.Spacing.small)
+  private let history = NativeStack.column()
 
-  override init(frame: CGRect) {
-    super.init(frame: frame)
-    addSubview(NativeScrollPane(content: page))
+  init() {
+    super.init(spacing: Theme.Spacing.extraLarge)
     rows.identify("automation-detail-runs")
   }
 
@@ -201,205 +178,57 @@ private final class AutomationDetails: AdaptivePage {
     show(in: context)
   }
 
-  override func render() {
+  override func renderContent() {
     guard let input else { return }
     let state = input.state
-    page.applyGutter(in: context)
-    page.fields.backdrop = ThemeBackdrop(.canvas, in: context)
-    var views = [input.heading(in: context)]
-    if let message = state.actionError {
-      views.append(
-        AutomationErrorBanner(
-          message: message, actionTitle: "Dismiss", action: input.actions.dismissError
-        )
-        .makeView(in: context))
-    }
-    if let title = state.startsFrom { views.append(input.origin(title, in: context)) }
     let text = state.prompt.isEmpty && state.startsFrom != nil ? "None" : state.prompt
-    views.append(
-      NativeStack(
-        spacing: Theme.Spacing.small,
-        views: [
-          context.formHeading(state.promptTitle),
-          reviewText(text, font: context.font(.body)).named("automation-detail-prompt"),
-        ]))
-    views.append(
-      contentDisclosure(
-        "Configuration", identifier: "automation-detail-configuration",
-        expanded: expanded, in: context
-      ) { [context] in input.configuration(in: context) })
-    views.append(divider)
     showRuns(input)
-    views.append(history)
-    page.fields.setViews(views)
+    page.fields.set([
+      input.heading(in: context),
+      state.actionError.map { context.dismissibleError($0, dismiss: input.actions.dismissError) },
+      state.startsFrom.map { input.origin($0, in: context) },
+      NativeStack.column([
+        context.formHeading(state.promptTitle),
+        reviewText(text, font: context.font(.body)).named("automation-detail-prompt"),
+      ]),
+      contentDisclosure(
+        "Configuration", identifier: "automation-detail-configuration", expanded: expanded,
+        in: context
+      ) { [context] in input.configuration(in: context) },
+      divider, history,
+    ])
   }
 
   private func showRuns(_ input: AutomationDetailView) {
     let state = input.state
-    var views = [context.formHeading("Runs")]
-    if state.showsSessionCostNote {
-      views.append(
-        context.formDetail(
-          "Session cost is each session’s current recorded total. Runs sharing a session show the same total. Separate sub-agent sessions are excluded."
-        ))
-    }
+    let body: NativeView
     if state.isLoadingRuns {
-      views.append(
-        AutomationLoadingRow(title: "Loading runs…", verticalPadding: Theme.Spacing.extraLarge)
-          .makeView(in: context))
+      body = context.loadingRow("Loading runs…", verticalPadding: Theme.Spacing.extraLarge)
     } else if let error = state.runsError {
-      let notice = AutomationErrorBanner(
-        message: "Couldn’t load run history.", detail: error,
-        actionTitle: "Retry", action: input.actions.retry
-      ).makeView(in: context)
-      views.append(notice.named("automation-detail-runs-error"))
+      body = context.errorBanner(
+        "Couldn’t load run history.", detail: error, actionTitle: "Retry",
+        id: "automation-detail-runs-error", action: input.actions.retry)
     } else if state.runs.isEmpty {
-      views.append(context.formDetail("No runs yet.").named("automation-detail-runs-empty"))
+      body = context.formDetail("No runs yet.").named("automation-detail-runs-empty")
     } else {
       rows.show(
         state.runs, make: { AutomationRunContent(frame: .zero) },
         update: { view, run in
-          let actions = input.actions
-          let open: (@MainActor () -> Void)?
-          if let id = run.sessionID, let navigate = actions.openSession {
-            open = { navigate(id) }
-          } else {
-            open = nil
-          }
-          let model = AutomationRunRowView(
-            run: run, open: open, openPullRequest: actions.openPullRequest,
-            taskActions: actions.runTasks)
-          view.show(model, in: context)
+          view.show(
+            run: run, open: bindAction(run.sessionID, to: input.actions.openSession),
+            openPullRequest: input.actions.openPullRequest, taskActions: input.actions.runTasks,
+            in: context)
         })
-      views.append(rows)
+      body = rows
     }
-    history.setViews(views)
-  }
-}
-
-// MARK: - AutomationRunRowView
-
-/// A run opens its session. Pull requests and task controls have their own hit regions.
-struct AutomationRunRowView {
-  let run: AutomationRunRow
-  let open: (@MainActor () -> Void)?
-  var openPullRequest: (@MainActor (URL) -> Void)?
-  var taskActions = WorkflowDetailActions()
-
-  func makeView(in context: NativeViewContext = .init()) -> NativeView {
-    let view = AutomationRunContent(frame: .zero)
-    view.show(self, in: context)
-    return view
-  }
-
-  fileprivate var tasks: WorkflowRunRowState? { run.tasks.flatMap { $0.steps.isEmpty ? nil : $0 } }
-
-  fileprivate func header(in context: NativeViewContext) -> NativeView {
-    let compact = context.layoutWidth == .compact
-    let bar = NativeStack(
-      compact ? .vertical : .horizontal, spacing: compact ? 0 : Theme.Spacing.small,
-      alignment: compact ? .fill : .start)
-    let row = NativeStack(
-      .horizontal, spacing: Theme.Spacing.medium, insets: .init(Theme.Spacing.small),
-      alignment: run.failureReason == nil ? .center : .start)
-    row.append(SizedContent(indicator(in: context), width: 20, height: 20))
-    row.append(summary(in: context), share: 1)
-    if let open {
-      let button = PressableContent(row, label: run.timestamp, in: context, action: open)
-      button.button.identify("automation-run-\(run.id)")
-      bar.append(button, share: compact ? 0 : 1)
-    } else {
-      bar.append(row.named("automation-run-\(run.id)"), share: compact ? 0 : 1)
-    }
-    let controls = NativeStack(
-      .horizontal, spacing: Theme.Spacing.small,
-      insets: .init(
-        top: compact ? 0 : Theme.Spacing.small, leading: compact ? 40 : 0,
-        trailing: Theme.Spacing.small))
-    let summary = run.pullRequestSummary.flatMap { run.pullRequests.isEmpty ? nil : $0 }
-    if let summary { controls.append(pullRequests(summary, in: context)) }
-    if let tasks {
-      controls.append(WorkflowRunControls(run: tasks, actions: taskActions).makeView(in: context))
-    }
-    if summary != nil || tasks != nil { bar.append(controls) }
-    return bar
-  }
-
-  private func summary(in context: NativeViewContext) -> NativeView {
-    let font = context.font(.callout)
-    var values: [NativeView] = [contentLabel(run.timestamp, font: font)]
-    if let duration = run.duration {
-      values.append(contentLabel(duration, font: font, color: .secondaryText))
-    }
-    if let cost = run.sessionCost {
-      values.append(
-        contentLabel(cost, font: font, color: .secondaryText).named("automation-run-cost-\(run.id)")
-      )
-    }
-    if let label = run.statusLabel, !run.needsApproval {
-      values.append(contentLabel(label, font: font, color: .secondaryText))
-    }
-    let line = FlowLayout(spacing: Theme.Spacing.small, views: values)
-    let text = NativeStack(spacing: Theme.Spacing.tiny, views: [line])
-    let warning = Theme.warning.resolve(in: context)
-    if run.needsApproval {
-      text.append(
-        contentLabel("Session needs approval · Open to review", font: font, color: warning)
-          .named("automation-run-approval-\(run.id)"))
-    }
-    if let status = run.statusText {
-      let label = contentLabel(
-        "\(status.label): \(status.text)", font: font,
-        color: status.isFailure ? warning : .secondaryText, lines: 1)
-      label.explain(status.text)
-      text.append(label.named("automation-run-status-text-\(run.id)"))
-    }
-    if let reason = run.failureReason {
-      let prefix = run.failureStage.map { "\($0) · " } ?? ""
-      text.append(contentLabel(prefix + reason, font: font, color: .secondaryText))
-    }
-    return text
-  }
-
-  private func pullRequests(_ summary: String, in context: NativeViewContext) -> NativeView {
-    let button = contentMenu(summary, symbol: "arrow.triangle.pull", iconOnly: false, in: context) {
-      run.pullRequests.map { item in
-        let subtitle = "\(item.status) · \(item.repository) · \(item.origin)"
-        return .action(
-          .init(title: "\(item.number) \(item.title) — \(subtitle)") { openPullRequest?(item.url) })
-      }
-    }
-    button.describeContent("\(summary). Show pull requests")
-    return button.named("automation-run-prs-\(run.id)")
-  }
-
-  private func indicator(in context: NativeViewContext) -> NativeView {
-    let view: NativeView
-    let label: String
-    switch run.indicator {
-    case .failed:
-      view = contentIcon("exclamationmark.triangle.fill", color: .systemRed)
-      label = "Failed"
-    case .skipped:
-      view = contentIcon("calendar.badge.minus")
-      label = "Skipped"
-    case .inFlight:
-      view = NativeSpinner(size: .mini)
-      label = "In progress"
-    case .sessionRunning:
-      view = NativeSpinner(size: .mini)
-      label = "Session still running"
-    case .unread:
-      view = contentIcon("circle.fill", size: 8, color: Theme.unread.resolve(in: context))
-      label = "Unread"
-    case .completed, .queued:
-      view = contentIcon(
-        "circle.fill", size: 8, color: NativeColor.secondaryText.withAlphaComponent(0.4))
-      label = run.indicator == .completed ? "Completed" : "Queued"
-    }
-    view.explain(label)
-    view.describeContent(label)
-    return view
+    history.set([
+      context.formHeading("Runs"),
+      state.showsSessionCostNote
+        ? context.formDetail(
+          "Session cost is each session’s current recorded total. Runs sharing a session show the same total. Separate sub-agent sessions are excluded."
+        ) : nil,
+      body,
+    ])
   }
 }
 
@@ -417,123 +246,200 @@ final class AutomationRunContent: NativeSlot {
     let background = NativeLayoutView(frame: .zero)
     background.addSubview(highlight)
     background.addSubview(hover)
-    body.backdrop = background
-    content = body
-    hover.isHidden = true
+    (body.backdrop, content, hover.isHidden) = (background, body, true)
     hoverTracker = onHover { [weak self] inside in
       guard let self else { return }
-      self.hover.isHidden = !inside || !self.opensSession
+      hover.isHidden = !inside || !opensSession
     }
   }
 
-  func show(_ model: AutomationRunRowView, in context: NativeViewContext) {
-    let run = model.run
-    opensSession = model.open != nil
-    var views = [model.header(in: context)]
-    if run.failureReason != nil, let detail = run.errorDetail {
-      let text = reviewText(detail, font: context.font(.callout), color: .secondaryText)
-      text.identify("automation-run-detail-\(run.id)")
-      views.append(
-        NativeStack(
-          insets: .init(
-            leading: 40, bottom: Theme.Spacing.small,
-            trailing: Theme.Spacing.medium), views: [text]))
-    }
-    if let tasks = model.tasks {
-      let config = WorkflowRunStrip(run: tasks, actions: model.taskActions)
-      if let mounted = strip.content {
-        config.update(mounted, in: context)
-      } else {
-        strip.content = config.makeView(in: context)
-      }
-      let padded = NativeStack(
-        insets: .init(
-          leading: 40, bottom: Theme.Spacing.small,
-          trailing: Theme.Spacing.medium), views: [strip])
-      views.append(padded)
+  func show(
+    run: AutomationRunRow, open: (@MainActor () -> Void)?,
+    openPullRequest: (@MainActor (URL) -> Void)?, taskActions: WorkflowDetailActions,
+    in context: NativeViewContext
+  ) {
+    opensSession = open != nil
+    let tasks = run.tasks.flatMap { $0.steps.isEmpty ? nil : $0 }
+    let detailInsets = ContentInsets(
+      leading: 40, bottom: Theme.Spacing.small, trailing: Theme.Spacing.medium)
+    let errorView =
+      run.failureReason != nil
+      ? run.errorDetail.map { detail -> NativeView in
+        let text = reviewText(detail, font: context.font(.callout), color: .secondaryText)
+        text.identify("automation-run-detail-\(run.id)")
+        return NativeStack(insets: detailInsets, views: [text])
+      } : nil
+    let stripView: NativeView?
+    if let tasks {
+      let config = WorkflowRunStrip(run: tasks, actions: taskActions)
+      strip.mountOrUpdate(
+        make: { config.makeView(in: context) }, update: { config.update($0, in: context) })
+      stripView = NativeStack(insets: detailInsets, views: [strip])
     } else {
       strip.content = nil
+      stripView = nil
     }
-    body.setViews(views)
+    body.set([
+      header(
+        run: run, open: open, openPullRequest: openPullRequest, tasks: tasks,
+        taskActions: taskActions, in: context),
+      errorView, stripView,
+    ])
     hover.content = ThemeBackdrop(.card(tint: .hover), in: context, radius: Theme.Radius.medium)
     highlight.content = ThemeBackdrop(
       .card(tint: .warning.opacity(0.18)), in: context, radius: Theme.Radius.medium)
-    setHighlighted(run.isHighlighted, animate: !context.accessibilityReduceMotion)
+    let fade = highlighted && !run.isHighlighted && !context.accessibilityReduceMotion
+    highlighted = run.isHighlighted
+    if fade { highlight.fadeOut(duration: 1.2) } else { highlight.setOpacity(highlighted ? 1 : 0) }
   }
 
-  private func setHighlighted(_ active: Bool, animate: Bool) {
-    let fade = highlighted && !active && animate
-    highlighted = active
-    guard fade else {
-      highlight.setOpacity(active ? 1 : 0)
-      return
-    }
-    #if os(macOS)
-      NSAnimationContext.runAnimationGroup { animation in
-        animation.duration = 1.2
-        highlight.animator().alphaValue = 0
+  private func header(
+    run: AutomationRunRow, open: (@MainActor () -> Void)?,
+    openPullRequest: (@MainActor (URL) -> Void)?, tasks: WorkflowRunRowState?,
+    taskActions: WorkflowDetailActions, in context: NativeViewContext
+  ) -> NativeView {
+    let compact = context.layoutWidth == .compact
+    let bar = NativeStack(
+      compact ? .vertical : .horizontal, spacing: compact ? 0 : Theme.Spacing.small,
+      alignment: compact ? .fill : .start)
+    let row = NativeStack.iconRow(
+      SizedContent(indicator(run.indicator, in: context), width: 20, height: 20),
+      summary(run, in: context), insets: .init(Theme.Spacing.small),
+      alignment: run.failureReason == nil ? .center : .start)
+    let primary: NativeView =
+      open.map {
+        context.pressable(row, label: run.timestamp, id: "automation-run-\(run.id)", action: $0)
+      } ?? row.named("automation-run-\(run.id)")
+    bar.append(primary, share: compact ? 0 : 1)
+    let prMenu = run.pullRequestSummary.flatMap { prSummary -> NativeView? in
+      guard !run.pullRequests.isEmpty else { return nil }
+      let menu = contentMenu(prSummary, symbol: "arrow.triangle.pull", iconOnly: false, in: context)
+      {
+        run.pullRequests.map { item in
+          let title =
+            "\(item.number) \(item.title) — \(item.status) · \(item.repository) · \(item.origin)"
+          return .item(title) { openPullRequest?(item.url) }
+        }
       }
-    #else
-      UIView.animate(withDuration: 1.2) { self.highlight.alpha = 0 }
-    #endif
+      menu.describeContent("\(prSummary). Show pull requests")
+      return menu.named("automation-run-prs-\(run.id)")
+    }
+    if prMenu != nil || tasks != nil {
+      bar.append(
+        NativeStack.row(
+          insets: .init(
+            top: compact ? 0 : Theme.Spacing.small, leading: compact ? 40 : 0,
+            trailing: Theme.Spacing.small),
+          [
+            prMenu,
+            tasks.map { workflowRunControls(run: $0, actions: taskActions, in: context) },
+          ]))
+    }
+    return bar
+  }
+
+  private func summary(_ run: AutomationRunRow, in context: NativeViewContext) -> NativeView {
+    let values: [NativeView] = [
+      context.text(run.timestamp, style: .callout),
+      run.duration.map { context.text($0, style: .callout, color: .secondaryText) },
+      run.sessionCost.map {
+        context.text($0, style: .callout, color: .secondaryText)
+          .named("automation-run-cost-\(run.id)")
+      },
+      !run.needsApproval
+        ? run.statusLabel.map { context.text($0, style: .callout, color: .secondaryText) } : nil,
+    ].compactMap(\.self)
+    let warning = Theme.warning.resolve(in: context)
+    let statusView = run.statusText.map { status -> NativeView in
+      let label = context.text(
+        "\(status.label): \(status.text)", style: .callout,
+        color: status.isFailure ? warning : .secondaryText, lines: 1)
+      label.explain(status.text)
+      return label.named("automation-run-status-text-\(run.id)")
+    }
+    return NativeStack.column(
+      spacing: Theme.Spacing.tiny,
+      [
+        FlowLayout(spacing: Theme.Spacing.small, views: values),
+        run.needsApproval
+          ? context.text("Session needs approval · Open to review", style: .callout, color: warning)
+            .named("automation-run-approval-\(run.id)") : nil,
+        statusView,
+        run.failureReason.map { reason in
+          let prefix = run.failureStage.map { "\($0) · " } ?? ""
+          return context.text(prefix + reason, style: .callout, color: .secondaryText)
+        },
+      ])
+  }
+
+  private func indicator(
+    _ kind: AutomationRunRow.Indicator, in context: NativeViewContext
+  ) -> NativeView {
+    let pair: (NativeView, String) =
+      switch kind {
+      case .failed: (contentIcon("exclamationmark.triangle.fill", color: .systemRed), "Failed")
+      case .skipped: (contentIcon("calendar.badge.minus"), "Skipped")
+      case .inFlight: (NativeSpinner(size: .mini), "In progress")
+      case .sessionRunning: (NativeSpinner(size: .mini), "Session still running")
+      case .unread:
+        (contentIcon("circle.fill", size: 8, color: Theme.unread.resolve(in: context)), "Unread")
+      case .completed, .queued:
+        (
+          contentIcon(
+            "circle.fill", size: 8, color: NativeColor.secondaryText.withAlphaComponent(0.4)),
+          kind == .completed ? "Completed" : "Queued"
+        )
+      }
+    pair.0.explain(pair.1)
+    pair.0.describeContent(pair.1)
+    return pair.0
   }
 }
 
-// MARK: - AutomationShareSheet
-
-/// "Share this automation" or "Share this workflow": the people and groups it is shared with,
-/// at Read access only, as the web's dialog for an automation or a workflow.
+/// Read-access share state for an automation or saved workflow.
 nonisolated public struct AutomationShareState: Hashable, Sendable {
   /// What is shared.
   public enum Subject: Hashable, Sendable {
-    /// An automation: each run's session goes to the people below.
+    /// An automation whose run sessions are shared.
     case automation
-    /// A saved workflow: they may view, run and copy it.
+    /// A saved workflow shared for viewing, running, and copying.
     case workflow
   }
 
   /// One grantee.
   public struct Person: Hashable, Sendable, Identifiable {
-    /// The id or email sent to the server.
+    /// Grantee identifier or email sent to the server.
     public var id: String
-    /// Their name; the id follows when it differs.
+    /// Display name.
     public var name: String
-
     /// Creates a person.
-    public init(id: String, name: String) {
-      self.id = id
-      self.name = name
-    }
+    public init(id: String, name: String) { (self.id, self.name) = (id, name) }
   }
 
-  /// Who it is shared with.
+  /// Recipients with read access.
   public var people: [Person]
-  /// The automation continues one session, whose shares the list replaces on each run.
+  /// Whether the automation continues one session whose shares are replaced on each run.
   public var continuesSession: Bool
-  /// The list is being read.
+  /// Whether the recipient list is loading.
   public var isLoading: Bool
-  /// A change is in flight.
+  /// Whether a share update is in flight.
   public var isSaving: Bool
-  /// Why the list could not be read or the last change failed.
+  /// Last load or mutation error message.
   public var errorMessage: String?
-  /// What is shared.
+  /// Whether an automation or workflow is being shared.
   public var subject: Subject
 
-  /// Creates the state.
+  /// Creates the share state.
   public init(
     people: [Person] = [], continuesSession: Bool = false, isLoading: Bool = false,
     isSaving: Bool = false, errorMessage: String? = nil, subject: Subject = .automation
   ) {
-    self.subject = subject
-    self.people = people
-    self.continuesSession = continuesSession
-    self.isLoading = isLoading
-    self.isSaving = isSaving
-    self.errorMessage = errorMessage
+    (self.subject, self.people, self.continuesSession) = (subject, people, continuesSession)
+    (self.isLoading, self.isSaving, self.errorMessage) = (isLoading, isSaving, errorMessage)
   }
 }
 
-/// The automation share sheet.
+/// Sheet managing read-access sharing for an automation or workflow.
 public struct AutomationShareSheet {
   fileprivate let state: AutomationShareState
   fileprivate let add: @MainActor (String) -> Void
@@ -545,10 +451,7 @@ public struct AutomationShareSheet {
     state: AutomationShareState, add: @escaping @MainActor (String) -> Void,
     remove: @escaping @MainActor (String) -> Void, done: @escaping @MainActor () -> Void
   ) {
-    self.state = state
-    self.add = add
-    self.remove = remove
-    self.done = done
+    (self.state, self.add, self.remove, self.done) = (state, add, remove, done)
   }
 
   /// Creates the read-access controls for an automation or workflow.
@@ -595,93 +498,76 @@ private final class AutomationShareContent: NativeSlot {
     let state = model.state
     sheet.title(
       state.subject == .workflow ? "Share this workflow" : "Share this automation", in: context)
-    let explanation = NativeStack(
-      spacing: Theme.Spacing.small,
-      views: [
-        contentLabel(model.explanation, font: context.font(.body), color: .secondaryText)
-      ])
-    if state.continuesSession {
-      explanation.append(
-        context.formDetail(
+    descriptionBox.content = NativeStack.column([
+      context.text(model.explanation, color: .secondaryText),
+      state.continuesSession
+        ? context.formDetail(
           "Sharing it replaces the shares on the session it continues with this list, including people added there by hand, even at Edit or Manage. The owner and General access are kept."
-        ))
-    }
-    descriptionBox.content = explanation
+        ) : nil,
+    ])
     people.content = list(model, in: context)
-    error.content = state.errorMessage.map {
-      reviewText($0, font: context.font(.body), color: .systemRed)
-    }
-    error.isHidden = state.errorMessage == nil
+    error.display(
+      state.errorMessage.map { reviewText($0, font: context.font(.body), color: .systemRed) })
     let bar = InspectorFormSheet.strip()
     bar.appendSpace()
     bar.append(
       InspectorFormSheet.action(
-        "Done", id: "automation-share-done", primary: true,
-        in: context, perform: model.done))
+        "Done", id: "automation-share-done", primary: true, in: context, perform: model.done))
     sheet.actions.content = bar
     editor?.setEditable(context.isEnabled && !state.isSaving)
-    validation.bind { [person] in
-      person.value.trimmingCharacters(in: .whitespacesAndNewlines)
-    } update: { [weak self] text in
-      self?.add?.isEnabled = context.isEnabled && !state.isSaving && !text.isEmpty
-    }
+    validation.bind(
+      { [person] in person.value.trimmed },
+      update: { [weak self] text in
+        self?.add?.isEnabled = context.isEnabled && !state.isSaving && !text.isEmpty
+      })
     invalidateMeasurement()
   }
 
   private func prepare(in context: NativeViewContext) {
-    let field = ContentField("alice@example.com", text: person, in: context)
-    field.identifyEditor("automation-share-add-person")
-    field.setVerbatim()
-    field.field.describeContent("Add people")
-    #if os(iOS)
-      field.field.textContentType = .emailAddress
-      field.field.keyboardType = .emailAddress
-    #endif
+    let field = context.textField(
+      "alice@example.com", text: person, id: "automation-share-add-person", label: "Add people",
+      verbatim: true)
+    field.setEmailInput()
     field.onSubmit = { [weak self] in self?.submit() }
-    let button = ContentAction("Add", in: context) { [weak self] in self?.submit() }
-    let row = NativeStack(.horizontal, spacing: Theme.Spacing.small)
-    row.append(field, share: 1)
-    row.append(button.pageButton().named("automation-share-add"))
-    sheet.fields.append(descriptionBox)
-    sheet.fields.append(context.formSection("People", views: [people, row]))
-    sheet.fields.append(error)
-    editor = field
-    add = button
+    let button = context.button("Add", style: .secondary, id: "automation-share-add") {
+      [weak self] in self?.submit()
+    }
+    sheet.fields.set([
+      descriptionBox,
+      context.cardSection("People", [people, NativeStack.spread(field, [button])]),
+      error,
+    ])
+    (editor, add) = (field, button)
   }
 
   private func list(_ model: AutomationShareSheet, in context: NativeViewContext) -> NativeView {
-    let stack = NativeStack(spacing: Theme.Spacing.small)
-    if model.state.isLoading {
-      stack.append(
-        AutomationLoadingRow(title: "Loading…", verticalPadding: 0).makeView(in: context))
-    } else if model.state.people.isEmpty {
-      stack.append(context.formDetail("No grants yet."))
+    let status: NativeView? =
+      model.state.isLoading
+      ? context.loadingRow("Loading…", verticalPadding: 0)
+      : (model.state.people.isEmpty ? context.formDetail("No grants yet.") : nil)
+    let rows: [NativeView?] = model.state.people.map { person in
+      NativeStack.iconRow(
+        AuthorAvatar(name: person.name).makeView(in: context),
+        NativeStack.column(
+          spacing: Theme.Spacing.tiny,
+          [
+            context.text(person.name),
+            person.name != person.id ? context.formDetail(person.id) : nil,
+          ]),
+        trailing: [
+          context.formDetail("Read"),
+          context.button(
+            "Remove access", symbol: "xmark.circle", iconOnly: true,
+            id: "automation-share-remove-\(person.id)"
+          ) { model.remove(person.id) },
+        ],
+        spacing: Theme.Spacing.small, alignment: .center)
     }
-    for person in model.state.people {
-      let row = NativeStack(.horizontal, spacing: Theme.Spacing.small)
-      row.append(AuthorAvatar(name: person.name).makeView(in: context))
-      let identity = NativeStack(
-        spacing: Theme.Spacing.tiny, views: [contentLabel(person.name, font: context.font(.body))])
-      if person.name != person.id { identity.append(context.formDetail(person.id)) }
-      row.append(identity, share: 1)
-      row.append(context.formDetail("Read"))
-      let remove = ContentAction(
-        "Remove access", symbol: "xmark.circle", iconOnly: true, in: context
-      ) {
-        model.remove(person.id)
-      }
-      row.append(remove.named("automation-share-remove-\(person.id)"))
-      stack.append(row)
-    }
-    return stack
+    return NativeStack.column([status] + rows)
   }
 
   private func submit() {
-    guard let input, !input.state.isSaving,
-      !person.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    else {
-      return
-    }
+    guard let input, !input.state.isSaving, !person.value.trimmed.isEmpty else { return }
     input.add(person.value)
     person.value = ""
   }

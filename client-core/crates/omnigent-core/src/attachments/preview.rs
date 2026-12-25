@@ -1,17 +1,16 @@
-//! Reading attachments back: resolving a reference to a session file id, and
-//! `GET /v1/sessions/{id}/resources/files/{file_id}/content` with its MIME and size limits.
+//! Reading attachments back: resolving a reference to a session file id, and `GET /v1/sessions/{id}/resources/files/{file_id}/content` with its MIME and size limits.
 
 use url::Url;
 
 use super::policy::is_identifier;
 use super::session_resource_url;
 use crate::http::{HttpHeader, HttpRequest, HttpResponse};
+use crate::macros::pub_enums;
 
 /// Largest attachment previewed natively.
 pub const MAX_PREVIEW_BYTES: usize = 10 * 1024 * 1024;
 
-/// Media types that may be previewed, with the fixed extension used for the local copy. Active
-/// content (HTML, SVG, JavaScript) and unknown types are never previewed.
+/// Media types that may be previewed, with the fixed extension used for the local copy.
 pub const PREVIEW_EXTENSIONS: &[(&str, &str)] = &[
     ("application/pdf", "pdf"),
     ("text/plain", "txt"),
@@ -41,60 +40,27 @@ pub struct AttachmentPreview {
     pub file_extension: &'static str,
 }
 
-/// Why an attachment cannot be previewed.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum PreviewError {
-    /// The reference is not a file of this session on the connected server. Nothing was sent.
-    #[error("this attachment is not a file of this session")]
-    NotASessionFile,
-    /// A session or file id is not an identifier. Nothing was sent.
-    #[error("invalid identifier {value:?}")]
-    InvalidIdentifier {
-        /// The rejected value.
-        value: String,
-    },
-    /// The server redirected; redirects are never followed.
-    #[error("the server redirected the attachment request (HTTP {status})")]
-    RedirectNotAllowed {
-        /// The 3xx status.
-        status: u16,
-    },
-    /// HTTP 401. The caller must drop the connection and ask for sign-in again.
-    #[error("not signed in")]
-    Unauthorized,
-    /// HTTP 403.
-    #[error("not allowed to read this attachment")]
-    Forbidden,
-    /// Any other non-200 status.
-    #[error("attachment request failed with HTTP {status}")]
-    HttpStatus {
-        /// The status.
-        status: u16,
-    },
-    /// The media type is missing, active content, or not in [`PREVIEW_EXTENSIONS`].
-    #[error("this file type cannot be safely previewed here; open it in the web app")]
-    UnsupportedMedia {
-        /// The `Content-Type` as received, if any.
-        content_type: Option<String>,
-    },
-    /// The advertised or actual size exceeds [`MAX_PREVIEW_BYTES`].
-    #[error("this file exceeds the 10 MB native preview limit; open it in the web app")]
-    TooLarge,
-    /// `Content-Length` is not a number.
-    #[error("malformed Content-Length {value:?}")]
-    MalformedContentLength {
-        /// The header value.
-        value: String,
-    },
+pub_enums! {
+    /// Why an attachment cannot be previewed.
+    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+    pub enum PreviewError {
+        #[error("this attachment is not a file of this session")] NotASessionFile => "The reference is not a file of this session on the connected server. Nothing was sent.",
+        #[error("invalid identifier {value:?}")] InvalidIdentifier { value: String => "The rejected value." } => "A session or file id is not an identifier. Nothing was sent.",
+        #[error("the server redirected the attachment request (HTTP {status})")] RedirectNotAllowed { status: u16 => "The 3xx status." } => "The server redirected; redirects are never followed.",
+        #[error("not signed in")] Unauthorized => "HTTP 401. The caller must drop the connection and ask for sign-in again.",
+        #[error("not allowed to read this attachment")] Forbidden => "HTTP 403.",
+        #[error("attachment request failed with HTTP {status}")] HttpStatus { status: u16 => "The status." } => "Any other non-200 status.",
+        #[error("this file type cannot be safely previewed here; open it in the web app")] UnsupportedMedia { content_type: Option<String> => "The `Content-Type` as received, if any." } => "The media type is missing, active content, or not in [`PREVIEW_EXTENSIONS`].",
+        #[error("this file exceeds the 10 MB native preview limit; open it in the web app")] TooLarge => "The advertised or actual size exceeds [`MAX_PREVIEW_BYTES`].",
+        #[error("malformed Content-Length {value:?}")] MalformedContentLength { value: String => "The header value." } => "`Content-Length` is not a number.",
+    }
 }
 
-/// A reference to one embedded image in a persisted message, scoped by the owning session.
 pub(crate) fn message_image_reference(item_id: &str, index: usize) -> Option<String> {
     (item_id.len() <= 256 && is_identifier(item_id))
         .then(|| format!("message-image/{item_id}/{index}"))
 }
 
-/// Resolve only references minted by `message_image_reference`, never an external URL.
 pub(crate) fn message_image_path(reference: &str, session_id: &str) -> Option<String> {
     let (item, index) = reference.strip_prefix("message-image/")?.split_once('/')?;
     let index = index.parse::<usize>().ok()?;
@@ -102,13 +68,7 @@ pub(crate) fn message_image_path(reference: &str, session_id: &str) -> Option<St
         .then(|| format!("/v1/sessions/{session_id}/items/{item}/images/{index}"))
 }
 
-/// The file id `reference` names, if it is exactly a file of `session_id` on the server at
-/// `base_url` (including its mount path).
-///
-/// A reference is a bare file id, a logical path (`/v1/...` or `v1/...`) under the server, or an
-/// absolute URL with the same scheme, host and port. Credentials, fragments, percent escapes,
-/// dot segments and any query other than exactly `o=<org_id>` are refused. Returns `None` for
-/// anything else; such a reference is simply not a session attachment.
+/// The file id `reference` names, if it is exactly a file of `session_id` on the server at `base_url` (including its mount path).
 #[must_use]
 pub fn attachment_file_id(
     base_url: &Url,
@@ -182,10 +142,8 @@ pub fn attachment_file_id(
     Some(file_id.to_owned())
 }
 
-/// `GET` for one session file's content. The caller adds authentication and scope headers.
-///
+/// `GET` for one session file's content.
 /// # Errors
-///
 /// [`PreviewError::InvalidIdentifier`] for a bad session or file id; nothing must be sent then.
 pub fn preview_request(
     base_url: &Url,
@@ -227,11 +185,8 @@ pub fn preview_extension(content_type: &str) -> Option<&'static str> {
         .map(|(_, extension)| *extension)
 }
 
-/// Maps the response to [`preview_request`]. Status is checked first, then the media type, then
-/// the advertised `Content-Length`, then the actual body length (which never trusts the header).
-///
+/// Maps the response to [`preview_request`].
 /// # Errors
-///
 /// See [`PreviewError`].
 pub fn preview_from_response(response: HttpResponse) -> Result<AttachmentPreview, PreviewError> {
     check_content_status(response.status)?;

@@ -1,6 +1,3 @@
-//! The `/mcp` panel's rows and status from what was read, merged as the web's `ChatPage`
-//! merges them.
-
 use super::harness_inventory::HostMcpServer;
 use super::server_admin::McpService;
 use super::session_mcp::{AgentMcp, AgentMcpServer, LiveMcpRead, LiveMcpServer};
@@ -111,8 +108,7 @@ pub struct McpPanel {
     pub rows: Vec<McpPanelRow>,
     /// Why some rows may be missing, or where live status comes from.
     pub status: Option<String>,
-    /// Read again after this many milliseconds: a host server awaits sign-in done elsewhere,
-    /// or a live connection is still connecting.
+    /// Read again after this many milliseconds: a host server awaits sign-in done elsewhere, or a live connection is still connecting.
     pub poll_after_ms: Option<u32>,
     /// The harness whose settings "Go to Settings" opens; `None` opens the harness list.
     #[cfg_attr(feature = "uniffi", uniffi(default))]
@@ -223,7 +219,6 @@ fn live_fields(row: &mut McpPanelRow, server: &LiveMcpServer) {
     row.live_name = Some(server.name.clone());
 }
 
-/// Applies the registry's account state to an agent row.
 fn registry_fields(row: &mut McpPanelRow, services: &[McpService]) {
     let Some(service) = services.iter().find(|service| service.id == row.name) else {
         row.account = Some(McpAccount::Unavailable);
@@ -245,7 +240,6 @@ fn registry_fields(row: &mut McpPanelRow, services: &[McpService]) {
     }
 }
 
-/// Host rows with their live connections, then the servers only the CLI loaded.
 fn host_and_live_rows(
     host_servers: &[&HostMcpServer],
     live: Option<&[LiveMcpServer]>,
@@ -285,7 +279,6 @@ fn host_and_live_rows(
     rows
 }
 
-/// Places the agent's `server`: it takes the first host row with its name and drops the rest.
 fn place_agent_row(
     rows: &mut Vec<McpPanelRow>,
     server: &AgentMcpServer,
@@ -327,9 +320,6 @@ fn place_agent_row(
 }
 
 /// The panel from `sources`, merged as the web merges it.
-///
-/// The host's servers for the session's harness come first with their account and live
-/// state, then servers only the CLI loaded, then the agent's servers.
 #[must_use]
 pub fn mcp_panel(sources: &McpPanelSources) -> McpPanel {
     let agent = sources.agent.as_ref().and_then(SourceRead::loaded);

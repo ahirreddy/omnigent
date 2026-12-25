@@ -8,34 +8,21 @@ import OmnigentPlatform
   import UIKit
 #endif
 
-/// Column alignment of a markdown table.
-nonisolated enum MarkdownAlignment: Hashable, Sendable {
-  case leading
-  case center
-  case trailing
-}
+nonisolated enum MarkdownAlignment: Hashable, Sendable { case leading, center, trailing }
 
-/// A GFM table, cells already rendered to inline text.
 nonisolated struct MarkdownTable: Hashable, Sendable {
   var header: [AttributedString]
   var rows: [[AttributedString]]
   var alignments: [MarkdownAlignment]
 }
 
-/// A list item's task checkbox.
-nonisolated enum MarkdownTask: Hashable, Sendable {
-  case none
-  case checked
-  case unchecked
-}
+nonisolated enum MarkdownTask: Hashable, Sendable { case none, checked, unchecked }
 
-/// One list item: its blocks and an optional task checkbox.
 nonisolated struct MarkdownListItem: Hashable, Sendable {
   var blocks: [MarkdownBlock]
   var task: MarkdownTask
 }
 
-/// A block of rendered markdown. Built once per text and cached (``MarkdownCache``).
 nonisolated indirect enum MarkdownBlock: Hashable, Sendable {
   case paragraph(AttributedString)
   case heading(level: Int, text: AttributedString)
@@ -44,31 +31,16 @@ nonisolated indirect enum MarkdownBlock: Hashable, Sendable {
   case list(ordered: Bool, start: Int, items: [MarkdownListItem])
   case table(MarkdownTable)
   case rule
-  /// Unrecognized HTML, shown as written.
   case html(String)
-  /// A workspace, embedded, or host-readable PR image.
   case image(source: String, alt: String)
-  /// The message’s linked recordings in first-mention order.
   case videos([MarkdownVideoLink])
-  /// Display math, as TeX.
   case math(String)
 }
 
-/// Parses markdown (CommonMark plus GFM tables, strikethrough and task lists) with Apple's
-/// `swift-markdown` into ``MarkdownBlock``s.
-///
-/// Safety: links keep only `http`, `https` and `mailto` destinations; a link to a file path and
-/// path-shaped inline code are tagged (``WorkspacePathAttribute``) for ``WorkspaceFileLinks`` to
-/// link once the file is known to exist; anything else renders as plain text. Remote images are
-/// never fetched; they render as their alt text, linked when the source is `http(s)`. An image
-/// alone in its paragraph from the workspace or a `data:` URL becomes an ``MarkdownBlock/image``
-/// block. Linked recordings get a separate preview row after the text. Raw HTML is shown verbatim.
 nonisolated enum MarkdownParser {
   static let allowedLinkSchemes: Set<String> = ["http", "https", "mailto"]
-  /// Quotes and lists deeper than this draw as text: each level costs layout and width.
   static let maxNesting = 16
 
-  /// The blocks of `text`; a reply's text (``QuestionReplyMarkdown``) gives its replies' blocks.
   static func parse(_ text: String) -> [MarkdownBlock] {
     let replies = QuestionReplyMarkdown.replies(in: text)
     if !replies.isEmpty { return QuestionReplyMarkdown.blocks(replies) }
@@ -88,7 +60,6 @@ nonisolated enum MarkdownParser {
     children.flatMap(expanded)
   }
 
-  /// Top-level blocks as ``MarkdownStream`` parses them.
   static func blocks(_ markup: [any Markup], source _: Substring, base _: Int) -> [MarkdownBlock] {
     markup.flatMap(expanded)
   }
@@ -106,8 +77,7 @@ nonisolated enum MarkdownParser {
       if language?.lowercased() == "math" { return .math(body) }
       return .code(language: language?.isEmpty == true ? nil : language, code: body)
     case is BlockQuote, is OrderedList, is UnorderedList, is Markdown.Table:
-      if nestingDepth(of: markup) >= maxNesting { return plainText(markup) }
-      return container(markup)
+      return nestingDepth(of: markup) >= maxNesting ? plainText(markup) : container(markup)
     case is ThematicBreak:
       return .rule
     case let html as HTMLBlock:
@@ -118,13 +88,11 @@ nonisolated enum MarkdownParser {
     }
   }
 
-  /// A block drawn as its source, for a doc directive or anything nested past ``maxNesting``.
   private static func plainText(_ markup: any Markup) -> MarkdownBlock? {
     let text = markup.format().trimmingCharacters(in: .whitespacesAndNewlines)
     return text.isEmpty ? nil : .paragraph(AttributedString(text))
   }
 
-  /// How many quotes and lists hold this block.
   private static func nestingDepth(of markup: any Markup) -> Int {
     var depth = 0
     var ancestor = markup.parent
@@ -135,28 +103,23 @@ nonisolated enum MarkdownParser {
     return depth
   }
 
-  /// An image block when a paragraph contains a single supported image.
   private static func soleImage(_ paragraph: Paragraph) -> MarkdownBlock? {
     guard paragraph.childCount == 1, let child = paragraph.child(at: 0) else { return nil }
     if let attachment = protectedImage(child) { return attachment }
-    guard let image = child as? Markdown.Image,
-      let source = image.source, MarkdownImageSource(source) != nil
+    guard let image = child as? Markdown.Image, let source = image.source,
+      MarkdownImageSource(source) != nil
     else { return nil }
     return .image(source: source, alt: String(inline(image.children).characters))
   }
 
   private static func container(_ markup: any Markup) -> MarkdownBlock? {
     switch markup {
-    case let quote as BlockQuote:
-      .quote(blocks(quote.children))
+    case let quote as BlockQuote: .quote(blocks(quote.children))
     case let list as OrderedList:
       .list(ordered: true, start: Int(list.startIndex), items: items(list.listItems))
-    case let list as UnorderedList:
-      .list(ordered: false, start: 1, items: items(list.listItems))
-    case let table as Markdown.Table:
-      .table(self.table(table))
-    default:
-      nil
+    case let list as UnorderedList: .list(ordered: false, start: 1, items: items(list.listItems))
+    case let table as Markdown.Table: .table(self.table(table))
+    default: nil
     }
   }
 
@@ -173,32 +136,27 @@ nonisolated enum MarkdownParser {
   }
 
   private static func table(_ table: Markdown.Table) -> MarkdownTable {
-    let alignments = table.columnAlignments.map { alignment -> MarkdownAlignment in
-      switch alignment {
+    let alignments: [MarkdownAlignment] = table.columnAlignments.map {
+      switch $0 {
       case .center: .center
       case .right: .trailing
       case .left, nil: .leading
       }
     }
-    let header: [AttributedString] = table.head.cells.map { inline($0.children) }
-    let rows: [[AttributedString]] = table.body.rows.map { row in
-      row.cells.map { inline($0.children) }
-    }
+    let header = Array(table.head.cells.map { inline($0.children) })
+    let rows = Array(table.body.rows.map { Array($0.cells.map { inline($0.children) }) })
     let width = max(header.count, rows.map(\.count).max() ?? 0)
     func padded(_ cells: [AttributedString]) -> [AttributedString] {
       cells + Array(repeating: AttributedString(), count: max(0, width - cells.count))
     }
     return MarkdownTable(
       header: padded(header), rows: rows.map(padded),
-      alignments: alignments + Array(repeating: .leading, count: max(0, width - alignments.count))
-    )
+      alignments: alignments + Array(repeating: .leading, count: max(0, width - alignments.count)))
   }
 
   static func inline(_ children: MarkupChildren) -> AttributedString {
     var result = AttributedString()
-    for child in children {
-      result.append(inline(child))
-    }
+    for child in children { result.append(inline(child)) }
     return result
   }
 
@@ -281,239 +239,11 @@ nonisolated enum MarkdownParser {
   {
     var text = text
     for run in text.runs {
-      let existing = run.inlinePresentationIntent ?? []
-      text[run.range].inlinePresentationIntent = existing.union(intent)
+      text[run.range].inlinePresentationIntent = (run.inlinePresentationIntent ?? []).union(intent)
     }
     return text
   }
-}
 
-/// Marks the space a source line break inside a paragraph became, so a terminal-style renderer
-/// can keep the break.
-nonisolated enum SoftBreakAttribute: AttributedStringKey {
-  typealias Value = Bool
-  static let name = "omnigent.softBreak"
-}
-
-extension AttributedString {
-  /// The text with each soft break as the line break it was written as.
-  nonisolated var keepingSoftBreaks: AttributedString {
-    guard runs.contains(where: { $0[SoftBreakAttribute.self] == true }) else { return self }
-    var result = AttributedString()
-    for run in runs {
-      let isBreak = run[SoftBreakAttribute.self] == true
-      result.append(isBreak ? AttributedString("\n") : AttributedString(self[run.range]))
-    }
-    return result
-  }
-}
-
-/// A dictionary that forgets its oldest entries past `limit`, in amortized constant time.
-nonisolated struct BoundedCache<Key: Hashable, Value> {
-  private let limit: Int
-  private var entries: [Key: Value] = [:]
-  private var order: [Key] = []
-  private var head = 0
-
-  init(limit: Int) {
-    self.limit = max(limit, 1)
-  }
-
-  var count: Int { entries.count }
-
-  /// How many entries it keeps.
-  var capacity: Int { limit }
-
-  func cached(_ key: Key) -> Value? { entries[key] }
-
-  /// Move an imminent display request past speculative entries without growing the cache.
-  mutating func renew(_ key: Key) -> Value? {
-    guard let value = entries[key] else { return nil }
-    if order.last != key, let index = order[head...].firstIndex(of: key) {
-      order.append(order.remove(at: index))
-    }
-    return value
-  }
-
-  mutating func value(for key: Key, make: () -> Value) -> Value {
-    if let cached = entries[key] { return cached }
-    let value = make()
-    store(value, for: key)
-    return value
-  }
-
-  /// Forgets the entries `isRemoved` picks.
-  mutating func removeAll(where isRemoved: (Key, Value) -> Bool) {
-    entries = entries.filter { !isRemoved($0.key, $0.value) }
-    order = order[head...].filter { entries[$0] != nil }
-    head = 0
-  }
-
-  /// Keeps `value` for `key`, unless `key` has one already.
-  mutating func store(_ value: Value, for key: Key) {
-    guard entries[key] == nil else { return }
-    entries[key] = value
-    order.append(key)
-    if order.count - head > limit {
-      entries[order[head]] = nil
-      head += 1
-      if head >= limit {
-        order.removeFirst(head)
-        head = 0
-      }
-    }
-  }
-}
-
-nonisolated extension BoundedCache: Sendable where Key: Sendable, Value: Sendable {}
-
-/// One view's parse of its text: the same text returns the same blocks without hashing it, a
-/// growing stream parses only its open block (``MarkdownStream``), and settled text comes from
-/// ``MarkdownCache``.
-@MainActor
-final class MarkdownRenderMemo {
-  private var text: String?
-  private var blocks: [MarkdownBlock] = []
-  private var stream = MarkdownStream(convert: MarkdownParser.blocks)
-  private var citedText: String?
-  private var cited: [CitedPath] = []
-
-  func blocks(for text: String, isStreaming: Bool) -> [MarkdownBlock] {
-    if text == self.text { return blocks }
-    blocks =
-      isStreaming
-      ? MarkdownVideoLink.appendingRow(
-        to: stream.elements(for: MarkdownMath.delimited(text)), source: text)
-      : MarkdownCache.shared.blocks(for: text)
-    self.text = text
-    return blocks
-  }
-
-  /// The workspace paths the blocks of `text` cite, collected once per text.
-  func citedPaths(for text: String) -> [CitedPath] {
-    if citedText != text {
-      cited = MarkdownBlock.citedPaths(in: blocks)
-      citedText = text
-    }
-    return cited
-  }
-}
-
-/// Parses markdown that grows at its end (a streamed reply) in proportion to what changed.
-///
-/// CommonMark parses blocks line by line and never reopens a block it closed on a complete line,
-/// so every top-level block before the last one is final once the line that started the next
-/// block is complete. (An unfinished line can still change: "3" becomes the list item "3.".)
-/// Those blocks are converted once, and each update parses only from where the open blocks
-/// start. The result equals a parse of the whole text, with one exception handled by parsing
-/// whole: link reference definitions and footnotes resolve across the whole document.
-nonisolated struct MarkdownStream<Element> {
-  /// Converts top-level blocks parsed from `source`, which starts at UTF-8 offset `base` of the
-  /// whole text.
-  typealias Convert = (_ blocks: [any Markup], _ source: Substring, _ base: Int) -> [Element]
-
-  private let convert: Convert
-  private var closedSource = ""
-  private var closed: [Element] = []
-  /// The text `scanForDefinitions` last read.
-  private var scannedSource = ""
-  private var hasDefinitions = false
-
-  init(convert: @escaping Convert) {
-    self.convert = convert
-  }
-
-  var closedLength: Int { closedSource.utf8.count }
-
-  var closedCount: Int { closed.count }
-
-  /// Returns the output for `text`, reusing already-closed blocks when `text` extends them.
-  mutating func elements(for text: String) -> [Element] {
-    if !text.utf8.starts(with: closedSource.utf8) { reset() }
-    // Math rewriting can shrink or change the open block's text; scan it again from the start.
-    if !text.utf8.starts(with: scannedSource.utf8) {
-      scannedSource = ""
-      hasDefinitions = false
-    }
-    scanForDefinitions(text)
-    if hasDefinitions {
-      return convert(Self.topLevelBlocks(text), text[...], 0)
-    }
-    let utf8 = text.utf8
-    let base = closedLength
-    let tail = text[utf8.index(utf8.startIndex, offsetBy: base)...]
-    let blocks = Self.topLevelBlocks(String(tail))
-    guard let last = blocks.last else { return closed }
-    var open = blocks
-    // The last block's line may be unfinished; then the block before it stays open too.
-    var split = blocks.count - 1
-    var start = Self.lineStart(of: last, in: tail)
-    if let lineStart = start, !Self.hasNewline(in: tail, after: lineStart) {
-      split -= 1
-      start = split > 0 ? Self.lineStart(of: blocks[split], in: tail) : nil
-    }
-    if split > 0, let start {
-      let end = tail.utf8.index(tail.startIndex, offsetBy: start)
-      closed += convert(Array(blocks[..<split]), tail[..<end], base)
-      closedSource = String(text[..<end])
-      open = Array(blocks[split...])
-    }
-    return closed + convert(open, tail, base)
-  }
-
-  private mutating func reset() {
-    closedSource = ""
-    closed = []
-    scannedSource = ""
-    hasDefinitions = false
-  }
-
-  /// Notes a `]:` (a link reference definition or footnote) in the text not scanned yet.
-  private mutating func scanForDefinitions(_ text: String) {
-    guard !hasDefinitions else { return }
-    let utf8 = text.utf8
-    var previous: UInt8 = 0
-    // `text` extends `scannedSource`, so resuming one byte before its end stays in bounds.
-    var index = utf8.index(utf8.startIndex, offsetBy: max(scannedSource.utf8.count - 1, 0))
-    while index < utf8.endIndex {
-      let byte = utf8[index]
-      if previous == UInt8(ascii: "]"), byte == UInt8(ascii: ":") {
-        hasDefinitions = true
-        return
-      }
-      previous = byte
-      utf8.formIndex(after: &index)
-    }
-    scannedSource = text
-  }
-
-  static func topLevelBlocks(_ text: String) -> [any Markup] {
-    Array(Document(parsing: text, options: [.disableSmartOpts]).children)
-  }
-
-  private static func hasNewline(in source: Substring, after offset: Int) -> Bool {
-    source.utf8.dropFirst(offset).contains(UInt8(ascii: "\n"))
-  }
-
-  /// The UTF-8 offset in `source` of the line where `block` starts.
-  private static func lineStart(of block: any Markup, in source: Substring) -> Int? {
-    guard let line = block.range?.lowerBound.line, line > 1 else { return nil }
-    var remaining = line - 1
-    var offset = 0
-    for byte in source.utf8 {
-      offset += 1
-      if byte == UInt8(ascii: "\n") {
-        remaining -= 1
-        if remaining == 0 { return offset }
-      }
-    }
-    return nil
-  }
-}
-
-/// Inline media supported by the native block renderer.
-nonisolated extension MarkdownParser {
-  /// Keeps surrounding text on either side of embedded PR images.
   static func expanded(_ markup: any Markup) -> [MarkdownBlock] {
     guard let paragraph = markup as? Paragraph, paragraph.childCount > 1,
       paragraph.children.contains(where: { protectedImage($0) != nil })
@@ -545,10 +275,192 @@ nonisolated extension MarkdownParser {
     else { return nil }
     return .image(source: source, alt: String(inline(image.children).characters))
   }
-
 }
 
-/// Marks an actual link in rendered prose, including one that spans several styled runs.
+nonisolated enum SoftBreakAttribute: AttributedStringKey {
+  typealias Value = Bool
+  static let name = "omnigent.softBreak"
+}
+
+extension AttributedString {
+  nonisolated var keepingSoftBreaks: AttributedString {
+    guard runs.contains(where: { $0[SoftBreakAttribute.self] == true }) else { return self }
+    var result = AttributedString()
+    for run in runs {
+      result.append(
+        run[SoftBreakAttribute.self] == true
+          ? AttributedString("\n") : AttributedString(self[run.range]))
+    }
+    return result
+  }
+}
+
+nonisolated struct BoundedCache<Key: Hashable, Value> {
+  private let limit: Int
+  private var entries: [Key: Value] = [:]
+  private var order: [Key] = []
+  private var head = 0
+
+  init(limit: Int) { self.limit = max(limit, 1) }
+  var count: Int { entries.count }
+  var capacity: Int { limit }
+  func cached(_ key: Key) -> Value? { entries[key] }
+
+  mutating func renew(_ key: Key) -> Value? {
+    guard let value = entries[key] else { return nil }
+    if order.last != key, let index = order[head...].firstIndex(of: key) {
+      order.append(order.remove(at: index))
+    }
+    return value
+  }
+
+  mutating func value(for key: Key, make: () -> Value) -> Value {
+    if let cached = entries[key] { return cached }
+    let value = make()
+    store(value, for: key)
+    return value
+  }
+
+  mutating func removeAll(where isRemoved: (Key, Value) -> Bool) {
+    entries = entries.filter { !isRemoved($0.key, $0.value) }
+    order = order[head...].filter { entries[$0] != nil }
+    head = 0
+  }
+
+  mutating func store(_ value: Value, for key: Key) {
+    guard entries[key] == nil else { return }
+    entries[key] = value
+    order.append(key)
+    if order.count - head > limit {
+      entries[order[head]] = nil
+      head += 1
+      if head >= limit {
+        order.removeFirst(head)
+        head = 0
+      }
+    }
+  }
+}
+
+nonisolated extension BoundedCache: Sendable where Key: Sendable, Value: Sendable {}
+
+@MainActor
+final class MarkdownRenderMemo {
+  private var text: String?
+  private var blocks: [MarkdownBlock] = []
+  private var stream = MarkdownStream(convert: MarkdownParser.blocks)
+  private var citedText: String?
+  private var cited: [CitedPath] = []
+
+  func blocks(for text: String, isStreaming: Bool) -> [MarkdownBlock] {
+    if text == self.text { return blocks }
+    blocks =
+      isStreaming
+      ? MarkdownVideoLink.appendingRow(
+        to: stream.elements(for: MarkdownMath.delimited(text)), source: text)
+      : MarkdownCache.shared.blocks(for: text)
+    self.text = text
+    return blocks
+  }
+
+  func citedPaths(for text: String) -> [CitedPath] {
+    if citedText != text {
+      cited = MarkdownBlock.citedPaths(in: blocks)
+      citedText = text
+    }
+    return cited
+  }
+}
+
+nonisolated struct MarkdownStream<Element> {
+  typealias Convert = (_ blocks: [any Markup], _ source: Substring, _ base: Int) -> [Element]
+
+  private let convert: Convert
+  private var closedSource = ""
+  private var closed: [Element] = []
+  private var scannedSource = ""
+  private var hasDefinitions = false
+
+  init(convert: @escaping Convert) { self.convert = convert }
+  var closedLength: Int { closedSource.utf8.count }
+  var closedCount: Int { closed.count }
+
+  mutating func elements(for text: String) -> [Element] {
+    if !text.utf8.starts(with: closedSource.utf8) { reset() }
+    if !text.utf8.starts(with: scannedSource.utf8) {
+      scannedSource = ""
+      hasDefinitions = false
+    }
+    scanForDefinitions(text)
+    if hasDefinitions { return convert(Self.topLevelBlocks(text), text[...], 0) }
+    let utf8 = text.utf8
+    let base = closedLength
+    let tail = text[utf8.index(utf8.startIndex, offsetBy: base)...]
+    let blocks = Self.topLevelBlocks(String(tail))
+    guard let last = blocks.last else { return closed }
+    var open = blocks
+    var split = blocks.count - 1
+    var start = Self.lineStart(of: last, in: tail)
+    if let lineStart = start, !Self.hasNewline(in: tail, after: lineStart) {
+      split -= 1
+      start = split > 0 ? Self.lineStart(of: blocks[split], in: tail) : nil
+    }
+    if split > 0, let start {
+      let end = tail.utf8.index(tail.startIndex, offsetBy: start)
+      closed += convert(Array(blocks[..<split]), tail[..<end], base)
+      closedSource = String(text[..<end])
+      open = Array(blocks[split...])
+    }
+    return closed + convert(open, tail, base)
+  }
+
+  private mutating func reset() {
+    closedSource = ""
+    closed = []
+    scannedSource = ""
+    hasDefinitions = false
+  }
+
+  private mutating func scanForDefinitions(_ text: String) {
+    guard !hasDefinitions else { return }
+    let utf8 = text.utf8
+    var previous: UInt8 = 0
+    var index = utf8.index(utf8.startIndex, offsetBy: max(scannedSource.utf8.count - 1, 0))
+    while index < utf8.endIndex {
+      let byte = utf8[index]
+      if previous == UInt8(ascii: "]"), byte == UInt8(ascii: ":") {
+        hasDefinitions = true
+        return
+      }
+      previous = byte
+      utf8.formIndex(after: &index)
+    }
+    scannedSource = text
+  }
+
+  static func topLevelBlocks(_ text: String) -> [any Markup] {
+    Array(Document(parsing: text, options: [.disableSmartOpts]).children)
+  }
+
+  private static func hasNewline(in source: Substring, after offset: Int) -> Bool {
+    source.utf8.dropFirst(offset).contains(UInt8(ascii: "\n"))
+  }
+
+  private static func lineStart(of block: any Markup, in source: Substring) -> Int? {
+    guard let line = block.range?.lowerBound.line, line > 1 else { return nil }
+    var remaining = line - 1
+    var offset = 0
+    for byte in source.utf8 {
+      offset += 1
+      if byte == UInt8(ascii: "\n") {
+        remaining -= 1
+        if remaining == 0 { return offset }
+      }
+    }
+    return nil
+  }
+}
+
 nonisolated struct MarkdownVideoLink: AttributedStringKey, Hashable, Sendable {
   typealias Value = Self
   static let name = "omnigent.markdownVideoLink"
@@ -560,24 +472,22 @@ nonisolated struct MarkdownVideoLink: AttributedStringKey, Hashable, Sendable {
     self.title = title
   }
 
-  /// Adds one row after all the message's blocks, including already-closed streaming blocks.
   static func appendingRow(to blocks: [MarkdownBlock], source: String) -> [MarkdownBlock] {
     let bytes = source.utf8
-    guard bytes.contains(UInt8(ascii: "]")) || bytes.contains(UInt8(ascii: ":"))
-    else { return blocks }
+    guard bytes.contains(UInt8(ascii: "]")) || bytes.contains(UInt8(ascii: ":")) else {
+      return blocks
+    }
     var videos: [Self] = []
     var seen: Set<MarkdownVideoSource> = []
-    func collect(_ text: AttributedString) {
+    MarkdownBlock.visitInlineText(in: blocks) { text in
       for (link, _) in text.runs[Self.self] {
         if let link, seen.insert(link.source).inserted { videos.append(link) }
       }
     }
-    MarkdownBlock.visitInlineText(in: blocks, collect)
     guard !videos.isEmpty, allowsPreviews(source) else { return blocks }
     return blocks + [.videos(videos)]
   }
 
-  /// The web's Markdown length and unbroken-token limits, measured in UTF-16 code units.
   private static func allowsPreviews(_ source: String) -> Bool {
     var length = 0
     var unbroken = 0
@@ -591,10 +501,9 @@ nonisolated struct MarkdownVideoLink: AttributedStringKey, Hashable, Sendable {
 }
 
 nonisolated extension Array where Element == MarkdownBlock {
-  /// The block a stream is writing. A preview row follows it even as that block grows.
   var lastSourceIndex: Int? {
-    lastIndex { block in
-      if case .videos = block { return false }
+    lastIndex {
+      if case .videos = $0 { return false }
       return true
     }
   }

@@ -1,11 +1,7 @@
 //! What a newly connected host brings with it (the web's `ImportContextModal`).
-//!
-//! Desktop onboarding shows it once it connects a host (`import_review`): for Claude Code, Codex
-//! and Cursor, the credential the host has and the MCP servers, skills and plugins it carries
-//! over.
 
 use super::harness_inventory::InventoryRead;
-use super::requests::validate_identifier;
+use super::requests::{invalid_input, malformed_detail, validate_identifier};
 use super::{ClientCore, SessionError};
 use crate::harness_setup::{HarnessAvailability, SetupHost};
 use crate::http::HttpTransport;
@@ -25,8 +21,7 @@ pub struct ImportReviewHarness {
     pub harness: String,
     /// What the review calls it ("Claude Code").
     pub label: String,
-    /// Where its credential comes from ("Signed in", "Databricks Unity Gateway"); `None`
-    /// without one.
+    /// Where its credential comes from ("Signed in", "Databricks Unity Gateway"); `None` without one.
     pub credential: Option<String>,
     /// Its MCP servers' names.
     pub mcp_servers: Vec<String>,
@@ -59,63 +54,40 @@ fn notice(read: InventoryRead, what: &str) -> Option<String> {
 }
 
 impl<T: HttpTransport> ClientCore<T> {
-    /// The review of `host_id`'s harnesses. A harness the host lacks is left out, and so is one
-    /// with neither a credential nor anything to carry over.
+    /// The review of `host_id`'s harnesses.
     ///
     /// # Errors
-    ///
-    /// `InvalidIdentifier` before any request; the host list's read errors;
-    /// [`SessionError::InvalidInput`] for a host the server doesn't list.
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
+    /// `InvalidIdentifier` before any request; the host list's read errors; [`SessionError::InvalidInput`] for a host the server doesn't list.
     pub async fn import_review(&self, host_id: &str) -> Result<ImportReview, SessionError> {
-        let result = self.read_import_review(host_id).await;
-        self.dispatch();
-        result
-    }
-
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
-    async fn read_import_review(&self, host_id: &str) -> Result<ImportReview, SessionError> {
-        validate_identifier(host_id)?;
-        let host = self
-            .host_rows()
-            .await?
-            .iter()
-            .map(SetupHost::from_value)
-            .collect::<Result<Vec<_>, String>>()
-            .map_err(|detail| SessionError::MalformedResponse { detail })?
-            .into_iter()
-            .find(|host| host.host_id == host_id)
-            .ok_or_else(|| SessionError::InvalidInput {
-                reason: "The server doesn't list this machine.".into(),
-            })?;
-        let mut review = ImportReview {
-            host_name: host.name.clone(),
-            online: host.status == "online",
-            harnesses: Vec::new(),
-        };
-        if !review.online {
-            return Ok(review);
-        }
-        for (harness, label) in REVIEW_HARNESSES {
-            if let Some(entry) = self.review_harness(&host, harness, label).await? {
-                review.harnesses.push(entry);
+        dispatched!(self, {
+            validate_identifier(host_id)?;
+            let host = self
+                .host_rows()
+                .await?
+                .iter()
+                .map(SetupHost::from_value)
+                .collect::<Result<Vec<_>, String>>()
+                .map_err(malformed_detail)?
+                .into_iter()
+                .find(|host| host.host_id == host_id)
+                .ok_or_else(|| invalid_input("The server doesn't list this machine."))?;
+            let mut review = ImportReview {
+                host_name: host.name.clone(),
+                online: host.status == "online",
+                harnesses: Vec::new(),
+            };
+            if !review.online {
+                return Ok(review);
             }
-        }
-        Ok(review)
+            for (harness, label) in REVIEW_HARNESSES {
+                if let Some(entry) = self.review_harness(&host, harness, label).await? {
+                    review.harnesses.push(entry);
+                }
+            }
+            Ok(review)
+        })
     }
 
-    /// One harness's part of `host`'s review; `None` when it isn't installed, or has neither a
-    /// credential nor anything to carry over.
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     async fn review_harness(
         &self,
         host: &SetupHost,

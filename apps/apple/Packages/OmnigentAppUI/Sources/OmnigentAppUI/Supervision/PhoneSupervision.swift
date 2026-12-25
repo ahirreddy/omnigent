@@ -20,7 +20,6 @@
     static let backgroundGrace: Duration = .seconds(25)
     static let refreshInterval: TimeInterval = 15 * 60
     static let ledgerKey = "omnigent.supervision.ledger"
-
     /// Which kinds notify.
     public let preferences: SupervisionPreferences
     /// The notification permission, as last read.
@@ -31,23 +30,19 @@
     public var pendingOpen: SupervisionPayload?
     /// The server the app last used, for a poll with no scene.
     @ObservationIgnored public var lastServerURL: () -> String? = { nil }
-
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let connections: SupervisionConnections
     @ObservationIgnored private var ledger: SupervisionLedger
     @ObservationIgnored private var headless: [String: ServerSession] = [:]
     @ObservationIgnored private let logger = Logger(
       subsystem: "ai.omnigent.ios", category: "supervision")
-
     /// Creates the coordinator.
     public init(defaults: UserDefaults = .standard, connections: SupervisionConnections = .shared) {
-      self.defaults = defaults
-      self.connections = connections
+      (self.defaults, self.connections) = (defaults, connections)
       preferences = SupervisionPreferences(defaults: defaults)
       ledger = SupervisionLedger(entries: defaults.stringArray(forKey: Self.ledgerKey) ?? [])
       super.init()
     }
-
     /// Becomes the notification delegate, registers the categories and the refresh task.
     public func install() {
       let center = UNUserNotificationCenter.current()
@@ -55,31 +50,24 @@
       center.setNotificationCategories(SupervisionNotificationCategories.all)
       let registered = BGTaskScheduler.shared.register(
         forTaskWithIdentifier: Self.refreshTaskIdentifier, using: .main
-      ) { [weak self] task in
-        MainActor.assumeIsolated { self?.run(task) }
-      }
-      if !registered {
-        report("The background refresh task is not permitted by Info.plist.")
-      }
+      ) { [weak self] task in MainActor.assumeIsolated { self?.run(task) } }
+      if !registered { report("The background refresh task is not permitted by Info.plist.") }
       Task { await refreshAuthorization() }
     }
-
     /// Re-reads the permission.
     public func refreshAuthorization() async {
       // The completion form: only the Sendable status crosses back to the main actor.
       authorization = await withCheckedContinuation { continuation in
-        UNUserNotificationCenter.current().getNotificationSettings { settings in
-          continuation.resume(returning: settings.authorizationStatus)
+        UNUserNotificationCenter.current().getNotificationSettings {
+          continuation.resume(returning: $0.authorizationStatus)
         }
       }
       logger.notice("Notification permission: \(self.authorization.rawValue, privacy: .public)")
     }
-
     /// A scene signed in.
     public func didSignIn(_ connection: ConnectionStore) async {
       connections.register(connection)
       logger.notice("Supervising a signed-in connection")
-      // The system prompts only while undecided; afterwards this returns the decision.
       #if DEBUG
         // Screenshot runs launched with -OmnigentNoNotificationPrompt YES keep the screen clear.
         let asks = !UserDefaults.standard.bool(forKey: "OmnigentNoNotificationPrompt")
@@ -89,7 +77,6 @@
       if asks { await requestAuthorization() }
       connection.notifications?.setAllowed(isAllowed)
     }
-
     /// Asks for alert, sound and badge permission.
     public func requestAuthorization() async {
       do {
@@ -101,14 +88,10 @@
       }
       await refreshAuthorization()
     }
-
     /// Whether notifications may be shown.
     public var isAllowed: Bool {
       authorization == .authorized || authorization == .provisional || authorization == .ephemeral
     }
-
-    // MARK: - Delivery
-
     /// Posts what the core decided to notify for `connection`.
     public func deliverPending(from connection: ConnectionStore) async {
       guard let notifications = connection.notifications, isAllowed,
@@ -129,7 +112,6 @@
         }
       }
     }
-
     /// Notifies every request the connection's sessions wait on and that was not notified yet.
     public func sweep(_ connection: ConnectionStore) async {
       guard isAllowed else { return }
@@ -143,7 +125,6 @@
       await notifyDecisions(
         in: sessions.filter { seen.insert($0).inserted }, connection: connection)
     }
-
     private func notifyDecisions(in sessionIDs: [String], connection: ConnectionStore) async {
       for sessionID in sessionIDs {
         do {
@@ -160,22 +141,20 @@
       }
       defaults.set(ledger.entries, forKey: Self.ledgerKey)
     }
-
     @discardableResult
     private func post(_ content: SupervisionContent) async -> Bool {
-      let notification = UNMutableNotificationContent()
-      notification.title = content.title
-      notification.body = content.body
-      notification.threadIdentifier = content.threadIdentifier
-      notification.categoryIdentifier = content.category.rawValue
-      notification.userInfo = content.payload.userInfo
-      notification.targetContentIdentifier = content.payload.openSessionID
-      notification.sound = .default
-      notification.interruptionLevel = .active
+      let note = UNMutableNotificationContent()
+      (note.title, note.body) = (content.title, content.body)
+      (note.threadIdentifier, note.categoryIdentifier) = (
+        content.threadIdentifier, content.category.rawValue
+      )
+      (note.userInfo, note.targetContentIdentifier) = (
+        content.payload.userInfo, content.payload.openSessionID
+      )
+      (note.sound, note.interruptionLevel) = (.default, .active)
       do {
         try await UNUserNotificationCenter.current().add(
-          UNNotificationRequest(identifier: content.identifier, content: notification, trigger: nil)
-        )
+          UNNotificationRequest(identifier: content.identifier, content: note, trigger: nil))
         logger.notice("Posted a \(content.category.rawValue, privacy: .public) notification")
         return true
       } catch {
@@ -183,16 +162,12 @@
         return false
       }
     }
-
     /// Mirrors the attention badge on the app icon.
     public func setBadge(_ count: Int) async {
       do { try await UNUserNotificationCenter.current().setBadgeCount(count) } catch {
         report("The app badge could not be set: \(error.localizedDescription)")
       }
     }
-
-    // MARK: - Background
-
     /// The scene went to the background.
     public func didEnterBackground(_ connection: ConnectionStore) {
       scheduleRefresh()
@@ -210,7 +185,6 @@
         application.endBackgroundTask(taskID)
       }
     }
-
     /// Asks for the next background poll.
     public func scheduleRefresh() {
       let request = BGAppRefreshTaskRequest(identifier: Self.refreshTaskIdentifier)
@@ -219,14 +193,12 @@
         report("The background refresh could not be scheduled: \(error.localizedDescription)")
       }
     }
-
     private func run(_ task: BGTask) {
       scheduleRefresh()
       let work = Task { [weak self] in await self?.poll() ?? false }
       task.expirationHandler = { work.cancel() }
       Task { task.setTaskCompleted(success: await work.value) }
     }
-
     func poll() async -> Bool {
       guard let server = lastServerURL(), let connection = await connection(for: server) else {
         return false
@@ -239,9 +211,6 @@
       await sweep(connection)
       return true
     }
-
-    // MARK: - Actions
-
     func connection(for serverURL: String) async -> ConnectionStore? {
       if let connection = connections.connection(for: serverURL) { return connection }
       let key = SupervisionConnections.key(serverURL)
@@ -255,7 +224,6 @@
       }
       return session.connection
     }
-
     func perform(_ action: SupervisionAction, text: String?, payload: SupervisionPayload) async {
       guard let connection = await connection(for: payload.serverURL) else {
         await post(.failure(.notConnected, payload: payload, sessionTitle: nil))
@@ -273,7 +241,6 @@
         await post(.failure(error, payload: payload, sessionTitle: title))
       }
     }
-
     func handle(
       identifier: String, text: String?, payload read: Result<SupervisionPayload, SupervisionError>
     ) async {
@@ -289,7 +256,6 @@
       guard let action = SupervisionAction(rawValue: identifier) else { return }
       await perform(action, text: text, payload: payload)
     }
-
     func report(_ message: String) {
       lastError = message
       logger.error("\(message, privacy: .public)")
@@ -302,10 +268,7 @@
       _ center: UNUserNotificationCenter, willPresent notification: UNNotification,
       withCompletionHandler completionHandler:
         @escaping (UNNotificationPresentationOptions) -> Void
-    ) {
-      completionHandler([.banner, .list, .sound])
-    }
-
+    ) { completionHandler([.banner, .list, .sound]) }
     /// Opens the session on a tap, or runs Approve, Deny or Reply.
     nonisolated public func userNotificationCenter(
       _ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
@@ -323,30 +286,22 @@
     }
   }
 
-  // MARK: - Scene
-
   extension NativeViewContext {
     private enum PhonePairing: NativeContextKey {
       static let defaultValue: (@MainActor () -> PhonePairingActions?)? = nil
     }
-
     fileprivate var pairingSource: (@MainActor () -> PhonePairingActions?)? {
       get { self[PhonePairing.self] }
       set { self[PhonePairing.self] = newValue }
     }
-
     /// Reads the current paired Macs, so a disconnect or forgotten route updates open settings.
     public var phonePairingActions: PhonePairingActions? { pairingSource?() }
-
     /// The scene's sign-in and pairing options, including its current sheet's dismissal action.
     public var phoneAuthOptions: AuthViewOptions {
       var options = AuthViewOptions()
-      options.phonePairingActions = phonePairingActions
-      options.locale = locale
+      (options.phonePairingActions, options.locale) = (phonePairingActions, locale)
+      (options.isEnabled, options.dismiss, options.openURL) = (isEnabled, dismiss, openURL)
       options.direction = isRightToLeft ? .rightToLeft : .leftToRight
-      options.isEnabled = isEnabled
-      options.dismiss = dismiss
-      options.openURL = openURL
       return options
     }
   }
@@ -367,24 +322,19 @@
     private var reconnect: NativeView?
     private let workspace = NativeValue.local(true)
     private static let workspaceKey = "omnigent.phone.prefersPairedWorkspace"
-
     /// Connects the scene’s sidebar selection and pairing handler to phone supervision.
     public init(
       supervision: PhoneSupervision, selection: NativeValue<SidebarDestination?>,
       onPair: @escaping @MainActor (PhoneRelayLink) -> Void
     ) {
-      self.supervision = supervision
-      self.selection = selection
-      self.onPair = onPair
+      (self.supervision, self.selection, self.onPair) = (supervision, selection, onPair)
       settings = PhoneSettingsHost(supervision: supervision, connection: nil, selection: selection)
       preferences.watch(.standard) { [weak self] in self?.refreshPreference() }
       refreshPreference()
     }
-
     private var connection: ConnectionStore? {
       session.flatMap { $0.isSignedIn ? $0.connection : nil }
     }
-
     /// Publishes settings and pairing commands.
     public func update(_ context: inout NativeViewContext, session: ServerSession?) -> UIView? {
       self.session = session
@@ -410,7 +360,6 @@
       if reconnect == nil { reconnect = reconnectPrompt() }
       return reconnect
     }
-
     private struct Notifications: Equatable {
       let connection: ObjectIdentifier?
       let allowed: Bool
@@ -418,7 +367,6 @@
       let pending: Int
       let tapped: SupervisionPayload?
     }
-
     private func observeNotifications() {
       changes.bind { [session, supervision] in
         let store = session.flatMap { $0.isSignedIn ? $0.connection : nil }
@@ -426,11 +374,10 @@
           connection: store.map(ObjectIdentifier.init), allowed: supervision.isAllowed,
           badge: store?.notifications?.badgeCount ?? 0,
           pending: store?.notifications?.pending.count ?? 0, tapped: supervision.pendingOpen)
-      } update: { [weak self] current in
-        self?.notice(current)
+      } update: { [weak self] in
+        self?.notice($0)
       }
     }
-
     private func notice(_ current: Notifications) {
       let previous = last
       last = current
@@ -450,18 +397,15 @@
       }
       if changed || previous?.tapped != current.tapped { open() }
     }
-
     /// Schedules the scene's background check and gives active streams their grace period.
     public func didEnterBackground() {
       if let connection { supervision.didEnterBackground(connection) }
     }
-
     /// Rechecks permission after the user may have changed it in Settings.
     public func didBecomeActive() {
       if connection != nil { Task { [supervision] in await supervision.refreshAuthorization() } }
       if let pendingPairing { openPairingCode(pendingPairing) }
     }
-
     private func open() {
       guard let payload = supervision.pendingOpen, let connection, let session,
         let server = connection.supervisedServerURL,
@@ -474,17 +418,14 @@
         selection.value = destination
       }
     }
-
     private func refreshPreference() {
       let preferred = UserDefaults.standard.object(forKey: Self.workspaceKey) as? Bool ?? true
       if workspace.value != preferred { workspace.value = preferred }
     }
-
     private func choosePairedWorkspace(_ preferred: Bool) {
       workspace.value = preferred
       UserDefaults.standard.set(preferred, forKey: Self.workspaceKey)
     }
-
     private func reconnectPrompt() -> NativeView {
       let column = NativeStack(spacing: 14, insets: .init(24), alignment: .center)
       column.appendSpace()
@@ -503,7 +444,6 @@
       column.appendSpace()
       return column
     }
-
     private func scan() {
       context.presentSheet("Scan Pairing Code", showsDone: false) { [weak self] sheet in
         PairingScannerSheet(validator: .app) { [weak self] server in
@@ -512,7 +452,6 @@
         }.makeView(options: sheet.phoneAuthOptions)
       }
     }
-
     /// Validates a Camera link and waits for explicit confirmation before connecting.
     public func openPairingCode(_ url: URL) {
       let confirmation: PairingConfirmation
@@ -539,7 +478,6 @@
       }
       pendingPairing = sheet == nil ? url : nil
     }
-
     private func showPairingError(_ message: String, url: URL) {
       pendingPairing = context.acknowledge("Pairing code", message: message) ? nil : url
     }
@@ -547,7 +485,6 @@
 
   struct PhoneNotificationSettingsView {
     let supervision: PhoneSupervision
-
     func makeView(in context: NativeViewContext) -> NativeView {
       let form = NativeStack(spacing: 18, insets: .init(16))
       form.append(ObservedContent { permissionSection(in: context) })
@@ -577,16 +514,16 @@
       }
       return NativeScrollPane(content: form).named("notification-settings")
     }
-
     private func permissionSection(in context: NativeViewContext) -> NativeView {
       let section = context.formSection(
         "Permission", views: [contentLabel(permission, font: context.font(.body))])
       switch supervision.authorization {
       case .notDetermined:
         section.append(
-          ContentAction("Allow Notifications", in: context) {
-            Task { await supervision.requestAuthorization() }
-          }.named("notifications.allow"))
+          ContentAction(
+            "Allow Notifications", in: context,
+            action: asyncAction(supervision.requestAuthorization)
+          ).named("notifications.allow"))
       case .denied:
         section.append(
           ContentAction("Open Settings", in: context) {
@@ -598,7 +535,6 @@
       }
       return section
     }
-
     private func toggle(
       _ title: String, _ kind: SupervisionKind, in context: NativeViewContext
     ) -> NativeView {
@@ -609,7 +545,6 @@
           set: { supervision.preferences.set(kind, enabled: $0) }),
         identifier: "notifications.\(kind.rawValue)", in: context)
     }
-
     private var permission: String {
       switch supervision.authorization {
       case .notDetermined: "Not requested"
@@ -621,8 +556,6 @@
       }
     }
   }
-
-  // MARK: - Relay Pairing
 
   /// A confirmed camera scan. The identity changes even when the same code is scanned again.
   public struct ConfirmedPhonePairing: Identifiable, Sendable {
@@ -640,7 +573,7 @@
     private let routes: PhoneRelayRoutes
     private let sessions = NSHashTable<ServerSession>.weakObjects()
     private var confirmed: [String: ConfirmedPhonePairing] = [:]
-
+    private var servers: [PairedPhoneServer] = []
     /// A pairing available to other scenes of this app until the phone disconnects.
     public func pairing(for url: URL) -> ConfirmedPhonePairing? {
       guard let origin = PhoneRelayLink.origin(for: url), let pairing = confirmed[origin],
@@ -648,16 +581,11 @@
       else { return nil }
       return pairing
     }
-
-    private var servers: [PairedPhoneServer] = []
-
     init(routes: PhoneRelayRoutes = .shared) {
       self.routes = routes
       refresh()
     }
-
     var needsScan: Bool { servers.contains { $0.needsScan } }
-
     func actions(
       for session: ServerSession?,
       openWorkspace: @escaping @MainActor @Sendable (PhoneRelayLink) -> Void
@@ -669,11 +597,9 @@
           if text.hasPrefix(PhoneRelayLink.qrPrefix) { throw PairingError.oldMac }
           guard text.hasPrefix(PhoneRelayLink.workspacePrefix) else { return nil }
           let link: PhoneRelayLink
-          do {
-            link = try PhoneRelayLink(scanned: text)
-          } catch PhoneRelayLink.LinkError.unsupportedServer {
-            throw ServerURLRejection.unsupportedForMacSharing
-          }
+          do { link = try PhoneRelayLink(scanned: text) } catch PhoneRelayLink.LinkError
+            .unsupportedServer
+          { throw ServerURLRejection.unsupportedForMacSharing }
           guard let origin = PhoneRelayLink.origin(for: link.serverURL),
             case .valid(let server) = ServerURLValidator.app.check(link.serverURL.absoluteString),
             let normalized = URL(string: server), PhoneRelayLink.origin(for: normalized) == origin
@@ -694,7 +620,6 @@
           refresh()
         })
     }
-
     func disconnectPairedSession(_ connection: ConnectionStore) -> Bool {
       guard let scene = sessions.allObjects.first(where: { $0.connection === connection }),
         let disconnect = scene.signIn.pairedDisconnect
@@ -702,7 +627,6 @@
       disconnect()
       return true
     }
-
     /// Ends sharing for every window using this origin.
     public func disconnect(_ origin: String) {
       guard let url = URL(string: origin) else { return }
@@ -721,14 +645,12 @@
       }
       refresh()
     }
-
     private enum PairingError: LocalizedError {
       case oldMac
       var errorDescription: String? {
         "Update Omnigent on the Mac and start sharing its signed-in workspace."
       }
     }
-
     private func refresh() {
       servers = routes.pairedServerURLs.map { url in
         PairedPhoneServer(
@@ -736,8 +658,6 @@
       }
     }
   }
-
-  // MARK: - Paired Session
 
   extension ServerSession {
     /// Creates the ordinary app session with each transport bound to this camera confirmation.

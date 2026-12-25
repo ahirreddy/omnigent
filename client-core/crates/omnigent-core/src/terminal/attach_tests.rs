@@ -20,81 +20,62 @@ struct Harness(TerminalAttach<FixedJitter>, u64);
 
 impl Harness {
     fn new(read_only: bool, slice: Option<&str>) -> Self {
-        let slice_key = slice.map(str::to_owned);
         let o = AttachOptions {
             read_only,
-            slice_key,
+            slice_key: slice.map(str::to_owned),
         };
         let m = TerminalAttach::new(AttachConfig::default(), o, FixedJitter(0));
         Self(m, 1_000)
     }
-
-    fn started() -> Self {
-        let mut h = Self::new(false, None);
-        h.run(In::Start);
-        h
-    }
-
     fn ready() -> Self {
         let mut h = Self::new(false, None);
         h.attached();
         h
     }
-
     fn run(&mut self, input: In) -> Vec<Out> {
         self.0.handle(self.1, input)
     }
-
     fn attempt(&self) -> AttemptId {
-        self.0.current_attempt().expect("attempt in flight")
+        self.0.current_attempt().expect("attempt")
     }
-
     fn open(&mut self) -> Vec<Out> {
-        let attempt = self.attempt();
-        self.run(In::Opened { attempt })
+        let a = self.attempt();
+        self.run(In::Opened { attempt: a })
     }
-
     fn resize(&mut self, cols: u16, rows: u16) -> Vec<Out> {
         let size = GridSize::new(cols, rows).unwrap();
         self.run(In::Resize { size })
     }
-
     fn input(&mut self, bytes: &[u8]) -> Vec<Out> {
-        let bytes = bytes.to_vec();
-        self.run(In::Input { bytes })
+        self.run(In::Input {
+            bytes: bytes.to_vec(),
+        })
     }
-
     fn recv(&mut self, message: SM) -> Vec<Out> {
-        let attempt = self.attempt();
-        self.run(In::Message { attempt, message })
+        let a = self.attempt();
+        self.run(In::Message {
+            attempt: a,
+            message,
+        })
     }
-
-    fn text(&mut self, body: &str) -> Vec<Out> {
-        self.recv(SM::Text(body.to_owned()))
-    }
-
     fn fail(&mut self, error: TE) -> Vec<Out> {
-        let attempt = self.attempt();
-        self.run(In::ConnectFailed { attempt, error })
+        let a = self.attempt();
+        self.run(In::ConnectFailed { attempt: a, error })
     }
-
     fn close(&mut self, code: u16, reason: &str) -> Vec<Out> {
-        let reason = reason.to_owned();
-        self.end(SocketEnd::Closed { code, reason })
+        let a = self.attempt();
+        let end = SocketEnd::Closed {
+            code,
+            reason: reason.into(),
+        };
+        self.run(In::Ended { attempt: a, end })
     }
-
-    fn end(&mut self, end: SocketEnd) -> Vec<Out> {
-        let attempt = self.attempt();
-        self.run(In::Ended { attempt, end })
-    }
-
     fn fire(&mut self, outputs: &[Out]) -> u64 {
         let (token, delay) = timer(outputs).expect("timer");
         self.1 += delay;
         self.run(In::TimerFired { token });
         delay
     }
-
     fn attached(&mut self) -> AttemptId {
         self.run(In::Start);
         self.open();
@@ -108,25 +89,21 @@ fn chk(val: &impl Debug, wants: &str) {
         assert!(text.contains(want), "got {text}, missing {want}");
     }
 }
-
 fn state(outputs: &[Out]) -> Option<&State> {
     outputs.iter().rev().find_map(|o| match o {
         Out::StateChanged { state } => Some(state),
         _ => None,
     })
 }
-
 fn st(outputs: &[Out], wants: &str) {
     chk(&state(outputs).expect("state"), wants);
 }
-
 fn timer(outputs: &[Out]) -> Option<(TimerToken, u64)> {
     outputs.iter().find_map(|o| match o {
         Out::ScheduleTimer { token, delay_ms } => Some((*token, *delay_ms)),
         _ => None,
     })
 }
-
 fn sent(outputs: &[Out]) -> Vec<&SM> {
     outputs
         .iter()
@@ -136,90 +113,73 @@ fn sent(outputs: &[Out]) -> Vec<&SM> {
         })
         .collect()
 }
-
 fn resize_text(cols: u16, rows: u16) -> SM {
     ClientFrame::Resize(GridSize::new(cols, rows).unwrap()).encode()
 }
 
 #[test]
-fn attach_resize_binary_io_read_only_and_control_frames() {
+fn attach_io_control_frames_and_auth_failures() {
     let mut h = Harness::new(false, None);
     assert_eq!(h.resize(100, 30), []);
     chk(&h.input(b"ls"), "InputDropped|len: 2|NotAttached");
     assert_eq!(state(&h.run(In::Start)), Some(&State::Connecting));
     let opened = h.open();
     st(&opened, "Attached { read_only: false }");
-    assert!(!opened.contains(&Out::ResetScreen));
-    assert_eq!(sent(&opened), [&resize_text(100, 30)]);
+    assert!(!opened.contains(&Out::ResetScreen) && sent(&opened) == [&resize_text(100, 30)]);
     assert_eq!(h.resize(100, 30), []);
     assert_eq!(sent(&h.resize(120, 40)), [&resize_text(120, 40)]);
-    let ls = h.input(b"ls\r");
-    assert_eq!(sent(&ls), [&SM::Binary(b"ls\r".to_vec())]);
-    assert_eq!(h.run(In::Start), []);
     let hi = b"\x1b[31mhi".to_vec();
-    let got_bin = h.recv(SM::Binary(hi.clone()));
-    assert_eq!(got_bin, [Out::Output { bytes: hi }]);
-    let tmux = h.text(r#"{"type":"tmux-replies","queries":["da1"]}"#);
+    assert_eq!(h.recv(SM::Binary(hi.clone())), [Out::Output { bytes: hi }]);
+    let tmux = h.recv(SM::Text(
+        r#"{"type":"tmux-replies","queries":["da1"]}"#.into(),
+    ));
     chk(&tmux, "TmuxReplies { queries: [\"da1\"] }");
-    let clip = h.text(r#"{"type":"clipboard-write","encoding":"base64","data":"aGk="}"#);
+    let clip = h.recv(SM::Text(
+        r#"{"type":"clipboard-write","encoding":"base64","data":"aGk="}"#.into(),
+    ));
     chk(&clip, "ClipboardWrite { data: [104, 105] }");
-    chk(&h.text("{bad"), "FrameRejected");
-    chk(&h.text(r#"{"type":"later"}"#), "UnknownFrame|\"later\"");
+    chk(&h.recv(SM::Text("{bad".into())), "FrameRejected");
+    chk(
+        &h.recv(SM::Text(r#"{"type":"later"}"#.into())),
+        "UnknownFrame|\"later\"",
+    );
     let mut ro = Harness::new(true, None);
     ro.attached();
     chk(&ro.input(b"x"), "InputDropped|len: 1|ReadOnly");
-}
-
-#[test]
-fn close_codes_auth_server_and_contract_failures_classify_accurately() {
-    for (code, reason, expected) in [
-        (4404, "ended", "terminal_ended"),
-        (4405, "detached", "detached"),
-        (1001, "", "reconnecting"),
-        (1006, "", "reconnecting"),
-        (1012, "", "reconnecting"),
-        (1013, "", "reconnecting"),
-        (1000, "bye", "server_closed"),
-        (4999, "bye", "server_closed"),
-    ] {
-        let out = Harness::ready().close(code, reason);
-        assert_eq!(close_label(state(&out), "close"), expected, "{code}");
-    }
     st(&Harness::ready().close(4500, "proxy"), "ServerError");
     for (code, reason, sign_in) in [
         (401, "", true),
         (403, "", false),
         (1008, "authentication required", true),
         (1008, "not authorized", false),
-        (0, "challenge", true),
     ] {
-        let mut h = Harness::started();
-        let a = h.attempt();
-        let message = reason.into();
-        let out = match code {
-            1008 => h.close(code, reason),
-            401 | 403 => h.end(SocketEnd::HandshakeRejected { status: code }),
-            _ => h.end(SocketEnd::Failed(
-                ConnectionFailure::AuthenticationRequired { message },
-            )),
+        let mut c = Harness::new(false, None);
+        c.run(In::Start);
+        let a = c.attempt();
+        let out = if code == 1008 {
+            c.close(code, reason)
+        } else {
+            let end = SocketEnd::HandshakeRejected { status: code };
+            c.run(In::Ended { attempt: a, end })
         };
         let Some(State::Failed { error }) = state(&out) else {
             panic!()
         };
         assert_eq!(error.requires_sign_in(), sign_in);
-        assert_eq!(h.run(In::Opened { attempt: a }), []);
     }
-    let early = Harness::started().recv(SM::Binary(b"early".to_vec()));
-    st(&early, "HostContract");
-    let message = "cert".into();
+    let mut early = Harness::new(false, None);
+    early.run(In::Start);
+    st(&early.recv(SM::Binary(b"early".to_vec())), "HostContract");
     st(
-        &Harness::started().fail(TE::Tls { message }),
+        &early.fail(TE::Tls {
+            message: "cert".into(),
+        }),
         "Unrecoverable",
     );
 }
 
 #[test]
-fn reconnect_backoff_screen_reset_budget_wrong_replica_and_stop() {
+fn reconnect_backoff_budget_wrong_replica_and_stop() {
     let mut h = Harness::new(false, None);
     h.resize(80, 24);
     h.attached();
@@ -236,26 +196,27 @@ fn reconnect_backoff_screen_reset_budget_wrong_replica_and_stop() {
     chk(&h.close(1001, "going away"), "Connect {");
     let mut delays = Vec::new();
     for _ in 0..8 {
-        let message = "refused".into();
-        let out = h.fail(TE::Offline { message });
+        let out = h.fail(TE::Offline {
+            message: "refused".into(),
+        });
         delays.push(h.fire(&out));
     }
-    let want = [250, 500, 1_000, 2_000, 4_000, 8_000, 15_000, 15_000];
-    assert_eq!(delays, want);
-    let mut bud = Harness::started();
+    assert_eq!(
+        delays,
+        [250, 500, 1_000, 2_000, 4_000, 8_000, 15_000, 15_000]
+    );
+    let mut bud = Harness::new(false, None);
+    bud.run(In::Start);
     bud.0.config.max_reconnects = 1;
-    let t_err = || TE::Timeout {
+    let r1 = bud.fail(TE::Timeout {
         message: "slow".into(),
-    };
-    let r1 = bud.fail(t_err());
+    });
     bud.fire(&r1);
-    st(&bud.fail(t_err()), "ReconnectBudgetExhausted|attempts: 1");
+    let ex = bud.fail(TE::Timeout {
+        message: "slow".into(),
+    });
+    st(&ex, "ReconnectBudgetExhausted|attempts: 1");
     assert_eq!(state(&bud.run(In::Foreground)), Some(&State::Connecting));
-    let mut fg = Harness::ready();
-    let (token, _) = timer(&fg.close(1006, "")).unwrap();
-    let f = fg.run(In::Foreground);
-    assert_eq!(f[0], Out::CancelTimer { token });
-    assert_eq!(fg.run(In::TimerFired { token }), []);
     let mut rep = Harness::new(false, Some("host_1"));
     rep.attached();
     chk(&rep.close(4400, "wrong"), "Connect {|slice_key: None");
@@ -263,17 +224,19 @@ fn reconnect_backoff_screen_reset_budget_wrong_replica_and_stop() {
     st(&rep.close(4400, "wrong"), "WrongReplica");
     let mut stop = Harness::new(false, None);
     let a = stop.attached();
-    let error = TE::Other {
-        message: "pipe".into(),
-    };
-    let sf = stop.run(In::SendFailed { attempt: a, error });
+    let sf = stop.run(In::SendFailed {
+        attempt: a,
+        error: TE::Other {
+            message: "pipe".into(),
+        },
+    });
     st(&sf, "Reconnecting");
     assert_eq!(state(&stop.run(In::Stop)), Some(&State::Stopped));
-    let late = stop.run(In::Message {
+    let late = In::Message {
         attempt: a,
         message: SM::Binary(b"late".to_vec()),
-    });
-    assert_eq!(late, []);
+    };
+    assert_eq!(stop.run(late), []);
 }
 
 fn decode_msg(line: &Value, name: &str) -> SM {

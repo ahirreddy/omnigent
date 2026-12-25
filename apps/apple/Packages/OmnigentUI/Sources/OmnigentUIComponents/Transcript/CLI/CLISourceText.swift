@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import Markdown
 import OmnigentCoreFFI
@@ -10,7 +11,6 @@ import OmnigentWorkspaceUI
   import UIKit
 #endif
 
-/// The role a span of markdown source plays, for Plain rendering's light tinting.
 nonisolated enum SourceTint: UInt8, Hashable, Sendable {
   case none
   case heading
@@ -21,25 +21,16 @@ nonisolated enum SourceTint: UInt8, Hashable, Sendable {
   case fence
 }
 
-/// Finds the spans of markdown source to tint, with the same `swift-markdown` parser the rich
-/// renderer uses, through its source ranges. The text itself is never changed: Plain shows the
-/// agent's output byte for byte.
 nonisolated enum SourceTinting {
   struct Span: Hashable, Sendable {
-    /// UTF-8 offsets into the source.
     var range: Range<Int>
     var tint: SourceTint
-    /// Where a link's source goes, when it may be opened.
     var link: URL?
   }
-
   static func spans(in text: String) -> [Span] {
     guard !text.isEmpty else { return [] }
     return spans(in: MarkdownStream<Span>.topLevelBlocks(text), source: text[...], base: 0)
   }
-
-  /// The spans of top-level blocks parsed from `source`, which starts at UTF-8 offset `base` of
-  /// the whole text (``MarkdownStream``).
   static func spans(in blocks: [any Markup], source: Substring, base: Int) -> [Span] {
     let lineStarts = lineStartOffsets(source)
     let end = base + source.utf8.count
@@ -61,7 +52,6 @@ nonisolated enum SourceTinting {
     blocks.forEach(visit)
     return spans
   }
-
   private static func tint(for markup: any Markup) -> SourceTint? {
     switch markup {
     case is Heading: .heading
@@ -73,7 +63,6 @@ nonisolated enum SourceTinting {
     default: nil
     }
   }
-
   static func lineStartOffsets(_ text: Substring) -> [Int] {
     var starts = [0]
     var offset = 0
@@ -83,9 +72,6 @@ nonisolated enum SourceTinting {
     }
     return starts
   }
-
-  /// The source with each span's color; later (inner) spans win over the ones around them.
-  /// Links, and web addresses written out anywhere in the text, open when clicked.
   static func attributed(
     _ text: String, spans: [Span], palette: CLIPalette, cursor: Bool
   ) -> AttributedString {
@@ -102,7 +88,6 @@ nonisolated enum SourceTinting {
     while start < tints.count {
       var end = start + 1
       while end < tints.count, tints[end] == tints[start], links.isSame(end, start) { end += 1 }
-      // Span edges come from the parser, so they fall on character boundaries.
       let endIndex = utf8.index(startIndex, offsetBy: end - start)
       var piece = AttributedString(String(text[startIndex..<endIndex]))
       if let color = color(tints[start], palette: palette) { piece.foregroundColor = color }
@@ -114,13 +99,11 @@ nonisolated enum SourceTinting {
         piece.underlineStyle = .single
       }
       result.append(piece)
-      start = end
-      startIndex = endIndex
+      (start, startIndex) = (end, endIndex)
     }
     if cursor { result.append(CLICursor.attributed(palette)) }
     return result
   }
-
   private static func color(_ tint: SourceTint, palette: CLIPalette) -> NativeColor? {
     switch tint {
     case .none: nil
@@ -134,14 +117,10 @@ nonisolated enum SourceTinting {
   }
 }
 
-/// Which link each byte of a source belongs to. Text with no link keeps no table.
 nonisolated struct SourceLinks {
   private var urls: [URL] = []
-  /// An index into `urls` per UTF-8 byte, or -1; empty until the first claim.
   private var owners: [Int32] = []
   private let count: Int
-
-  /// The web addresses written out in `text`; a markdown link claimed later wins over them.
   init(_ text: String) {
     let utf8 = text.utf8
     count = utf8.count
@@ -155,43 +134,32 @@ nonisolated struct SourceLinks {
       index = address.range.upperBound
     }
   }
-
   mutating func claim(_ range: Range<Int>, for url: URL) {
     if owners.isEmpty { owners = [Int32](repeating: -1, count: count) }
     urls.append(url)
     for index in range where index < count { owners[index] = Int32(urls.count - 1) }
   }
-
   func url(at index: Int) -> URL? {
     guard !owners.isEmpty, owners[index] >= 0 else { return nil }
     return urls[Int(owners[index])]
   }
-
   func isSame(_ index: Int, _ other: Int) -> Bool {
     owners.isEmpty || owners[index] == owners[other]
   }
 }
 
-/// A bounded cache of tint spans, so scrolling re-parses nothing.
 @MainActor
 final class SourceTintCache {
   static let shared = SourceTintCache(limit: 512)
-
   private var entries: BoundedCache<String, [SourceTinting.Span]>
-
-  init(limit: Int) {
-    entries = BoundedCache(limit: limit)
-  }
-
+  init(limit: Int) { entries = BoundedCache(limit: limit) }
   func spans(for text: String) -> [SourceTinting.Span] {
     entries.value(for: text) { SourceTinting.spans(in: text) }
   }
 }
 
-/// The streaming block cursor.
 nonisolated enum CLICursor {
   static let glyph = "\u{2588}"
-
   static func attributed(_ palette: CLIPalette) -> AttributedString {
     var cursor = AttributedString(glyph)
     cursor.foregroundColor = palette.body.color.applyingOpacity(0.75)
@@ -199,17 +167,13 @@ nonisolated enum CLICursor {
   }
 }
 
-/// Plain output: the text exactly as emitted, monospaced, whitespace kept, lightly tinted.
 struct CLISourceText {
   let text: String
   var isStreaming = false
   var referenceSpans: [SourceTinting.Span] = []
-  /// Tint markdown syntax; off for raw tool output.
   var tintsMarkdown = true
   var color: KeyPath<CLIPalette, SRGB> = \.body
-  /// A sent prompt's leading command, in characters, drawn in the composer's tint.
   var command: Range<Int>?
-
   func makeView(in context: NativeViewContext) -> NativeCLIText {
     let view = NativeCLIText(frame: .zero)
     view.show(self, in: context)
@@ -223,21 +187,14 @@ extension NativeViewContext {
   }
 }
 
-// MARK: - CLIStyledMarkdown
-
-/// Styled output: the shared markdown parse (``MarkdownParser``) drawn the way the Codex CLI
-/// draws it: heading markers kept and colored, accent bold and italic, green inline code, blue
-/// underlined links followed by their URL, `>` down a quote's lines and ruled tables.
 struct CLIStyledMarkdown {
   let text: String
   var isStreaming = false
-
   func makeView(in context: NativeViewContext) -> NativeCLIText {
     let view = NativeCLIText(frame: .zero)
     update(view, in: context)
     return view
   }
-
   func update(_ view: NativeCLIText, in context: NativeViewContext) {
     if isStreaming {
       let blocks = view.markdown.blocks(for: text, isStreaming: true)
@@ -246,7 +203,6 @@ struct CLIStyledMarkdown {
       view.show(.styled(text), in: context)
     }
   }
-
   static func withCursor(_ blocks: [MarkdownBlock]) -> [MarkdownBlock] {
     var result = blocks
     let cursor = AttributedString(CLICursor.glyph)
@@ -262,7 +218,6 @@ struct CLIStyledMarkdown {
   }
 }
 
-/// Inline markdown restyled with CLI colors.
 nonisolated enum CLIInline {
   static func styled(_ text: AttributedString, palette: CLIPalette) -> AttributedString {
     var result = AttributedString()
@@ -284,7 +239,6 @@ nonisolated enum CLIInline {
         result.append(piece)
         let next = index + 1 < runs.count ? runs[index + 1].link : nil
         let label = String(text[run.range].characters)
-        // The URL follows the link text, as a terminal shows it, unless the text is the URL.
         if next != link, label != link.absoluteString {
           var url = AttributedString(link.absoluteString)
           url.link = link
@@ -302,9 +256,6 @@ nonisolated enum CLIInline {
   }
 }
 
-/// Fenced code colored with the CLI palette, as a terminal theme colors it: keywords in the
-/// emphasis color, strings green, comments dim, numbers in the heading color and types cyan;
-/// diffs add green and remove red. Cached by code, language and palette.
 @MainActor
 final class CLICodeHighlightCache {
   static let shared = CLICodeHighlightCache(limit: 128)
@@ -314,13 +265,8 @@ final class CLICodeHighlightCache {
     var language: String?
     var palette: CLIPalette
   }
-
   private var entries: BoundedCache<Key, AttributedString>
-
-  init(limit: Int) {
-    entries = BoundedCache(limit: limit)
-  }
-
+  init(limit: Int) { entries = BoundedCache(limit: limit) }
   func attributed(_ code: String, language: String?, palette: CLIPalette) -> AttributedString {
     entries.value(for: Key(code: code, language: language, palette: palette)) {
       var colored = CodeHighlighting.attributed(
@@ -332,7 +278,6 @@ final class CLICodeHighlightCache {
       return colored
     }
   }
-
   nonisolated static func color(_ token: CodeToken, _ palette: CLIPalette) -> SRGB {
     switch token {
     case .syntax(.keyword): palette.italic
@@ -347,9 +292,6 @@ final class CLICodeHighlightCache {
   }
 }
 
-// MARK: - CLIMarkdownLists
-
-/// A nested list starts four columns from its parent's marker.
 enum CLIListView {
   nonisolated static let nestedColumns = 4
 }
@@ -362,8 +304,6 @@ nonisolated enum CLIListMarker {
     case .none: ordered ? "" : "\u{2022}"
     }
   }
-
-  /// What VoiceOver reads for the marker; empty for a plain bullet, which says nothing.
   static func label(_ number: Int?, task: MarkdownTask) -> String {
     let state: String? =
       switch task {
@@ -376,19 +316,14 @@ nonisolated enum CLIListMarker {
 }
 
 extension MarkdownBlock {
-  /// The fewest characters a line is taken to hold when bounding a block's lines.
   nonisolated static let narrowestLine = 16
-
-  /// An upper bound on the lines the block draws in a column at least ``narrowestLine`` wide.
   nonisolated var lineBound: Int {
     switch self {
-    case .paragraph(let text), .heading(_, let text):
-      Self.lineBound(String(text.characters)) + 1
+    case .paragraph(let text), .heading(_, let text): Self.lineBound(String(text.characters)) + 1
     case .code(_, let code): Self.lineBound(code)
     case .html(let text), .math(let text): Self.lineBound(text)
     case .videos: Self.lineBound(mediaLabel(namingSource: true))
-    case .image(let source, let alt):
-      Self.lineBound(source + alt) + 1
+    case .image(let source, let alt): Self.lineBound(source + alt) + 1
     case .quote(let blocks): blocks.reduce(blocks.count) { $0 + $1.lineBound }
     case .list(_, _, let items):
       items.reduce(0) { total, item in
@@ -398,35 +333,22 @@ extension MarkdownBlock {
     case .rule: 1
     }
   }
-
   private nonisolated static func lineBound(_ text: String) -> Int {
     text.split(separator: "\n", omittingEmptySubsequences: false)
       .reduce(0) { $0 + $1.count / narrowestLine + 1 }
   }
 }
 
-// MARK: - CLIUserText
-
 nonisolated extension UserPrompt {
-  /// A run of a prompt: plain text, or a Markdown block quote without its `>` markers.
   struct Run: Hashable, Sendable {
     let text: String
     let isQuote: Bool
-    /// A reply's quoted question, `↪ Re: <question>`, over its answer.
     var isQuestion = false
-    /// What a design-tool message was about, `↳ <subject>`, under its words.
     var isNote = false
   }
-
-  /// The text `row`'s prompt draws from: a reply to an agent's questions as its reply's text
-  /// (``QuestionReplyMarkdown``), any other prompt as its text.
   static func source(_ row: Row) -> String {
     QuestionReplyMarkdown.text(row.questionReplies) ?? row.text
   }
-
-  /// `text` split into plain and block-quote runs, as a reply that quotes the transcript sends
-  /// it. Lines inside fenced code are never quotes. A reply's text gives each question's quoted
-  /// line and then its answer as typed; a design-tool message its words, then its subject.
   static func runs(_ text: String) -> [Run] {
     let replies = QuestionReplyMarkdown.replies(in: text)
     if !replies.isEmpty {
@@ -445,8 +367,6 @@ nonisolated extension UserPrompt {
     }
     return quoteRuns(text)
   }
-
-  /// `text` split into plain and block-quote runs.
   private static func quoteRuns(_ text: String) -> [Run] {
     guard text.contains(">") else { return [Run(text: text, isQuote: false)] }
     var runs: [Run] = []
@@ -471,22 +391,16 @@ nonisolated extension UserPrompt {
     close()
     return runs
   }
-
   private static func unquoted(_ line: Substring) -> Substring {
     let rest = line.dropFirst()
     return rest.first == " " ? rest.dropFirst() : rest
   }
 }
 
-/// A user prompt in CLI style: the text as typed, with quoted transcript text (a reply's quote
-/// blocks) set off by a bar in the quote color, and an answered question's quoted line dim.
 struct CLIUserText {
   let text: String
   var references: ChatPullRequestReferences?
-  /// Tints a leading command the session knows (``PromptCommand``); not for a message from
-  /// another session, with attachments, or a reply to questions.
   var tintsCommand = false
-
   func makeView(in context: NativeViewContext) -> NativeView {
     let runs = UserPrompt.runs(text)
     if runs.count == 1, let only = runs.first, !only.isQuote, !only.isNote, !only.isQuestion {

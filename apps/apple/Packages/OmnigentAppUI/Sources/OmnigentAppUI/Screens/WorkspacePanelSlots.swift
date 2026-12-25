@@ -7,12 +7,6 @@ import OmnigentTerminalStores
 import OmnigentUIComponents
 import OmnigentWorkspaceUI
 
-#if os(macOS)
-  import AppKit
-#else
-  import UIKit
-#endif
-
 struct WorkspacePanelSlots {
   let workspace: WorkspaceBrowserModel?
   var sessionURL: URL?
@@ -30,50 +24,42 @@ struct WorkspacePanelSlots {
   var tasks: TasksSlot?
   let composer: ComposerStore?
   var report: @MainActor (String) -> Void = { _ in }
-
   var context = NativeViewContext()
   var views = WorkspacePanelViews()
-
   private func commitLauncher(_ panel: SessionPanelStore) -> (@MainActor (String) -> Void)? {
     guard panel.usesHostPullRequests, let url = panel.openPullRequest,
       let open = tabRoutes?.openPullRequestCommit
     else { return nil }
     return { open(url, $0) }
   }
-
   var slots: WorkspaceSlots {
     var slots = WorkspaceSlots()
     // Read when the panel draws, so terminal list changes redraw only the panel.
     if tabRoutes != nil { slots.openNew = { openNew } }
-    slots.agents = agents
-    slots.tasks = tasks
-    slots.showsWorkspaceFiles = showsWorkspaceFiles
+    (slots.agents, slots.tasks, slots.showsWorkspaceFiles) = (agents, tasks, showsWorkspaceFiles)
     guard showsWorkspaceFiles else { return slots }
     if let panel {
       slots.pullRequests = PullRequestAdapter.state(panel)
-      slots.refreshPullRequests = { Task { await panel.reloadPullRequests() } }
+      slots.refreshPullRequests = asyncAction(panel.reloadPullRequests)
       slots.pullRequestPanel = PullRequestPanelSlots.extras(
         panel, canEdit: canEdit, sandbox: pullRequestSandbox,
-        openCommitInTab: commitLauncher(panel), in: context
-      )
+        openCommitInTab: commitLauncher(panel), in: context)
       if panel.usesHostPullRequests, let open = tabRoutes?.openPullRequest {
         slots.pullRequestPanel.actions.select = { open($0) }
         slots.pullRequestPanel.openInTab = { open(panel.openPullRequest) }
       }
     }
     guard let workspace else { return slots }
-    let mention = composer.map { composer in { (path: String) in composer.addMention(path) } }
+    let mention: ((String) -> Void)? =
+      if let composer { { composer.addMention($0) } } else { nil }
     var actions = WorkspaceActionsAdapter.actions(workspace, mention: mention, report: report)
     if let sessionURL {
-      actions.commentLink = { path, id in
-        OmnigentDeepLinks.DeepLinkRoute.fileCommentURL(
-          session: sessionURL, path: path, commentID: id)
+      actions.commentLink = {
+        OmnigentDeepLinks.DeepLinkRoute.fileCommentURL(session: sessionURL, path: $0, commentID: $1)
       }
     }
     actions.canEdit = canEdit
-    if canEdit, let composer {
-      actions.ask = { span in WorkspaceReviewAdapter.ask(span, composer) }
-    }
+    if canEdit, let composer { actions.ask = { WorkspaceReviewAdapter.ask($0, composer) } }
     let source = WorkspaceDownloadDestination.Source(
       workspace: workspace, actions: actions, report: report)
     func mountPanel<Screen: WorkspaceScreen>(
@@ -91,57 +77,37 @@ struct WorkspacePanelSlots {
     }
     slots.changes = mountPanel(\.changes) {
       ChangedFilesList(
-        model: workspace.changes, source: workspace.source, actions: $0, sandbox: fileSandbox
-      ) { file in Task { await workspace.open(.diff(path: file.path)) } }
+        model: workspace.changes, source: workspace.source, actions: $0, sandbox: fileSandbox,
+        onOpen: asyncAction { await workspace.open(.diff(path: $0.path)) })
     }
     if panel?.offersContentSearch == true {
-      func search(_ actions: WorkspaceActions) -> ContentSearchPanel {
-        ContentSearchPanel(
-          model: workspace.search, source: workspace.source, actions: actions
-        ) { match in Task { await workspace.open(.file(path: match.path, line: match.line)) } }
-      }
-      #if os(macOS)
-        slots.setContentSearch(search(actions))
-      #else
-        slots.search = mountPanel(\.search, search)
-      #endif
+      mountContentSearch(
+        into: &slots, workspace: workspace, actions: actions, mount: { mountPanel(\.search, $0) })
     }
     slots.documents = Self.documents(
       workspace, actions: actions, report: report, in: context, views: views)
     return slots
   }
-
   static func documents(
     _ workspace: WorkspaceBrowserModel, actions: WorkspaceActions,
     report: @escaping @MainActor (String) -> Void = { _ in },
     in context: NativeViewContext = .init(), views: WorkspacePanelViews = WorkspacePanelViews()
   ) -> InspectorDocuments {
-    var values = context
-    values.workspaceMarkdownRenderer = WorkspaceActionsAdapter.markdownRenderer
+    let values = context.setting(
+      \.workspaceMarkdownRenderer, WorkspaceActionsAdapter.markdownRenderer)
     let viewer = WorkspaceDownloadDestination.panel(
-      .init(workspace: workspace, actions: actions, report: report),
-      in: values, reusing: views.documents
-    ) {
-      WorkspaceDocumentView(model: workspace, actions: $0)
-    }
+      .init(workspace: workspace, actions: actions, report: report), in: values,
+      reusing: views.documents
+    ) { WorkspaceDocumentView(model: workspace, actions: $0) }
     views.documents = viewer
     let find = { (id: String) in workspace.openDocuments.first { $0.tabID == id } }
     return InspectorDocuments(
-      tabs: workspace.openDocuments.map(tab),
-      selected: workspace.document?.tabID,
-      select: { id in
-        guard let document = find(id) else { return }
-        Task { await workspace.open(document) }
-      },
-      close: { id in
-        guard let document = find(id) else { return }
-        Task { await workspace.close(document) }
-      },
-      closeGroup: { kept in Task { await workspace.closeDocuments(except: kept) } },
-      showPanel: { workspace.hideDocument() },
-      content: viewer)
+      tabs: workspace.openDocuments.map(tab), selected: workspace.document?.tabID,
+      select: asyncAction { if let document = find($0) { await workspace.open(document) } },
+      close: asyncAction { if let document = find($0) { await workspace.close(document) } },
+      closeGroup: asyncAction { await workspace.closeDocuments(except: $0) },
+      showPanel: { workspace.hideDocument() }, content: viewer)
   }
-
   static func tab(_ document: WorkspaceDocument) -> InspectorDocumentTab {
     let name = WorkspacePaths.name(of: document.path)
     switch document {
@@ -155,7 +121,6 @@ struct WorkspacePanelSlots {
         systemImage: "plus.forwardslash.minus")
     }
   }
-
   private var openNew: [InspectorMenuSection] {
     guard let tabRoutes else { return [] }
     var sections: [InspectorMenuSection] = []
@@ -207,9 +172,6 @@ struct WorkspacePanelSlots {
     return sections.filter { !$0.items.isEmpty }
   }
 }
-
-// MARK: - Download Destination
-
 final class WorkspacePanelViews {
   weak var files: WorkspaceDownloadDestination?
   weak var changes: WorkspaceDownloadDestination?
@@ -217,55 +179,76 @@ final class WorkspacePanelViews {
   weak var documents: WorkspaceDownloadDestination?
   weak var agents: NativeView?
 }
-
 final class WorkspaceDownloadDestination: NativeSlot {
   private var show: (() -> Void)?
   private weak var source: WorkspaceBrowserModel?
   fileprivate var download: Task<Void, Never>?
-
   deinit { download?.cancel() }
-
-  override init(frame: CGRect) {
-    super.init(frame: frame)
-    attachmentDidChange = { [weak self] attached in
-      if attached { self?.show?() }
-    }
-  }
-
   struct Source {
     let workspace: WorkspaceBrowserModel
     let actions: WorkspaceActions
     let report: @MainActor (String) -> Void
   }
-
   static func panel<Screen: WorkspaceScreen>(
     _ source: Source, in context: NativeViewContext,
     reusing existing: WorkspaceDownloadDestination?,
     content: (WorkspaceActions) -> Screen
   ) -> WorkspaceDownloadDestination {
     let workspace = source.workspace
-    let host = existing?.source === workspace ? existing ?? Self(frame: .zero) : Self(frame: .zero)
+    let host =
+      existing?.source === workspace ? existing ?? Self(content: nil) : Self(content: nil)
+    if host.attachmentDidChange == nil {
+      host.attachmentDidChange = { [weak host] attached in if attached { host?.show?() } }
+    }
     host.source = workspace
     var local = source.actions
     host.configureDownload(for: workspace, into: &local, report: source.report)
     let screen = content(local)
     host.show = { [weak host] in
       guard let host else { return }
-      var context = context
-      context.presentationAnchor = host
+      let values = context.setting(\.presentationAnchor, host)
       if let current = host.content {
-        screen.update(current, in: context)
+        screen.update(current, in: values)
       } else {
-        host.content = screen.makeView(in: context)
+        host.content = screen.makeView(in: values)
       }
     }
     if host.contentIsAttached { host.show?() }
     return host
   }
 }
-
-extension WorkspaceDownloadDestination {
-  #if os(iOS)
+#if os(macOS)
+  extension WorkspacePanelSlots {
+    fileprivate func mountContentSearch(
+      into slots: inout WorkspaceSlots, workspace: WorkspaceBrowserModel,
+      actions: WorkspaceActions, mount: ((WorkspaceActions) -> ContentSearchPanel) -> NativeView
+    ) {
+      slots.setContentSearch(
+        ContentSearchPanel(
+          model: workspace.search, source: workspace.source, actions: actions,
+          onOpen: asyncAction { await workspace.open(.file(path: $0.path, line: $0.line)) }))
+    }
+  }
+  extension WorkspaceDownloadDestination {
+    fileprivate func configureDownload(
+      for workspace: WorkspaceBrowserModel, into actions: inout WorkspaceActions,
+      report: @escaping @MainActor (String) -> Void
+    ) {}
+  }
+#else
+  extension WorkspacePanelSlots {
+    fileprivate func mountContentSearch(
+      into slots: inout WorkspaceSlots, workspace: WorkspaceBrowserModel,
+      actions: WorkspaceActions, mount: ((WorkspaceActions) -> ContentSearchPanel) -> NativeView
+    ) {
+      slots.search = mount {
+        ContentSearchPanel(
+          model: workspace.search, source: workspace.source, actions: $0,
+          onOpen: asyncAction { await workspace.open(.file(path: $0.path, line: $0.line)) })
+      }
+    }
+  }
+  extension WorkspaceDownloadDestination {
     fileprivate func configureDownload(
       for workspace: WorkspaceBrowserModel, into actions: inout WorkspaceActions,
       report: @escaping @MainActor (String) -> Void
@@ -274,7 +257,6 @@ extension WorkspaceDownloadDestination {
         self?.prepare(workspace, path: path, report: report)
       }
     }
-
     private func prepare(
       _ workspace: WorkspaceBrowserModel, path: String,
       report: @escaping @MainActor (String) -> Void
@@ -291,21 +273,12 @@ extension WorkspaceDownloadDestination {
         }
       }
     }
-  #else
-    fileprivate func configureDownload(
-      for workspace: WorkspaceBrowserModel, into actions: inout WorkspaceActions,
-      report: @escaping @MainActor (String) -> Void
-    ) {}
-  #endif
-}
-
-// MARK: - Panel Defaults
-
+  }
+#endif
 final class WorkspacePanelDefaults {
   private let choices = NativeObservation()
   private let documents = NativeObservation()
   private weak var owner: WorkspaceBrowserModel?
-
   func update(
     workspace: WorkspaceBrowserModel?, choice: NativeValue<WorkspacePanelDefault?>,
     defaults: UserDefaults = .standard
@@ -332,34 +305,26 @@ final class WorkspacePanelDefaults {
       if opened != nil, choice.value != .open { choice.value = .open }
     }
   }
-
   func stop() {
     owner = nil
     choices.cancel()
     documents.cancel()
   }
 }
-
-// MARK: - Panel Reader
-
 extension ConversationContainer {
   var showsWorkspaceFiles: Bool {
     conversation.header?.workspaceFilesAllowed == true
       && workspaceStore?.environmentIsAbsent != true
   }
-
   fileprivate var workspaceStore: WorkspaceStore? { workspace?.source as? WorkspaceStore }
 }
-
 final class WorkspacePanelReader {
   private let changes = NativeObservation()
   private let loading = ConversationRead<Read>()
-
   private struct Read: Equatable {
     let session: ObjectIdentifier
     let reconnections: Int
   }
-
   func update(chat: ConversationContainer?, kept: SessionChromeState? = nil) {
     changes.bind { () -> Read? in
       chat.flatMap { chat in
@@ -382,7 +347,6 @@ final class WorkspacePanelReader {
       }
     }
   }
-
   func stop() {
     loading.stop()
     changes.cancel()

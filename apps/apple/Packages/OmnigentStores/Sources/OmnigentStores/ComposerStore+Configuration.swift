@@ -8,7 +8,6 @@ public struct HarnessOption: Hashable, Sendable, Identifiable {
   public let unavailableReason: String?
   /// The session runs on it now.
   public let isCurrent: Bool
-
   /// The agent id.
   public var id: String { choice.id }
 }
@@ -24,9 +23,7 @@ struct ConfigurationRules {
   var executionUnavailableReason: String?
   var slashCommands: [SlashCommand] = []
   var offersSmartRouting = false
-
   init() {}
-
   init(
     configuration: SessionConfiguration?, catalog: ConfigurationCatalog?, skills: [Skill],
     options: SlashOptions
@@ -66,53 +63,37 @@ struct ConfigurationRules {
 extension ComposerStore {
   /// The models to offer: the runner's, or the host's preview when the runner reported none.
   public var modelChoices: [ModelChoice] { rules.modelChoices }
-
   /// Efforts selectable with `model` (`nil`: the runner's default model).
   public func efforts(for model: String?) -> [String] {
     if let cached = rules.effortsByModel[model] { return cached }
-    guard let configuration = rules.effective else { return [] }
-    return configurationEfforts(configuration: configuration, model: model)
+    return rules.effective.map { configurationEfforts(configuration: $0, model: model) } ?? []
   }
-
   /// The harnesses the session may switch to, each with the core's availability verdict.
   public var harnessOptions: [HarnessOption] { rules.harnessOptions }
-
   /// Whether the harness has a runner-owned model picker.
   public var supportsModelChoice: Bool { rules.supportsModelChoice }
-
   /// The session's approval modes and the current one; `nil` when its harness has no live switch.
   public var approvalModeMenu: ApprovalModeMenu? { rules.approvalModeMenu }
-
   /// Whether a message sent mid-turn steers the running turn.
   public var supportsSteering: Bool { nativeSubmissionModes?.canSteer == true }
-
   /// Whether a busy session can take a queued follow-up.
   public var supportsBusyQueue: Bool { nativeSubmissionModes?.canQueue == true }
-
   /// Why nothing can run in this session now, or `nil` (the core's rule).
   public var executionUnavailableReason: String? { rules.executionUnavailableReason }
-
   /// Whether the wrapper forwards reasoning-effort changes.
   public var supportsEffortChoice: Bool { rules.supportsEffortChoice }
-
   /// The `/` menu: the built-ins this harness supports, then the session's skills.
   public var slashCommands: [SlashCommand] { rules.slashCommands }
-
   /// Whether the model picker offers Smart Routing for this session (the core's rule).
   public var offersSmartRouting: Bool { rules.offersSmartRouting }
-
   /// Smart Routing is on: the router picks the model and effort each turn.
   public var isSmartRoutingOn: Bool { configuration?.routingMode == "on" }
-
   var effectiveConfiguration: SessionConfiguration? { rules.effective }
-
   func refreshRules() {
     rules = ConfigurationRules(
       configuration: withTerminalReports(configuration), catalog: configurationCatalog,
-      skills: skills,
-      options: commandOptions)
+      skills: skills, options: commandOptions)
   }
-
   /// Reads the session's configuration and what it may switch to.
   public func loadConfiguration() async {
     let revision = configurationRevision
@@ -120,10 +101,7 @@ extension ComposerStore {
       guard
         let summary = try await currentConfigurationRead(
           snapshotRead, revision: revision,
-          load: { [core, sessionID] in
-            try await core.configurationSnapshot(sessionId: sessionID)
-          }),
-        !Task.isCancelled, revision == configurationRevision
+          load: { [core, sessionID] in try await core.configurationSnapshot(sessionId: sessionID) })
       else { return }
       if let read = summary.configuration, !acceptsConfiguration(read) { return }
       adopt(summary)
@@ -131,9 +109,7 @@ extension ComposerStore {
       guard
         let catalog = try await currentConfigurationRead(
           catalogRead, revision: revision,
-          load: { [core, sessionID] in
-            try await core.configurationCatalog(sessionId: sessionID)
-          }), !Task.isCancelled, revision == configurationRevision
+          load: { [core, sessionID] in try await core.configurationCatalog(sessionId: sessionID) })
       else { return }
       configurationCatalog = catalog
       try await submissionModes
@@ -144,7 +120,6 @@ extension ComposerStore {
       }
     }
   }
-
   func loadNativeSubmissionModes() async throws {
     let revision = submissionHarnessRevision
     let modes = try await submissionModesRead.value(revision: revision) { [core, sessionID] in
@@ -154,7 +129,6 @@ extension ComposerStore {
       nativeSubmissionModes = modes
     }
   }
-
   /// A visible, running conversation follows changes to its native queue and terminal readiness.
   public func watchRunningSubmissionModes() async {
     while !Task.isCancelled {
@@ -162,12 +136,10 @@ extension ComposerStore {
       await sleepUnlessCancelled(for: .seconds(5))
     }
   }
-
   /// Chooses `model` (`nil`: the harness default).
   public func selectModel(_ model: String?) async {
     await editConfiguration { configurationSelectModel(edit: $0, model: model) }
   }
-
   /// Chooses `effort` (`nil`: the harness default).
   public func selectEffort(_ effort: String?) async {
     await editConfiguration {
@@ -177,10 +149,7 @@ extension ComposerStore {
       return edit
     }
   }
-
-  private func editConfiguration(
-    _ build: (ConfigurationEdit) -> ConfigurationEdit
-  ) async {
+  private func editConfiguration(_ build: (ConfigurationEdit) -> ConfigurationEdit) async {
     guard await stopRoutingForChoice() else { return }
     guard let baseline = effectiveConfiguration else {
       configurationError = .InvalidState(message: "Settings have not loaded yet.")
@@ -188,10 +157,7 @@ extension ComposerStore {
     }
     await apply(build(configurationEdit(baseline: baseline)))
   }
-
-  private func applyingConfiguration(
-    revision: Int? = nil, _ body: () async throws -> Void
-  ) async {
+  private func applyingConfiguration(revision: Int? = nil, _ body: () async throws -> Void) async {
     isApplyingConfiguration = true
     defer { isApplyingConfiguration = false }
     do {
@@ -203,7 +169,6 @@ extension ComposerStore {
       }
     }
   }
-
   /// Switches the session in place to the built-in agent `agentID`, keeping its history.
   public func switchHarness(to agentID: String) async {
     guard let baseline = configuration else {
@@ -217,17 +182,15 @@ extension ComposerStore {
         SessionRuntimeIdentity(baseline).conflicts(with: .init(next))
       {
         transcript?.tools.scopeGoal(to: .init(harness: next.harness, wrapper: next.wrapper))
-        supersededTerminal = .init(baseline)
-        terminalSettings = nil
-        lastApprovalSectionMode = nil
-        reportedApprovalMode = nil
+        (supersededTerminal, terminalSettings, lastApprovalSectionMode, reportedApprovalMode) = (
+          .init(baseline), nil, nil, nil
+        )
       }
       adopt(summary)
       configurationCatalog = try await core.configurationCatalog(sessionId: sessionID)
       try await loadNativeSubmissionModes()
     }
   }
-
   /// Switches the live approval mode to `value`, also while a turn runs.
   public func selectApprovalMode(_ value: String) async {
     let revision = configurationRevision
@@ -255,23 +218,19 @@ extension ComposerStore {
       }
     }
   }
-
   /// Turns Smart Routing on or off.
   public func setSmartRouting(_ enabled: Bool) async {
     await applyingConfiguration {
       adopt(try await core.setSmartRouting(sessionId: sessionID, enabled: enabled))
     }
   }
-
   private func stopRoutingForChoice() async -> Bool {
     guard isSmartRoutingOn else { return true }
     await setSmartRouting(false)
     return configurationError == nil
   }
-
   /// Clears ``configurationError`` after the user has seen it.
   public func dismissConfigurationError() { configurationError = nil }
-
   private func apply(_ edit: ConfigurationEdit) async {
     let revision = configurationRevision
     let settled = configuration
@@ -288,40 +247,34 @@ extension ComposerStore {
       }
     }
   }
-
   private func show(model: String?, effort: String?) {
     var shown = configuration
     shown?.modelOverride = model
     shown?.effort = effort
     if shown != configuration { configuration = shown }
   }
-
   private func show(approvalMode mode: String?) {
     if configuration?.approvalMode != mode { configuration?.approvalMode = mode }
   }
-
   func harnessReported(mode: String?) {
     guard let mode, mode != lastApprovalSectionMode else { return }
     lastApprovalSectionMode = mode
     reportedApprovalMode = mode
     show(approvalMode: mode)
   }
-
   private func adoptMode(_ summary: SessionSummary, since previous: String?) {
     if lastApprovalSectionMode == previous, let mode = summary.configuration?.approvalMode {
       reportedApprovalMode = mode
     }
     adopt(summary)
   }
-
   private func adopt(_ summary: SessionSummary) {
     var read = withTerminalReports(summary.configuration)
     if let read, let previous = configuration,
       SessionRuntimeIdentity(previous).conflicts(with: .init(read)),
       terminalSettings.map({ SessionRuntimeIdentity($0).conflicts(with: .init(read)) }) != false
     {
-      lastApprovalSectionMode = nil
-      reportedApprovalMode = nil
+      (lastApprovalSectionMode, reportedApprovalMode) = (nil, nil)
     }
     if let reportedApprovalMode { read?.approvalMode = reportedApprovalMode }
     if configuration != read { configuration = read }
@@ -329,17 +282,14 @@ extension ComposerStore {
     let labels = read.map { OmnigentCoreFFI.configurationLabels(configuration: $0) }
     if configurationLabels != labels { configurationLabels = labels }
   }
-
   private nonisolated struct ReadID: Equatable, Sendable {
     let store: ObjectIdentifier
     let revision: Int
   }
-
   /// Restarts a view's configuration reader when its session store or harness is replaced.
   public var configurationLoadID: some Equatable & Sendable {
     ReadID(store: ObjectIdentifier(self), revision: configurationRevision)
   }
-
   private func currentConfigurationRead<Value: Sendable>(
     _ request: ConfigurationRead<Value>, revision: Int,
     load: @escaping @MainActor () async throws -> Value
@@ -348,7 +298,8 @@ extension ComposerStore {
     while revision == configurationRevision {
       try Task.checkCancellation()
       do {
-        return try await request.value(revision: revision, load: load)
+        let value = try await request.value(revision: revision, load: load)
+        return !Task.isCancelled && revision == configurationRevision ? value : nil
       } catch CoreError.Session(.configuration, _, _, _, _) {
         try await Task.sleep(for: delay)
         delay = min(delay * 2, .seconds(2))
@@ -356,30 +307,25 @@ extension ComposerStore {
     }
     return nil
   }
-
   /// A confirmed local switch can reach the picker before the previous terminal header updates.
   public func acceptsTerminalSettings(_ settings: SessionSettings) -> Bool {
     supersededTerminal?.conflicts(with: .init(settings)) ?? true
   }
-
   private func acceptsConfiguration(_ value: SessionConfiguration) -> Bool {
     let scope = SessionRuntimeIdentity(value)
     return supersededTerminal?.conflicts(with: scope) != false
       && terminalSettings.map({ scope.conflicts(with: .init($0)) }) != true
   }
-
   func adoptTerminalReports(_ settings: SessionSettings?) {
     guard let settings, acceptsTerminalSettings(settings) else { return }
     let next = SessionRuntimeIdentity(settings)
     if terminalSettings.map({ next.conflicts(with: .init($0)) }) == true {
-      lastApprovalSectionMode = nil
-      reportedApprovalMode = nil
+      (lastApprovalSectionMode, reportedApprovalMode) = (nil, nil)
       if configuration.map({ next.conflicts(with: .init($0)) }) != false {
         configurationRevision &+= 1
-        configuration = nil
-        configurationCatalog = nil
-        configurationLabels = nil
-        configurationError = nil
+        (configuration, configurationCatalog, configurationLabels, configurationError) = (
+          nil, nil, nil, nil
+        )
       }
     }
     supersededTerminal = nil
@@ -387,7 +333,6 @@ extension ComposerStore {
     let updated = withTerminalReports(configuration)
     if updated != configuration { configuration = updated }
   }
-
   private func withTerminalReports(_ value: SessionConfiguration?) -> SessionConfiguration? {
     guard let settings = terminalSettings, var value,
       !SessionRuntimeIdentity(value).conflicts(with: .init(settings)),
@@ -399,15 +344,11 @@ extension ComposerStore {
   }
 }
 
-// MARK: - ConfigurationRead
-
-@MainActor
-final class ConfigurationRead<Value: Sendable> {
+@MainActor final class ConfigurationRead<Value: Sendable> {
   private var pending: (revision: Int, read: Task<Value, any Error>)?
-
-  func value(revision: Int, load: @escaping @MainActor () async throws -> Value) async throws
-    -> Value
-  {
+  func value(
+    revision: Int, load: @escaping @MainActor () async throws -> Value
+  ) async throws -> Value {
     if let pending, pending.revision == revision { return try await pending.read.value }
     let read = Task { try await load() }
     pending = (revision, read)
@@ -416,25 +357,18 @@ final class ConfigurationRead<Value: Sendable> {
   }
 }
 
-// MARK: - SessionRuntimeIdentity
-
 struct SessionRuntimeIdentity: Equatable {
   let agent: String?
   let harness: String?
   let wrapper: String?
-
   init(_ settings: SessionSettings) {
-    agent = settings.agentId
-    harness = settings.harness
-    wrapper = settings.wrapper
+    (agent, harness, wrapper) = (settings.agentId, settings.harness, settings.wrapper)
   }
-
   init(_ configuration: SessionConfiguration) {
-    agent = configuration.agentId
-    harness = configuration.harness
-    wrapper = configuration.wrapper
+    (agent, harness, wrapper) = (
+      configuration.agentId, configuration.harness, configuration.wrapper
+    )
   }
-
   func conflicts(with other: Self) -> Bool {
     func differ(_ first: String?, _ second: String?) -> Bool {
       first != nil && second != nil && first != second
@@ -446,6 +380,5 @@ struct SessionRuntimeIdentity: Equatable {
 
 /// A native terminal harness (`codex-native`, `native-pi`), which runs only on a machine.
 nonisolated public func isNativeTerminalHarness(_ harness: String?) -> Bool {
-  guard let harness else { return false }
-  return harness.hasSuffix("-native") || harness.hasPrefix("native-")
+  harness.map { $0.hasSuffix("-native") || $0.hasPrefix("native-") } ?? false
 }

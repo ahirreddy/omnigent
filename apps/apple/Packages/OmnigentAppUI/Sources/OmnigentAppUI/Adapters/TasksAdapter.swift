@@ -198,7 +198,6 @@ enum TasksAdapter {
     return !ids.isEmpty
   }
 
-  // MARK: Workflows
   static func addWorkflows(
     to content: inout TasksPanelContent, tasks: SessionTasksStore?,
     conversation: ConversationStore, summary: OmnigentCoreFFI.SessionSummary?,
@@ -255,15 +254,13 @@ enum TasksAdapter {
       run, owned: run.workflowName != nil, context: context)
     var actions = WorkflowDetailActions()
     actions.openSession = workflows.openSession
-    actions.runControl = { runID, control in
+    actions.runControl = asyncAction { runID, control in
       guard let target = store.descendants(of: run).first(where: { $0.id == runID }) else { return }
-      let name = target.workflowName
-      Task {
-        switch control {
-        case .stop: await store.stop(target, planName: name, workflowID: workflowID)
-        case .play: await store.continuePlan(target, planName: name, workflowID: workflowID)
-        case .stopping: break
-        }
+      switch control {
+      case .stop: await store.stop(target, planName: target.workflowName, workflowID: workflowID)
+      case .play:
+        await store.continuePlan(target, planName: target.workflowName, workflowID: workflowID)
+      case .stopping: break
       }
     }
     actions.loadMoreDescendants = asyncAction { _ in
@@ -284,9 +281,7 @@ final class TasksTabOnOpen {
       guard let self, known, opened != store.sessionID else { return }
       opened = store.sessionID
       ready.cancel()
-      #if os(iOS)
-        guard context.layoutWidth != .compact else { return }
-      #endif
+      guard AppPlatform.isMac || context.layoutWidth != .compact else { return }
       if TasksAdapter.hasTasks(input.tasks, conversation: store) { input.showTasks() }
     }
   }

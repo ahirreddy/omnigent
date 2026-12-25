@@ -129,7 +129,7 @@ fn page(payload: Value) -> Result<Page, SessionError> {
     })
 }
 
-/// A typed native pending-review operation. The caller supplies the PR separately.
+/// A typed native pending-review operation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 #[cfg_attr(feature = "uniffi", uniffi(name = "PendingReviewChange"))]
@@ -338,9 +338,7 @@ impl<T: HttpTransport> ClientCore<T> {
     /// Reads this viewer's pending review through the current authenticated host route.
     ///
     /// # Errors
-    ///
     /// A missing method, host failure or inconsistent draft listing.
-    #[allow(clippy::future_not_send, reason = "WASM transports are !Send")]
     pub async fn pending_pull_request_review(
         &self,
         session: &str,
@@ -353,12 +351,10 @@ impl<T: HttpTransport> ClientCore<T> {
         page(response.ok_or_else(|| method_missing("GetPendingReview"))?)
     }
 
-    /// Changes an existing review, or starts one. A dispatched change never crosses routes.
+    /// Changes an existing review, or starts one.
     ///
     /// # Errors
-    ///
     /// An unavailable method, definite provider refusal, or an uncertain result to reconcile.
-    #[allow(clippy::future_not_send, reason = "WASM transports are !Send")]
     pub async fn change_pending_pull_request_review(
         &self,
         session: &str,

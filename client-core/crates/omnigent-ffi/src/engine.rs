@@ -29,11 +29,9 @@ use crate::events::{
     AuthenticationMode, ConnectedServer, ConnectionPhase, CoreEvent, CoreListener, ErrorScope,
     SignInMethod,
 };
-use crate::host::{
-    EventStreamTransport, MessageSink, SocketEvent, WebSocketHandle, WebSocketTransport,
-};
+use crate::host::{EventStreamTransport, SocketEvent, WebSocketHandle, WebSocketTransport};
 use crate::list_driver::ListMsg;
-use crate::runtime::{Host, Sessions, post};
+use crate::runtime::{Host, Sessions, abort_map, abort_opt, post};
 use crate::sessions::SessionListChange;
 use crate::stream_driver::{DriverInstance, HistoryMsg, SessionDriver};
 
@@ -311,6 +309,67 @@ impl Engine {
         self.emit(CoreEvent::Error { scope, error });
     }
 
+    pub(crate) fn session_error(&self, session_id: &str, error: CoreError) {
+        self.error(
+            ErrorScope::Session {
+                session_id: session_id.to_owned(),
+            },
+            error,
+        );
+    }
+
+    pub(crate) fn emit_sessions_upsert(&self, sessions: &[core::sessions::SessionSummary]) {
+        self.emit(CoreEvent::SessionListChanged {
+            change: SessionListChange::Upsert {
+                sessions: sessions.iter().cloned().map(Into::into).collect(),
+            },
+        });
+    }
+
+    pub(crate) fn emit_sessions_reset(&self, sessions: &[core::sessions::SessionSummary]) {
+        self.emit(CoreEvent::SessionListChanged {
+            change: SessionListChange::Reset {
+                sessions: sessions.iter().cloned().map(Into::into).collect(),
+            },
+        });
+    }
+
+    pub(crate) fn spawn_msg<F>(&self, work: impl FnOnce(Arc<Sessions>) -> F)
+    where
+        F: Future<Output = Msg> + Send + 'static,
+    {
+        let future = work(Arc::clone(&self.sessions));
+        let tx = self.sender();
+        self.host.spawn(async move { post(&tx, future.await) });
+    }
+
+    pub(crate) const fn viewer_id(&self) -> Option<&str> {
+        match &self.phase {
+            ConnectionPhase::Connected { server } => Some(server.user_id.as_str()),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn fail_or_sign_in(&mut self, scope: ErrorScope, error: SessionError) {
+        let error = CoreError::from(error);
+        if error.requires_sign_in() {
+            self.sign_in_lost(error);
+        } else {
+            self.error(scope, error);
+        }
+    }
+
+    pub(crate) fn open_ids(&self) -> Vec<String> {
+        self.drivers.keys().cloned().collect()
+    }
+
+    fn view_context(&self) -> ViewContext {
+        ViewContext {
+            active_session_id: self.attention.view.active_session_id.clone(),
+            window_focused: self.attention.view.focused,
+        }
+    }
+
     pub(crate) const fn is_demo(&self) -> bool {
         self.transports.demo.is_some()
     }
@@ -390,8 +449,7 @@ impl Engine {
             Msg::EventsPublished(reply) => reply.send(()).unwrap_or(()),
             Msg::Shutdown => {
                 self.stop_realtime();
-                let ids: Vec<String> = self.drivers.keys().cloned().collect();
-                for id in ids {
+                for id in self.open_ids() {
                     self.close_session(&id);
                 }
                 return false;
@@ -468,16 +526,14 @@ impl Engine {
 
     fn start_realtime(&mut self) {
         if self.is_demo() {
-            let ids: Vec<String> = self.drivers.keys().cloned().collect();
-            for id in ids {
+            for id in self.open_ids() {
                 self.request_hydration(&id);
                 self.demo_link(&id, ConnectionState::Live);
             }
             return;
         }
         self.start_updates();
-        let ids: Vec<String> = self.drivers.keys().cloned().collect();
-        for id in ids {
+        for id in self.open_ids() {
             self.stream_input(&id, StreamInput::Start);
         }
     }
@@ -488,8 +544,7 @@ impl Engine {
             return;
         }
         self.resume_updates();
-        let ids: Vec<String> = self.drivers.keys().cloned().collect();
-        for id in ids {
+        for id in self.open_ids() {
             self.stream_input(&id, StreamInput::Resume);
         }
     }
@@ -497,15 +552,12 @@ impl Engine {
     fn stop_realtime(&mut self) {
         self.cancel_list_timers();
         self.list.folders.cancel_poll();
-        if let Some(timer) = self.attention.timer.take() {
-            timer.abort();
-        }
+        abort_opt(&mut self.attention.timer);
         self.attention.tracker.reset();
         self.attention.rows.clear();
         self.stop_updates();
         let demo_was_live = self.is_demo() && self.is_connected();
-        let ids: Vec<String> = self.drivers.keys().cloned().collect();
-        for id in ids {
+        for id in self.open_ids() {
             self.stream_input(&id, StreamInput::Stop);
             if demo_was_live {
                 self.demo_link(&id, ConnectionState::Stopped);
@@ -534,11 +586,7 @@ impl Engine {
                 }
             }
             ClientEvent::SessionsChanged { sessions } => {
-                self.emit(CoreEvent::SessionListChanged {
-                    change: SessionListChange::Upsert {
-                        sessions: sessions.iter().cloned().map(Into::into).collect(),
-                    },
-                });
+                self.emit_sessions_upsert(&sessions);
                 self.read_observe(&sessions);
                 self.update_watch();
             }
@@ -575,7 +623,7 @@ impl Engine {
                 if let Some(driver) = self.drivers.get(&session_id) {
                     let applied = driver
                         .sync
-                        .set_changed_files_raw(&environment_id, update.clone().into());
+                        .apply(|s| s.set_changed_files(&environment_id, update.clone().into()));
                     self.publish(&session_id, applied);
                 }
                 self.emit(CoreEvent::ChangedFiles {
@@ -592,26 +640,25 @@ impl Engine {
         if self.list.refresh.is_some() || !self.is_connected() || socket_live {
             return;
         }
-        let tx = self.sender();
-        self.list.refresh = Some(self.host.after(INVENTORY_REFRESH_DELAY_MS, move || {
-            post(&tx, Msg::List(ListMsg::Refresh));
-        }));
+        self.list.refresh = Some(self.host.post_after(
+            INVENTORY_REFRESH_DELAY_MS,
+            &self.tx,
+            Msg::List(ListMsg::Refresh),
+        ));
     }
 
     pub(crate) fn update_watch(&mut self) {
         if self.is_demo() || !self.is_connected() || self.watch_timer.is_some() {
             return;
         }
-        let tx = self.sender();
-        self.watch_timer = Some(self.host.after(WATCH_COALESCE_MS, move || {
-            post(&tx, Msg::WatchDue);
-        }));
+        self.watch_timer = Some(
+            self.host
+                .post_after(WATCH_COALESCE_MS, &self.tx, Msg::WatchDue),
+        );
     }
 
     pub(crate) fn send_watch(&mut self) {
-        if let Some(timer) = self.watch_timer.take() {
-            timer.abort();
-        }
+        abort_opt(&mut self.watch_timer);
         if self.is_demo() || !self.is_connected() {
             return;
         }
@@ -662,14 +709,9 @@ impl Engine {
     }
 
     fn stop_updates(&mut self) {
-        if let Some(timer) = self.watch_timer.take() {
-            timer.abort();
-        }
+        abort_opt(&mut self.watch_timer);
         self.updates_input(UpdatesInput::Stop);
-        for timer in self.updates_timers.values() {
-            timer.abort();
-        }
-        self.updates_timers.clear();
+        abort_map(&mut self.updates_timers);
     }
 
     fn updates_input(&mut self, input: UpdatesInput) {
@@ -727,10 +769,11 @@ impl Engine {
                 }
             }
             UpdatesOutput::ScheduleTimer { token, delay_ms } => {
-                let tx = self.sender();
-                let timer = self.host.after(delay_ms, move || {
-                    post(&tx, Msg::Updates(UpdatesInput::TimerFired { token }));
-                });
+                let timer = self.host.post_after(
+                    delay_ms,
+                    &self.tx,
+                    Msg::Updates(UpdatesInput::TimerFired { token }),
+                );
                 self.updates_timers.insert(token.id, timer);
             }
             UpdatesOutput::CancelTimer { token } => {
@@ -798,36 +841,28 @@ impl Engine {
                 return;
             }
         };
-        let tx = self.sender();
-        let sink = MessageSink::new(move |event| {
-            let input = match event {
-                SocketEvent::Opened => UpdatesInput::Opened { attempt },
-                SocketEvent::Message(message) => UpdatesInput::Message { attempt, message },
-                SocketEvent::Ended(end) => UpdatesInput::Ended { attempt, end },
-            };
-            post(&tx, Msg::Updates(input));
-        });
-        let handle = match sockets.open_socket(request, sink) {
-            Ok(handle) => handle,
-            Err(error) => {
-                self.updates_input(UpdatesInput::ConnectFailed { attempt, error });
-                return;
+        let opened = self.host.open_socket(
+            &self.tx,
+            move |event| {
+                Msg::Updates(match event {
+                    SocketEvent::Opened => UpdatesInput::Opened { attempt },
+                    SocketEvent::Message(message) => UpdatesInput::Message { attempt, message },
+                    SocketEvent::Ended(end) => UpdatesInput::Ended { attempt, end },
+                })
+            },
+            |sink| sockets.open_socket(request, sink),
+            move |error| Msg::Updates(UpdatesInput::SendFailed { attempt, error }),
+        );
+        match opened {
+            Ok((handle, outbox)) => {
+                self.socket = Some(Socket {
+                    attempt,
+                    handle: Some(handle),
+                    outbox: Some(outbox),
+                });
             }
-        };
-        let tx = self.sender();
-        let outbox = self
-            .host
-            .spawn_socket_writer(Arc::clone(&handle), move |error| {
-                post(
-                    &tx,
-                    Msg::Updates(UpdatesInput::SendFailed { attempt, error }),
-                );
-            });
-        self.socket = Some(Socket {
-            attempt,
-            handle: Some(handle),
-            outbox: Some(outbox),
-        });
+            Err(error) => self.updates_input(UpdatesInput::ConnectFailed { attempt, error }),
+        }
     }
 
     fn updates_frame(&mut self, frame: UpdatesFrame) {
@@ -868,11 +903,7 @@ impl Engine {
         if self.demo_ticker.is_some() {
             return;
         }
-        let tx = self.sender();
-        self.demo_ticker = Some(
-            self.host
-                .after(DEMO_TICK_MS, move || post(&tx, Msg::DemoTick)),
-        );
+        self.demo_ticker = Some(self.host.post_after(DEMO_TICK_MS, &self.tx, Msg::DemoTick));
     }
 
     fn demo_tick(&mut self) {
@@ -919,10 +950,7 @@ impl Engine {
     }
 
     pub(crate) fn observe_attention(&mut self) {
-        let view = ViewContext {
-            active_session_id: self.attention.view.active_session_id.clone(),
-            window_focused: self.attention.view.focused,
-        };
+        let view = self.view_context();
         let rows = self.audible_rows();
         let now = self.host.unix_ms();
         let notifications =
@@ -939,10 +967,7 @@ impl Engine {
     }
 
     pub(crate) fn publish_badge(&mut self) {
-        let view = ViewContext {
-            active_session_id: self.attention.view.active_session_id.clone(),
-            window_focused: self.attention.view.focused,
-        };
+        let view = self.view_context();
         let rows = self.audible_rows();
         let badge = unread_badge_ids(&rows, &view, |row| self.read.is_unread(&row.id));
         if badge != self.attention.badge {
@@ -954,23 +979,19 @@ impl Engine {
     }
 
     fn schedule_attention(&mut self, now: u64) {
-        if let Some(timer) = self.attention.timer.take() {
-            timer.abort();
-        }
+        abort_opt(&mut self.attention.timer);
         if let Some(deadline) = self.attention.tracker.next_deadline_ms() {
-            let tx = self.sender();
-            self.attention.timer = Some(self.host.after(deadline.saturating_sub(now), move || {
-                post(&tx, Msg::AttentionDue);
-            }));
+            self.attention.timer = Some(self.host.post_after(
+                deadline.saturating_sub(now),
+                &self.tx,
+                Msg::AttentionDue,
+            ));
         }
     }
 
     fn attention_due(&mut self) {
         self.attention.timer = None;
-        let view = ViewContext {
-            active_session_id: self.attention.view.active_session_id.clone(),
-            window_focused: self.attention.view.focused,
-        };
+        let view = self.view_context();
         let now = self.host.unix_ms();
         let notifications = self.attention.tracker.due(&view, now);
         for notification in notifications

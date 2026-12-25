@@ -16,13 +16,11 @@ extension TranscriptTableRow {
 #if os(iOS)
   import UIKit
 
-  /// Actions and timestamp under a settled answer or a queued prompt.
   final class TranscriptCollectionAnswerFooter: UIView {
     private typealias Inputs = (values: NativeViewContext?, submission: PendingSubmission?)
     private let style: TranscriptCollectionTextStyle
-    private let caption = UILabel()
-    private let finished = UIToolTipInteraction()
-    private let timestamp = UILabel()
+    private let caption = NativeLabel("", secondary: true)
+    private let timestamp = NativeLabel("", secondary: true)
     private var buttons: [MessageActionItem.Kind: AnswerActionButton] = [:]
     private var row: Row?
     private var decoration = MessageDecoration()
@@ -30,33 +28,24 @@ extension TranscriptTableRow {
     private let changes = NativeObservation()
     private var submitButton: TouchPrimaryActionButton?
     var sizeChanged: (() -> Void)?
-
     init(style: TranscriptCollectionTextStyle) {
       self.style = style
       super.init(frame: .zero)
       for label in [caption, timestamp] {
-        label.textColor = .secondaryLabel
         label.numberOfLines = 0
         addSubview(label)
       }
-      caption.addInteraction(finished)
     }
-
     required init?(coder: NSCoder) { nil }
-
     func show(_ row: Row, decoration: MessageDecoration, width: CGFloat) -> CGFloat {
-      self.row = row
-      self.decoration = decoration
-      columnWidth = max(0, width)
+      (self.row, self.decoration, columnWidth) = (row, decoration, max(0, width))
       return refresh()
     }
-
     override func didMoveToWindow() {
       super.didMoveToWindow()
       changes.cancel()
       if window != nil, row != nil, refresh() != bounds.height { sizeChanged?() }
     }
-
     private func refresh() -> CGFloat {
       guard let row else { return 0 }
       let read: @MainActor () -> Inputs = { [style] in
@@ -67,7 +56,6 @@ extension TranscriptTableRow {
         return (values, submission)
       }
       guard window != nil else { return render(row, read()) }
-      // The first measurement belongs to show(). Only later changes invalidate the row.
       var initialHeight: CGFloat?
       changes.start(read) { [weak self] state in
         guard let self else { return }
@@ -80,7 +68,6 @@ extension TranscriptTableRow {
       }
       return initialHeight ?? 0
     }
-
     private func render(_ row: Row, _ state: Inputs) -> CGFloat {
       configureSubmission(state.submission, id: row.id, enabled: state.values?.isEnabled == true)
       guard let values = state.values else { return 0 }
@@ -113,16 +100,15 @@ extension TranscriptTableRow {
       let rtl = values.layoutDirection == .rightToLeft
       configureCaption(
         for: row, stamp: stamp, rtl: rtl, reason: state.submission?.unavailableReason)
-      let heading: [UIView?] = [caption.isHidden ? nil : caption, submitButton]
-      accessibilityElements = heading.compactMap { $0 } + controls
+      setAccessibleElements(
+        ([caption.isHidden ? nil : caption, submitButton] as [NativeView?]).compactMap { $0 }
+          + controls)
       return place(controls, rtl: rtl, pending: row.awaitingAgentSince != nil)
     }
-
     fileprivate func clearSubmission() {
       submitButton?.removeFromSuperview()
       submitButton = nil
     }
-
     private func configureSubmission(_ offer: PendingSubmission?, id: String, enabled: Bool) {
       guard let offer else {
         clearSubmission()
@@ -135,44 +121,42 @@ extension TranscriptTableRow {
         button.titleLabel?.lineBreakMode = .byWordWrapping
         button.titleLabel?.textAlignment = .center
         button.isPointerInteractionEnabled = true
-        button.addTarget(self, action: #selector(submit), for: .primaryActionTriggered)
+        button.setPrimaryAction { [weak self, weak button] in
+          guard let self, let button else { return }
+          submit(button)
+        }
         addSubview(button)
       }
       let identifier = "message-submit-now-\(id)"
       if button.accessibilityIdentifier != identifier { button.cancelTracking(with: nil) }
       let title = offer.title(locale: style.locale)
-      button.accessibilityIdentifier = identifier
-      button.accessibilityLabel = title
-      button.accessibilityHint = offer.unavailableReason
+      button.configureAccessibility(id: identifier, label: title, help: offer.unavailableReason)
       button.titleLabel?.font = .systemFont(ofSize: style.captionFont.pointSize, weight: .semibold)
       button.setTitle(title, for: .normal)
       button.isEnabled = enabled && offer.isEnabled
     }
-
-    @objc private func submit(_ sender: UIButton) {
+    private func submit(_ sender: UIButton) {
       guard sender === submitButton, sender.isEnabled, let row, row.awaitingAgentSince != nil,
         let values = style.environment.unobservedValues, values.isEnabled,
         let offer = values.conversationActions.pendingSubmission?(row.id), offer.isEnabled
       else { return }
       offer.submit()
     }
-
     private func configureCaption(for row: Row, stamp: String?, rtl: Bool, reason: String?) {
       caption.font = style.captionFont
       if row.awaitingAgentSince != nil {
         caption.text = MessageActionRow.awaitingCaption(locale: style.locale, reason: reason)
-        caption.textAlignment = rtl ? .left : .right
-        caption.accessibilityIdentifier = "awaiting-agent-\(row.id)"
-        finished.defaultToolTip = nil
+        caption.align(rtl ? .left : .right)
+        caption.configureAccessibility(id: "awaiting-agent-\(row.id)")
+        caption.setToolTip(nil)
       } else {
         caption.text = decoration.workedFor.map(TurnElapsed.worked)
         caption.textAlignment = .natural
-        caption.accessibilityIdentifier = "worked-for"
-        finished.defaultToolTip = stamp.map { "Finished \($0)" }
+        caption.configureAccessibility(id: "worked-for")
+        caption.setToolTip(stamp.map { "Finished \($0)" })
       }
       caption.isHidden = caption.text == nil
     }
-
     private func placeSubmission(_ button: UIButton, captionSize: CGSize, rtl: Bool) -> CGFloat {
       let gap = Theme.Spacing.small
       let limit = CGSize(width: columnWidth, height: .greatestFiniteMagnitude)
@@ -192,29 +176,27 @@ extension TranscriptTableRow {
         width: width, height: height)
       return wraps ? button.frame.maxY : lineHeight
     }
-
     private func controlSize(_ view: UIView) -> CGSize {
-      let limit = CGSize(width: columnWidth, height: .greatestFiniteMagnitude)
       let target = max(Theme.Control.target, style.captionHeight)
       let size =
-        view is UIButton ? CGSize(width: target, height: target) : view.sizeThatFits(limit)
+        view is UIButton
+        ? CGSize(width: target, height: target)
+        : view.sizeThatFits(CGSize(width: columnWidth, height: .greatestFiniteMagnitude))
       return CGSize(width: min(columnWidth, ceil(size.width)), height: ceil(size.height))
     }
-
-    /// At full width the controls share the elapsed line. Narrow columns wrap at control boundaries.
     private func place(_ controls: [UIView], rtl: Bool, pending: Bool) -> CGFloat {
       let gap = Theme.Spacing.medium
       func position(_ view: UIView, _ size: CGSize, leading: CGFloat, top: CGFloat) {
-        view.frame = CGRect(
-          origin: CGPoint(x: rtl ? columnWidth - leading - size.width : leading, y: top), size: size
-        )
+        view.frame = CGRect.rtl(
+          leading: leading, top: top, width: size.width, height: size.height, in: columnWidth,
+          rtl: rtl)
       }
       let captionSize = caption.isHidden ? .zero : controlSize(caption)
       guard !controls.isEmpty else {
         position(caption, captionSize, leading: 0, top: 0)
         return captionSize.height
       }
-      let sizes = controls.map { controlSize($0) }
+      let sizes = controls.map(controlSize)
       let controlsWidth =
         sizes.reduce(CGFloat.zero) { $0 + $1.width } + CGFloat(controls.count - 1) * gap
       let shareLine =
@@ -252,20 +234,15 @@ extension TranscriptTableRow {
   }
 
   private final class AnswerActionButton: UIButton {
-    private let tooltip = UIToolTipInteraction()
     private var item: MessageActionItem?
     private var copyReset: Task<Void, Never>?
-
     override init(frame: CGRect) {
       super.init(frame: frame)
       tintColor = .secondaryLabel
       isPointerInteractionEnabled = true
-      addInteraction(tooltip)
-      addTarget(self, action: #selector(press), for: .primaryActionTriggered)
+      setPrimaryAction { [weak self] in self?.press() }
     }
-
     required init?(coder: NSCoder) { nil }
-
     func show(_ next: MessageActionItem, font: UIFont, enabled: Bool) {
       let changed = item?.identifier != next.identifier
       if changed {
@@ -273,15 +250,13 @@ extension TranscriptTableRow {
         copyReset = nil
       }
       item = next
-      accessibilityIdentifier = next.identifier
-      accessibilityHint = next.unavailableReason
+      configureAccessibility(id: next.identifier, help: next.unavailableReason)
       isEnabled = enabled && next.unavailableReason == nil
-      tooltip.defaultToolTip = next.unavailableReason ?? next.title
+      setToolTip(next.unavailableReason ?? next.title)
       setPreferredSymbolConfiguration(UIImage.SymbolConfiguration(font: font), forImageIn: .normal)
       if changed { setCopied(false) }
     }
-
-    @objc private func press() {
+    private func press() {
       guard isEnabled, let item else { return }
       item.perform()
       guard item.kind == .copy else { return }
@@ -292,11 +267,10 @@ extension TranscriptTableRow {
         self?.setCopied(false)
       }
     }
-
     private func setCopied(_ copied: Bool) {
       guard let item else { return }
       setImage(UIImage(systemName: copied ? "checkmark" : item.systemImage), for: .normal)
-      accessibilityLabel = copied ? String(localized: "Copied") : item.title
+      configureAccessibility(label: copied ? String(localized: "Copied") : item.title)
     }
   }
 
@@ -343,29 +317,19 @@ extension TranscriptTableRow {
       frames.content.size.height = footer.frame.maxY
       frames.height = ceil(frames.content.maxY + Theme.Spacing.row)
     }
-
     func clearActionFooter() {
-      guard let actionFooter else { return }
-      actionFooter.clearSubmission()
-      actionFooter.removeFromSuperview()
-      self.actionFooter = nil
+      actionFooter?.clearSubmission()
+      detach(&actionFooter)
       setPromptOpacity(1)
-      accessibilityElements = nil
     }
-
     private func setPromptOpacity(_ opacity: CGFloat) {
-      bubbleView.alpha = opacity
-      runView?.alpha = opacity
-      prose?.alpha = opacity
-      promptButton?.alpha = opacity
-      fileCards?.alpha = opacity
-      mentionChips?.alpha = opacity
+      for view: UIView? in [bubbleView, runView, prose, promptButton, fileCards, mentionChips] {
+        view?.setOpacity(opacity)
+      }
     }
-
-    private func makeWorkedLabel() -> UILabel {
-      let label = UILabel()
-      label.textColor = .secondaryLabel
-      label.accessibilityIdentifier = "worked-for"
+    private func makeWorkedLabel() -> NativeLabel {
+      let label = NativeLabel("", secondary: true)
+      label.configureAccessibility(id: "worked-for")
       addSubview(label)
       workedLabel = label
       return label

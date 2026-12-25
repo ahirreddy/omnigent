@@ -8,45 +8,29 @@ public import OmnigentPlatform
 #endif
 
 extension NativeViewContext {
-  /// The view belongs to a tab that stays built while another tab shows (``KeptAliveTabs``):
-  /// it takes no input, publishes no commands or toolbar and leaves its transcript as it was.
+  /// Whether this view belongs to a kept-alive hidden tab.
   public var isTabContentHidden: Bool {
     get { self[IsTabContentHiddenOption.self] }
     set { self[IsTabContentHiddenOption.self] = newValue }
   }
-
-  private enum IsTabContentHiddenOption: NativeContextKey {
-    static let defaultValue: Bool = false
-  }
+  private enum IsTabContentHiddenOption: NativeContextKey { static let defaultValue = false }
 }
 
-/// Where a kept tab goes: out of sight, over the whole content, or in one pane of a split.
 nonisolated enum KeptTabPlace: Hashable, Sendable {
-  /// Built, and not on screen.
-  case hidden
-  /// The only tab on screen.
-  case whole
-  /// One of two tabs side by side; the focused pane's tab publishes commands and toolbar.
+  case hidden, whole
   case pane(TabPane, isFocused: Bool)
   case tile(String, isFocused: Bool)
 
-  /// The pane the tab shows in, when the content is split.
-  var pane: TabPane? {
-    if case .pane(let pane, _) = self { return pane }
-    return nil
-  }
-
-  /// Whether the tab is the quiet one of two on screen.
+  var pane: TabPane? { if case .pane(let pane, _) = self { pane } else { nil } }
   var isUnfocusedPane: Bool {
-    if case .tile(_, isFocused: false) = self { return true }
-    if case .pane(_, isFocused: false) = self { return true }
-    return false
+    switch self {
+    case .tile(_, isFocused: false), .pane(_, isFocused: false): true
+    default: false
+    }
   }
 }
 
-/// Keeps native content and its scroll position mounted while tabs change panes or hide.
-/// The update callback receives one transition to hidden so it can pause subscriptions.
-/// Further changes are delivered together when the tab becomes visible again.
+/// Keeps native tab views mounted while hidden or rearranged across panes.
 public struct KeptAliveTabs<Item: Identifiable> {
   let items: [Item]
   let place: (Item) -> KeptTabPlace
@@ -68,9 +52,7 @@ public struct KeptAliveTabs<Item: Identifiable> {
   }
 
   /// Creates tabs whose content is fixed when first mounted.
-  public init(
-    _ items: [Item], shownID: Item.ID, content: @escaping (Item) -> NativeView
-  ) {
+  public init(_ items: [Item], shownID: Item.ID, content: @escaping (Item) -> NativeView) {
     self.init(items, shownID: shownID) { item, _ in content(item) }
   }
 
@@ -102,7 +84,6 @@ public struct KeptAliveTabs<Item: Identifiable> {
   }
 }
 
-/// The slot follows its column. A hidden conversation keeps its last visible viewport.
 private final class KeptTabSlot: NativeLayoutView {
   private(set) var content: NativeView?
   private(set) var active = false
@@ -132,11 +113,7 @@ private final class KeptTabSlot: NativeLayoutView {
     }
     context.isTabContentHidden = hidden
     context.hostsConversationToolbar = !parent.hostsSessionChrome
-    if hidden {
-      context.layoutWidth = width
-    } else {
-      lastVisibleWidth = parent.layoutWidth
-    }
+    if hidden { context.layoutWidth = width } else { lastVisibleWidth = parent.layoutWidth }
     return context
   }
 
@@ -151,8 +128,8 @@ private final class KeptTabSlot: NativeLayoutView {
     if !isHidden, rect.width > minimum.width, rect.height > minimum.height {
       lastVisibleSize = rect.size
     }
-    let size = isHidden ? lastVisibleSize ?? rect.size : rect.size
-    let target = CGRect(origin: rect.origin, size: size)
+    let target = CGRect(
+      origin: rect.origin, size: isHidden ? lastVisibleSize ?? rect.size : rect.size)
     guard target != content.frame else { return }
     LayoutTally.count(isHidden ? "hidden tab place" : "shown tab place")
     content.place(in: target)
@@ -222,7 +199,6 @@ final class KeptTabsSurface<Item: Identifiable>: NativeLayoutView {
       slot.removeFromSuperview()
       slots.removeValue(forKey: key)
     }
-    // Quiet the old pane before the new tab publishes its commands.
     let ordered = tabs.items.sorted { tabs.place($0) == .hidden && tabs.place($1) != .hidden }
     for item in ordered {
       let slot = slots[item.id] ?? KeptTabSlot()
@@ -240,23 +216,21 @@ final class KeptTabsSurface<Item: Identifiable>: NativeLayoutView {
   }
 }
 
-// MARK: - SideChatTabView
-
-/// A side question opened from the transcript into its own tab.
+/// State of a side-question tab opened from a transcript.
 nonisolated public struct SideChatTabState: Hashable, Sendable {
-  /// Where the side chat stands.
+  /// Loading or display phase of the side question.
   public enum Phase: Hashable, Sendable {
-    /// The conversation is still loading.
+    /// Conversation transcript is still loading.
     case loading
-    /// The question and its answer.
+    /// Question and optional answer text.
     case loaded(question: String, answer: String?)
-    /// The transcript no longer has the row.
+    /// Referenced row is no longer in the transcript.
     case unavailable
   }
 
-  /// The question and answer, or why they are missing.
+  /// Current phase for the side chat.
   public var phase: Phase
-  /// The session the side chat belongs to.
+  /// Parent session title.
   public var sessionTitle: String
 
   /// Creates the side chat tab state.
@@ -266,7 +240,7 @@ nonisolated public struct SideChatTabState: Hashable, Sendable {
   }
 }
 
-/// A side question and its answer as a page, with a way back to the conversation.
+/// Read-only side question and answer page with a link back to the session.
 public struct SideChatTabView {
   private let state: SideChatTabState
   private let openConversation: @MainActor () -> Void
@@ -284,13 +258,12 @@ public struct SideChatTabView {
     return view
   }
 
-  /// Refreshes the current question, answer and origin action.
+  /// Refreshes the question, answer, and origin action.
   public func update(_ view: NativeView, in context: NativeViewContext) {
     (view as? SideChatSurface)?.show(state, in: context, open: openConversation)
   }
 }
 
-/// A read-only question and answer. Refreshing the tab keeps its scroll position.
 private final class SideChatSurface: NativeLayoutView {
   private let canvas = ThemeBackdrop(.canvas, in: .init())
   private let scroll = NativeScrollPane(content: NativeView())
@@ -355,9 +328,8 @@ private final class SideChatSurface: NativeLayoutView {
     _ title: String, question: String, answer: String?, in context: NativeViewContext
   ) -> NativeView {
     let stack = NativeStack(.vertical, spacing: Theme.Spacing.large, alignment: .start)
-    let origin = ContentAction(
-      "From \(title)", symbol: "arrow.turn.up.left", in: context
-    ) { [weak self] in
+    let origin = ContentAction("From \(title)", symbol: "arrow.turn.up.left", in: context) {
+      [weak self] in
       self?.open?()
     }
     origin.explain("Open the conversation")
@@ -373,7 +345,6 @@ private final class SideChatSurface: NativeLayoutView {
   }
 }
 
-/// A folded display uses the conversation's own reading column.
 struct SideChatColumn {
   let maximum: CGFloat
   let insets: ContentInsets
@@ -395,22 +366,19 @@ struct SideChatColumn {
   }
 }
 
-// MARK: - PendingSideChatView
-
-/// The side chat's words, shared by a new side chat and a started one (web `SideChatPane`).
+/// Shared copy for side-chat empty and pending states.
 nonisolated public enum SideChatCopy {
-  /// The empty state's heading.
+  /// Empty-state heading.
   public static let title = "Side chat"
-  /// The empty state's line.
+  /// Empty-state detail text.
   public static let detail = "Ask a question here without affecting the main conversation."
-  /// The composer's placeholder.
+  /// Composer placeholder text.
   public static let placeholder = "Ask a side question\u{2026}"
-  /// The agent is taking long to start a side chat it was asked for.
+  /// Message shown while waiting for a slow side-chat start.
   public static let stillStarting =
     "Still waiting for the agent to start the side chat. It opens here when it does."
 }
 
-/// A side chat with nothing in it yet: what it is for, under the side chat icon.
 struct SideChatIntro {
   func makeView(in context: NativeViewContext) -> NativeView {
     let stack = NativeStack(
@@ -436,9 +404,9 @@ struct SideChatAsked {
     )
     stack.append(
       MessageRowView(
-        row: Row(id: "sidechat-asked", role: .user, text: question),
-        decoration: MessageDecoration()
-      ).makeView(in: context))
+        row: Row(id: "sidechat-asked", role: .user, text: question), decoration: MessageDecoration()
+      )
+      .makeView(in: context))
     stack.append(
       TurnStatusRow.make(
         glyph: TypingIndicator.makeView(in: context),
@@ -450,14 +418,13 @@ struct SideChatAsked {
   }
 }
 
-/// The model and effort a new side chat starts on, chosen in its composer before the first
-/// message (web `SideChatSettings` on a pending tab).
+/// Model and effort choices configured on a pending side-chat tab.
 public struct PendingSideChatSettings {
-  /// The menus, from the session it forks, with the choice made here.
+  /// Configuration choices inherited from the parent session.
   public var configuration: ComposerConfiguration
-  /// Choose a model (`nil` keeps the session's).
+  /// Selects a model (`nil` keeps the session default).
   public var selectModel: @MainActor (String?) -> Void
-  /// Choose an effort (`nil` keeps the session's).
+  /// Selects an effort level (`nil` keeps the session default).
   public var selectEffort: @MainActor (String?) -> Void
 
   /// Creates the pending side chat settings.
@@ -471,8 +438,7 @@ public struct PendingSideChatSettings {
   }
 }
 
-/// A new side chat before its first message: no session exists yet, so it has only a draft. The
-/// first send creates the side chat (web pending side-chat tab).
+/// New side-chat tab prior to sending its first message.
 public struct PendingSideChatView {
   @NativeValue private var draft: String
   private let parent: CreatingSession
@@ -488,9 +454,10 @@ public struct PendingSideChatView {
   /// Creates the pending side chat view.
   public init(
     draft: NativeValue<String>, parent: CreatingSession, isStarting: Bool, failure: String?,
-    asked: String? = nil, isLate: Bool = false,
-    send: @escaping @MainActor () -> Void, dismissFailure: @escaping @MainActor () -> Void,
-    openParent: @escaping @MainActor (String) -> Void, settings: PendingSideChatSettings? = nil
+    asked: String? = nil, isLate: Bool = false, send: @escaping @MainActor () -> Void,
+    dismissFailure: @escaping @MainActor () -> Void,
+    openParent: @escaping @MainActor (String) -> Void,
+    settings: PendingSideChatSettings? = nil
   ) {
     _draft = draft
     self.parent = parent
@@ -546,10 +513,7 @@ private final class PendingSideChatSurface: NativeLayoutView {
   override init(frame: CGRect) {
     super.init(frame: frame)
     identify("sidechat-pending")
-    addSubview(canvas)
-    addSubview(header)
-    addSubview(scroll)
-    addSubview(composer)
+    for child in [canvas, header, scroll, composer] as [NativeView] { addSubview(child) }
   }
 
   func show(
@@ -565,8 +529,8 @@ private final class PendingSideChatSurface: NativeLayoutView {
     }
     let column = SideChatColumn(in: context)
     if let question {
-      let asked = SideChatAsked(question: question, isLate: late).makeView(in: context)
-      scroll.replaceContent(column.wrap(asked))
+      scroll.replaceContent(
+        column.wrap(SideChatAsked(question: question, isLate: late).makeView(in: context)))
       if self.question != question { scrollToQuestion = true }
     } else {
       scroll.replaceContent(column.wrap(SideChatIntro().makeView(in: context)))

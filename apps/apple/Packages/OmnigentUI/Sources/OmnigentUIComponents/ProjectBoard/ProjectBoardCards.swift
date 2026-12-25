@@ -8,17 +8,13 @@ import OmnigentPlatform
   import UniformTypeIdentifiers
 #endif
 
-/// A fixed stride avoids measuring every card during a scroll. The summary and details each
-/// reserve two lines, including when the preview is still loading.
 struct BoardCardMetrics {
   let title: CGFloat
   let reply: CGFloat
   let details: CGFloat
   let gap = Theme.Spacing.small
   let padding = Theme.Spacing.medium
-  var height: CGFloat {
-    2 * padding + title + gap + reply + (details > 0 ? details + gap : 0)
-  }
+  var height: CGFloat { 2 * padding + title + gap + reply + (details > 0 ? details + gap : 0) }
   var stride: CGFloat { height + gap + 2 }
 
   init(_ context: NativeViewContext, details: Bool) {
@@ -44,9 +40,6 @@ final class ProjectBoardCards: NativeLayoutView {
     addSubview(empty)
   }
 
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
-
   func show(_ column: ProjectBoardColumn, board: ProjectBoardPane) {
     rows = column.cards
     empty.setContent(board.state.emptyLabel)
@@ -54,8 +47,7 @@ final class ProjectBoardCards: NativeLayoutView {
     empty.font = board.context.font(.callout)
     empty.identify("project-board-lane-empty-\(column.lane.rawValue)")
     metrics = BoardCardMetrics(
-      board.context,
-      details: !board.state.details.isEmpty || rows.contains { $0.nestedCount > 0 })
+      board.context, details: !board.state.details.isEmpty || rows.contains { $0.nestedCount > 0 })
     let sides = board.isPaged ? Theme.Spacing.large : Theme.Spacing.small
     let extra =
       board.state.isComposerShown && !board.isPaged ? ProjectBoardLayout.composerClearance : 0
@@ -74,13 +66,12 @@ final class ProjectBoardCards: NativeLayoutView {
   override func arrange(in rect: CGRect) {
     guard !empty.isHidden else { return }
     let area = padding.inset(rect, rtl: false)
-    let height = empty.contentSizeThatFits(width: area.width).height
-    empty.place(in: CGRect(x: area.minX, y: area.minY, width: area.width, height: height))
+    empty.place(
+      x: area.minX, y: area.minY, width: area.width,
+      height: empty.contentSizeThatFits(width: area.width).height)
   }
 
-  func frame(for id: String) -> CGRect? {
-    rows.firstIndex { $0.id == id }.map(frame(at:))
-  }
+  func frame(for id: String) -> CGRect? { rows.firstIndex { $0.id == id }.map(frame(at:)) }
 
   private func frame(at index: Int) -> CGRect {
     CGRect(
@@ -126,9 +117,6 @@ final class ProjectBoardCards: NativeLayoutView {
   }
 }
 
-// MARK: - ProjectBoardCardView
-
-/// Rebinds a visible card without restarting the preview until its head or activity changes.
 final class ProjectBoardCardView: NativeLayoutView {
   private(set) var revision = -1
   private(set) weak var board: ProjectBoardPane?
@@ -136,11 +124,8 @@ final class ProjectBoardCardView: NativeLayoutView {
   private var metrics = BoardCardMetrics(.init(), details: true)
   private let title = contentLabel("", font: NativeViewContext().font(.body), lines: 1)
   private let summary = contentLabel(
-    "", font: NativeViewContext().font(.callout),
-    color: .secondaryText, lines: 2)
-  private let detail = contentLabel(
-    "", font: NativeViewContext().font(.caption1),
-    color: .secondaryText, lines: 2)
+    "", font: NativeViewContext().font(.callout), color: .secondaryText, lines: 2)
+  private let detail = NativeLabel("", secondary: true, lines: 2)
   private let harness = NativeSlot(frame: .zero)
   private let badge = NativeSlot(frame: .zero)
   let more = ContentAction("Session actions", symbol: "ellipsis", iconOnly: true, in: .init()) {}
@@ -150,11 +135,6 @@ final class ProjectBoardCardView: NativeLayoutView {
   private var preview: Task<Void, Never>?
   private let spinner = NativeSpinner(size: .small, spinning: false)
   var isCardFocused = false { didSet { if oldValue != isCardFocused { refreshHighlights() } } }
-  #if os(macOS)
-    var start: CGPoint?
-  #else
-    let surface = TouchPrimaryActionButton(type: .custom)
-  #endif
 
   var rowMenu: SessionRowMenu? {
     guard let board, let card else { return nil }
@@ -167,13 +147,7 @@ final class ProjectBoardCardView: NativeLayoutView {
       addSubview(child)
     }
     spinner.isHidden = true
-    #if os(macOS)
-      wantsLayer = true
-      configureAccessibility(role: .button, isElement: true)
-    #else
-      addSubview(surface)
-      installInteractions()
-    #endif
+    installPlatformCard()
     onHover { [weak self] in self?.setHover($0) }
     addSubview(more)
     addSubview(peek)
@@ -181,16 +155,11 @@ final class ProjectBoardCardView: NativeLayoutView {
     more.invoke = { [weak self] in self?.showActions() }
   }
 
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
-
   isolated deinit { preview?.cancel() }
 
   func recycle() {
     revision = -1
-    #if os(macOS)
-      start = nil
-    #endif
+    resetPlatformCard()
     board = nil
     card = nil
     hovered = false
@@ -201,8 +170,7 @@ final class ProjectBoardCardView: NativeLayoutView {
   }
 
   func show(
-    _ card: ProjectBoardCard, board: ProjectBoardPane,
-    metrics: BoardCardMetrics, revision: Int
+    _ card: ProjectBoardCard, board: ProjectBoardPane, metrics: BoardCardMetrics, revision: Int
   ) {
     self.card = card
     self.board = board
@@ -217,12 +185,7 @@ final class ProjectBoardCardView: NativeLayoutView {
     summary.setContent(working ? "" : card.preview ?? "")
     setWorking(working)
     spinner.configureAccessibility(id: "project-board-working-\(card.id)", label: "Working")
-    let meta = ProjectBoardCardMeta.line(card, board: board)
-    #if os(macOS)
-      detail.attributedStringValue = meta
-    #else
-      detail.attributedText = meta
-    #endif
+    detail.attributedText = ProjectBoardCardMeta.line(card, board: board)
     setToolTip(session.title)
     let style = board.state.harnessIcon.resolved(
       isActive: SessionRow.isActive(session, info: card.info))
@@ -230,11 +193,8 @@ final class ProjectBoardCardView: NativeLayoutView {
       style == .hidden
       ? nil : HarnessIcon(harness: card.info.harness, style: style).makeView(in: context)
     badge.content = marker(card).map { SidebarMarkerView(marker: $0).makeView(in: context) }
-    if session.attention == .failed, let reason = session.failureMessage {
-      badge.explain("Failed: \(reason)")
-    } else {
-      badge.explain(nil)
-    }
+    badge.explain(
+      session.attention == .failed ? session.failureMessage.map { "Failed: \($0)" } : nil)
     more.identify("project-board-menu-\(card.id)")
     peek.identify("project-board-peek-\(card.id)")
     more.isEnabled = context.isEnabled
@@ -251,9 +211,7 @@ final class ProjectBoardCardView: NativeLayoutView {
     preview?.cancel()
     guard let load = actions.loadPreview else { return }
     previewKey = key
-    preview = Task {
-      if !Task.isCancelled { await load(card) }
-    }
+    preview = Task { if !Task.isCancelled { await load(card) } }
   }
 
   private func setWorking(_ active: Bool) {
@@ -281,23 +239,13 @@ final class ProjectBoardCardView: NativeLayoutView {
     let color =
       isCardFocused
       ? Theme.focus.resolve(in: context) : selected || arriving ? context.controlAccent : border
-    let opacity: CGFloat = board.dragging.value == card.id ? 0.4 : 1
-    setOpacity(opacity)
+    setOpacity(board.dragging.value == card.id ? 0.4 : 1)
     setSurface(
       background: ThemeColor.surface.resolve(in: context), border: color,
       borderWidth: isCardFocused || arriving ? 2 : selected ? 1.5 : 1,
       cornerRadius: Theme.Radius.medium)
-    #if os(macOS)
-      peek.contentTintColor = selected ? context.controlAccent : .secondaryLabel
-      guard let decoration = layer else { return }
-    #else
-      peek.tintColor = selected ? context.controlAccent : .secondaryLabel
-      let decoration = layer
-    #endif
-    decoration.shadowColor = NativeColor.black.cgColor
-    decoration.shadowOpacity = hovered ? 0.12 : 0.06
-    decoration.shadowRadius = hovered ? 6 : 2
-    decoration.shadowOffset = CGSize(width: 0, height: 1)
+    peek.setTintColor(selected ? context.controlAccent : .secondaryLabel)
+    setLayerShadow(opacity: hovered ? 0.12 : 0.06, radius: hovered ? 6 : 2)
     peek.isHidden = board.isPaged || board.actions.quickView == nil || (!hovered && !selected)
     more.isHidden = !hovered || board.actions.sessions.isEmpty
     badge.isHidden = !more.isHidden
@@ -315,25 +263,20 @@ final class ProjectBoardCardView: NativeLayoutView {
     let end: CGRectEdge = rtl ? .minXEdge : .maxXEdge
     let endBox = top.divided(atDistance: endWidth, from: end).slice
     let icon = top.divided(atDistance: 16, from: start).slice
-    harness.place(in: CGRect(x: icon.minX, y: icon.midY - 8, width: 16, height: 16))
+    harness.place(x: icon.minX, y: icon.midY - 8, width: 16, height: 16)
     title.place(
       in: ContentInsets(leading: mark, trailing: endWidth + metrics.gap).inset(top, rtl: rtl))
     more.place(in: endBox)
     badge.place(
-      in: CGRect(
-        x: endBox.minX, y: endBox.midY - size.height / 2,
-        width: endBox.width, height: size.height))
+      x: endBox.minX, y: endBox.midY - size.height / 2, width: endBox.width, height: size.height)
     let reply = CGRect(
       x: rest.minX, y: rest.minY + metrics.gap, width: rest.width, height: metrics.reply)
     summary.place(in: reply)
-    spinner.place(
-      in: CGRect(x: rtl ? reply.maxX - 16 : reply.minX, y: reply.midY - 8, width: 16, height: 16))
+    spinner.place(x: rtl ? reply.maxX - 16 : reply.minX, y: reply.midY - 8, width: 16, height: 16)
     let details = rest.divided(atDistance: metrics.details, from: .maxYEdge).slice
     let trailing = board?.actions.quickView == nil ? 0 : Theme.Control.icon + metrics.gap
     detail.place(in: ContentInsets(trailing: trailing).inset(details, rtl: rtl))
-    #if os(iOS)
-      surface.place(in: rect)
-    #endif
+    layoutPlatformSurface(in: rect)
     let square = rect.divided(atDistance: Theme.Control.icon + 2 * metrics.gap, from: end).slice
     peek.place(in: square.divided(atDistance: square.width, from: .maxYEdge).slice)
   }
@@ -357,55 +300,47 @@ final class ProjectBoardCardView: NativeLayoutView {
   }
 
   func configureCardAccessibility(_ card: ProjectBoardCard, target: NativeView) {
+    let id = card.id
     target.configureAccessibility(
-      id: "project-board-card-\(card.id)", label: ProjectBoardCardMeta.label(card))
+      id: "project-board-card-\(id)", label: ProjectBoardCardMeta.label(card))
     more.configureAccessibility(label: "Actions for \(card.session.title)")
     peek.configureAccessibility(label: "Quick view \(card.session.title)")
-  }
-
-  func accessibleCardActions(for card: ProjectBoardCard) -> [SessionRowMenu.AccessibleAction] {
     var actions = (rowMenu?.accessibleActions ?? []).filter(\.enabled)
     if board?.actions.quickView != nil, board?.isPaged == false {
       actions.append(.init(title: "Quick view", perform: { [weak self] in self?.openQuickView() }))
     }
-    return actions
-  }
-}
-
-// MARK: - ProjectBoardCardInteractions
-
-#if os(macOS)
-
-  extension ProjectBoardCardView: NSDraggingSource {
-    func updateAccessibility(_ card: ProjectBoardCard) {
-      let id = card.id
-      configureCardAccessibility(card, target: self)
-      setAccessibilityCustomActions(
-        accessibleCardActions(for: card).map { action in
-          NSAccessibilityCustomAction(name: action.title) { [weak self] in
-            MainActor.assumeIsolated {
-              guard self?.card?.id == id, self?.board?.context.isEnabled == true else {
-                return false
-              }
-              action.perform()
-              return true
-            }
+    target.setCustomAccessibilityActions(
+      actions.map { action in
+        (
+          action.title,
+          { @MainActor @Sendable [weak self] in
+            guard self?.card?.id == id, self?.board?.context.isEnabled == true else { return false }
+            action.perform()
+            return true
           }
-        })
+        )
+      })
+  }
+
+  #if os(macOS)
+    private var start: CGPoint?
+    private func installPlatformCard() { configureAccessibility(role: .button, isElement: true) }
+    private func resetPlatformCard() { start = nil }
+    private func layoutPlatformSurface(in rect: CGRect) {}
+    func updateAccessibility(_ card: ProjectBoardCard) {
+      configureCardAccessibility(card, target: self)
     }
 
     override func accessibilityPerformPress() -> Bool { open() }
 
     override func menu(for event: NSEvent) -> NSMenu? {
-      guard let board else { return nil }
-      return rowMenu?.nativeMenu(in: board.context, includesGadgets: false)
+      board.flatMap { rowMenu?.nativeMenu(in: $0.context, includesGadgets: false) }
     }
 
     func showActions() {
       guard let board, let rowMenu else { return }
       rowMenu.nativeMenu(in: board.context, includesGadgets: false).popUp(
-        positioning: nil,
-        at: CGPoint(x: 0, y: more.bounds.maxY), in: more)
+        positioning: nil, at: CGPoint(x: 0, y: more.bounds.maxY), in: more)
     }
 
     override func hitTest(_ point: NSPoint) -> NSView? {
@@ -415,7 +350,7 @@ final class ProjectBoardCardView: NativeLayoutView {
 
     override func mouseDown(with event: NSEvent) {
       guard let board, let card, board.context.isEnabled else { return }
-      _ = unsafe window?.makeFirstResponder(board)
+      board.focusKeyboard()
       board.moveFocus(to: card.id)
       start = event.locationInWindow
     }
@@ -427,8 +362,7 @@ final class ProjectBoardCardView: NativeLayoutView {
 
     override func mouseDragged(with event: NSEvent) {
       let point = event.locationInWindow
-      guard let start, hypot(point.x - start.x, point.y - start.y) >= 4,
-        let board, let card
+      guard let start, hypot(point.x - start.x, point.y - start.y) >= 4, let board, let card
       else { return }
       self.start = nil
       let pasteboard = NSPasteboardItem()
@@ -443,22 +377,13 @@ final class ProjectBoardCardView: NativeLayoutView {
       board.drag(card.id)
       _ = beginDraggingSession(with: [item], event: event, source: self)
     }
+  #else
+    private let surface = TouchPrimaryActionButton(type: .custom)
+    private func resetPlatformCard() {}
+    private func layoutPlatformSurface(in rect: CGRect) { surface.place(in: rect) }
 
-    func draggingSession(
-      _ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext
-    ) -> NSDragOperation { context == .withinApplication ? .move : [] }
-
-    func draggingSession(
-      _ session: NSDraggingSession, endedAt point: NSPoint,
-      operation: NSDragOperation
-    ) {
-      board?.finishDrag()
-    }
-  }
-#else
-
-  extension ProjectBoardCardView: UIDragInteractionDelegate, UIContextMenuInteractionDelegate {
-    func installInteractions() {
+    private func installPlatformCard() {
+      addSubview(surface)
       surface.addTarget(self, action: #selector(activate), for: .primaryActionTriggered)
       surface.addInteraction(UIContextMenuInteraction(delegate: self))
       let drag = UIDragInteraction(delegate: self)
@@ -469,23 +394,15 @@ final class ProjectBoardCardView: NativeLayoutView {
 
     @objc private func activate() {
       if let card {
-        _ = board?.becomeFirstResponder()
+        board?.focusKeyboard()
         board?.moveFocus(to: card.id)
       }
       open()
     }
 
     func updateAccessibility(_ card: ProjectBoardCard) {
-      let id = card.id
       configureCardAccessibility(card, target: surface)
       surface.isEnabled = board?.context.isEnabled == true
-      surface.accessibilityCustomActions = accessibleCardActions(for: card).map { action in
-        UIAccessibilityCustomAction(name: action.title) { [weak self] _ in
-          guard self?.card?.id == id, self?.board?.context.isEnabled == true else { return false }
-          action.perform()
-          return true
-        }
-      }
       showActions()
     }
 
@@ -497,13 +414,27 @@ final class ProjectBoardCardView: NativeLayoutView {
       ])
     }
 
-    private func actionsMenu() -> UIMenu? {
+    fileprivate func actionsMenu() -> UIMenu? {
       guard let board, let card else { return nil }
       return rowMenu?.nativeMenu(in: board.context, includesGadgets: false) { [weak self] in
         self?.card?.id == card.id
       }
     }
+  #endif
+}
 
+#if os(macOS)
+  extension ProjectBoardCardView: NSDraggingSource {
+    func draggingSession(
+      _ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext
+    ) -> NSDragOperation { context == .withinApplication ? .move : [] }
+
+    func draggingSession(
+      _ session: NSDraggingSession, endedAt point: NSPoint, operation: NSDragOperation
+    ) { board?.finishDrag() }
+  }
+#else
+  extension ProjectBoardCardView: UIDragInteractionDelegate, UIContextMenuInteractionDelegate {
     func contextMenuInteraction(
       _ interaction: UIContextMenuInteraction, configurationForMenuAtLocation location: CGPoint
     ) -> UIContextMenuConfiguration? {
@@ -519,8 +450,7 @@ final class ProjectBoardCardView: NativeLayoutView {
       let payload = ProjectBoardDrag.payload(card.id)
       let provider = NSItemProvider()
       provider.registerDataRepresentation(
-        forTypeIdentifier: UTType.utf8PlainText.identifier,
-        visibility: .ownProcess
+        forTypeIdentifier: UTType.utf8PlainText.identifier, visibility: .ownProcess
       ) { completion in
         completion(Data(payload.utf8), nil)
         return nil
@@ -534,13 +464,9 @@ final class ProjectBoardCardView: NativeLayoutView {
     func dragInteraction(
       _ interaction: UIDragInteraction, session: any UIDragSession,
       didEndWith operation: UIDropOperation
-    ) {
-      board?.finishDrag()
-    }
+    ) { board?.finishDrag() }
   }
 #endif
-
-// MARK: - ProjectBoardCardMeta
 
 enum ProjectBoardCardMeta {
   struct Part {
@@ -548,10 +474,8 @@ enum ProjectBoardCardMeta {
     let text: String
   }
 
-  /// Wrap between parts while keeping a symbol with the text that follows it.
   static func line(_ card: ProjectBoardCard, board: ProjectBoardPane) -> NSAttributedString {
-    let style = board.context.font(.caption1)
-    let font = NativeFont.monospacedDigit(size: style.pointSize)
+    let font = NativeFont.monospacedDigit(size: board.context.font(.caption1).pointSize)
     let attributes: [NSAttributedString.Key: Any] = [
       .font: font, .foregroundColor: NativeColor.secondaryText,
     ]
@@ -561,9 +485,8 @@ enum ProjectBoardCardMeta {
       var text = part.text.replacingOccurrences(of: " ", with: "\u{00A0}")
       if let symbol = part.systemImage {
         let attachment = NSTextAttachment()
-        attachment.image = NativeImage.symbol(
-          symbol, pointSize: font.pointSize, tint: .secondaryLabel)
         let side = font.pointSize
+        attachment.image = NativeImage.symbol(symbol, pointSize: side, tint: .secondaryLabel)
         attachment.bounds = CGRect(x: 0, y: (font.capHeight - side) / 2, width: side, height: side)
         line.append(NSAttributedString(attachment: attachment))
         text = "\u{00A0}" + text
@@ -573,19 +496,17 @@ enum ProjectBoardCardMeta {
     return line
   }
 
-  /// Updated, nested agents, environment, repository and branch, as the sidebar's Show choice
-  /// asks.
   static func parts(_ card: ProjectBoardCard, in state: ProjectBoardViewState) -> [Part] {
     let details = state.details
-    let now = state.now
     var parts: [Part] = []
     if details.contains(.updated) {
-      let age = RelativeTime.short(card.session.updatedDate, now: now ?? Date())
-      parts.append(.init(systemImage: nil, text: age))
+      parts.append(
+        .init(
+          systemImage: nil,
+          text: RelativeTime.short(card.session.updatedDate, now: state.now ?? Date())))
     }
     if card.nestedCount > 0 {
-      parts.append(
-        .init(systemImage: "square.stack", text: "\(card.nestedCount) nested"))
+      parts.append(.init(systemImage: "square.stack", text: "\(card.nestedCount) nested"))
     }
     if details.contains(.environment), let environment = card.info.environment {
       parts.append(.init(systemImage: "laptopcomputer", text: environment))
@@ -606,7 +527,6 @@ enum ProjectBoardCardMeta {
     return parts.joined(separator: ", ")
   }
 
-  /// What a card's reply preview is read for: its head as it is now, once a turn ends.
   struct PreviewKey: Hashable {
     let id: String
     let updatedAt: Int64
@@ -621,7 +541,6 @@ enum ProjectBoardCardMeta {
 }
 
 extension SessionListActions {
-  /// Whether any of a row menu's actions is offered.
   var isEmpty: Bool {
     fork == nil && rename == nil && setUnread == nil && moveToProject == nil && stop == nil
       && setArchived == nil && delete == nil && leave == nil

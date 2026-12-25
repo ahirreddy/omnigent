@@ -8,47 +8,43 @@ import OmnigentPlatform
   import UIKit
 #endif
 
-/// A folder on a host and the folders in it (the core's `HostDirectoryListing`).
+/// Host directory listing alias backed by `HostDirectoryListing`.
 public typealias FolderListing = OmnigentCoreFFI.HostDirectoryListing
 
 nonisolated extension HostDirectoryListing {
-  /// One folder entry (the core's `CreationWorkspace`).
+  /// Single directory entry alias.
   public typealias Entry = CreationWorkspace
 
-  /// Folders in it.
+  /// Subfolders contained in this directory.
   public var folders: [CreationWorkspace] {
     get { directories }
     set { directories = newValue }
   }
 
-  /// Creates a listing.
+  /// Creates a directory listing with path, parent, and folders.
   public init(path: String?, parent: String?, folders: [CreationWorkspace]) {
     self.init(path: path, parent: parent, directories: folders)
   }
 
-  /// The folders to offer: dot folders stay out of the way unless the listing is inside one.
   var visibleFolders: [Entry] {
     if let path, Self.isInDotFolder(path) { return folders }
     return folders.filter { !$0.name.hasPrefix(".") }
   }
 
-  /// Whether `path` runs through a dot folder, as `~/.claude/worktrees/x` does.
   static func isInDotFolder(_ path: String) -> Bool {
     path.split(separator: "/").contains { $0.hasPrefix(".") && $0 != "." && $0 != ".." }
   }
 }
 
-/// Why a host folder could not be read; shown as is.
+/// Error returned when reading a host folder fails.
 nonisolated public struct FolderBrowseError: Error, Hashable, Sendable {
-  /// The message.
+  /// Displayable failure message.
   public var message: String
 
   /// Creates a browse error with the display message.
   public init(message: String) { self.message = message }
 }
 
-/// The web's workspace picker: browse the host's folders from its home or a typed path, then
-/// choose one. The host's filesystem, not this Mac's.
 struct FolderBrowserView {
   let initialPath: String?
   let load: @MainActor (String?) async -> Result<FolderListing, FolderBrowseError>
@@ -80,6 +76,49 @@ private final class HostFolderBrowser: NativeSlot {
   private var typedPath = ""
   private var chosenPath: String? { selection ?? listing?.path }
 
+  init(_ source: FolderBrowserView, in context: NativeViewContext) {
+    self.context = context
+    self.source = source
+    enclosingFolder = ContentAction("Up", symbol: "chevron.up", iconOnly: true, in: context) {}
+    openPath = ContentAction("Go", in: context) {}
+    choose = ContentAction("Choose", in: context) {}
+    path = ContentField("/path/on/the/host", value: "", in: context) { _ in }
+    current = contentLabel("", font: context.font(.caption1), color: .secondaryText, lines: 1)
+    super.init(frame: .zero)
+    let stack = NativeStack(
+      .vertical, spacing: Theme.Spacing.medium, insets: .init(Theme.Spacing.extraLarge))
+    stack.append(contentLabel("Choose a Folder", font: context.font(.title2, weight: .semibold)))
+    stack.append(pathHeader())
+    stack.append(list, share: 1)
+    let footer = NativeStack(.horizontal, spacing: Theme.Spacing.small, alignment: .center)
+    current.lineBreakMode = .byTruncatingMiddle
+    footer.append(current, share: 1)
+    let cancel = ContentAction("Cancel", in: context) { [weak self] in self?.source.cancel() }
+    choose.invoke = { [weak self] in
+      guard let self, let chosenPath, pending == nil, error == nil else { return }
+      self.source.choose(chosenPath)
+    }
+    cancel.setKeyEquivalent("\u{1b}")
+    choose.setKeyEquivalent("\r")
+    footer.append(cancel)
+    footer.append(choose.named("folder-browser-choose"))
+    stack.append(footer)
+    content = stack
+    attachmentDidChange = { [weak self] attached in
+      guard let self else { return }
+      if attached {
+        if listing == nil, pending == nil { open(self.source.initialPath) }
+      } else {
+        pending?.cancel()
+        pending = nil
+      }
+    }
+    refreshActions()
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { nil }
+
   private func pathHeader() -> NativeView {
     let header = NativeStack(.horizontal, spacing: Theme.Spacing.small, alignment: .center)
     enclosingFolder.invoke = { [weak self] in
@@ -99,52 +138,6 @@ private final class HostFolderBrowser: NativeSlot {
     header.append(openPath)
     return header
   }
-
-  init(_ source: FolderBrowserView, in context: NativeViewContext) {
-    self.context = context
-    self.source = source
-    enclosingFolder = ContentAction("Up", symbol: "chevron.up", iconOnly: true, in: context) {}
-    openPath = ContentAction("Go", in: context) {}
-    choose = ContentAction("Choose", in: context) {}
-    path = ContentField("/path/on/the/host", value: "", in: context) { _ in }
-    current = contentLabel("", font: context.font(.caption1), color: .secondaryText, lines: 1)
-    super.init(frame: .zero)
-    let stack = NativeStack(
-      .vertical, spacing: Theme.Spacing.medium, insets: .init(Theme.Spacing.extraLarge))
-    stack.append(contentLabel("Choose a Folder", font: context.font(.title2, weight: .semibold)))
-    let header = pathHeader()
-    stack.append(header)
-    stack.append(list, share: 1)
-    let footer = NativeStack(.horizontal, spacing: Theme.Spacing.small, alignment: .center)
-    current.lineBreakMode = .byTruncatingMiddle
-    footer.append(current, share: 1)
-    let cancel = ContentAction("Cancel", in: context) { [weak self] in self?.source.cancel() }
-    choose.invoke = { [weak self] in
-      guard let self, let chosenPath, pending == nil, error == nil else { return }
-      self.source.choose(chosenPath)
-    }
-    #if os(macOS)
-      cancel.keyEquivalent = "\u{1b}"
-      choose.keyEquivalent = "\r"
-    #endif
-    footer.append(cancel)
-    footer.append(choose.named("folder-browser-choose"))
-    stack.append(footer)
-    content = stack
-    attachmentDidChange = { [weak self] attached in
-      guard let self else { return }
-      if attached {
-        if listing == nil, pending == nil { open(self.source.initialPath) }
-      } else {
-        pending?.cancel()
-        pending = nil
-      }
-    }
-    refreshActions()
-  }
-
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
 
   func update(_ next: FolderBrowserView, in context: NativeViewContext) {
     let changed = source.initialPath != next.initialPath
@@ -207,7 +200,6 @@ private final class HostFolderBrowser: NativeSlot {
   }
 }
 
-/// The visible entries of one completed host directory read.
 final class FolderBrowserPage {
   let path: String?
   let parent: String?
@@ -236,7 +228,6 @@ struct HostFolderList: NativeControlConfiguration {
   func refresh(_ view: HostFolderListView, context: Context) { view.update(self) }
 }
 
-/// Cross-platform folder list backed by ``NativeListView``.
 final class HostFolderListView: NativeLayoutView {
   let list: NativeListView<Int, String>
   private var source: HostFolderList?
@@ -249,29 +240,20 @@ final class HostFolderListView: NativeLayoutView {
       list = NativeListView(style: .plain, scrolls: true, rowHeight: .fixed(44))
     #endif
     super.init(frame: frame)
-
     list.selectionMode = .single(allowsEmpty: true)
     list.activationPolicy = .doubleClick
     list.activatesOnReturn = true
-    list.onSelectionChanged = { [weak self] selected in
-      self?.source?.select(selected.first)
-    }
-    list.onActivate = { [weak self] path, _ in
-      self?.source?.open(path)
-    }
-
+    list.onSelectionChanged = { [weak self] selected in self?.source?.select(selected.first) }
+    list.onActivate = { [weak self] path, _ in self?.source?.open(path) }
     list.tableView.configureAccessibility(label: "Folders")
     list.makeRow = { _ in FolderRowView(frame: .zero) }
     list.configureRow = { [weak self] view, path, _ in
-      guard let cell = view as? FolderRowView, let entry = self?.entriesByPath[path] else { return }
-      cell.show(entry)
+      if let cell = view as? FolderRowView, let entry = self?.entriesByPath[path] {
+        cell.show(entry)
+      }
     }
-
     addSubview(list)
   }
-
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
 
   func update(_ next: HostFolderList) {
     let previous = source?.page
@@ -283,10 +265,6 @@ final class HostFolderListView: NativeLayoutView {
     list.setSelection([])
     list.apply(rows: folders.map(\.path), forceReload: true)
     list.scrollToTop()
-  }
-
-  override func arrange(in rect: CGRect) {
-    list.place(in: rect)
   }
 }
 
@@ -304,13 +282,8 @@ private final class FolderRowView: NativeLayoutView {
     addSubview(row)
   }
 
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
-
   func show(_ entry: FolderListing.Entry) {
     label.value = entry.name
     identify("folder-browser-row-\(entry.name)")
   }
-
-  override func arrange(in rect: CGRect) { row.place(in: rect) }
 }

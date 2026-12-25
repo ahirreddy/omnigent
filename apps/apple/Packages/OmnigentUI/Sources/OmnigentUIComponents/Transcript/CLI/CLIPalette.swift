@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import OmnigentCoreFFI
 import OmnigentPlatform
@@ -8,33 +9,19 @@ import OmnigentPlatform
   import UIKit
 #endif
 
-/// A theme's terminal colors: the background, foreground and accent slots a terminal theme
-/// defines. The CLI roles map onto these slots, as terminal UIs map onto ANSI colors.
 nonisolated struct TerminalScheme: Hashable, Sendable {
   var background: SRGB
-  /// The default text color.
   var foreground: SRGB
-  /// Metadata and markers (a terminal's "bright black").
   var dim: SRGB
-  /// Headings (orange or yellow).
   var heading: SRGB
-  /// Bold and italic (magenta or pink).
   var emphasis: SRGB
-  /// Inline code (green).
   var code: SRGB
-  /// Links (blue).
   var link: SRGB
-  /// Paths and tool subjects (a deeper blue).
   var path: SRGB
-  /// Block quotes (a light violet).
   var quote: SRGB
-  /// Table headers and third-level headings (a light yellow).
   var strong: SRGB
-  /// List markers (cyan).
   var marker: SRGB
-  /// Failure (red).
   var failure: SRGB
-
   init(
     _ background: UInt32, _ foreground: UInt32, dim: UInt32, heading: UInt32, emphasis: UInt32,
     code: UInt32, link: UInt32, path: UInt32, quote: UInt32, strong: UInt32, marker: UInt32,
@@ -54,10 +41,6 @@ nonisolated struct TerminalScheme: Hashable, Sendable {
     self.marker = color(marker)
     self.failure = color(failure)
   }
-
-  /// The terminal scheme for a theme and scheme. Built-in palettes use their own terminal
-  /// colors (Nord matches the reference Codex screenshots); Custom starts from its base preset
-  /// and takes its background, accent and link.
   static func scheme(for theme: OmnigentTheme, dark: Bool) -> Self {
     if theme.id == "custom" {
       let palette = dark ? theme.dark : theme.light
@@ -70,20 +53,16 @@ nonisolated struct TerminalScheme: Hashable, Sendable {
     }
     return scheme(id: theme.id, dark: dark)
   }
-
-  /// Custom themes carry their base preset's link; find the preset that matches.
   private static func customBase(_ theme: OmnigentTheme) -> String {
     OmnigentTheme.builtIn.first {
       $0.dark.link == theme.dark.link && $0.light.link == theme.light.link
     }?.id ?? OmnigentTheme.omni.id
   }
 
-  // The slot tables are data; one entry per palette and scheme.
   // swiftlint:disable:next function_body_length cyclomatic_complexity
   private static func scheme(id: String, dark: Bool) -> Self {
     switch (id, dark) {
     case ("nord", true):
-      // Measured from the reference Codex CLI screenshots, which are Display P3.
       Self(
         0x0E2A35, 0x869496, dim: 0x616B6D, heading: 0xEFB68E, emphasis: 0xE590A8,
         code: 0xB3E1A7, link: 0x92B3F4, path: 0x73A6F2, quote: 0xEDC4E5, strong: 0xF5E3B5,
@@ -144,7 +123,6 @@ nonisolated struct TerminalScheme: Hashable, Sendable {
         code: 0x859900, link: 0x268BD2, path: 0x268BD2, quote: 0x6C71C4, strong: 0xB58900,
         marker: 0x2AA198, failure: 0xDC322F)
     case (_, true):
-      // Omnigent: the brand pink for emphasis over the deep violet canvas.
       Self(
         0x0E0B19, 0xC4BFD3, dim: 0x6F6884, heading: 0xF5A97F, emphasis: 0xF07AB0,
         code: 0x9EE6A8, link: 0x72B7F5, path: 0x8AB4F8, quote: 0xC9A7F0, strong: 0xF3E3B5,
@@ -158,75 +136,39 @@ nonisolated struct TerminalScheme: Hashable, Sendable {
   }
 }
 
-/// The CLI's semantic colors, derived from a theme's ``TerminalScheme`` and adjusted so every
-/// text role reaches WCAG AA (4.5:1) on the surface it sits on, or 7:1 for body text under
-/// Increase Contrast. Markers and rules are graphics and need 3:1 only when they carry meaning.
+/// Color palette for the CLI transcript appearance.
 nonisolated public struct CLIPalette: Hashable, Sendable {
-  /// The transcript canvas.
   var canvas: SRGB
-  /// The user input band.
   var band: SRGB
-  /// The composer band.
   var composerBand: SRGB
-  /// Assistant body text.
   var body: SRGB
-  /// User input text in the band.
   var userText: SRGB
-  /// The `›` prompt glyph.
   var prompt: SRGB
-  /// The `•` block bullet.
   var bullet: SRGB
-  /// `##` headings.
   var heading: SRGB
-  /// Bold.
   var bold: SRGB
-  /// Italic.
   var italic: SRGB
-  /// Inline code.
   var code: SRGB
-  /// Links.
   var link: SRGB
-  /// Paths and tool subjects.
   var path: SRGB
-  /// Block quotes.
   var quote: SRGB
-  /// Table headers and minor headings.
   var strong: SRGB
-  /// List markers.
   var marker: SRGB
-  /// Table rules and hairlines.
   var rule: SRGB
-  /// "Worked for", timestamps and the status line.
   var dim: SRGB
-  /// The composer placeholder.
   var placeholder: SRGB
-  /// Failures.
   var failure: SRGB
-  /// Added lines and counts.
   var added: SRGB
-  /// "Needs you": the theme's brand accent.
   var needsYou: SRGB
-  /// The selection highlight.
   var selection: SRGB
-
-  /// Minimum contrast for text: WCAG AA, or AAA under Increase Contrast.
   static func textMinimum(increased: Bool) -> Double { increased ? 7 : 4.5 }
-  /// Minimum contrast for body text: a step above the dim text, so footers stay quieter.
   static func bodyMinimum(increased: Bool) -> Double { increased ? 8.5 : 5.5 }
-
-  /// Derives the palette.
-  /// - Parameters:
-  ///   - theme: The active theme.
-  ///   - dark: The dark variant.
-  ///   - increasedContrast: Increase Contrast is on.
   init(theme: OmnigentTheme, dark: Bool, increasedContrast: Bool) {
     let scheme = TerminalScheme.scheme(for: theme, dark: dark)
     let text = Self.textMinimum(increased: increasedContrast)
     let graphic = increasedContrast ? 4.5 : 3
     let isDark = scheme.background.isDark
     let lift: SRGB = isDark ? .white : .black
-    // A mid-tone Custom background is pushed away from the text until body text can reach its
-    // minimum with room to spare; the built-in palettes already have that room.
     let canvas = Self.withHeadroom(
       scheme.background, toward: isDark ? .black : .white, text: lift,
       minimum: Self.bodyMinimum(increased: increasedContrast) + 1.5)
@@ -237,9 +179,7 @@ nonisolated public struct CLIPalette: Hashable, Sendable {
     func onCanvas(_ color: SRGB, _ minimum: Double) -> SRGB {
       color.ensuringContrast(minimum, against: [canvas])
     }
-    self.canvas = canvas
-    self.band = band
-    self.composerBand = composerBand
+    (self.canvas, self.band, self.composerBand) = (canvas, band, composerBand)
     body = onCanvas(scheme.foreground, Self.bodyMinimum(increased: increasedContrast))
     userText = scheme.foreground.ensuringContrast(text, against: [band, composerBand])
     prompt = scheme.dim.ensuringContrast(graphic, against: [band, composerBand])
@@ -261,8 +201,6 @@ nonisolated public struct CLIPalette: Hashable, Sendable {
     needsYou = onCanvas(SRGB((dark ? theme.dark : theme.light).brandAccent), text)
     selection = scheme.link.mixed(with: canvas, by: 0.6)
   }
-
-  /// `background` moved toward `away` until `text` reaches `minimum` contrast on it.
   static func withHeadroom(_ background: SRGB, toward away: SRGB, text: SRGB, minimum: Double)
     -> SRGB
   {
@@ -274,9 +212,6 @@ nonisolated public struct CLIPalette: Hashable, Sendable {
     }
     return color
   }
-
-  /// The canvas lifted by `amount`, but never so far that the strongest text color loses the
-  /// text minimum (with a margin) on it.
   static func band(_ canvas: SRGB, lift: SRGB, amount: Double, text: Double) -> SRGB {
     var amount = amount
     var band = canvas.mixed(with: lift, by: amount)
@@ -288,20 +223,16 @@ nonisolated public struct CLIPalette: Hashable, Sendable {
     return band
   }
 
-  /// A text role and the surfaces it must read on.
   struct TextRole {
     let name: String
     let color: SRGB
     let backgrounds: [SRGB]
-
     init(_ name: String, _ color: SRGB, _ backgrounds: [SRGB]) {
       self.name = name
       self.color = color
       self.backgrounds = backgrounds
     }
   }
-
-  /// Every text role, for the contrast check.
   var textRoles: [TextRole] {
     [
       TextRole("body", body, [canvas]), TextRole("userText", userText, [band, composerBand]),
@@ -317,15 +248,11 @@ nonisolated public struct CLIPalette: Hashable, Sendable {
 }
 
 extension NativeViewContext {
-  private enum CLIKey: NativeContextKey {
-    static let defaultValue = CLIPalette.fallback
-  }
-
+  private enum CLIKey: NativeContextKey { static let defaultValue = CLIPalette.fallback }
   var cliPalette: CLIPalette {
     get { self[CLIKey.self] }
     set { self[CLIKey.self] = newValue }
   }
-
   mutating func applyCLIPalette() {
     cliPalette = CLIPaletteCache.palette(
       theme: omnigentTheme, dark: isDark, increasedContrast: colorSchemeContrast == .increased)
@@ -333,8 +260,6 @@ extension NativeViewContext {
   }
 }
 
-/// Derived palettes and CLI-canvas themes, computed once per theme, scheme and contrast. Each
-/// view update then gets the same values back, so nothing downstream sees a change.
 @MainActor
 enum CLIPaletteCache {
   private struct Key: Hashable {
@@ -342,10 +267,8 @@ enum CLIPaletteCache {
     let dark: Bool
     let increasedContrast: Bool
   }
-
   private static var palettes: [Key: CLIPalette] = [:]
   private static var themes: [Key: OmnigentTheme] = [:]
-
   static func palette(theme: OmnigentTheme, dark: Bool, increasedContrast: Bool) -> CLIPalette {
     let key = Key(theme: theme, dark: dark, increasedContrast: increasedContrast)
     if let cached = palettes[key] { return cached }
@@ -353,7 +276,6 @@ enum CLIPaletteCache {
     palettes[key] = palette
     return palette
   }
-
   static func canvasTheme(_ theme: OmnigentTheme, palette: CLIPalette, dark: Bool)
     -> OmnigentTheme
   {
@@ -371,8 +293,6 @@ enum CLIPaletteCache {
 }
 
 extension CLIPalette {
-  /// `theme` with the CLI canvas in the active scheme, so native surfaces sit on the terminal
-  /// background. The other scheme is untouched (code cards always derive from the dark one).
   func canvasTheme(_ theme: OmnigentTheme, dark: Bool) -> OmnigentTheme {
     var copy = theme
     let keyPath = dark ? \OmnigentTheme.dark : \OmnigentTheme.light
@@ -382,55 +302,37 @@ extension CLIPalette {
   }
 }
 
-// MARK: - CLIColorMath
-
-/// A gamma-encoded sRGB (or Display P3) color with WCAG luminance and contrast, for deriving
-/// CLI colors that keep their contrast on every theme.
 nonisolated struct SRGB: Hashable, Sendable, CustomStringConvertible {
   var red: Double
   var green: Double
   var blue: Double
-  /// 1 for Display P3, 0 for sRGB; a `Double` rather than a `Bool` to keep the layout dense.
   private var displayP3: Double = 0
-
-  /// The components are Display P3 (terminal colors measured from a P3 screenshot).
   var isDisplayP3: Bool {
     get { displayP3 != 0 }
     set { displayP3 = newValue ? 1 : 0 }
   }
-
   static let white = Self(red: 1, green: 1, blue: 1)
   static let black = Self(red: 0, green: 0, blue: 0)
-
   init(red: Double, green: Double, blue: Double, isDisplayP3: Bool = false) {
     self.red = min(max(red, 0), 1)
     self.green = min(max(green, 0), 1)
     self.blue = min(max(blue, 0), 1)
     self.isDisplayP3 = isDisplayP3
   }
-
-  /// A 24-bit `0xRRGGBB` value.
   init(hex: UInt32, isDisplayP3: Bool = false) {
     self.init(
       red: Double((hex >> 16) & 0xFF) / 255, green: Double((hex >> 8) & 0xFF) / 255,
       blue: Double(hex & 0xFF) / 255, isDisplayP3: isDisplayP3)
   }
-
-  /// Components of a fixed palette color.
   init(_ color: NativeColor) {
     let resolved = color.components
     self.init(
       red: Double(resolved.red), green: Double(resolved.green), blue: Double(resolved.blue))
   }
-
   var color: NativeColor {
-    if isDisplayP3 {
-      return NativeColor(displayP3Red: red, green: green, blue: blue, alpha: 1)
-    }
+    if isDisplayP3 { return NativeColor(displayP3Red: red, green: green, blue: blue, alpha: 1) }
     return NativeColor(red: red, green: green, blue: blue, alpha: 1)
   }
-
-  /// `#rrggbb`.
   var description: String {
     let channels = [red, green, blue].map { Int(($0 * 255).rounded()) }
     return "#"
@@ -439,45 +341,33 @@ nonisolated struct SRGB: Hashable, Sendable, CustomStringConvertible {
         return digits.count == 1 ? "0" + digits : digits
       }.joined()
   }
-
-  /// WCAG relative luminance.
   var luminance: Double {
     func linear(_ channel: Double) -> Double {
       channel <= 0.040_45 ? channel / 12.92 : pow((channel + 0.055) / 1.055, 2.4)
     }
-    // Display P3 shares the sRGB transfer curve; only the primaries' weights differ.
     if isDisplayP3 {
       return 0.2290 * linear(red) + 0.6917 * linear(green) + 0.0793 * linear(blue)
     }
     return 0.2126 * linear(red) + 0.7152 * linear(green) + 0.0722 * linear(blue)
   }
-
   var isDark: Bool { luminance < 0.18 }
-
-  /// The WCAG contrast ratio between two colors, 1 to 21.
   static func contrast(_ first: Self, _ second: Self) -> Double {
     let lighter = max(first.luminance, second.luminance)
     let darker = min(first.luminance, second.luminance)
     return (lighter + 0.05) / (darker + 0.05)
   }
-
-  /// This color moved `amount` (0 to 1) of the way to `other`.
   func mixed(with other: Self, by amount: Double) -> Self {
     let weight = min(max(amount, 0), 1)
     return Self(
       red: red + (other.red - red) * weight, green: green + (other.green - green) * weight,
       blue: blue + (other.blue - blue) * weight, isDisplayP3: isDisplayP3)
   }
-
-  /// The closest color to this one, moving its lightness away from `backgrounds`, that reaches
-  /// `minimum` contrast against every one of them. The hue stays; only lightness changes.
   func ensuringContrast(_ minimum: Double, against backgrounds: [Self]) -> Self {
     func passes(_ color: Self) -> Bool {
       backgrounds.allSatisfy { Self.contrast(color, $0) >= minimum }
     }
     guard !passes(self) else { return self }
     let brightest = backgrounds.map(\.luminance).max() ?? 0
-    // Lighten on dark backgrounds and darken on light ones; try the other way if that fails.
     let preferred: Self = brightest < 0.18 ? .white : .black
     for target in [preferred, preferred == .white ? Self.black : .white] {
       var step = 0.02
@@ -492,46 +382,27 @@ nonisolated struct SRGB: Hashable, Sendable, CustomStringConvertible {
 }
 
 extension CLIPalette {
-  /// Reuse the default palette when a context has no override.
   static let fallback = Self(theme: .omni, dark: true, increasedContrast: false)
 }
 
-// MARK: - CLIFontSize
-
-/// The CLI font size after Dynamic Type, for metrics that follow the text (marker columns).
 struct CLIFontSize {
   let points: CGFloat
-
   init(_ context: NativeViewContext) {
     points = context.transcriptAppearance.fontSize * context.bodyScale
   }
-
-  /// The space the CLI font adds between a text's lines, as a share of its size.
   nonisolated static let lineSpacingRatio: CGFloat = 0.22
-  /// One monospaced character's advance, as a share of the size.
   nonisolated static let characterRatio: CGFloat = 0.602
-  /// One line's own height, as a share of the size.
   nonisolated static let lineHeightRatio: CGFloat = 1.22
-
-  /// One monospaced character's advance.
   var character: CGFloat { points * Self.characterRatio }
-  /// The space between two lines of one text.
   var lineSpacing: CGFloat { points * Self.lineSpacingRatio }
-  /// One line's own height, without the spacing.
   var lineHeight: CGFloat { points * Self.lineHeightRatio }
-  /// One line, with the CLI line spacing.
   var line: CGFloat { lineHeight + lineSpacing }
-  /// The gap that leaves exactly one empty line between two texts.
   var blankLine: CGFloat { line + lineSpacing }
 }
 
-// MARK: - TranscriptColumnInsets
-
-/// The CLI's hanging markers and turn ticks occupy only the leading edge.
 struct TranscriptColumnInsets {
   let leading: CGFloat
   let trailing: CGFloat
-
   init(layoutWidth: LayoutWidth, hasHinge: Bool, cliPoints: CGFloat? = nil) {
     let gutter: CGFloat
     if let cliPoints {
@@ -545,30 +416,21 @@ struct TranscriptColumnInsets {
   }
 }
 
-/// CLI layout metrics, in points.
 nonisolated enum CLIMetrics {
   @MainActor static func gutter(points: CGFloat, layoutWidth: LayoutWidth) -> CGFloat {
     let markers = points * CLIFontSize.characterRatio * CGFloat(markerColumns)
     return max(layoutWidth == .compact ? compactGutter : gutter, markers + Theme.Spacing.extraSmall)
   }
-
-  /// Horizontal padding at regular width.
   static let gutter: CGFloat = 16
-  /// Horizontal padding at compact width.
   static let compactGutter: CGFloat = 10
-  /// The vertical gap between blocks: one blank terminal line.
   static let blockGap: CGFloat = 14
-  /// The user band's vertical padding.
   static let bandPadding: CGFloat = 14
-  /// The width of the `•` / `›` marker column, in character widths.
   static let markerColumns = 2
 }
 
-/// The native CLI text column, including space for turn markers and the regular-width rail.
 struct TranscriptTableCLIColumn: Equatable {
   let leading: CGFloat
   let width: CGFloat
-
   init(
     rowWidth: CGFloat, points: CGFloat, layoutWidth: LayoutWidth, maxWidth: CGFloat,
     scale: CGFloat, snap: CGFloat? = nil, contentCeiling: CGFloat? = nil, hasHinge: Bool = false
@@ -594,31 +456,20 @@ struct TranscriptTableCLIColumn: Equatable {
   }
 }
 
-// MARK: - CLITextStyle
-
-/// What CLI text is built with as TextKit text: the monospaced font's size, the pixels per point
-/// a text's height rounds up to, and the CLI's colors. Equal styles build equal text.
 nonisolated struct CLITextStyle: Hashable, Sendable {
   var points: CGFloat
   var scale: CGFloat
   var palette: CLIPalette
-  /// The session's commands and skills, whose leading one a prompt tints.
   var promptCommands: [SlashCommand] = []
-  /// The composer's tint, which a prompt's leading command takes; `nil` tints none.
   var commandTint: SRGB?
-
   var metrics: CLITextMetrics { CLITextMetrics(points: points, scale: scale) }
 }
 
-/// Maps monospaced CLI line and column metrics to TextKit's line height and spacing.
 nonisolated struct CLITextMetrics: Equatable, Sendable {
   let points: CGFloat
   let scale: CGFloat
-  /// A CLI line uses rounded ascent and the ceiling of the descent.
   let lineHeight: CGFloat
-  /// The same line as TextKit sets it: its ascent and descent rounded.
   let textKitLineHeight: CGFloat
-
   init(points: CGFloat, scale: CGFloat) {
     self.points = points
     self.scale = max(scale, 1)
@@ -627,39 +478,19 @@ nonisolated struct CLITextMetrics: Equatable, Sendable {
     lineHeight = ascent + (-font.descender).rounded(.up)
     textKitLineHeight = ascent + (-font.descender).rounded()
   }
-
-  /// One monospaced character, as the CLI's columns count it.
   var character: CGFloat { points * CLIFontSize.characterRatio }
-  /// The space between two lines of one text.
   var lineSpacing: CGFloat { points * CLIFontSize.lineSpacingRatio }
-  /// The line height the CLI views estimate (``CLIFontSize/lineHeight``).
   var estimatedLineHeight: CGFloat { points * CLIFontSize.lineHeightRatio }
-  /// The gap between two blocks: one line (``CLIFontSize/line``).
   var line: CGFloat { estimatedLineHeight + lineSpacing }
-  /// The gap that leaves one empty line between two texts (``CLIFontSize/blankLine``).
   var blankLine: CGFloat { line + lineSpacing }
-  /// From one line's top to the next's.
   var pitch: CGFloat { lineHeight + lineSpacing }
-  /// Extra spacing to keep TextKit lines on the CLI pitch.
   var textKitSpacing: CGFloat { pitch - textKitLineHeight }
-
-  /// `value` rounded up to a display pixel.
-  func ceiled(_ value: CGFloat) -> CGFloat {
-    (value * scale - 0.001).rounded(.up) / scale
-  }
-
-  /// `value` on the nearest pixel.
-  func rounded(_ value: CGFloat) -> CGFloat {
-    (value * scale).rounded() / scale
-  }
-
-  /// The height of the lines and the gaps between them.
+  func ceiled(_ value: CGFloat) -> CGFloat { (value * scale - 0.001).rounded(.up) / scale }
+  func rounded(_ value: CGFloat) -> CGFloat { (value * scale).rounded() / scale }
   func textHeight(lines: Int) -> CGFloat {
     let count = CGFloat(max(1, lines))
     return ceiled(count * lineHeight + (count - 1) * lineSpacing)
   }
-
-  /// The CLI font with `weight`, italic when `italic`.
   func font(weight: PlatformFont.Weight = .regular, italic: Bool = false) -> PlatformFont {
     let base = PlatformFont.monospacedSystemFont(ofSize: points, weight: weight)
     return italic ? MessageTextPlatform.italic(base) : base
@@ -667,13 +498,13 @@ nonisolated struct CLITextMetrics: Equatable, Sendable {
 }
 
 nonisolated extension SRGB {
-  /// The color as the platform's text draws it.
   var platformColor: PlatformColor {
+    if isDisplayP3 {
+      return PlatformColor(displayP3Red: red, green: green, blue: blue, alpha: 1)
+    }
     #if os(macOS)
-      if isDisplayP3 { return NSColor(displayP3Red: red, green: green, blue: blue, alpha: 1) }
       return NSColor(srgbRed: red, green: green, blue: blue, alpha: 1)
     #else
-      if isDisplayP3 { return UIColor(displayP3Red: red, green: green, blue: blue, alpha: 1) }
       return UIColor(red: red, green: green, blue: blue, alpha: 1)
     #endif
   }

@@ -6,7 +6,6 @@ import QuartzCore
 #if os(macOS)
   import AppKit
 
-  /// The table's transient navigation buttons share their reveal and follow rules with the stack.
   struct MacTranscriptNavigation {
     let rail: TurnRail
     let model: TranscriptTablePill
@@ -18,7 +17,6 @@ import QuartzCore
     let first: () -> Void
     let latest: () -> Void
     let tracker: ScrollTopTracker
-
     func apply(_ view: Buttons, in environment: NativeViewContext) {
       view.turns.mount(rail, in: view, environment: environment)
       feed.offsetChanged = tracker.scrolled
@@ -32,7 +30,7 @@ import QuartzCore
         environment: environment)
     }
 
-    final class Buttons: NSView {
+    final class Buttons: TranscriptFlippedView {
       let turns = TurnRailSurface(frame: .zero)
       var hover: ((Bool) -> Void)?
       var step: ((TranscriptNavigation.Direction) -> Void)?
@@ -41,13 +39,11 @@ import QuartzCore
       private var band: NSTrackingArea?
       private var topButton: NSButton?
       private var latestButton: NSButton?
-      private var progress: NSProgressIndicator?
+      private var progress: NativeSpinner?
       private var displayed: TranscriptFollow.Pill?
       private var language: Locale?
       private var tint: NSColor?
       private var showsTop = false
-      override var isFlipped: Bool { true }
-
       override func performKeyEquivalent(with event: NSEvent) -> Bool {
         if let step, !isHiddenOrHasHiddenAncestor, !visibleRect.isEmpty,
           event.modifierFlags.intersection([.command, .option, .control, .shift]) == [
@@ -66,7 +62,6 @@ import QuartzCore
         }
         return super.performKeyEquivalent(with: event)
       }
-
       override func updateTrackingAreas() {
         super.updateTrackingAreas()
         let rect = NSRect(
@@ -78,22 +73,17 @@ import QuartzCore
         addTrackingArea(area)
         band = area
       }
-
       override func mouseEntered(with event: NSEvent) { hover?(true) }
       override func mouseExited(with event: NSEvent) { hover?(false) }
-
       func show(
         top: Bool, loading: Bool, pill: TranscriptFollow.Pill, environment: NativeViewContext
       ) {
         showFirst(top, loading: loading, environment: environment)
         showLatest(pill, environment: environment)
-        language = environment.locale
-        displayed = pill
+        (language, displayed) = (environment.locale, pill)
       }
-
       private func showFirst(_ top: Bool, loading: Bool, environment: NativeViewContext) {
         let locale = environment.locale
-        // Prepare the glass bezel before the first scroll through a multi-message chat.
         if topButton == nil, top || (step != nil && !environment.isTabContentHidden) {
           let button = makeButton(
             "transcript-jump-top", symbol: "arrow.up", action: #selector(goFirst))
@@ -106,9 +96,8 @@ import QuartzCore
         if let button = topButton {
           if language != locale || button.toolTip == nil {
             let title = String(localized: "Jump to the first message", locale: locale)
-            button.toolTip = title
-            button.setAccessibilityLabel(title)
-            button.cell?.setAccessibilityLabel(title)
+            button.setToolTip(title)
+            button.configureAccessibility(label: title)
           }
           showProgress(loading && top, on: button)
           if top != showsTop {
@@ -116,37 +105,27 @@ import QuartzCore
             button.isEnabled = top
             button.cell?.setAccessibilityElement(top)
             if top { button.isHidden = false }
-            NSAnimationContext.runAnimationGroup { animation in
-              animation.duration =
-                Theme.Motion.isEnabled && !environment.accessibilityReduceMotion ? 0.15 : 0
-              button.animator().alphaValue = top ? 1 : 0
-            } completionHandler: { [weak self, weak button] in
-              MainActor.assumeIsolated {
-                if self?.showsTop == false { button?.isHidden = true }
-              }
+            button.fadeOpacity(
+              to: top ? 1 : 0, duration: 0.15, animated: !environment.accessibilityReduceMotion
+            ) { [weak self, weak button] in
+              if self?.showsTop == false { button?.isHidden = true }
             }
           }
         }
       }
-
       private func showProgress(_ spins: Bool, on button: NSButton) {
         if spins, progress == nil {
-          let spinner = NSProgressIndicator()
-          spinner.style = .spinning
-          spinner.controlSize = .small
-          spinner.isDisplayedWhenStopped = false
+          let spinner = NativeSpinner(size: .small, spinning: false)
           spinner.isHidden = true
-          spinner.setAccessibilityElement(false)
-          spinner.sizeToFit()
+          spinner.configureAccessibility(isElement: false)
+          spinner.setFrameSize(spinner.intrinsicContentSize)
           button.addSubview(spinner)
           progress = spinner
         }
-        if let progress, progress.isHidden == spins {
-          if spins { progress.startAnimation(nil) } else { progress.stopAnimation(nil) }
-        }
+        progress?.isHidden = !spins
+        progress?.isSpinning = spins
         button.imagePosition = spins ? .noImage : .imageOnly
       }
-
       private func showLatest(_ pill: TranscriptFollow.Pill, environment: NativeViewContext) {
         let locale = environment.locale
         if pill.isShown, latestButton == nil {
@@ -156,12 +135,9 @@ import QuartzCore
         if let button = latestButton {
           let color = Theme.running.resolve(in: environment)
           if displayed != pill || language != locale || color != tint {
-            let label = String(localized: "Jump to latest message", locale: locale)
-            let value = pill.hasUnseenOutput ? String(localized: "New output", locale: locale) : ""
-            button.setAccessibilityLabel(label)
-            button.cell?.setAccessibilityLabel(label)
-            button.setAccessibilityValue(value)
-            button.cell?.setAccessibilityValue(value)
+            button.configureAccessibility(
+              label: String(localized: "Jump to latest message", locale: locale),
+              value: pill.hasUnseenOutput ? String(localized: "New output", locale: locale) : "")
             let title = NSMutableAttributedString()
             if pill.hasUnseenOutput {
               title.append(NSAttributedString(string: "● ", attributes: [.foregroundColor: color]))
@@ -170,26 +146,24 @@ import QuartzCore
             button.attributedTitle = title
             button.isHidden = !pill.isShown
             tint = color
-            needsLayout = true
+            requestLayout()
           }
         }
       }
-
       private func makeButton(_ id: String, symbol: String, action: Selector) -> NSButton {
         let button = NSButton(title: "", target: self, action: action)
         button.bezelStyle = .glass
-        button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+        button.image = NativeImage.symbol(symbol)
         button.imagePosition = .imageLeading
         button.font = .systemFont(
           ofSize: NSFont.preferredFont(forTextStyle: .callout).pointSize, weight: .medium)
-        button.setAccessibilityIdentifier(id)
+        button.configureAccessibility(id: id)
         button.cell?.setAccessibilityIdentifier(id)
         button.isHidden = true
         addSubview(button)
-        needsLayout = true
+        requestLayout()
         return button
       }
-
       override func layout() {
         super.layout()
         turns.frame = bounds
@@ -209,7 +183,6 @@ import QuartzCore
             width: width, height: height)
         }
       }
-
       override func hitTest(_ point: NSPoint) -> NSView? {
         let point = convert(point, from: unsafe superview)
         if showsTop, let topButton, topButton.frame.contains(point) { return topButton }
@@ -218,19 +191,16 @@ import QuartzCore
         }
         return turns.hitTest(point)
       }
-
       @objc private func goFirst() { first?() }
       @objc private func goLatest() { latest?() }
     }
   }
 
-  /// Historical accessibility children: mounted cells contribute live controls, unmounted rows use proxies.
   struct TranscriptAccessibleHistory<Element> {
     private var order: [String] = []
     private var byID: [String: Element] = [:]
     private var proxies: [Element?] = []
     private var labels: [String: (version: Int, text: String?)] = [:]
-
     mutating func children(
       ids: [String], mounted: [Int: [Element]], makeProxy: (String) -> Element
     ) -> [Element] {
@@ -245,8 +215,7 @@ import QuartzCore
           retained[id] = child
           return child
         }
-        byID = retained
-        order = ids
+        (byID, order) = (retained, ids)
       }
       var children: [Element] = []
       children.reserveCapacity(ids.count)
@@ -259,14 +228,12 @@ import QuartzCore
       }
       return children
     }
-
     mutating func label(for id: String, version: Int, read: () -> String?) -> String? {
       if let previous = labels[id], previous.version == version { return previous.text }
       let text = read()
       labels[id] = (version, text)
       return text
     }
-
     mutating func removed(_ id: String) { labels[id] = nil }
   }
 #else
@@ -283,7 +250,6 @@ import QuartzCore
     let previous: () -> Void
     let next: () -> Void
     let latest: () -> Void
-
     func apply(_ view: Buttons, in environment: NativeViewContext) {
       view.turns.mount(rail, in: view, environment: environment)
       view.firstAction = first
@@ -309,23 +275,19 @@ import QuartzCore
       private let unread = UIView()
       private var displayed: TranscriptFollow.Pill?
       private var titleFont: UIFont?
-
       override init(frame: CGRect) {
         super.init(frame: frame)
-        isAccessibilityElement = false
-        accessibilityContainerType = .semanticGroup
+        configureSemanticGroup()
         shouldGroupAccessibilityChildren = true
-        stepper.isAccessibilityElement = false
+        stepper.configureSemanticGroup()
         stepper.shouldGroupAccessibilityChildren = true
-        stepper.accessibilityContainerType = .semanticGroup
-        stepper.accessibilityIdentifier = "transcript-message-stepper"
+        stepper.identify("transcript-message-stepper")
         configure(oldest, symbol: "arrow.up")
-        oldest.accessibilityIdentifier = "transcript-jump-top"
+        oldest.identify("transcript-jump-top")
         oldest.layer.opacity = 0
         oldest.isHidden = true
-        oldest.isUserInteractionEnabled = false
-        oldest.addAction(
-          UIAction { [weak self] _ in self?.firstAction() }, for: .primaryActionTriggered)
+        oldest.setInteractionEnabled(false)
+        oldest.setPrimaryAction { [weak self] in self?.firstAction() }
         addSubview(oldest)
         addSubview(stepper)
         configure(earlier, symbol: "chevron.up")
@@ -333,52 +295,45 @@ import QuartzCore
         configure(newest, symbol: "arrow.down")
         stepper.addSubview(earlier)
         stepper.addSubview(later)
-        stepper.accessibilityElements = [earlier, later]
-        insertSubview(newest, belowSubview: stepper)
-        newest.accessibilityIdentifier = "jump-to-latest"
-        earlier.addAction(
-          UIAction { [weak self] _ in self?.previousAction() }, for: .primaryActionTriggered)
-        later.addAction(
-          UIAction { [weak self] _ in self?.nextAction() }, for: .primaryActionTriggered)
-        newest.addAction(
-          UIAction { [weak self] _ in self?.latestAction() }, for: .primaryActionTriggered)
-        unread.isUserInteractionEnabled = false
-        unread.isAccessibilityElement = false
-        unread.layer.cornerRadius = 3
+        stepper.setAccessibleElements([earlier, later])
+        insert(newest, below: stepper)
+        newest.identify("jump-to-latest")
+        earlier.setPrimaryAction { [weak self] in self?.previousAction() }
+        later.setPrimaryAction { [weak self] in self?.nextAction() }
+        newest.setPrimaryAction { [weak self] in self?.latestAction() }
+        unread.setInteractionEnabled(false)
+        unread.configureAccessibility(isElement: false)
+        unread.setSurface(cornerRadius: 3, continuous: false)
         newest.addSubview(unread)
       }
-
-      @available(*, unavailable)
-      required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
-
+      required init?(coder: NSCoder) { nil }
       private func configure(_ button: UIButton, symbol: String) {
         var config = UIButton.Configuration.glass()
         config.cornerStyle = .capsule
-        config.image = UIImage(systemName: symbol)
+        config.image = NativeImage.symbol(symbol)
         config.imagePadding = Theme.Spacing.small
         config.contentInsets = .zero
         config.baseForegroundColor = .label
         config.preferredSymbolConfigurationForImage = .init(textStyle: .body, scale: .medium)
         button.configuration = config
       }
-
       func show(
         top: Bool, loading: Bool, pill: TranscriptFollow.Pill, steps: Bool,
         environment: NativeViewContext
       ) {
-        oldest.accessibilityLabel = String(
-          localized: "Jump to the first message", locale: environment.locale)
+        oldest.configureAccessibility(
+          label: String(localized: "Jump to the first message", locale: environment.locale))
         if oldest.configuration?.showsActivityIndicator != (top && loading) {
           oldest.configuration?.showsActivityIndicator = top && loading
         }
-        earlier.accessibilityLabel = String(
-          localized: "Previous user message", locale: environment.locale)
-        later.accessibilityLabel = String(
-          localized: "Next user message", locale: environment.locale)
-        newest.accessibilityLabel = String(
-          localized: "Jump to latest message", locale: environment.locale)
-        newest.accessibilityValue =
-          pill.hasUnseenOutput ? String(localized: "New output", locale: environment.locale) : ""
+        earlier.configureAccessibility(
+          label: String(localized: "Previous user message", locale: environment.locale))
+        later.configureAccessibility(
+          label: String(localized: "Next user message", locale: environment.locale))
+        newest.configureAccessibility(
+          label: String(localized: "Jump to latest message", locale: environment.locale),
+          value: pill.hasUnseenOutput
+            ? String(localized: "New output", locale: environment.locale) : "")
         unread.backgroundColor = Theme.running.resolve(in: environment)
         if oldest.isUserInteractionEnabled != top || stepper.isHidden == steps
           || displayed?.isShown != pill.isShown
@@ -390,11 +345,10 @@ import QuartzCore
           var order = top ? [oldest] : []
           if steps { order.append(contentsOf: [earlier, later]) }
           if pill.isShown { order.append(newest) }
-          accessibilityElements = order
+          setAccessibleElements(order)
         }
         showLatest(pill, environment: environment)
       }
-
       private func showLatest(_ pill: TranscriptFollow.Pill, environment: NativeViewContext) {
         let traits = UITraitCollection(
           preferredContentSizeCategory: environment.dynamicTypeSize.category)
@@ -402,8 +356,7 @@ import QuartzCore
           ofSize: UIFont.preferredFont(forTextStyle: .callout, compatibleWith: traits).pointSize,
           weight: environment.legibilityWeight == .bold ? .semibold : .medium)
         guard displayed != pill || titleFont != font else { return }
-        titleFont = font
-        displayed = pill
+        (titleFont, displayed) = (font, pill)
         newest.isHidden = !pill.isShown
         unread.isHidden = !pill.hasUnseenOutput
         var configuration = newest.configuration
@@ -422,15 +375,12 @@ import QuartzCore
         newest.configuration = configuration
         setNeedsLayout()
       }
-
       private func showTop(_ visible: Bool, animated: Bool) {
-        // Changing a glass button's enabled state rebuilds its appearance on the first scroll.
         let layer = oldest.layer
         let start = oldest.isHidden ? 0 : layer.presentation()?.opacity ?? layer.opacity
         let end: Float = visible ? 1 : 0
         oldest.isUserInteractionEnabled = visible
         layer.removeAnimation(forKey: "jumpToTop")
-        // Unhide while transparent so UIKit can defer preparing the glass until display.
         if visible { oldest.isHidden = false }
         layer.opacity = end
         guard animated, UIView.areAnimationsEnabled, start != end else {
@@ -453,11 +403,9 @@ import QuartzCore
         layer.add(fade, forKey: "jumpToTop")
         CATransaction.commit()
       }
-
       override func layoutSubviews() {
         super.layoutSubviews()
         turns.frame = bounds
-        // The standard glass surrounds its 44-point label with a seven-point inset.
         let width = Theme.Control.target + 14
         let inset = Theme.Spacing.medium
         let target = Theme.Control.target
@@ -482,7 +430,6 @@ import QuartzCore
           x: effectiveUserInterfaceLayoutDirection == .rightToLeft ? size.width - inset - 6 : inset,
           y: (size.height - 6) / 2, width: 6, height: 6)
       }
-
       override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
         let hit = super.hitTest(point, with: event)
         return hit === self || hit === stepper ? nil : hit

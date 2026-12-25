@@ -1,23 +1,4 @@
-//! Native OIDC sign-in: PKCE against the server's `/auth/login` native parameters, the
-//! `POST /auth/native-token` exchange, and the per-origin refresh grant behind
-//! `POST /oauth/token` and `POST /oauth/revoke`.
-//!
-//! Port of web/ios `OidcCredentials` against the current server (`omnigent/server/routes/auth.py`
-//! `native_token`, `routes/device_auth.py` token/revoke):
-//!
-//! 1. [`begin_sign_in`] builds the authorize URL (`native_redirect_uri`, `native_state`,
-//!    `code_challenge`, `code_challenge_method=S256`) under the server's mount. The host presents
-//!    it with `ASWebAuthenticationSession` and hands back the callback URL.
-//! 2. [`OidcSignInAttempt::authorization_code`] validates the callback: this redirect URI, the
-//!    exact `state` once, then either the server's refusal or exactly one non-empty `code`.
-//! 3. [`OidcCredentials::complete_sign_in`] exchanges the code with the verifier, stores the
-//!    refresh grant (versioned record, keyed by origin) or forgets a stale one, and returns the
-//!    session token with its absolute expiry.
-//! 4. [`OidcCredentials::refresh`] mints a new session from the stored grant, one request per
-//!    origin however many callers ask; [`renewal_delay_ms`](super::renewal_delay_ms) says when.
-//! 5. [`OidcCredentials::sign_out`] forgets the grant locally first, then revokes it.
-//!
-//! No request follows a redirect: the host transport returns every 3xx as the final response.
+//! Native OIDC sign-in: PKCE against the server's `/auth/login` native parameters, the `POST /auth/native-token` exchange, and the per-origin refresh grant behind `POST /oauth/token` and `POST /oauth/revoke`.
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -39,6 +20,7 @@ use super::{
 use crate::http::{HttpHeader, HttpRequest, HttpResponse, HttpTransport, TransportError};
 use crate::server_url;
 
+use crate::macros::pub_structs;
 pub use omnigent_protocol::manifest::IOS_NATIVE_REDIRECT_URI;
 
 /// Longest session lifetime accepted from the server: the 400-day cookie cap of RFC 6265bis.
@@ -56,18 +38,14 @@ pub struct OidcServer {
 
 impl OidcServer {
     /// Parses a normalized server URL (see [`server_url::normalize`]).
-    ///
     /// # Errors
-    ///
     /// [`OidcError::InvalidServerUrl`] for anything but an http(s) URL with a host.
     pub fn new(server_url: &str) -> Result<Self, OidcError> {
         Self::from_url(Url::parse(server_url).map_err(|_| OidcError::InvalidServerUrl)?)
     }
 
     /// See [`OidcServer::new`].
-    ///
     /// # Errors
-    ///
     /// [`OidcError::InvalidServerUrl`].
     pub fn from_url(url: Url) -> Result<Self, OidcError> {
         if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none_or(str::is_empty) {
@@ -105,9 +83,7 @@ impl OidcServer {
     }
 
     /// `route` under the server's mount.
-    ///
     /// # Errors
-    ///
     /// [`OidcError::InvalidServerUrl`] for a relative route.
     pub fn endpoint(&self, route: &str) -> Result<Url, OidcError> {
         server_url::endpoint(&self.url, route).ok_or(OidcError::InvalidServerUrl)
@@ -120,8 +96,7 @@ impl OidcServer {
     }
 }
 
-/// A redirect URI the native sign-in delivers its code to: a private-use scheme
-/// (`ai.omnigent.ios:/oauth/callback`) or an RFC 8252 loopback URI.
+/// A redirect URI the native sign-in delivers its code to: a private-use scheme (`ai.omnigent.ios:/oauth/callback`) or an RFC 8252 loopback URI.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NativeRedirect {
     uri: String,
@@ -129,10 +104,7 @@ pub struct NativeRedirect {
 }
 
 impl NativeRedirect {
-    /// Validates `uri`'s shape. Whether the server accepts it is the manifest's
-    /// `native_redirect_uris` (see `ManifestAuth::accepts_native_redirect`).
-    ///
-    /// `None` for anything else.
+    /// Validates `uri`'s shape.
     #[must_use]
     pub fn parse(uri: &str) -> Option<Self> {
         let url = Url::parse(uri).ok()?;
@@ -166,8 +138,7 @@ impl NativeRedirect {
         self.url.scheme()
     }
 
-    /// Whether `callback` was delivered to this redirect: same scheme, host, port and path, no
-    /// userinfo.
+    /// Whether `callback` was delivered to this redirect: same scheme, host, port and path, no userinfo.
     #[must_use]
     pub fn matches(&self, callback: &Url) -> bool {
         callback.scheme() == self.url.scheme()
@@ -199,11 +170,8 @@ impl std::fmt::Debug for OidcSignInAttempt {
 }
 
 /// Starts a sign-in to `server` that delivers its code to `redirect_uri`.
-///
 /// # Errors
-///
-/// [`OidcError::RedirectNotAccepted`] for a malformed redirect URI, and
-/// [`OidcError::BrowserUnavailable`] when the host cannot supply randomness.
+/// [`OidcError::RedirectNotAccepted`] for a malformed redirect URI, and [`OidcError::BrowserUnavailable`] when the host cannot supply randomness.
 pub fn begin_sign_in(
     server: &OidcServer,
     redirect_uri: &str,
@@ -254,12 +222,8 @@ impl OidcSignInAttempt {
     }
 
     /// The code in a callback for this sign-in's redirect URI and exact `state`.
-    ///
     /// # Errors
-    ///
-    /// [`OidcError::InvalidCallback`] for another URI, a missing, repeated or different `state`,
-    /// a malformed query, or no single non-empty `code`; [`OidcError::SignInRefused`] with the
-    /// server's `error_description` when the callback carries `error`.
+    /// [`OidcError::InvalidCallback`] for another URI, a missing, repeated or different `state`, a malformed query, or no single non-empty `code`; [`OidcError::SignInRefused`] with the server's `error_description` when the callback carries `error`.
     pub fn authorization_code(&self, callback: &str) -> Result<SecretString, OidcError> {
         let invalid = || OidcError::InvalidCallback {
             host: self.server.host.clone(),
@@ -293,9 +257,7 @@ impl OidcSignInAttempt {
     }
 
     /// `POST /auth/native-token` with the code, verifier and redirect URI.
-    ///
     /// # Errors
-    ///
     /// [`OidcError::InvalidServerUrl`].
     pub fn exchange_request(&self, code: &SecretString) -> Result<HttpRequest, OidcError> {
         form_post(
@@ -311,10 +273,6 @@ impl OidcSignInAttempt {
 }
 
 /// A query decoded as `application/x-www-form-urlencoded`.
-///
-/// RFC 6749 section 4.1.2 responses are built that way: `+` is a space, then percent-escapes
-/// decode. `None` when an escape is malformed or decodes to invalid UTF-8. Empty pairs are
-/// skipped; a pair without `=` has no value.
 #[must_use]
 pub fn form_items(query: Option<&str>) -> Option<Vec<(String, Option<String>)>> {
     let Some(query) = query.filter(|query| !query.is_empty()) else {
@@ -343,23 +301,14 @@ fn form_decode(raw: &str) -> Option<String> {
         match byte {
             b'+' => bytes.push(b' '),
             b'%' => {
-                let high = hex_value(input.next()?)?;
-                let low = hex_value(input.next()?)?;
+                let high = crate::deeplink::hex_value(input.next()?)?;
+                let low = crate::deeplink::hex_value(input.next()?)?;
                 bytes.push((high << 4) | low);
             }
             other => bytes.push(other),
         }
     }
     String::from_utf8(bytes).ok()
-}
-
-const fn hex_value(byte: u8) -> Option<u8> {
-    match byte {
-        b'0'..=b'9' => Some(byte - b'0'),
-        b'a'..=b'f' => Some(byte - b'a' + 10),
-        b'A'..=b'F' => Some(byte - b'A' + 10),
-        _ => None,
-    }
 }
 
 fn form_post(
@@ -406,8 +355,7 @@ pub struct OidcGrant {
 }
 
 impl OidcGrant {
-    /// The versioned record, byte-compatible with the web shell's Keychain item:
-    /// `{"version":1,"refreshToken":"…","userID":"…"?}`.
+    /// The versioned record, byte-compatible with the web shell's Keychain item: `{"version":1,"refreshToken":"…","userID":"…"?}`.
     #[must_use]
     pub fn to_record(&self) -> Vec<u8> {
         let mut record = Map::new();
@@ -420,8 +368,6 @@ impl OidcGrant {
     }
 
     /// Decodes a record.
-    ///
-    /// `None` for invalid JSON, another version, or a missing or empty refresh token.
     #[must_use]
     pub fn from_record(bytes: &[u8]) -> Option<Self> {
         let value: Value = serde_json::from_slice(bytes).ok()?;
@@ -444,45 +390,34 @@ impl OidcGrant {
     }
 }
 
-/// A completed sign-in.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SignedIn {
-    /// The new session.
-    pub session: OidcSession,
-    /// The server's user id.
-    pub user_id: Option<String>,
-    /// The server issued no refresh grant, and forgetting an older one for this origin failed.
-    /// The session works either way; the stale grant stays until the next sign-out.
-    pub stale_grant_error: Option<SecureStoreError>,
-}
-
-/// A grant forgotten locally and still to be revoked on the server. `Debug` is redacted.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PendingRevocation {
-    server: OidcServer,
-    grant: OidcGrant,
-}
-
-/// The local half of a sign-out.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ForgottenGrant {
-    /// The grant to revoke, when one was stored and readable.
-    pub revocation: Option<PendingRevocation>,
-    /// Reading the stored grant failed, so it cannot be revoked (it is still deleted).
-    pub load_error: Option<OidcError>,
-    /// Deleting the stored grant failed: it may still be used. The sign-out is incomplete.
-    pub delete_error: Option<OidcError>,
-}
-
-/// What a whole sign-out did.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SignOutReport {
-    /// `None` when there was nothing to revoke.
-    pub revocation: Option<RevokeOutcome>,
-    /// See [`ForgottenGrant::load_error`].
-    pub load_error: Option<OidcError>,
-    /// See [`ForgottenGrant::delete_error`].
-    pub delete_error: Option<OidcError>,
+pub_structs! {
+    /// A completed sign-in.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct SignedIn {
+        pub session: OidcSession => "The new session.",
+        pub user_id: Option<String> => "The server's user id.",
+        pub stale_grant_error: Option<SecureStoreError> => "The server issued no refresh grant, and forgetting an older one for this origin failed.",
+    }
+    /// A grant forgotten locally and still to be revoked on the server. `Debug` is redacted.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct PendingRevocation {
+        server: OidcServer,
+        grant: OidcGrant,
+    }
+    /// The local half of a sign-out.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct ForgottenGrant {
+        pub revocation: Option<PendingRevocation> => "The grant to revoke, when one was stored and readable.",
+        pub load_error: Option<OidcError> => "Reading the stored grant failed, so it cannot be revoked (it is still deleted).",
+        pub delete_error: Option<OidcError> => "Deleting the stored grant failed: it may still be used. The sign-out is incomplete.",
+    }
+    /// What a whole sign-out did.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct SignOutReport {
+        pub revocation: Option<RevokeOutcome> => "`None` when there was nothing to revoke.",
+        pub load_error: Option<OidcError> => "See [`ForgottenGrant::load_error`].",
+        pub delete_error: Option<OidcError> => "See [`ForgottenGrant::delete_error`].",
+    }
 }
 
 impl SignOutReport {
@@ -544,7 +479,6 @@ impl Flight {
     }
 }
 
-/// Waits for another caller's refresh; `None` when that caller gave up before finishing.
 struct JoinFlight(Arc<Flight>);
 
 impl Future for JoinFlight {
@@ -565,7 +499,6 @@ impl Future for JoinFlight {
     }
 }
 
-/// Settles the leader's flight however its future ends, so joiners never hang.
 struct Leader<'a> {
     flights: &'a Mutex<HashMap<String, Arc<Flight>>>,
     origin: String,
@@ -621,7 +554,6 @@ fn json_body(response: &HttpResponse) -> Option<Map<String, Value>> {
     }
 }
 
-/// The session token under `key` in a 200 body, if it is safe for a header.
 fn session_from(
     body: Option<&Map<String, Value>>,
     key: &str,
@@ -691,20 +623,9 @@ impl<T: HttpTransport, S: SecureStore> OidcCredentials<T, S> {
             .map_err(|error| network(server, NetworkCause::Transport(error)))
     }
 
-    /// Exchanges the callback's code and stores the server's refresh grant, or forgets an older
-    /// one when the server issues none. `now_ms` is the request time the expiry is measured from.
-    ///
-    /// Drive this to completion once the callback arrives: the server burns the code on the first
-    /// attempt, and the grant it returns is saved before this returns.
-    ///
+    /// Exchanges the callback's code and stores the server's refresh grant, or forgets an older one when the server issues none.
     /// # Errors
-    ///
-    /// The callback errors of [`OidcSignInAttempt::authorization_code`] (no request is sent);
-    /// [`OidcError::Network`] when the server cannot be reached; [`OidcError::ExchangeFailed`]
-    /// for any non-200 (a 3xx is never followed) or an unsafe token; and
-    /// [`OidcError::GrantNotSaved`] when the store refuses the grant (it is then revoked);
-    /// [`OidcError::Cancelled`] when a sign-out for the origin overtook the exchange (the grant
-    /// is revoked, not kept).
+    /// The callback errors of [`OidcSignInAttempt::authorization_code`] (no request is sent); [`OidcError::Network`] when the server cannot be reached; [`OidcError::ExchangeFailed`] for any non-200 (a 3xx is never followed) or an unsafe token; and [`OidcError::GrantNotSaved`] when the store refuses the grant (it is then revoked); [`OidcError::Cancelled`] when a sign-out for the origin overtook the exchange (the grant is revoked, not kept).
     pub async fn complete_sign_in(
         &self,
         attempt: &OidcSignInAttempt,
@@ -773,16 +694,9 @@ impl<T: HttpTransport, S: SecureStore> OidcCredentials<T, S> {
         })
     }
 
-    /// Mints a session from the stored grant, with one request in flight per origin: callers
-    /// that arrive while one is running share its result.
-    ///
+    /// Mints a session from the stored grant, with one request in flight per origin: callers that arrive while one is running share its result.
     /// # Errors
-    ///
-    /// [`OidcError::NoStoredGrant`] without a usable grant (no request is sent), or on a `404`;
-    /// [`OidcError::GrantRejected`] (`invalid_grant`) and [`OidcError::GrantExpired`]
-    /// (`expired_token`), after which the grant is forgotten; [`OidcError::Network`] for every
-    /// other failure, which keeps the grant; [`OidcError::Store`]; and
-    /// [`OidcError::Cancelled`] when a sign-out for the origin superseded the refresh.
+    /// [`OidcError::NoStoredGrant`] without a usable grant (no request is sent), or on a `404`; [`OidcError::GrantRejected`] (`invalid_grant`) and [`OidcError::GrantExpired`] (`expired_token`), after which the grant is forgotten; [`OidcError::Network`] for every other failure, which keeps the grant; [`OidcError::Store`]; and [`OidcError::Cancelled`] when a sign-out for the origin superseded the refresh.
     pub async fn refresh(
         &self,
         server: &OidcServer,
@@ -807,7 +721,6 @@ impl<T: HttpTransport, S: SecureStore> OidcCredentials<T, S> {
         }
     }
 
-    /// The running flight for `origin` to join, or a new one this caller leads.
     fn claim_flight(&self, origin: &str) -> (Arc<Flight>, bool) {
         let mut flights = lock(&self.flights);
         if let Some(flight) = flights.get(origin) {
@@ -893,8 +806,6 @@ impl<T: HttpTransport, S: SecureStore> OidcCredentials<T, S> {
         Err(dead)
     }
 
-    /// A sign-out's delete may have run before this grant's save landed, which would sign the
-    /// user back in on the next launch. Returns why the sign-in or refresh ended.
     async fn undo_save_after_sign_out(&self, server: &OidcServer, grant: OidcGrant) -> OidcError {
         let forgotten = self.forget(server).await;
         self.revoke(PendingRevocation {
@@ -913,9 +824,7 @@ impl<T: HttpTransport, S: SecureStore> OidcCredentials<T, S> {
     }
 
     /// Whether a readable refresh grant is stored for the server's origin.
-    ///
     /// # Errors
-    ///
     /// [`OidcError::Store`] when the store cannot be read.
     pub async fn has_stored_grant(&self, server: &OidcServer) -> Result<bool, OidcError> {
         let stored = self
@@ -926,9 +835,7 @@ impl<T: HttpTransport, S: SecureStore> OidcCredentials<T, S> {
         Ok(stored.is_some_and(|bytes| OidcGrant::from_record(&bytes).is_some()))
     }
 
-    /// The local half of a sign-out: drops any refresh or code exchange in flight for the origin
-    /// (their callers get [`OidcError::Cancelled`]), then deletes the stored grant before any
-    /// network call.
+    /// The local half of a sign-out: drops any refresh or code exchange in flight for the origin (their callers get [`OidcError::Cancelled`]), then deletes the stored grant before any network call.
     pub async fn forget_grant(&self, server: &OidcServer) -> ForgottenGrant {
         lock(&self.sign_outs).sign_out(&server.origin);
         let removed = lock(&self.flights).remove(&server.origin);
@@ -995,13 +902,9 @@ impl<T: HttpTransport, S: SecureStore> OidcCredentials<T, S> {
         }
     }
 
-    /// Whether the server accepts `token`: `GET /v1/me` answers 200. A `401`, `403` or 3xx is a
-    /// rejection.
-    ///
+    /// Whether the server accepts `token`: `GET /v1/me` answers 200.
     /// # Errors
-    ///
-    /// [`OidcError::Network`] for any other status or a transport failure;
-    /// [`OidcError::SessionRejected`] for a token that is not header-safe (no request).
+    /// [`OidcError::Network`] for any other status or a transport failure; [`OidcError::SessionRejected`] for a token that is not header-safe (no request).
     pub async fn is_accepted(
         &self,
         server: &OidcServer,

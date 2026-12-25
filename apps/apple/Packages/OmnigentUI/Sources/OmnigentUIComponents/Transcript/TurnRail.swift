@@ -9,24 +9,18 @@ import QuartzCore
   import UIKit
 #endif
 
-/// One user turn on the turn rail: the user message's segment id and its text.
 nonisolated struct TranscriptTurn: Hashable, Sendable, Identifiable {
   let id: String
   let text: String
 }
 
-/// What the turn rail shows. Only the rail reads it, so the transcript publishes turns and the
-/// active turn here without re-rendering itself.
 @MainActor
 final class TurnRailModel {
   private(set) var turns: [TranscriptTurn] = []
-  /// The turn owning the middle of the screen.
   private(set) var activeID: String?
   weak var surface: TurnRailSurface?
   private(set) var indices: [String: Int] = [:]
-  /// The rows' and turns' places in the last order the active turn was found in.
   private(set) var places: TurnPlaces?
-
   func setTurns(_ turns: [TranscriptTurn]) {
     guard turns != self.turns else { return }
     indices = Dictionary(
@@ -35,23 +29,17 @@ final class TurnRailModel {
     self.turns = turns
     surface?.refreshTurns()
   }
-
   func setActive(_ id: String?) {
     guard id != activeID else { return }
     activeID = id
     surface?.refreshTicks()
   }
-
-  /// Marks the turn owning the middle of the visible rows.
   func setActive(order: [String], visible: Set<String>) {
     if places?.order != order || places?.turns != turns {
       places = TurnPlaces(order: order, turns: turns)
     }
     setActive(places?.activeTurn(visible: visible))
   }
-
-  /// Native lists already know the visible row positions. Resolve a nearby user turn directly
-  /// so appending messages or prepending a page need not rebuild the whole transcript index.
   func setActive(in rows: TranscriptRowIndex, visible: Range<Int>) {
     let shown = visible.clamped(to: rows.ids.indices)
     guard !shown.isEmpty else {
@@ -60,18 +48,14 @@ final class TurnRailModel {
     }
     if !rows.hasRepeatedIDs {
       let middle = shown.lowerBound + shown.count / 2
-      // A tall answer can fill the viewport while several tool rows separate it from its prompt.
       let start = max(0, middle - max(32, shown.count))
       if let owner = rows.ids[start...middle].last(where: { indices[$0] != nil }) {
         setActive(owner)
         return
       }
     }
-    // Long tool runs use the cached index. Repeated IDs retain the visibility-by-ID behavior.
     setActive(order: rows.ids, visible: Set(rows.ids[shown]))
   }
-
-  /// The turn owning the middle of the visible rows, or the first turn if all visible rows precede it.
   nonisolated static func activeTurn(
     order: [String], turns: Set<String>, visible: Set<String>
   ) -> String? {
@@ -81,15 +65,12 @@ final class TurnRailModel {
     if let owner = order[...middle].last(where: turns.contains) { return owner }
     return order.first(where: turns.contains)
   }
-
-  /// Leading text (up to 240 characters) of the first non-empty assistant reply after `turnID`.
   nonisolated static func responsePreview(after turnID: String, in entries: [SegmentEntry])
     -> String
   {
     guard let start = entries.firstIndex(where: { $0.id == turnID }) else { return "" }
     return responsePreview(in: entries[(start + 1)...].lazy.map(\.segment))
   }
-
   nonisolated static func responsePreview(in segments: some Sequence<TurnSegment>) -> String {
     for segment in segments {
       guard case .item(.message(let row)) = segment else { continue }
@@ -101,21 +82,14 @@ final class TurnRailModel {
   }
 }
 
-/// Where each row and each user turn sits in the transcript's order, so the active turn is found
-/// from the rows on screen instead of a walk over every row.
 nonisolated struct TurnPlaces {
   let order: [String]
   let turns: [TranscriptTurn]
-  /// Each row's place in ``order``.
   private let places: [String: Int]
-  /// An id repeats in ``order``, so ``places`` holds only one of its places.
   private let hasRepeats: Bool
-  /// The places of the rows that are turns, top to bottom.
   private let turnPlaces: [Int]
-
   init(order: [String], turns: [TranscriptTurn]) {
-    self.order = order
-    self.turns = turns
+    (self.order, self.turns) = (order, turns)
     let turnIDs = Set(turns.map(\.id))
     var places = [String: Int](minimumCapacity: order.count)
     var turnPlaces: [Int] = []
@@ -124,12 +98,8 @@ nonisolated struct TurnPlaces {
       if places.updateValue(place, forKey: id) != nil { hasRepeats = true }
       if turnIDs.contains(id) { turnPlaces.append(place) }
     }
-    self.places = places
-    self.hasRepeats = hasRepeats
-    self.turnPlaces = turnPlaces
+    (self.places, self.hasRepeats, self.turnPlaces) = (places, hasRepeats, turnPlaces)
   }
-
-  /// The turn owning the middle of the visible rows.
   func activeTurn(visible: Set<String>) -> String? {
     guard !hasRepeats else {
       return TurnRailModel.activeTurn(
@@ -138,7 +108,6 @@ nonisolated struct TurnPlaces {
     let shown = visible.compactMap { places[$0] }.sorted()
     guard !shown.isEmpty else { return nil }
     let middle = shown[shown.count / 2]
-    // The first turn below the middle, by halving: the one before it owns the middle.
     var low = 0
     var high = turnPlaces.count
     while low < high {
@@ -150,35 +119,22 @@ nonisolated struct TurnPlaces {
   }
 }
 
-/// The web's turn rail: a minimap at the transcript's leading edge with one tick per user turn.
-/// Pointing at a tick previews the turn; clicking scrolls to it. Left out at compact widths (the
-/// web hides it on phones). Scrolling the rail to its top pages in older history.
 struct TurnRail {
   let model: TurnRailModel
   let jump: (String) -> Void
   let preview: (String) -> String
   let loadOlder: () -> Void
-
-  /// Each tick's band, the whole of it clickable.
   static let pitch: CGFloat = 8
-  /// The faded inset above and below the ticks.
   static let fade: CGFloat = 24
   static let maxHeight: CGFloat = 288
-  /// The rows' gutter: a wider rail would take clicks meant for the start of a row beside it.
   static let width = Theme.Spacing.gutter
-  /// A tick's clickable width, from the rail's leading inset to its trailing edge.
   static let tickWidth = width - Theme.Spacing.small
-  /// A tick's drawn width while the pointer is elsewhere.
   static let restingTickWidth: CGFloat = 7
-  /// Where a resting tick ends, from the transcript's leading edge.
   static let restingEdge = Theme.Spacing.small + restingTickWidth
-
   var height: CGFloat {
     min(Self.maxHeight, 2 * Self.fade + CGFloat(model.turns.count) * Self.pitch)
   }
 }
-
-// MARK: - TurnRailContent
 
 struct TurnRailContent {
   let turns: [TranscriptTurn]
@@ -188,19 +144,16 @@ struct TurnRailContent {
   let jump: (String) -> Void
   let offsetChanged: (CGFloat) -> Void
   let loadOlder: () -> Void
-
   nonisolated static func identifier(_ id: String) -> String { "turn-rail-tick-\(id)" }
   nonisolated static func label(_ text: String) -> String {
     String(localized: "Jump to: \(text.prefix(80))")
   }
-
   @MainActor static func visibleRange(in viewport: CGRect, count: Int, overscan: Int) -> Range<Int>
   {
     let lower = max(0, min(count, Int(floor(viewport.minY / TurnRail.pitch)) - overscan))
     let upper = max(lower, min(count, Int(ceil(viewport.maxY / TurnRail.pitch)) + overscan))
     return lower..<upper
   }
-
   var documentHeight: CGFloat { 2 * TurnRail.fade + CGFloat(turns.count) * TurnRail.pitch }
   var markedID: String? { hoveredID == nil ? activeID : nil }
 }
@@ -209,8 +162,6 @@ struct TurnRailFollow {
   private var firstID: String?
   private var activeID: String?
   private var activeIndex: Int?
-
-  /// Follow a new active turn, or keep the reader's position when history is inserted above it.
   mutating func target(
     for content: TurnRailContent, offset: CGFloat, height: CGFloat, scrolling: Bool
   ) -> CGFloat? {
@@ -244,7 +195,6 @@ struct TurnRailFollow {
 @MainActor
 final class TurnRailFade {
   let layer = CAGradientLayer()
-
   init() {
     let clear = CGColor(gray: 0, alpha: 0)
     let black = CGColor(gray: 0, alpha: 1)
@@ -252,7 +202,6 @@ final class TurnRailFade {
     layer.startPoint = CGPoint(x: 0.5, y: 0)
     layer.endPoint = CGPoint(x: 0.5, y: 1)
   }
-
   func fit(_ bounds: CGRect) {
     guard !bounds.isEmpty, layer.frame != bounds else { return }
     let fraction = Double(min(0.5, TurnRail.fade / bounds.height))
@@ -264,37 +213,31 @@ final class TurnRailFade {
   }
 }
 
-/// Keeps the preview under a stationary pointer as the native viewport scrolls.
 @MainActor
 final class TurnRailPointer {
   struct Hit: Equatable {
     let index: Int
     let centerY: CGFloat
   }
-
   private(set) var hit: Hit?
   var changed: (() -> Void)?
   private var pointerY: CGFloat?
   private var offset: CGFloat = 0
   private var pending = false
-
   func move(to locationY: CGFloat?) {
     pointerY = locationY
     updateHit()
   }
-
   func scrolled(to offset: CGFloat) {
     self.offset = offset
     guard pointerY != nil, !pending else { return }
     pending = true
-    // Native scrolling can also happen inside layout. Publish once after that pass.
     DispatchQueue.main.async { [weak self] in
       guard let self else { return }
       pending = false
       updateHit()
     }
   }
-
   private func updateHit() {
     let next = pointerY.map { locationY in
       let index = Int(floor((locationY + offset - TurnRail.fade) / TurnRail.pitch))
@@ -307,22 +250,18 @@ final class TurnRailPointer {
   }
 }
 
-// MARK: - TurnRailSurface
-
 #if os(macOS)
   typealias TurnRailScroll = TurnRailMacScroll
 #else
   typealias TurnRailScroll = TurnRailMobileScroll
 #endif
 
-/// The scrollable gutter and a non-interactive preview beside it.
 final class TurnRailSurface: NativeLayoutView {
   private var scroll: TurnRailScroll?
   private let pointer = TurnRailPointer()
   private var rail: TurnRail?
   private var environment = NativeViewContext()
   private var preview: TurnRailPreview?
-
   override init(frame: CGRect) {
     super.init(frame: frame)
     isHidden = true
@@ -332,7 +271,6 @@ final class TurnRailSurface: NativeLayoutView {
     }
     configureSurfaceAccessibility()
   }
-
   func mount(_ next: TurnRail, in parent: LoopingPlatformView, environment: NativeViewContext) {
     guard environment.layoutWidth == .regular else {
       if rail != nil {
@@ -341,11 +279,10 @@ final class TurnRailSurface: NativeLayoutView {
       }
       return
     }
-    insertAtBack(of: parent)
+    if parentView == nil { parent.insertAtBack(self) }
     place(in: parent.bounds)
     show(next, environment: environment)
   }
-
   func show(_ next: TurnRail, environment: NativeViewContext) {
     if rail?.model !== next.model { detach() }
     rail = next
@@ -354,7 +291,6 @@ final class TurnRailSurface: NativeLayoutView {
     configureAccessibility(label: String(localized: "Turns", locale: environment.locale))
     refreshTurns()
   }
-
   func refreshTurns() {
     guard let rail, rail.model.turns.count >= 2 else {
       clear()
@@ -371,13 +307,11 @@ final class TurnRailSurface: NativeLayoutView {
     refreshTicks()
     refreshPreview()
   }
-
   func detach() {
     if rail?.model.surface === self { rail?.model.surface = nil }
     rail = nil
     clear()
   }
-
   private func clear() {
     guard let scroll else { return }
     isHidden = true
@@ -389,13 +323,11 @@ final class TurnRailSurface: NativeLayoutView {
     preview?.removeFromSuperview()
     preview = nil
   }
-
   private var hoveredTurn: TranscriptTurn? {
     guard let hit = pointer.hit, let turns = rail?.model.turns, turns.indices.contains(hit.index)
     else { return nil }
     return turns[hit.index]
   }
-
   func refreshTicks() {
     guard let rail, let scroll else { return }
     let model = rail.model
@@ -406,7 +338,6 @@ final class TurnRailSurface: NativeLayoutView {
     scroll.show(
       content, enabled: environment.isEnabled, reduceMotion: environment.accessibilityReduceMotion)
   }
-
   func refreshPreview() {
     guard let turn = hoveredTurn, let rail else {
       preview?.isHidden = true
@@ -419,11 +350,8 @@ final class TurnRailSurface: NativeLayoutView {
     card.isHidden = false
     positionPreview()
   }
-
   private var rtl: Bool { environment.layoutDirection == .rightToLeft }
-
   override func arrange(in rect: CGRect) { fitGutter() }
-
   private func fitGutter() {
     guard let scroll, let rail else { return }
     let width = min(bounds.width, TurnRail.width)
@@ -437,7 +365,6 @@ final class TurnRailSurface: NativeLayoutView {
     }
     positionPreview()
   }
-
   private func positionPreview() {
     guard let scroll, let preview, !preview.isHidden, let hit = pointer.hit else { return }
     let inset: CGFloat = 32
@@ -450,32 +377,22 @@ final class TurnRailSurface: NativeLayoutView {
 
   #if os(macOS)
     private var tracking: NSTrackingArea?
-
     private func configureSurfaceAccessibility() {
       configureAccessibility(id: "turn-rail", role: .group, isElement: true)
     }
-
-    private func insertAtBack(of parent: NativeView) {
-      if unsafe superview == nil { parent.addSubview(self, positioned: .below, relativeTo: nil) }
-    }
-
     private func attachHover(to scroll: TurnRailScroll) {}
-
     private func detachHover() {
       if let tracking { removeTrackingArea(tracking) }
       tracking = nil
     }
-
     override func hitTest(_ point: NSPoint) -> NSView? {
       guard let scroll, !isHiddenOrHasHiddenAncestor else { return nil }
       return unsafe scroll.hitTest(convert(point, from: superview))
     }
-
     override func updateTrackingAreas() {
       super.updateTrackingAreas()
       updateHoverRegion()
     }
-
     private func updateHoverRegion() {
       guard let scroll, scroll.frame != tracking?.rect else { return }
       if let tracking { removeTrackingArea(tracking) }
@@ -485,37 +402,26 @@ final class TurnRailSurface: NativeLayoutView {
       tracking = area
       addTrackingArea(area)
     }
-
     override func mouseEntered(with event: NSEvent) { mouseMoved(with: event) }
-
     override func mouseMoved(with event: NSEvent) {
       guard let scroll else { return }
       let point = convert(event.locationInWindow, from: nil)
       pointer.move(to: scroll.frame.contains(point) ? point.y - scroll.frame.minY : nil)
     }
-
     override func mouseExited(with event: NSEvent) { pointer.move(to: nil) }
   #else
     private func configureSurfaceAccessibility() {
       configureAccessibility(id: "turn-rail")
       accessibilityContainerType = .list
     }
-
-    private func insertAtBack(of parent: NativeView) {
-      if superview == nil { parent.insertSubview(self, at: 0) }
-    }
-
     private func attachHover(to scroll: TurnRailScroll) {
       scroll.addGestureRecognizer(UIHoverGestureRecognizer(target: self, action: #selector(hover)))
     }
-
     private func detachHover() {}
     private func updateHoverRegion() {}
-
     override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
       scroll?.frame.contains(point) == true
     }
-
     @objc private func hover(_ gesture: UIHoverGestureRecognizer) {
       guard let scroll else { return }
       let inside = gesture.state == .began || gesture.state == .changed
@@ -536,34 +442,28 @@ private final class TurnRailPreview: NativeLayoutView {
     let regular: PlatformFont
     let medium: PlatformFont
   }
-
   override init(frame: CGRect) {
     super.init(frame: frame)
     addSubview(question)
     addSubview(answer)
+    setInteractionEnabled(false)
     configureChrome()
   }
 
   #if os(macOS)
-    private static let surfaceBackground = NativeColor.windowBackgroundColor
-
     private func configureChrome() {
       for label in [question, answer] {
         label.cell?.truncatesLastVisibleLine = true
-        label.setAccessibilityElement(false)
+        label.configureAccessibility(isElement: false)
       }
       wantsLayer = true
-      setAccessibilityElement(false)
-      setAccessibilityChildren([])
-      guard let layer else { return }
-      applyShadow(to: layer)
+      configureAccessibility(isElement: false)
+      setAccessibleElements([])
+      if let layer { applyShadow(to: layer) }
     }
   #else
-    private static let surfaceBackground = NativeColor.systemBackground
-
     private func configureChrome() {
       accessibilityElementsHidden = true
-      isUserInteractionEnabled = false
       applyShadow(to: layer)
     }
   #endif
@@ -575,14 +475,13 @@ private final class TurnRailPreview: NativeLayoutView {
     layer.shadowOffset = CGSize(width: 0, height: 2)
     layer.shadowRadius = 8
   }
-
   func show(_ text: String, response: String, environment: NativeViewContext) {
     let next = Content(
       text: text.isEmpty ? String(localized: "(no text)", locale: environment.locale) : text,
       response: response, regular: environment.font(.callout),
       medium: environment.font(.callout, weight: .medium))
     setSurface(
-      background: Self.surfaceBackground, border: .separator, borderWidth: 1,
+      background: .windowBackground, border: .separator, borderWidth: 1,
       cornerRadius: Theme.Radius.medium, continuous: false)
     guard content != next else { return }
     content = next
@@ -593,9 +492,7 @@ private final class TurnRailPreview: NativeLayoutView {
     question.value = next.text
     answer.value = response
   }
-
   override func arrange(in rect: CGRect) { _ = height(at: rect.width) }
-
   func height(at width: CGFloat) -> CGFloat {
     if let size, size.width == width { return size.height }
     let inset = Theme.Spacing.medium

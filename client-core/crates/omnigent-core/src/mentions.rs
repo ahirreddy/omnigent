@@ -1,8 +1,4 @@
 //! Workspace files and folders tagged with `@` in the composer.
-//!
-//! They travel as one marker line each ahead of the message (the web's `buildMentionPreamble`),
-//! the format the native executors emit for attachments; the harness reads the file from the
-//! workspace, nothing is uploaded.
 
 use crate::config::session::canonical_harness;
 
@@ -17,7 +13,6 @@ pub fn mention_marker(harness: Option<&str>, path: &str) -> String {
 }
 
 /// The lines put ahead of a message for `paths`, ending in a blank line; empty without paths.
-/// A folder keeps its trailing `/` so the agent opens the directory.
 #[must_use]
 pub fn mention_preamble(harness: Option<&str>, paths: &[String]) -> String {
     if paths.is_empty() {
@@ -40,11 +35,7 @@ pub struct RecalledMessage {
     pub text: String,
 }
 
-/// `text`, a sent message, back as the composer takes it to edit (the web's
-/// `recallFileMentions`).
-///
-/// The marker lines [`mention_preamble`] put ahead of it become `@` paths again, in either
-/// harness's wording, and the rest is the text. A message without them comes back whole.
+/// `text`, a sent message, back as the composer takes it to edit (the web's `recallFileMentions`).
 #[must_use]
 #[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn recall_sent_message(text: &str) -> RecalledMessage {
@@ -75,7 +66,6 @@ pub fn recall_sent_message(text: &str) -> RecalledMessage {
     }
 }
 
-/// The path a `[Attached: path]` or `[Attached file: path]` line names.
 fn marker_path(line: &str) -> Option<&str> {
     let inner = line.strip_prefix('[')?.strip_suffix(']')?;
     let path = inner

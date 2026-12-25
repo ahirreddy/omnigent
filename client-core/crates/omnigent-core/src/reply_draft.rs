@@ -1,29 +1,26 @@
-//! A composer draft that quotes transcript text (the web's `replyDraft`): quote blocks, each
-//! after the text typed before it, then the reply. It is sent as Markdown block quotes.
+//! A composer draft that quotes transcript text (the web's `replyDraft`): quote blocks, each after the text typed before it, then the reply.
 
-/// One quoted selection and the text typed before it.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-pub struct ReplyQuote {
-    /// The text typed before the quote.
-    pub before: String,
-    /// The quoted text, with `\n` line breaks.
-    pub text: String,
-}
+use crate::macros::pub_structs;
 
-/// A draft with quote blocks.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-pub struct ReplyDraft {
-    /// The quotes, in order.
-    pub quotes: Vec<ReplyQuote>,
-    /// The text after the last quote.
-    pub text: String,
+pub_structs! {
+    /// One quoted selection and the text typed before it.
+    #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+    pub struct ReplyQuote {
+        pub before: String => "The text typed before the quote.",
+        pub text: String => "The quoted text, with `\\n` line breaks.",
+    }
+    /// A draft with quote blocks.
+    #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+    pub struct ReplyDraft {
+        pub quotes: Vec<ReplyQuote> => "The quotes, in order.",
+        pub text: String => "The text after the last quote.",
+    }
 }
 
 impl ReplyDraft {
-    /// The message text: each quote's leading text, then the quote as a Markdown block quote,
-    /// then the reply, a blank line apart (web `serializeReplyDraft`).
+    /// The message text: each quote's leading text, then the quote as a Markdown block quote, then the reply, a blank line apart (web `serializeReplyDraft`).
     #[must_use]
     pub fn message(&self) -> String {
         if self.quotes.is_empty() {
@@ -45,8 +42,7 @@ impl ReplyDraft {
         join_paragraphs(&parts)
     }
 
-    /// The draft with `selection` quoted after its text, which moves before the quote; the reply
-    /// starts empty (web `appendReplyQuote`). A blank selection changes nothing.
+    /// The draft with `selection` quoted after its text, which moves before the quote; the reply starts empty (web `appendReplyQuote`).
     #[must_use]
     pub fn quoting(&self, selection: &str) -> Self {
         let selection = selection.replace("\r\n", "\n").replace('\r', "\n");
@@ -65,8 +61,7 @@ impl ReplyDraft {
         }
     }
 
-    /// The draft without quote `index`; its leading text joins the text after it (web
-    /// `removeReplyQuote`). An index past the end changes nothing.
+    /// The draft without quote `index`; its leading text joins the text after it (web `removeReplyQuote`).
     #[must_use]
     pub fn removing(&self, index: usize) -> Self {
         if index >= self.quotes.len() {
@@ -83,8 +78,6 @@ impl ReplyDraft {
     }
 }
 
-/// `parts` joined so each starts a new paragraph: a blank line between non-empty parts,
-/// counting the line breaks they already end or start with (web `joinParagraphs`).
 fn join_paragraphs(parts: &[String]) -> String {
     let mut joined = String::new();
     for part in parts {
@@ -99,7 +92,6 @@ fn join_paragraphs(parts: &[String]) -> String {
     joined
 }
 
-/// The line breaks (at most two, `\r\n` counting once) at the edge `chars` walks from.
 fn edge_breaks(chars: impl Iterator<Item = char>) -> usize {
     let mut breaks = 0;
     for character in chars {

@@ -8,67 +8,48 @@
 use serde_json::{Map, Value};
 
 use crate::client::json::{as_object, opt_array, opt_object, opt_str, req_str};
+use crate::macros::pub_structs;
 
-/// One page an extension contributes, at `/extensions/<extension id>/<route>`.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-pub struct ExtensionPage {
-    /// Id, unique within the extension.
-    pub id: String,
-    /// Title: the frame's title and the error heading.
-    pub title: String,
-    /// The one path segment the page is at.
-    pub route: String,
-    /// The view its bundle renders.
-    pub view: String,
-}
-
-/// A sidebar entry an extension contributes.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-pub struct ExtensionNavigation {
-    /// Id.
-    pub id: String,
-    /// The row's label.
-    pub label: String,
-    /// The page it opens, by id.
-    pub page: String,
-    /// The web's icon name (`dashboard`, `panels-top-left`, `puzzle`, `search`), if any.
-    pub icon: Option<String>,
-    /// Where it sorts among extension entries, ascending.
-    pub order: i64,
-}
-
-/// An extension's browser bundle: content-addressed asset paths on the server.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-pub struct ExtensionBundle {
-    /// The bundle's content digest.
-    pub digest: String,
-    /// `/v1/extensions/<id>/assets/<digest>/extension.js`.
-    pub script_url: String,
-    /// The stylesheet, when the bundle has one.
-    pub style_url: Option<String>,
-}
-
-/// An installed, enabled extension.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-pub struct Extension {
-    /// Id, such as `example.hello-page`; it always contains a dot.
-    pub id: String,
-    /// Name to show.
-    pub display_name: String,
-    /// Version.
-    pub version: String,
-    /// The permissions its manifest declares (`navigation`, `storage.user`...).
-    pub permissions: Vec<String>,
-    /// Its pages.
-    pub pages: Vec<ExtensionPage>,
-    /// Its sidebar entries, by `order` then id.
-    pub navigation: Vec<ExtensionNavigation>,
-    /// Its browser bundle; `None` when it declares none, so its pages cannot start.
-    pub bundle: Option<ExtensionBundle>,
+pub_structs! {
+    /// One page an extension contributes, at `/extensions/<extension id>/<route>`.
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+    pub struct ExtensionPage {
+        pub id: String => "Id, unique within the extension.",
+        pub title: String => "Title: the frame's title and the error heading.",
+        pub route: String => "The one path segment the page is at.",
+        pub view: String => "The view its bundle renders.",
+    }
+    /// A sidebar entry an extension contributes.
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+    pub struct ExtensionNavigation {
+        pub id: String => "Id.",
+        pub label: String => "The row's label.",
+        pub page: String => "The page it opens, by id.",
+        pub icon: Option<String> => "The web's icon name (`dashboard`, `panels-top-left`, `puzzle`, `search`), if any.",
+        pub order: i64 => "Where it sorts among extension entries, ascending.",
+    }
+    /// An extension's browser bundle: content-addressed asset paths on the server.
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+    pub struct ExtensionBundle {
+        pub digest: String => "The bundle's content digest.",
+        pub script_url: String => "`/v1/extensions/<id>/assets/<digest>/extension.js`.",
+        pub style_url: Option<String> => "The stylesheet, when the bundle has one.",
+    }
+    /// An installed, enabled extension.
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+    pub struct Extension {
+        pub id: String => "Id, such as `example.hello-page`; it always contains a dot.",
+        pub display_name: String => "Name to show.",
+        pub version: String => "Version.",
+        pub permissions: Vec<String> => "The permissions its manifest declares (`navigation`, `storage.user`...).",
+        pub pages: Vec<ExtensionPage> => "Its pages.",
+        pub navigation: Vec<ExtensionNavigation> => "Its sidebar entries, by `order` then id.",
+        pub bundle: Option<ExtensionBundle> => "Its browser bundle; `None` when it declares none, so its pages cannot start.",
+    }
 }
 
 impl Extension {
@@ -79,23 +60,19 @@ impl Extension {
     }
 }
 
-/// A sidebar entry with the page it opens.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-pub struct ExtensionNavigationEntry {
-    /// The extension.
-    pub extension_id: String,
-    /// The entry.
-    pub navigation: ExtensionNavigation,
-    /// The page it opens.
-    pub page: ExtensionPage,
+pub_structs! {
+    /// A sidebar entry with the page it opens.
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+    pub struct ExtensionNavigationEntry {
+        pub extension_id: String => "The extension.",
+        pub navigation: ExtensionNavigation => "The entry.",
+        pub page: ExtensionPage => "The page it opens.",
+    }
 }
 
-/// The enabled extensions in a `/v1/extensions` body. Unavailable ones (a declared bundle the
-/// server could not resolve) are left out, as the web leaves them out.
-///
+/// The enabled extensions in a `/v1/extensions` body.
 /// # Errors
-///
 /// A description of the first field with the wrong shape.
 pub fn decode_catalog(value: &Value) -> Result<Vec<Extension>, String> {
     let object = as_object(value, "extension catalog")?;
@@ -191,8 +168,6 @@ fn bundle(item: &Map<String, Value>, id: &str) -> Result<Option<ExtensionBundle>
     }))
 }
 
-/// `url` when it is one of extension `id`'s assets on this server:
-/// `/v1/extensions/<id>/assets/<digest>/extension.js` or `extension.css`, nothing else.
 #[must_use]
 pub(crate) fn asset_path<'a>(url: &'a str, id: &str) -> Option<&'a str> {
     let rest = url
@@ -204,8 +179,7 @@ pub(crate) fn asset_path<'a>(url: &'a str, id: &str) -> Option<&'a str> {
     (digest_ok && matches!(name, "extension.js" | "extension.css")).then_some(url)
 }
 
-/// The sidebar entries of every extension, by `order` then id across extensions, each with the
-/// page it opens; an entry naming no page of its extension is left out.
+/// The sidebar entries of every extension, by `order` then id across extensions, each with the page it opens; an entry naming no page of its extension is left out.
 #[must_use]
 #[cfg_attr(
     feature = "uniffi",
@@ -248,12 +222,10 @@ pub fn resolve_page<'a>(
     Some((extension, extension.page_at(route)?))
 }
 
-/// An extension id as the web's routes take it: one non-empty segment with a dot.
 fn is_extension_id(id: &str) -> bool {
     id.contains('.') && is_route(id)
 }
 
-/// One printable path segment.
 fn is_route(segment: &str) -> bool {
     !segment.is_empty()
         && segment != "."

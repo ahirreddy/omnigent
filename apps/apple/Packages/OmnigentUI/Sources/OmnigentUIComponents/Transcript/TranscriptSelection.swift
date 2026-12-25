@@ -2,7 +2,6 @@
   import AppKit
   import OmnigentPlatform
 
-  /// A drag that starts in native message text and ends in a different run of the same transcript.
   @MainActor
   final class TranscriptDragSelection {
     private weak var origin: MessageTextKitView?
@@ -18,7 +17,6 @@
     private var history: TranscriptQuoteHistory?
     private weak var table: TranscriptTableNSView?
     private let session: String?
-
     init?(origin: MessageTextKitView, event: NSEvent) {
       guard event.clickCount == 1,
         event.modifierFlags.isDisjoint(with: [.shift, .option, .command, .control]),
@@ -32,8 +30,6 @@
       session = table?.owner?.sessionID
       anchor = Self.insertion(in: origin, at: event.locationInWindow)
     }
-
-    /// Called by AppKit's native selection tracking and once more with its final mouse-up.
     func extend(with event: NSEvent) {
       guard !isSelecting else { return }
       isSelecting = true
@@ -79,7 +75,6 @@
       }
       select(pieces, from: first, to: last, event: event, origin: origin)
     }
-
     static func pieces(in document: NSView) -> [Piece] {
       var pieces: [Piece] = []
       collect(in: document, into: &pieces)
@@ -90,7 +85,6 @@
       }
       return pieces
     }
-
     private func select(
       _ pieces: [Piece], from first: Int, to last: Int, event: NSEvent, origin: MessageTextKitView,
       endpoint: CGPoint? = nil
@@ -98,8 +92,7 @@
       let point = endpoint ?? event.locationInWindow
       var removed = selected
       var priorHighlights = highlights
-      highlights = []
-      rect = .null
+      (highlights, rect) = ([], .null)
       var fragments: [String] = []
       for index in max(0, min(first, last))...min(pieces.count - 1, max(first, last)) {
         let piece = pieces[index]
@@ -108,7 +101,6 @@
         if let entry = previous.flatMap({ $0.isCurrent ? $0 : nil }) ?? piece.activeEditor() {
           let editor = entry.content.textView
           let range = selectedRange(in: editor, at: index, from: first, to: last, point: point)
-          // The native tracking loop owns the origin's selection until mouse-up.
           if editor !== origin || event.type == .leftMouseUp, editor.selectedRange() != range {
             editor.setSelectedRange(range)
           }
@@ -140,7 +132,6 @@
       for highlight in priorHighlights { highlight.removeFromSuperview() }
       text = fragments.filter { !$0.isEmpty }.joined(separator: "\n")
     }
-
     private func selectedRange(
       in editor: MessageTextKitView, at index: Int, from first: Int, to last: Int, point: CGPoint
     ) -> NSRange {
@@ -150,7 +141,6 @@
       if index == max(first, last) { return NSRange(location: 0, length: position) }
       return NSRange(location: position, length: length - position)
     }
-
     func clear() {
       for entry in selected.values { entry.clear() }
       selected.removeAll()
@@ -164,16 +154,13 @@
       let content: MessageTextContentView
       let serial: UInt64
       let activated: MessageTextRasterView?
-
       var isCurrent: Bool { content.document.serial == serial }
-
       func clear() {
         guard isCurrent else { return }
         content.textView.setSelectedRange(NSRange(location: 0, length: 0))
         if activated?.live === content { activated?.deactivate() }
       }
     }
-
     private static func insertion(in editor: MessageTextKitView, at point: CGPoint) -> Int {
       min(
         editor.characterIndexForInsertion(at: editor.convert(point, from: nil)),
@@ -184,7 +171,6 @@
       let view: NSView
       var frame: CGRect { view.convert(view.bounds, to: nil) }
       func contains(_ target: NSView) -> Bool { target === view || target.isDescendant(of: view) }
-
       func activeEditor() -> EditorSelection? {
         if let raster = view as? MessageTextRasterView {
           let needsActivation = raster.live == nil
@@ -196,19 +182,16 @@
         guard let content = view as? MessageTextContentView else { return nil }
         return EditorSelection(content: content, serial: content.document.serial, activated: nil)
       }
-
       var document: NSAttributedString? {
         if let raster = view as? MessageTextRasterView { return raster.document.text }
         return (view as? MessageTextContentView)?.document.text
       }
-
       var plainText: String? {
         if let document {
           return document.messageCopyText(in: NSRange(location: 0, length: document.length))
         }
         return displayedText
       }
-
       var displayedText: String? {
         if let accessory = view as? any TranscriptTableAccessorySurface,
           case .collapsedOrigin(_, let preview) = accessory.accessory
@@ -221,7 +204,6 @@
         return nil
       }
     }
-
     private static func collect(in view: NSView, into result: inout [Piece]) {
       guard !view.isHidden else { return }
       let piece = Piece(view: view)
@@ -244,7 +226,6 @@
   }
 
   extension TranscriptDragSelection {
-    /// AppKit asks the original text view to autoscroll even after its table row has been reused.
     func autoscroll(with event: NSEvent, otherwise native: () -> Bool) -> Bool {
       guard let origin, let table, let controller = table.owner,
         let window = unsafe table.window, event.window === window,
@@ -265,7 +246,6 @@
       let limit = max(1, viewport.height / 3)
       let moved: Bool
       if abs(delta) > limit {
-        // A fast drag still passes through every row it quotes.
         let before = controller.clipView.bounds.minY
         controller.move(to: before + (delta > 0 ? limit : -limit))
         moved = controller.clipView.bounds.minY != before
@@ -281,8 +261,6 @@
       }
       return moved
     }
-
-    /// Leaves AppKit's normal selection in place while its originating row remains visible.
     func finish(with event: NSEvent, originalSelection: Bool) {
       defer { history = nil }
       guard let history, history.needsVisibleOwner else {
@@ -298,7 +276,6 @@
       history.rememberViewport()
       let visible = end.pieces
       let index = end.index
-      // A table or folded prompt is quoted as a whole. A nearby text run owns Copy.
       let owner =
         end.piece.document == nil
         ? (end.down
@@ -320,14 +297,12 @@
       text = quote
       if entry.activated != nil { selected[ObjectIdentifier(owner.view)] = entry }
     }
-
     private func isInOwnPane(_ point: CGPoint, window: NSWindow) -> Bool {
       guard let pane = SelectionWatcher.WatcherView.containing(point, in: window) else {
         return true
       }
       return pane === watcher
     }
-
     private func highlight(
       _ end: TranscriptQuoteHistory.End, event: NSEvent, origin: MessageTextKitView
     ) {
@@ -335,46 +310,33 @@
         end.pieces, from: end.down ? -1 : end.pieces.count, to: end.index,
         event: event, origin: origin, endpoint: end.point)
     }
-
   }
 
-  // MARK: - TranscriptSelectionPopup
-
-  /// Text selected in the transcript, and its bounds in the transcript's coordinates.
   struct TranscriptSelection: Equatable {
-    /// The selected text, trimmed.
     var text: String
-    /// Where it is.
     var rect: CGRect
   }
 
-  /// The web's selection popup: selecting transcript text shows "Reply", which quotes it in the
-  /// composer, and "Ask in side chat" above the selection. Scrolling or clearing the selection
-  /// hides it.
   final class TranscriptSelectionPopup: NativeLayoutView {
     private let watcher = SelectionWatcher.WatcherView()
     private var selection: TranscriptSelection?
     private var popup: NativeStack?
     private var context = NativeViewContext()
-
     override init(frame: CGRect) {
       super.init(frame: frame)
       addSubview(watcher)
       watcher.changed = { [weak self] in self?.setSelection($0) }
     }
-
     func apply(_ context: NativeViewContext, feed: TranscriptScrollFeed) {
       self.context = context
       feed.selectionMoved = { [weak self] in self?.setSelection(nil) }
       if selection != nil { updateButtons() }
     }
-
     private func setSelection(_ next: TranscriptSelection?) {
       guard next != selection else { return }
       selection = next
       updateButtons()
     }
-
     private func updateButtons() {
       popup?.removeFromSuperview()
       popup = nil
@@ -406,14 +368,12 @@
       addSubview(row)
       requestLayout()
     }
-
     override func arrange(in rect: CGRect) {
       watcher.place(in: rect)
       guard let popup, let selection else { return }
       let placement = SelectionPopupPlacement(selection: selection.rect, gap: Theme.Spacing.small)
       popup.place(in: placement.frame(size: popup.contentSizeThatFits(), in: rect))
     }
-
     override func hitTest(_ point: NSPoint) -> NSView? {
       let hit = super.hitTest(point)
       return hit === self ? nil : hit
@@ -438,34 +398,25 @@
       var changed: (@MainActor (TranscriptSelection?) -> Void)?
       var clearRequest = 0
       private static let mounted = NSHashTable<WatcherView>.weakObjects()
-
       static func containing(_ text: NSTextView, at windowPoint: CGPoint) -> WatcherView? {
         guard let window = unsafe text.window else { return nil }
         return containing(windowPoint, in: window)
       }
-
       static func containing(_ point: CGPoint, in window: NSWindow) -> WatcherView? {
         mounted.allObjects.first { watcher in
           unsafe watcher.window === window
             && watcher.bounds.contains(watcher.convert(point, from: nil))
         }
       }
-
       private var monitor: Any?
       private var selectionObserver: (any NSObjectProtocol)?
-
       override var isFlipped: Bool { true }
-
       override func hitTest(_ point: NSPoint) -> NSView? { nil }
-
       override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         stop()
-        // AppKit declares `window` unowned(unsafe); it is only compared here, never retained.
         guard unsafe window != nil else { return }
         Self.mounted.add(self)
-        // A drag selects inside the text view's own tracking loop, which the mouse-down
-        // starts and the mouse-up ends, so the selection is read once that event is handled.
         let events: NSEvent.EventTypeMask = [.leftMouseDown, .keyUp]
         monitor = NSEvent.addLocalMonitorForEvents(matching: events) { [weak self] event in
           if let self, unsafe event.window === self.window {
@@ -473,14 +424,11 @@
           }
           return event
         }
-        // A drag or Shift-click changes the selection inside that tracking loop, which no
-        // monitor sees; the field editor's selection change moves the popup with it.
         selectionObserver = NotificationCenter.default.addObserver(
           forName: NSTextView.didChangeSelectionNotification, object: nil, queue: .main
         ) { [weak self] note in
           let sender = note.object.map { ObjectIdentifier($0 as AnyObject) }
           MainActor.assumeIsolated {
-            // Only the text view selecting in this window, which `refresh` checks further.
             guard let self, let window = unsafe self.window,
               let responder = window.firstResponder, ObjectIdentifier(responder) == sender
             else { return }
@@ -493,7 +441,6 @@
           }
         }
       }
-
       func stop() {
         Self.mounted.remove(self)
         if let monitor { NSEvent.removeMonitor(monitor) }
@@ -501,17 +448,12 @@
         if let selectionObserver { NotificationCenter.default.removeObserver(selectionObserver) }
         selectionObserver = nil
       }
-
-      /// Ends the selection after the popup acted on it.
       func clearSelection() {
         if let window = unsafe window, selectionEditor(in: window) != nil {
           window.makeFirstResponder(nil)
         }
         changed?(nil)
       }
-
-      /// The selecting text view: a selectable `Text`'s field editor, or a message's own
-      /// TextKit 2 view (``MessageTextKitView``).
       private func selectionEditor(in window: NSWindow) -> NSTextView? {
         guard let editor = window.firstResponder as? NSTextView, !editor.isEditable else {
           return nil
@@ -521,7 +463,6 @@
         else { return nil }
         return editor
       }
-
       private func refresh() {
         guard let window = unsafe window, let editor = selectionEditor(in: window) else {
           changed?(nil)
@@ -541,7 +482,6 @@
           return
         }
         let range = editor.selectedRange()
-        // A message's own text view leaves its list markers and placeholder lines out.
         let selected =
           (editor as? MessageTextKitView)?.copiedText(in: range)
           ?? Range(range, in: editor.string).map { String(editor.string[$0]) }
@@ -550,35 +490,21 @@
           changed?(nil)
           return
         }
-        // Selections elsewhere in the window (the inspector, a sheet) are not the transcript's.
         changed?(bounds.intersects(rect) ? TranscriptSelection(text: text, rect: rect) : nil)
       }
-
-      /// The selected range's bounds in this view's coordinates.
       func bounds(of range: NSRange, in editor: NSTextView) -> CGRect? {
         guard let rect = Self.containerBounds(of: range, in: editor) else { return nil }
         let origin = editor.textContainerOrigin
         return convert(
           editor.convert(rect.offsetBy(dx: origin.x, dy: origin.y), to: nil), from: nil)
       }
-
-      /// The range's bounds in the editor's text container. A TextKit 2 editor's `layoutManager`
-      /// would turn the window's field editor into TextKit 1, which drops exact line heights.
       static func containerBounds(of range: NSRange, in editor: NSTextView) -> CGRect? {
-        if let layout = editor.textLayoutManager {
-          return containerBounds(of: range, in: layout)
-        }
-        // Both are AppKit `unowned(unsafe)` references the editor keeps alive while it shows.
+        if let layout = editor.textLayoutManager { return containerBounds(of: range, in: layout) }
         guard let layout = unsafe editor.layoutManager, let container = unsafe editor.textContainer
-        else {
-          return nil
-        }
-        // No actual range is asked for, so the out-pointer is nil.
+        else { return nil }
         let glyphs = unsafe layout.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
         return layout.boundingRect(forGlyphRange: glyphs, in: container)
       }
-
-      /// The union of TextKit 2's selection segments for `range`; `nil` past the text's end.
       private static func containerBounds(of range: NSRange, in layout: NSTextLayoutManager)
         -> CGRect?
       {
@@ -586,9 +512,7 @@
           let start = content.location(content.documentRange.location, offsetBy: range.location),
           let end = content.location(start, offsetBy: range.length),
           let textRange = NSTextRange(location: start, end: end)
-        else {
-          return nil
-        }
+        else { return nil }
         layout.ensureLayout(for: textRange)
         var union: CGRect?
         layout.enumerateTextSegments(in: textRange, type: .selection) { _, frame, _, _ in

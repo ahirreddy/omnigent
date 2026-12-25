@@ -46,7 +46,7 @@ pub struct RevisionSuggestion {
     pub subject: String,
 }
 
-/// The host's immutable listing. Files are read using the exact commits and objects it named.
+/// The host's immutable listing.
 #[derive(Debug)]
 pub struct ComparisonSnapshot {
     epoch: u64,
@@ -261,11 +261,10 @@ impl ComparisonSnapshot {
 }
 
 impl<T: HttpTransport> ClientCore<T> {
-    /// Methods this user's session is authorized to use. Older servers keep their legacy changes panel.
+    /// Methods this user's session is authorized to use.
     ///
     /// # Errors
     /// Returns the host, access, connection or decoding error.
-    #[allow(clippy::future_not_send, reason = "WASM transports are !Send")]
     pub async fn comparison_capabilities(
         &self,
         session: &str,
@@ -317,7 +316,6 @@ impl<T: HttpTransport> ClientCore<T> {
     ///
     /// # Errors
     /// Returns a validation error, the host's reason it cannot compare, or a transport error.
-    #[allow(clippy::future_not_send, reason = "WASM transports are !Send")]
     pub async fn workspace_comparison(
         &self,
         session: &str,
@@ -352,7 +350,6 @@ impl<T: HttpTransport> ClientCore<T> {
     ///
     /// # Errors
     /// Returns the host, connection or response error.
-    #[allow(clippy::future_not_send, reason = "WASM transports are !Send")]
     pub async fn comparison_suggestions(
         &self,
         session: &str,
@@ -396,7 +393,6 @@ impl<T: HttpTransport> ClientCore<T> {
     ///
     /// # Errors
     /// Returns the file's refusal or a connection, decoding or host error.
-    #[allow(clippy::future_not_send, reason = "WASM transports are !Send")]
     pub async fn comparison_file(
         &self,
         session: &str,

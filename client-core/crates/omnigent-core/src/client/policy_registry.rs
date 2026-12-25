@@ -1,14 +1,11 @@
 //! Default policies from the policy registry, and member invites.
-//!
-//! As the web's Policies page: `GET /v1/policy-registry` lists the built-in handlers with their
-//! parameter schemas, the form's text values are coerced by schema type, and `POST
-//! /v1/policies` adds one. `POST /auth/invite` mints a register link.
 
 use std::collections::BTreeMap;
 
 use serde_json::{Map, Value, json};
 
-use super::json::{as_object, opt_array, opt_object, opt_str, req_str};
+use super::json::{as_object, opt_object, opt_str, req_str};
+use super::requests::bad_request;
 use super::server_admin::DefaultPolicy;
 use super::{ClientCore, SessionError};
 use crate::http::HttpTransport;
@@ -155,11 +152,9 @@ fn entry_from(value: &Value) -> Result<PolicyRegistryEntry, String> {
     })
 }
 
-/// The form's `values` as `factory_params`, by each parameter's kind. Empty values are left out
-/// so the server applies its defaults.
+/// The form's `values` as `factory_params`, by each parameter's kind.
 ///
 /// # Errors
-///
 /// The first value that is not of its kind, as a sentence for the form.
 pub fn coerce_policy_params(
     params: &[PolicyParam],
@@ -213,52 +208,20 @@ pub fn coerce_policy_params(
     Ok(coerced)
 }
 
-const fn rejected(message: String) -> SessionError {
-    SessionError::Rejected {
-        status: 400,
-        message,
-    }
-}
-
 impl<T: HttpTransport> ClientCore<T> {
     /// The built-in policy handlers (`GET /v1/policy-registry`), in server order.
     ///
     /// # Errors
-    ///
     /// The read errors; [`SessionError::MalformedResponse`].
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     pub async fn policy_registry(&self) -> Result<Vec<PolicyRegistryEntry>, SessionError> {
-        let path = "/v1/policy-registry";
-        let result = self.get_json(path, &[]).await;
-        self.dispatch();
-        let malformed = |detail: String| SessionError::MalformedResponse {
-            detail: format!("{path}: {detail}"),
-        };
-        let value = result?;
-        let object = as_object(&value, path).map_err(malformed)?;
-        opt_array(object, "data")
-            .map_err(malformed)?
-            .ok_or_else(|| malformed("`data` is missing".into()))?
-            .iter()
-            .map(entry_from)
-            .collect::<Result<_, _>>()
-            .map_err(malformed)
+        self.get_list("/v1/policy-registry", &[], "data", entry_from)
+            .await
     }
 
-    /// Adds `entry` as a server-wide default policy named `name` (`POST /v1/policies`), with
-    /// the form's parameter `values` coerced by [`coerce_policy_params`].
+    /// Adds `entry` as a server-wide default policy named `name` (`POST /v1/policies`), with the form's parameter `values` coerced by [`coerce_policy_params`].
     ///
     /// # Errors
-    ///
-    /// `Rejected` (400) before any request for an empty name or a value of the wrong kind; the
-    /// write errors; `DeliveryUncertain` for an unreadable acknowledgement.
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
+    /// `Rejected` (400) before any request for an empty name or a value of the wrong kind; the write errors; `DeliveryUncertain` for an unreadable acknowledgement.
     pub async fn add_default_policy(
         &self,
         entry: &PolicyRegistryEntry,
@@ -267,57 +230,41 @@ impl<T: HttpTransport> ClientCore<T> {
     ) -> Result<DefaultPolicy, SessionError> {
         let name = name.trim();
         if name.is_empty() {
-            return Err(rejected("Name the policy.".to_owned()));
+            return Err(bad_request("Name the policy."));
         }
         let mut body = Map::new();
         body.insert("name".into(), json!(name));
         body.insert("type".into(), json!("python"));
         body.insert("handler".into(), json!(entry.handler));
         if entry.is_factory {
-            let params = coerce_policy_params(&entry.params, values).map_err(rejected)?;
+            let params = coerce_policy_params(&entry.params, values).map_err(bad_request)?;
             body.insert("factory_params".into(), Value::Object(params));
         }
-        let body = Value::Object(body);
-        let result = async {
-            let reply = self.write_json("POST", "/v1/policies", &body).await?;
-            super::server_admin::policy_from(&reply).map_err(|detail| {
-                SessionError::DeliveryUncertain {
-                    detail: format!("unreadable /v1/policies acknowledgement: {detail}"),
-                }
-            })
-        }
-        .await;
-        self.dispatch();
-        result
+        self.write_acked(
+            "POST",
+            "/v1/policies",
+            &Value::Object(body),
+            super::server_admin::policy_from,
+        )
+        .await
     }
 
-    /// Mints a single-use invite link for a new password account (`POST /auth/invite`, admins
-    /// on accounts servers), on the connected server's address as the web rebases it.
+    /// Mints a single-use invite link for a new password account (`POST /auth/invite`, admins on accounts servers), on the connected server's address as the web rebases it.
     ///
     /// # Errors
-    ///
-    /// `NotConnected`; `Forbidden` for a non-admin; the write errors; `DeliveryUncertain` when
-    /// the acknowledgement has no token.
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
+    /// `NotConnected`; `Forbidden` for a non-admin; the write errors; `DeliveryUncertain` when the acknowledgement has no token.
     pub async fn invite_member(&self, is_admin: bool) -> Result<MemberInvite, SessionError> {
-        let result = async {
-            let base = self
-                .connected_server()
-                .ok_or(SessionError::NotConnected)?
-                .base_url;
-            let reply = self
-                .write_json("POST", "/auth/invite", &json!({"is_admin": is_admin}))
-                .await?;
-            invite_from(&reply, &base).map_err(|detail| SessionError::DeliveryUncertain {
-                detail: format!("unreadable /auth/invite acknowledgement: {detail}"),
-            })
-        }
-        .await;
-        self.dispatch();
-        result
+        let base = self
+            .connected_server()
+            .ok_or(SessionError::NotConnected)?
+            .base_url;
+        self.write_acked(
+            "POST",
+            "/auth/invite",
+            &json!({"is_admin": is_admin}),
+            |reply| invite_from(reply, &base),
+        )
+        .await
     }
 }
 
@@ -336,7 +283,6 @@ pub struct MemberInvite {
 /// Decodes an invite reply, building the register link on `base_url`.
 ///
 /// # Errors
-///
 /// A description of the first field with the wrong shape.
 pub fn invite_from(value: &Value, base_url: &str) -> Result<MemberInvite, String> {
     let object = as_object(value, "invite")?;

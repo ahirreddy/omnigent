@@ -1,10 +1,4 @@
-//! Build-time OAuth client configuration. Port of
-//! `web/ios/Omnigent/DatabricksOAuthConfiguration.swift`.
-//!
-//! The client id and redirect URL are public build settings (the host reads them from its bundle);
-//! there is never a client secret. The redirect is either an HTTPS callback the sign-in sheet
-//! intercepts (iOS) or the RFC 8252 loopback `http://localhost`, which each attempt binds to the
-//! port of a local listener before use (desktop; Databricks ignores the port when matching).
+//! Build-time OAuth client configuration.
 
 use url::Url;
 
@@ -14,21 +8,15 @@ use super::error::DatabricksError;
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct OAuthConfiguration {
     client_id: String,
-    /// The redirect URL exactly as configured (or as bound to a loopback port); sent verbatim as
-    /// `redirect_uri`.
     redirect_uri: String,
     redirect: Url,
     loopback: Loopback,
 }
 
-/// Whether the redirect is the loopback one, and the port it is bound to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Loopback {
-    /// An HTTPS callback.
     No,
-    /// `http://localhost`, not yet bound to a listener's port: not usable for an attempt.
     Unbound,
-    /// `http://localhost:<port>`.
     Bound(u16),
 }
 
@@ -37,13 +25,8 @@ pub const LOOPBACK_REDIRECT: &str = "http://localhost";
 
 impl OAuthConfiguration {
     /// Validates the build settings.
-    ///
     /// # Errors
-    ///
-    /// [`DatabricksError::InvalidClientId`] for an empty, blank, whitespace/control-containing,
-    /// or unexpanded (`$(...)`) client id; [`DatabricksError::InvalidRedirectUrl`] unless the
-    /// redirect is exactly [`LOOPBACK_REDIRECT`], or `https` with a host, a path, no userinfo, no
-    /// port other than 443, no query and no fragment.
+    /// [`DatabricksError::InvalidClientId`] for an empty, blank, whitespace/control-containing, or unexpanded (`$(...)`) client id; [`DatabricksError::InvalidRedirectUrl`] unless the redirect is exactly [`LOOPBACK_REDIRECT`], or `https` with a host, a path, no userinfo, no port other than 443, no query and no fragment.
     pub fn new(client_id: &str, redirect_url: &str) -> Result<Self, DatabricksError> {
         if client_id.is_empty() || client_id.contains("$(") || has_space_or_control(client_id) {
             return Err(DatabricksError::InvalidClientId);
@@ -67,25 +50,20 @@ impl OAuthConfiguration {
         })
     }
 
-    /// Whether the redirect is the loopback one, which the host receives on a local listener in
-    /// the system browser instead of intercepting an HTTPS callback.
+    /// Whether the redirect is the loopback one, which the host receives on a local listener in the system browser instead of intercepting an HTTPS callback.
     #[must_use]
     pub const fn is_loopback(&self) -> bool {
         !matches!(self.loopback, Loopback::No)
     }
 
-    /// Whether an attempt can use this configuration: an HTTPS callback, or a loopback redirect
-    /// bound to a port.
+    /// Whether an attempt can use this configuration: an HTTPS callback, or a loopback redirect bound to a port.
     #[must_use]
     pub const fn is_usable(&self) -> bool {
         !matches!(self.loopback, Loopback::Unbound)
     }
 
-    /// This loopback client with its redirect bound to the local listener's `port`:
-    /// `http://localhost:<port>`.
-    ///
+    /// This loopback client with its redirect bound to the local listener's `port`: `http://localhost:<port>`.
     /// # Errors
-    ///
     /// [`DatabricksError::InvalidRedirectUrl`] for an HTTPS client or port 0.
     pub fn bound_to_port(&self, port: u16) -> Result<Self, DatabricksError> {
         if !self.is_loopback() || port == 0 {
@@ -120,8 +98,7 @@ impl OAuthConfiguration {
         &self.redirect
     }
 
-    /// The callback host the sign-in browser should intercept (`ASWebAuthenticationSession`'s
-    /// `.https(host:path:)`).
+    /// The callback host the sign-in browser should intercept (`ASWebAuthenticationSession`'s `.https(host:path:)`).
     #[must_use]
     pub fn callback_host(&self) -> &str {
         self.redirect.host_str().unwrap_or_default()
@@ -133,10 +110,7 @@ impl OAuthConfiguration {
         self.redirect.path()
     }
 
-    /// Whether `url` is this client's callback: the redirect's scheme, same host
-    /// (case-insensitive), same effective port, identical path, and no userinfo or fragment. The
-    /// query is not compared; it carries the response. An unbound loopback client matches
-    /// nothing.
+    /// Whether `url` is this client's callback: the redirect's scheme, same host (case-insensitive), same effective port, identical path, and no userinfo or fragment.
     #[must_use]
     pub fn matches_callback(&self, url: &Url) -> bool {
         self.is_usable()
@@ -152,8 +126,7 @@ impl OAuthConfiguration {
             && url.fragment().is_none()
     }
 
-    /// Whether `url` is the redirect page itself (same origin and path), which must never be
-    /// treated as a workspace page.
+    /// Whether `url` is the redirect page itself (same origin and path), which must never be treated as a workspace page.
     #[must_use]
     pub fn is_redirect_page(&self, url: &Url) -> bool {
         url.origin() == self.redirect.origin() && url.path() == self.redirect.path()

@@ -13,23 +13,21 @@ public struct WorkspaceDocumentView: WorkspaceScreen {
   let actions: WorkspaceActions
   private let defaults: UserDefaults
 
-  /// A document view.
+  /// Creates a workspace document view.
   public init(
     model: WorkspaceBrowserModel, actions: WorkspaceActions = .none,
     defaults: UserDefaults = .standard
   ) {
-    self.model = model
-    self.actions = actions
-    self.defaults = defaults
+    (self.model, self.actions, self.defaults) = (model, actions, defaults)
   }
 
   /// Creates the native document browser.
   public func makeView() -> NativeView { makeBoundView(WorkspaceDocumentBrowser(frame: .zero)) }
-
   /// Updates an existing document browser in place.
   public func update(_ view: NativeView, context: NativeViewContext?) {
     updateBoundView(view, as: WorkspaceDocumentBrowser.self, context: context) { $0.show(self) }
   }
+
   func showDocument(in page: WorkspacePage, context: NativeViewContext) {
     guard let document = model.document else {
       page.status(context).show(
@@ -53,8 +51,7 @@ public struct WorkspaceDocumentView: WorkspaceScreen {
           file: file, line: line, source: model.source, actions: actions,
           editor: actions.canEdit ? model.editors[file.path] : nil, review: review(for: file),
           linkedCommentID: model.linkedCommentID)
-        screen.browser = model
-        screen.defaults = defaults
+        (screen.browser, screen.defaults) = (model, defaults)
         page.show(screen, path: file.path, context: context)
       }
     case .diff:
@@ -80,16 +77,13 @@ public struct WorkspaceDocumentView: WorkspaceScreen {
       actions.canEdit || actions.mention != nil || actions.ask != nil || actions.commentLink != nil
         || model.linkedCommentID != nil
     else { return nil }
-    let model = model
-    let mention = actions.mention
-    let ask = actions.ask
-    let path = file.path
+    let (model, path) = (model, file.path)
+    let attach: ((FileTextSpan) -> Void)?
+    if let mention = actions.mention { attach = { mention($0.reference) } } else { attach = nil }
     var review = FileReviewContext(
-      comments: model.comments[file.path]?.value ?? [], canComment: actions.canEdit,
+      comments: model.comments[path]?.value ?? [], canComment: actions.canEdit,
       add: { body, span throws(WorkspaceFailure) in try await model.addComment(body, on: span) },
-      reveal: { line in model.reveal(line: line) },
-      attach: mention.map { mention in { span in mention(span.reference) } },
-      ask: ask)
+      reveal: { model.reveal(line: $0) }, attach: attach, ask: actions.ask)
     if let id = model.linkedCommentID {
       switch model.comments[path] {
       case .loaded(let rows) where !rows.contains(where: { $0.id == id }):
@@ -98,7 +92,7 @@ public struct WorkspaceDocumentView: WorkspaceScreen {
       default: break
       }
     }
-    review.commentLink = actions.commentLink.map { make in { id in make(path, id) } }
+    if let make = actions.commentLink { review.commentLink = { make(path, $0) } }
     guard actions.canEdit else { return review }
     review.update = { comment, body, open throws(WorkspaceFailure) in
       try await model.updateComment(comment.id, on: path, body: body, open: open)
@@ -108,6 +102,20 @@ public struct WorkspaceDocumentView: WorkspaceScreen {
     }
     review.sendAll = { () throws(WorkspaceFailure) in try await model.sendOpenComments(on: path) }
     return review
+  }
+
+  fileprivate var showsDiff: Bool { if case .diff = model.document { true } else { false } }
+
+  fileprivate var alternate: WorkspaceDocument? {
+    if showsDiff {
+      guard let diff = model.diff.value else { return nil }
+      let path = model.changes.snapshot?.workingCopy == false ? model.document?.path : diff.newPath
+      return path.map { .file(path: $0, line: nil) }
+    }
+    guard let path = model.document?.path, !path.hasPrefix("/"),
+      SpreadsheetFormat.of(path: path) == nil
+    else { return nil }
+    return .diff(path: path)
   }
 }
 
@@ -119,17 +127,14 @@ final class WorkspaceDocumentBrowser: WorkspaceSurface {
   private let popover = WorkspacePopover()
   private let rule = WorkspaceRule()
   private let sidebar = WorkspaceButton(
-    "Files tree", symbol: "sidebar.leading",
-    id: "workspace.document.sidebar", iconOnly: true)
+    "Files tree", symbol: "sidebar.leading", id: "workspace.document.sidebar", iconOnly: true)
   private let back = WorkspaceButton(
-    "Back", symbol: "chevron.backward",
-    id: "workspace.document.back", iconOnly: true)
+    "Back", symbol: "chevron.backward", id: "workspace.document.back", iconOnly: true)
   private let forward = WorkspaceButton(
-    "Forward", symbol: "chevron.forward",
-    id: "workspace.document.forward", iconOnly: true)
+    "Forward", symbol: "chevron.forward", id: "workspace.document.forward", iconOnly: true)
   private let alternate = WorkspaceButton(
-    "Show Changes", symbol: "plus.forwardslash.minus",
-    id: "workspace.document.alternate", iconOnly: true)
+    "Show Changes", symbol: "plus.forwardslash.minus", id: "workspace.document.alternate",
+    iconOnly: true)
   private var model: WorkspaceDocumentView?
   private var wide = false
   private var docked = false
@@ -137,6 +142,7 @@ final class WorkspaceDocumentBrowser: WorkspaceSurface {
   private var prompting = false
   private var showsPopover = false
   private var showsDiff = false
+  private var shouldDock: Bool { showsDiff ? changesDocked.value : filesDocked.value }
 
   override init(frame: CGRect) {
     super.init(frame: frame)
@@ -151,8 +157,7 @@ final class WorkspaceDocumentBrowser: WorkspaceSurface {
     if showsDiff != diff || model?.model !== next.model || next.model.document == nil {
       popover.close(animated: WorkspaceTheme.animates)
     }
-    model = next
-    showsDiff = diff
+    (model, showsDiff) = (next, diff)
     next.showDocument(in: page, context: context)
     updateToolbar(next)
     setDocked(wide && shouldDock && next.model.document != nil)
@@ -169,11 +174,8 @@ final class WorkspaceDocumentBrowser: WorkspaceSurface {
     }
   }
 
-  private var shouldDock: Bool { showsDiff ? changesDocked.value : filesDocked.value }
-
   private func navigate(forward: Bool) {
-    guard let browser = model?.model else { return }
-    Task { await browser.moveFileHistory(forward: forward) }
+    if let browser = model?.model { Task { await browser.moveFileHistory(forward: forward) } }
   }
 
   private func updateToolbar(_ next: WorkspaceDocumentView) {
@@ -189,16 +191,13 @@ final class WorkspaceDocumentBrowser: WorkspaceSurface {
     let label = showsDiff ? "Changed files" : "Files tree"
     sidebar.rename(label)
     sidebar.isEnabled = context.isEnabled
-    let help = ((wide && shouldDock) || showsPopover ? "Hide " : "Show ") + label.lowercased()
-    sidebar.setHelp(help)
+    sidebar.setHelp(((wide && shouldDock) || showsPopover ? "Hide " : "Show ") + label.lowercased())
     back.isEnabled = context.isEnabled && browser.currentFileVisits?.canGoBack == true
     forward.isEnabled = context.isEnabled && browser.currentFileVisits?.canGoForward == true
     alternate.isEnabled = context.isEnabled
     alternate.rename(showsDiff ? "View File" : "Show Changes")
     alternate.setSymbol(showsDiff ? "doc" : "plus.forwardslash.minus")
-    alternate.invoke = {
-      if let destination { Task { await browser.open(destination) } }
-    }
+    alternate.invoke = { if let destination { Task { await browser.open(destination) } } }
   }
 
   private func toggleRail() {
@@ -224,22 +223,18 @@ final class WorkspaceDocumentBrowser: WorkspaceSurface {
 
   private func showRail(_ next: WorkspaceDocumentView) {
     let browser = next.model
-    let screen: any WorkspaceScreen
-    if showsDiff {
-      screen = ChangedFilesList(
-        model: browser.changes, source: browser.source, actions: next.actions
-      ) { [weak self] file in
+    let screen: any WorkspaceScreen =
+      showsDiff
+      ? ChangedFilesList(model: browser.changes, source: browser.source, actions: next.actions) {
+        [weak self] file in
         self?.popover.close(animated: WorkspaceTheme.animates)
         Task { await browser.open(.diff(path: file.path)) }
       }
-    } else {
-      screen = FileTreeView(
-        model: browser.tree, source: browser.source, actions: next.actions
-      ) { [weak self] entry in
+      : FileTreeView(model: browser.tree, source: browser.source, actions: next.actions) {
+        [weak self] entry in
         self?.popover.close(animated: WorkspaceTheme.animates)
         Task { await browser.chooseFile(entry.path) }
       }
-    }
     rail.show(screen, context: context)
   }
 
@@ -254,7 +249,6 @@ final class WorkspaceDocumentBrowser: WorkspaceSurface {
     let edge: CGFloat = platformValue(mac: 26, touch: 40)
     let top = hasDocument ? edge + 11 : 0
     let width = bounds.width
-    let height = max(0, bounds.height - top)
     if hasDocument {
       for (index, control) in [sidebar, back, forward].enumerated() {
         position(
@@ -268,17 +262,27 @@ final class WorkspaceDocumentBrowser: WorkspaceSurface {
       if wide { popover.close() }
       refresh()
     }
-    placeDocumentArea(top: top, width: width, height: height)
+    placeDocumentArea(top: top, width: width, height: max(0, bounds.height - top))
   }
 
   #if os(macOS)
+    private final class SplitLimitDelegate: NSObject, NSSplitViewDelegate {
+      func splitView(
+        _ splitView: NSSplitView, constrainMinCoordinate proposedMinimumPosition: CGFloat,
+        ofSubviewAt dividerIndex: Int
+      ) -> CGFloat { 175 }
+      func splitView(
+        _ splitView: NSSplitView, constrainMaxCoordinate proposedMaximumPosition: CGFloat,
+        ofSubviewAt dividerIndex: Int
+      ) -> CGFloat { 390 }
+    }
+
     private let split = NSSplitView()
+    private let splitDelegate = SplitLimitDelegate()
     private var railWidth: CGFloat = 240
 
     private func setupDocumentContainer() {
-      split.isVertical = true
-      split.dividerStyle = .thin
-      split.delegate = self
+      (split.isVertical, split.dividerStyle, split.delegate) = (true, .thin, splitDelegate)
       split.addArrangedSubview(page)
       addSubview(split)
     }
@@ -300,14 +304,11 @@ final class WorkspaceDocumentBrowser: WorkspaceSurface {
     }
   #else
     private let divider = WorkspaceRule()
-
     private func setupDocumentContainer() { addSubview(page) }
-
     private func updateDockedRail(_ visible: Bool) {
       display(rail, when: visible)
       display(divider, when: visible)
     }
-
     private func placeDocumentArea(top: CGFloat, width: CGFloat, height: CGFloat) {
       let leading: CGFloat = docked ? 241 : 0
       if docked {
@@ -337,39 +338,6 @@ final class WorkspaceDocumentBrowser: WorkspaceSurface {
       }
     }
     if !presented { prompting = false }
-  }
-}
-
-#if os(macOS)
-  extension WorkspaceDocumentBrowser: NSSplitViewDelegate {
-    func splitView(
-      _ splitView: NSSplitView, constrainMinCoordinate proposedMinimumPosition: CGFloat,
-      ofSubviewAt dividerIndex: Int
-    ) -> CGFloat { 175 }
-
-    func splitView(
-      _ splitView: NSSplitView, constrainMaxCoordinate proposedMaximumPosition: CGFloat,
-      ofSubviewAt dividerIndex: Int
-    ) -> CGFloat { 390 }
-  }
-#endif
-
-extension WorkspaceDocumentView {
-  fileprivate var showsDiff: Bool {
-    if case .diff = model.document { return true }
-    return false
-  }
-
-  fileprivate var alternate: WorkspaceDocument? {
-    if showsDiff {
-      guard let diff = model.diff.value else { return nil }
-      let path = model.changes.snapshot?.workingCopy == false ? model.document?.path : diff.newPath
-      return path.map { .file(path: $0, line: nil) }
-    }
-    guard let path = model.document?.path, !path.hasPrefix("/"),
-      SpreadsheetFormat.of(path: path) == nil
-    else { return nil }
-    return .diff(path: path)
   }
 }
 
@@ -407,11 +375,9 @@ final class WorkspaceFileBreadcrumbs: WorkspaceSurface {
     strip.use(context)
     if browser !== model || self.path != path {
       popover.close(animated: WorkspaceTheme.animates)
-      browser = model
-      self.path = path
+      (browser, self.path) = (model, path)
       for view in components { view.removeFromSuperview() }
-      components = []
-      items = []
+      (components, items) = ([], [])
       for segment in Self.segments(path) { add(segment) }
     }
     for (_, button) in items { button.isEnabled = context.isEnabled }
@@ -420,16 +386,14 @@ final class WorkspaceFileBreadcrumbs: WorkspaceSurface {
 
   private func add(_ segment: String) {
     if segment.contains("/") {
-      let chevron = WorkspaceSymbol()
-      chevron.show(symbol: "chevron.forward")
+      let chevron = NativeIcon(symbol: "chevron.forward")
       strip.content.addSubview(chevron)
       components.append(chevron)
     }
     let name = WorkspacePaths.name(of: segment)
     let button = WorkspaceButton(name, id: "workspace.breadcrumb." + segment)
     button.invoke = { [weak self, weak button] in
-      guard let button else { return }
-      self?.open(segment, from: button)
+      if let button { self?.open(segment, from: button) }
     }
     button.setHelp("Show items beside " + name)
     button.attachContextMenu { [weak self] in self?.commands(segment) ?? [] }
@@ -440,8 +404,11 @@ final class WorkspaceFileBreadcrumbs: WorkspaceSurface {
   }
 
   private func commands(_ segment: String) -> [WorkspaceCommand] {
-    let title = segment.hasPrefix("/") ? "Copy Path" : "Copy Relative Path"
-    var commands = [WorkspaceCommand(title: title) { Pasteboard.copy(segment) }]
+    var commands = [
+      WorkspaceCommand(title: segment.hasPrefix("/") ? "Copy Path" : "Copy Relative Path") {
+        Pasteboard.copy(segment)
+      }
+    ]
     if let browser, segment != path && segment != browser.tree.root {
       commands.append(
         WorkspaceCommand(title: "Show Folder as Tree Root") {
@@ -454,15 +421,14 @@ final class WorkspaceFileBreadcrumbs: WorkspaceSurface {
   private func open(_ segment: String, from button: WorkspaceButton) {
     guard let browser else { return }
     let tree = FileTreeModel(source: browser.source, root: WorkspacePaths.directory(of: segment))
-    let menu = FileTreeView(
-      model: tree, source: browser.source, actions: .none
-    ) { [weak self] entry in
+    let menu = FileTreeView(model: tree, source: browser.source, actions: .none) {
+      [weak self] entry in
       self?.popover.close(animated: WorkspaceTheme.animates)
       Task { await browser.chooseFile(entry.path) }
     }
     popover.present(
-      menu.makeView(in: context), size: CGSize(width: 320, height: 360),
-      from: button, animated: WorkspaceTheme.animates
+      menu.makeView(in: context), size: CGSize(width: 320, height: 360), from: button,
+      animated: WorkspaceTheme.animates
     ) { [weak self] in
       self?.reveal?.cancel()
       self?.reveal = nil
@@ -488,8 +454,7 @@ final class WorkspaceFileBreadcrumbs: WorkspaceSurface {
     for view in components {
       let width = itemWidth(view)
       view.place(
-        x: rtl ? contentWidth - left - width : left,
-        y: 0, width: width, height: bounds.height)
+        x: rtl ? contentWidth - left - width : left, y: 0, width: width, height: bounds.height)
       left += width + 3
     }
   }

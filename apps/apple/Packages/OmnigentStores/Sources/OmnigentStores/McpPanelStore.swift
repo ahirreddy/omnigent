@@ -3,62 +3,47 @@ public import Observation
 public import OmnigentCoreFFI
 
 /// A started session's `/mcp` panel.
-@Observable
-public final class McpPanelStore {
+@Observable public final class McpPanelStore {
   struct Session: Equatable {
     var agentID: String?
     var harness: String?
     var hostID: String?
     var hostOnline = false
     var parentID: String?
-
     init(_ settings: SessionSettings? = nil) {
-      agentID = settings?.agentId
-      harness = settings?.harness
-      hostID = settings?.hostId
-      hostOnline = settings?.hostOnline == true
-      parentID = settings?.parentId
+      (agentID, harness, hostID) = (settings?.agentId, settings?.harness, settings?.hostId)
+      (hostOnline, parentID) = (settings?.hostOnline == true, settings?.parentId)
     }
   }
-
   /// A reconnect that did not leave its server connected.
   public struct ReconnectFailure: Hashable, Sendable {
     /// The harness's name for the server.
     public let name: String
     /// Why.
     public let message: String
-
     /// A failure.
-    public init(name: String, message: String) {
-      self.name = name
-      self.message = message
-    }
+    public init(name: String, message: String) { (self.name, self.message) = (name, message) }
   }
-
   /// The panel, once read.
   public private(set) var panel: McpPanel?
   /// The harness's name of the server reconnecting now.
   public private(set) var reconnecting: String?
   /// The latest reconnect that failed, until the panel closes.
   public private(set) var reconnectFailure: ReconnectFailure?
-
   /// Changes when a different session binding needs its own inventory.
   public private(set) var scopeID = UUID()
   /// A sign-in page that the system browser could not open.
   public private(set) var signInFailed = false
   private var details = Session()
   @ObservationIgnored private var latestRead: UUID?
-
+  private let sessionID: String
+  private let core: ClientCore
+  init(sessionID: String, core: ClientCore) { (self.sessionID, self.core) = (sessionID, core) }
   func updateSession(_ session: Session) {
     guard session != details else { return }
-    details = session
-    scopeID = UUID()
-    panel = nil
-    reconnectFailure = nil
-    reconnecting = nil
-    signInFailed = false
+    (details, scopeID, panel) = (session, UUID(), nil)
+    (reconnectFailure, reconnecting, signInFailed) = (nil, nil, false)
   }
-
   /// Opens a host or registry sign-in page and keeps a failure on its originating panel.
   public func signIn(open: @MainActor () async -> Bool) async {
     let scope = scopeID
@@ -66,15 +51,6 @@ public final class McpPanelStore {
     let opened = await open()
     if scope == scopeID { signInFailed = !opened }
   }
-
-  private let sessionID: String
-  private let core: ClientCore
-
-  init(sessionID: String, core: ClientCore) {
-    self.sessionID = sessionID
-    self.core = core
-  }
-
   /// Reads the panel, then again after each delay the core asks for.
   public func watch() async {
     reconnectFailure = nil
@@ -85,7 +61,6 @@ public final class McpPanelStore {
       await sleepUnlessCancelled(for: .milliseconds(delay))
     }
   }
-
   /// Reconnects the live server `name`, then reads the panel again.
   public func reconnect(_ name: String) async {
     guard reconnecting == nil else { return }
@@ -108,9 +83,7 @@ public final class McpPanelStore {
     await load()
     if scope == scopeID { reconnecting = nil }
   }
-
-  @discardableResult
-  func load() async -> UInt32? {
+  @discardableResult func load() async -> UInt32? {
     let scope = scopeID
     let read = UUID()
     latestRead = read
@@ -119,9 +92,7 @@ public final class McpPanelStore {
       result = try await core.sessionMcpPanel(
         sessionId: sessionID, agentId: details.agentID, harness: details.harness,
         hostId: details.hostID)
-    } catch {
-      result = McpPanel(rows: [], status: coreError(error).message, pollAfterMs: nil)
-    }
+    } catch { result = McpPanel(rows: [], status: coreError(error).message, pollAfterMs: nil) }
     guard scope == scopeID, latestRead == read, !Task.isCancelled else { return nil }
     panel = result
     return result.pollAfterMs

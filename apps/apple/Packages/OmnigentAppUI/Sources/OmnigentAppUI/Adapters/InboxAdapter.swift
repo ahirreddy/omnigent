@@ -5,7 +5,6 @@ import OmnigentPlatform
 import OmnigentStores
 import OmnigentUIComponents
 
-// MARK: - Inbox Feeds Mapping
 enum InboxFeedsMapping {
   static let suggestionPrefix = "suggestion-"
   static let automationPrefix = "automation-"
@@ -27,9 +26,10 @@ enum InboxFeedsMapping {
     guard let pages = connection.pages, let offered = pages.offered else { return }
     let feeds = pages.feeds
     if offered.inboxItems {
-      state.suggestionsFailed = feeds.itemsError != nil
+      (state.suggestionsFailed, state.hasMoreSuggestions) = (
+        feeds.itemsError != nil, feeds.hasMoreItems
+      )
       state.allSuggestionsReadPending = feeds.hasReadContinuation(for: nil)
-      state.hasMoreSuggestions = feeds.hasMoreItems
       state.advisorReadPending = feeds.hasReadContinuation(
         for: feeds.advisor.settings.value?.agentId)
       state.isLoadingMoreSuggestions = feeds.isLoadingItems && feeds.itemsLoaded
@@ -43,8 +43,9 @@ enum InboxFeedsMapping {
     }
     if offered.automationInbox {
       state.automationsFailed = feeds.failuresError != nil
-      state.hasMoreAutomations = feeds.hasMoreFailures
-      state.isLoadingMoreAutomations = feeds.isLoadingFailures
+      (state.hasMoreAutomations, state.isLoadingMoreAutomations) = (
+        feeds.hasMoreFailures, feeds.isLoadingFailures
+      )
     }
   }
   static func advisorTab(_ settings: CreationLoad<AdvisorSettingsRecord>) -> InboxAdvisorTab {
@@ -86,15 +87,12 @@ enum InboxFeedsMapping {
   }
 }
 
-// MARK: - Inbox Triage Mapping
 enum InboxTriageMapping {
   private static let commentPrefix = "comment-"
   static func state(connection: ConnectionStore, readRevisions: [String: Double]) -> InboxViewState
   {
     let unread = Set(connection.notifications?.badgeSessionIDs ?? [])
-    let sessions = connection.sessionList.sessionsByID.values.sorted {
-      $0.updatedAt == $1.updatedAt ? $0.id < $1.id : $0.updatedAt > $1.updatedAt
-    }
+    let sessions = connection.sessionList.sessionsByID.values.sortedNewestFirst
     let serverName = connection.connectedServer?.serverName
     var items: [InboxItem] = []
     var seenRequests: Set<String> = []
@@ -236,7 +234,6 @@ enum InboxTriageMapping {
   }
 }
 
-// MARK: - Inbox Feeds Polling
 final class InboxFeedsPolling {
   static let interval: Duration = .seconds(300)
   private let feeds = NativeObservation()
@@ -291,11 +288,10 @@ final class InboxFeedsPolling {
   }
 }
 
-// MARK: - Inbox Triage Adapter
 extension InboxView: PageContent {}
 struct InboxTriageAdapter: PageAdapter {
   let connection: ConnectionStore
-  let open: (String) -> Void
+  let open: @MainActor (String) -> Void
   var startSession: ((String) -> Void)?
   var openAutomation: ((String) -> Void)?
   var openURL: ((URL) -> Void)?
@@ -348,7 +344,7 @@ struct InboxTriageAdapter: PageAdapter {
         state: InboxTriageMapping.state(connection: connection, readRevisions: local.readRevisions),
         actions: actions, store: defaults),
       id: readKey)
-    page.banner(NativeValue(get: { local.banner }, set: { local.banner = $0 }))
+    page.banner(NativeValue.bind(local, \.banner))
   }
   private func refresh(in page: PageAdapterContent<Self>) {
     page.load("feeds", key: feedsSignature) { await connection.pages?.refreshInboxFeeds() }
@@ -373,8 +369,7 @@ struct InboxTriageAdapter: PageAdapter {
   func stop() {
     for id in local.ownedSessions { connection.closeConversation(id) }
     local.ownedSessions.removeAll()
-    local.previousReplies = []
-    local.readKey = nil
+    (local.previousReplies, local.readKey) = ([], nil)
   }
   var actions: InboxActions {
     let pages = connection.pages
@@ -413,8 +408,7 @@ struct InboxTriageAdapter: PageAdapter {
       await pages?.refreshLatestOutputs(unreadSessions)
     }
     let paging = connection.sessionList.paging
-    actions.loadMoreSessions = { paging.loadMore() }
-    actions.openTaggedSession = { open($0) }
+    (actions.loadMoreSessions, actions.openTaggedSession) = ({ paging.loadMore() }, open)
     feedActions(&actions)
     return actions
   }
@@ -427,21 +421,22 @@ struct InboxTriageAdapter: PageAdapter {
       Task { await feeds.takeAction(id, index: UInt32(index)) }
       startSession?(record.actions[index].prompt)
     }
-    actions.dismissSuggestion = { item, choice in
-      guard let id = InboxFeedsMapping.suggestionID(item) else { return }
-      Task { await feeds.dismiss(id, reason: choice.reason) }
+    actions.dismissSuggestion = asyncAction { item, choice in
+      if let id = InboxFeedsMapping.suggestionID(item) {
+        await feeds.dismiss(id, reason: choice.reason)
+      }
     }
-    actions.openLink = { link in
-      if let sessionID = link.sessionID {
+    actions.openLink = {
+      if let sessionID = $0.sessionID {
         open(sessionID)
-      } else if let url = link.url {
+      } else if let url = $0.url {
         openURL?(url)
       }
     }
     actions.openSource = { open($0.sessionId) }
     if let openAutomation {
-      actions.openAutomation = { item in
-        if let id = item.automationFailure?.automationID { openAutomation(id) }
+      actions.openAutomation = {
+        if let id = $0.automationFailure?.automationID { openAutomation(id) }
       }
     }
     actions.retrySuggestions = asyncAction(feeds.refreshItems)

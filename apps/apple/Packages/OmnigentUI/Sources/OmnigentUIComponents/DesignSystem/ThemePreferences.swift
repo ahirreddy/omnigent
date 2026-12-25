@@ -104,16 +104,9 @@ nonisolated struct RGB: Hashable {
 nonisolated public enum TerminalThemePreference: String, Hashable, Sendable, CaseIterable,
   Identifiable
 {
-  /// Match app appearance.
-  case auto
-  /// Always light.
-  case light
-  /// Always dark.
-  case dark
-
+  case auto, light, dark
   /// Stable identity.
   public var id: Self { self }
-
   /// Display title.
   public var title: String {
     switch self {
@@ -140,9 +133,7 @@ public final class ThemePreferences {
 
   /// Validation error surfaced when a stored appearance value is malformed.
   public enum ReadError: Error, Equatable, CustomStringConvertible {
-    /// Stored value under `key` failed validation.
     case malformed(key: String)
-
     /// Human-readable error message.
     public var description: String {
       switch self {
@@ -180,58 +171,34 @@ public final class ThemePreferences {
     self.defaults = defaults
     transcript = TranscriptPreferences(defaults: defaults)
     var errors: [ReadError] = []
-    if let stored = defaults.string(forKey: Self.modeKey) {
-      if let parsed = AppearancePreference(rawValue: stored) {
-        mode = parsed
-      } else {
-        mode = .system
-        errors.append(.malformed(key: Self.modeKey))
+    func read<Value>(_ result: Result<Value, ReadError>, fallback: Value) -> Value {
+      switch result {
+      case .success(let value): return value
+      case .failure(let error):
+        errors.append(error)
+        return fallback
       }
-    } else {
-      mode = .system
     }
-    switch Self.decodePalette(defaults.string(forKey: Self.paletteKey)) {
-    case .success(let id): paletteID = id
-    case .failure(let error):
-      paletteID = OmnigentTheme.omni.id
-      errors.append(error)
+    func readEnum<Value: RawRepresentable>(key: String, fallback: Value) -> Value
+    where Value.RawValue == String {
+      guard let stored = defaults.string(forKey: key) else { return fallback }
+      if let parsed = Value(rawValue: stored) { return parsed }
+      errors.append(.malformed(key: key))
+      return fallback
     }
-    switch Self.decodeCustom(defaults.string(forKey: Self.customKey)) {
-    case .success(let theme): custom = theme
-    case .failure(let error):
-      custom = .default
-      errors.append(error)
-    }
-    if let stored = defaults.string(forKey: Self.terminalKey) {
-      if let parsed = TerminalThemePreference(rawValue: stored) {
-        terminal = parsed
-      } else {
-        terminal = .auto
-        errors.append(.malformed(key: Self.terminalKey))
-      }
-    } else {
-      terminal = .auto
-    }
-    switch Self.decodeSystemAccent(defaults.object(forKey: Self.systemAccentKey)) {
-    case .success(let uses): usesSystemAccent = uses
-    case .failure(let error):
-      usesSystemAccent = false
-      errors.append(error)
-    }
+    mode = readEnum(key: Self.modeKey, fallback: .system)
+    paletteID = read(
+      Self.decodePalette(defaults.string(forKey: Self.paletteKey)), fallback: OmnigentTheme.omni.id)
+    custom = read(Self.decodeCustom(defaults.string(forKey: Self.customKey)), fallback: .default)
+    terminal = readEnum(key: Self.terminalKey, fallback: .auto)
+    usesSystemAccent = read(
+      Self.decodeSystemAccent(defaults.object(forKey: Self.systemAccentKey)), fallback: false)
     readErrors = errors
   }
 
   /// Active resolved theme.
   public var theme: OmnigentTheme {
     paletteID == "custom" ? custom.theme() : OmnigentTheme.named(paletteID)
-  }
-
-  static func decodeSystemAccent(_ stored: Any?) -> Result<Bool, ReadError> {
-    guard let stored else { return .success(false) }
-    guard !(stored is String), let uses = stored as? Bool else {
-      return .failure(.malformed(key: systemAccentKey))
-    }
-    return .success(uses)
   }
 
   /// All selectable themes: built-in presets plus Custom.
@@ -248,13 +215,20 @@ public final class ThemePreferences {
     if readErrors != stored.readErrors { readErrors = stored.readErrors }
   }
 
+  static func decodeSystemAccent(_ stored: Any?) -> Result<Bool, ReadError> {
+    guard let stored else { return .success(false) }
+    guard !(stored is String), let uses = stored as? Bool else {
+      return .failure(.malformed(key: systemAccentKey))
+    }
+    return .success(uses)
+  }
+
   static func decodePalette(_ stored: String?) -> Result<String, ReadError> {
     guard let stored else { return .success(OmnigentTheme.omni.id) }
-    let malformed = ReadError.malformed(key: paletteKey)
     guard let data = stored.data(using: .utf8),
       let id = try? JSONDecoder().decode(String.self, from: data),
       OmnigentTheme.builtIn.contains(where: { $0.id == id }) || id == "custom"
-    else { return .failure(malformed) }
+    else { return .failure(.malformed(key: paletteKey)) }
     return .success(id)
   }
 
@@ -287,9 +261,7 @@ public final class ThemePreferences {
   static func encodeCustom(_ custom: CustomTheme) -> Result<String, ReadError> {
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.sortedKeys]
-    do {
-      return storedJSON(try encoder.encode(custom))
-    } catch {
+    do { return storedJSON(try encoder.encode(custom)) } catch {
       return .failure(.malformed(key: customKey))
     }
   }
@@ -367,16 +339,17 @@ public struct ThemeSettingsView: SettingsContent {
   }
 
   var paletteDescription: String {
-    guard preferences.paletteID == "custom" else { return preferences.theme.blurb }
-    return "Based on \(OmnigentTheme.named(preferences.custom.basePalette).name)"
+    preferences.paletteID == "custom"
+      ? "Based on \(OmnigentTheme.named(preferences.custom.basePalette).name)"
+      : preferences.theme.blurb
   }
 
   func customBinding<Value>(_ keyPath: WritableKeyPath<CustomTheme, Value>) -> NativeValue<Value> {
     NativeValue(
       get: { preferences.custom[keyPath: keyPath] },
-      set: { value in
+      set: {
         becomeCustom()
-        preferences.custom[keyPath: keyPath] = value
+        preferences.custom[keyPath: keyPath] = $0
       })
   }
 
@@ -392,9 +365,9 @@ public struct ThemeSettingsView: SettingsContent {
         let palette = preferences.theme.palette(for: colorScheme)
         return accent ? palette.accent : (palette.canvas ?? (dark ? .black : .white))
       },
-      set: { color in
+      set: {
         becomeCustom()
-        preferences.custom[keyPath: keyPath] = Self.hex(color)
+        preferences.custom[keyPath: keyPath] = Self.hex($0)
       })
   }
 

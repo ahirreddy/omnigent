@@ -1,61 +1,37 @@
-//! The string formats an MCP form field can require (`format`): `email`, `uri`, `date` and
-//! `date-time`, the four MCP's `StringSchema` allows.
-//!
-//! Each check is at least as strict as common JSON Schema validators, so an answer the native
-//! form accepts is one the asking server accepts. Valid but unusual spellings (a quoted email
-//! local part, a leap second, a lowercase `t`) are refused rather than risked.
+//! The string formats an MCP form field can require (`format`): `email`, `uri`, `date` and `date-time`, the four MCP's `StringSchema` allows.
 
-use std::fmt;
+use crate::macros::{enum_table, pub_enums};
 
-/// A format a text answer must match.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-pub enum TextFormat {
-    /// `email`: an address such as `name@example.com`.
-    Email,
-    /// `uri`: an absolute URI such as `https://example.com/path`.
-    Uri,
-    /// `date`: an RFC 3339 full date, `YYYY-MM-DD`.
-    Date,
-    /// `date-time`: an RFC 3339 date and time with its offset, `YYYY-MM-DDTHH:MM:SSZ`.
-    DateTime,
+pub_enums! {
+    /// A format a text answer must match.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+    #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+    pub enum TextFormat {
+        Email => "`email`: an address such as `name@example.com`.",
+        Uri => "`uri`: an absolute URI such as `https://example.com/path`.",
+        Date => "`date`: an RFC 3339 full date, `YYYY-MM-DD`.",
+        DateTime => "`date-time`: an RFC 3339 date and time with its offset, `YYYY-MM-DDTHH:MM:SSZ`.",
+    }
+}
+
+enum_table! {
+    impl TextFormat;
+    /// The wire value.
+    #[must_use] pub const fn as_str;
+    /// What an answer must be, for messages: "an email address".
+    #[must_use] pub const fn expected;
+    /// The format named by a schema's `format` value, if the native form can check it.
+    #[must_use] pub fn parse;
+    impl Display;
+    {
+        Email => ("email", "an email address"),
+        Uri => ("uri", "a full URL"),
+        Date => ("date", "a date as YYYY-MM-DD"),
+        DateTime => ("date-time", "a date and time as YYYY-MM-DDTHH:MM:SSZ"),
+    }
 }
 
 impl TextFormat {
-    /// The format named by a schema's `format` value, if the native form can check it.
-    #[must_use]
-    pub fn parse(value: &str) -> Option<Self> {
-        match value {
-            "email" => Some(Self::Email),
-            "uri" => Some(Self::Uri),
-            "date" => Some(Self::Date),
-            "date-time" => Some(Self::DateTime),
-            _ => None,
-        }
-    }
-
-    /// The wire value.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Email => "email",
-            Self::Uri => "uri",
-            Self::Date => "date",
-            Self::DateTime => "date-time",
-        }
-    }
-
-    /// What an answer must be, for messages: "an email address".
-    #[must_use]
-    pub const fn expected(self) -> &'static str {
-        match self {
-            Self::Email => "an email address",
-            Self::Uri => "a full URL",
-            Self::Date => "a date as YYYY-MM-DD",
-            Self::DateTime => "a date and time as YYYY-MM-DDTHH:MM:SSZ",
-        }
-    }
-
     /// Whether `text` is in this format.
     #[must_use]
     pub fn matches(self, text: &str) -> bool {
@@ -69,18 +45,11 @@ impl TextFormat {
     }
 }
 
-impl fmt::Display for TextFormat {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
-
 const MAX_EMAIL_LENGTH: usize = 254;
 const MAX_LOCAL_PART_LENGTH: usize = 64;
 const MAX_DOMAIN_LENGTH: usize = 253;
 const MAX_LABEL_LENGTH: usize = 63;
 
-/// `local@domain`: a dot-atom local part and a hostname with at least two labels.
 fn is_email(text: &str) -> bool {
     let Some((local, domain)) = text.rsplit_once('@') else {
         return false;
@@ -92,7 +61,6 @@ fn is_email(text: &str) -> bool {
         && is_hostname(domain)
 }
 
-/// RFC 5322 `atext`.
 fn is_atext(character: char) -> bool {
     character.is_ascii_alphanumeric() || "!#$%&'*+/=?^_`{|}~-".contains(character)
 }
@@ -114,8 +82,6 @@ fn is_hostname(domain: &str) -> bool {
         })
 }
 
-/// An RFC 3986 absolute URI: a scheme, only URI characters with well-formed percent escapes, and
-/// one the WHATWG parser also accepts.
 fn is_uri(text: &str) -> bool {
     let Some((scheme, _)) = text.split_once(':') else {
         return false;
@@ -153,7 +119,6 @@ fn has_only_uri_characters(text: &str) -> bool {
     true
 }
 
-/// The ASCII digit at `index`, as a number.
 fn digit(bytes: &[u8], index: usize) -> Option<u32> {
     bytes
         .get(index)
@@ -161,7 +126,6 @@ fn digit(bytes: &[u8], index: usize) -> Option<u32> {
         .map(|byte| u32::from(*byte - b'0'))
 }
 
-/// Two ASCII digits at `start`, as a number.
 fn two_digits(bytes: &[u8], start: usize) -> Option<u32> {
     Some(digit(bytes, start)? * 10 + digit(bytes, start + 1)?)
 }
@@ -179,7 +143,6 @@ const fn days_in_month(year: u32, month: u32) -> u32 {
     }
 }
 
-/// `YYYY-MM-DD`, a real calendar day.
 fn is_full_date(text: &str) -> bool {
     let bytes = text.as_bytes();
     if bytes.len() != 10 || bytes.get(4) != Some(&b'-') || bytes.get(7) != Some(&b'-') {
@@ -197,7 +160,6 @@ fn is_full_date(text: &str) -> bool {
     (1..=12).contains(&month) && (1..=days_in_month(year, month)).contains(&day)
 }
 
-/// `HH:MM`, with hours below 24 and minutes below 60, at `start`.
 fn is_hours_minutes(bytes: &[u8], start: usize) -> bool {
     matches!(
         (two_digits(bytes, start), bytes.get(start + 2), two_digits(bytes, start + 3)),
@@ -205,7 +167,6 @@ fn is_hours_minutes(bytes: &[u8], start: usize) -> bool {
     )
 }
 
-/// `full-date "T" HH:MM:SS [.fraction] ("Z" / ("+" / "-") HH:MM)`.
 fn is_date_time(text: &str) -> bool {
     let Some((date, time)) = text.split_once('T') else {
         return false;

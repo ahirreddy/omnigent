@@ -29,11 +29,8 @@ final class ConnectedWindow: NativeLayoutView {
   private let fork = PageAdapterSheet()
   private var attached = false
   private var showingError = false
-
   init(_ window: ConnectedServerView, in context: NativeViewContext) {
-    input = window
-    session = window.session
-    recent = window.recentSessionsSwitching
+    (input, session, recent) = (window, window.session, window.recentSessionsSwitching)
     gadgets = GadgetsPresentation(connection: window.connection)
     options = NewTabOptionsLoading(session: window.session)
     palette = PaletteAdapter(
@@ -42,8 +39,7 @@ final class ConnectedWindow: NativeLayoutView {
     copy = CopyConfirmationHost(in: context)
     let requests = window.session.forkRequests
     workspace = copy.transientBanner(
-      requests.currentBanner, in: context, duration: .seconds(10),
-      dismissible: true
+      requests.currentBanner, in: context, duration: .seconds(10), dismissible: true
     ) { [session] banner in
       requests.open(banner, using: { session.tabs.showChat($0) })
     }
@@ -53,31 +49,24 @@ final class ConnectedWindow: NativeLayoutView {
     attachmentDidChange = { [weak self] in self?.mounted($0) }
     apply(window, in: context)
   }
-
   override func arrange(in rect: CGRect) {
     workspace.place(in: rect)
     recent.arrange(in: rect)
   }
-
   func apply(_ window: ConnectedServerView, in context: NativeViewContext) {
     var next = window
-    next.sidebar = input.sidebar
-    next.sidebarMemo = input.sidebarMemo
-    next.failure = input.failure
-    next.tabEffects = effects
-    next.context = context
+    (next.sidebar, next.sidebarMemo) = (input.sidebar, input.sidebarMemo)
+    (next.failure, next.tabEffects, next.context) = (input.failure, effects, context)
     next.context.presentationAnchor = self
     input = next
     defaults.watch(context.settingsDefaults) { [weak self] in self?.readSettings() }
     readSettings()
     if attached { refresh() }
   }
-
   private func readSettings() {
     let defaults = input.context.settingsDefaults
     session.tabs.setTilingEnabled(defaults.bool(forKey: InterfacePreferences.tabTilingKey))
   }
-
   private func mounted(_ visible: Bool) {
     guard visible != attached else { return }
     attached = visible
@@ -100,10 +89,8 @@ final class ConnectedWindow: NativeLayoutView {
       effects.stop()
     }
   }
-
   private func refresh() {
-    let window = input
-    let connection = window.connection
+    let (window, connection) = (input, input.connection)
     offers.start { [weak self] in
       var context = window.context
       context.tabStatusDetails = TabAdapter.statusDetails(window.session)
@@ -114,15 +101,14 @@ final class ConnectedWindow: NativeLayoutView {
       self?.gadgets.update(in: &context)
       let views = window.savedViewAccount.map(window.sidebar.savedViews.views) ?? []
       return (context, gridAccount, views)
-    } deliver: { [weak self] snapshot in
+    } deliver: { [weak self] context, gridAccount, views in
       guard let self else { return }
-      if AppPlatform.isMac { session.tabs.useGrids(account: snapshot.1) }
-      palette.savedViews = snapshot.2
-      copy.update(snapshot.0)
+      if AppPlatform.isMac { session.tabs.useGrids(account: gridAccount) }
+      palette.savedViews = views
+      copy.update(context)
       bind(window, in: copy.context)
     }
   }
-
   private func bind(_ window: ConnectedServerView, in values: NativeViewContext) {
     #if DEBUG
       FrameMonitor.count("window")
@@ -138,16 +124,15 @@ final class ConnectedWindow: NativeLayoutView {
       actions: .init(
         restored: window.restore, report: window.report, rename: window.renameSessionOfTab))
     recent.update(&context, window: window)
-    palette.savedViewActions = window.savedViewActions
-    palette.windowTabs = tabs
+    (palette.savedViewActions, palette.windowTabs) = (window.savedViewActions, tabs)
     palette.update(&context)
     context.sessionPaletteActions(
       state: { window.sidebarState }, actions: window.sidebarActions, row: window.paletteRow)
     var current = window
     current.context = context
     sidebar.update(current)
-    if let shell = copy.content {
-      current.shell.update(shell, in: context)
+    if let view = copy.content {
+      current.shell.update(view, in: context)
     } else {
       copy.content = current.shell.makeView(in: context)
     }
@@ -156,8 +141,7 @@ final class ConnectedWindow: NativeLayoutView {
       if let state = form.viewState {
         self?.fork.show(
           ForkSheet(state: state, actions: window.sidebarForkActions),
-          id: ObjectIdentifier(form),
-          layout: (state.title, ForkSheet.preferredSize), in: context,
+          id: ObjectIdentifier(form), layout: (state.title, ForkSheet.preferredSize), in: context,
           onDismiss: { form.cancel() })
       } else {
         self?.fork.dismiss()
@@ -165,7 +149,6 @@ final class ConnectedWindow: NativeLayoutView {
     }
     edits.observe { [weak self] in self?.presentError(in: context) }
   }
-
   private func presentError(in context: NativeViewContext) {
     let list = session.connection.sessionList
     guard let message = list.editError?.message, !showingError else { return }
@@ -188,20 +171,16 @@ final class ConnectedWindow: NativeLayoutView {
   }
 }
 
-// MARK: - Window Page
-
 extension NewTabPage: PageContent {}
 
 struct WaitingPage: PageContent {
   var title: String
   var identifier: String?
-
   func makeView(in context: NativeViewContext) -> NativeView {
     let view = LoadingCaptionView(title: title)
     view.identify(identifier)
     return view
   }
-
   func update(_ view: NativeView, in context: NativeViewContext) {}
 }
 
@@ -210,7 +189,6 @@ struct UnavailablePage: PageContent {
   let symbol: String
   let message: String
   var showSessions: (@MainActor () -> Void)?
-
   func makeView(in context: NativeViewContext) -> NativeView {
     let stack = NativeStack(spacing: 8, insets: .init(16), alignment: .center)
     stack.appendSpace()
@@ -225,20 +203,18 @@ struct UnavailablePage: PageContent {
   func update(_ view: NativeView, in context: NativeViewContext) {}
 }
 
-final class WindowPage: NativeLayoutView {
-  private let body = NativeSlot(frame: .zero)
-  private let banner = NativeSlot(frame: .zero)
+final class WindowPage: NativeSlot {
+  private let body = NativeSlot(content: nil)
+  private let banner = NativeSlot(content: nil)
   private let changes = NativeObservation()
   private let notices = NativeObservation()
   private var screen: (any PageContent)?
-
   override init(frame: CGRect) {
     super.init(frame: frame)
     let column = NativeStack(views: [banner])
     column.append(body, share: 1)
-    addSubview(column)
+    content = column
   }
-
   func apply(
     in context: NativeViewContext,
     notice: @escaping @MainActor () -> NativeView? = { nil },
@@ -264,8 +240,6 @@ final class WindowPage: NativeLayoutView {
   }
 }
 
-// MARK: - Recent Sessions Switching
-
 @MainActor final class RecentSessionsSwitching {
   let connection: ConnectionStore
   let active: @MainActor () -> String?
@@ -277,29 +251,23 @@ final class WindowPage: NativeLayoutView {
     var additional = 0
     var released = false
   }
-
   fileprivate var pending: PendingSwitch?
   fileprivate var direction = 1
   fileprivate var holding = true
   fileprivate var state: RecentSessionsSwitcherState?
   fileprivate let platform = RecentSessionsPlatform()
-
   init(
     connection: ConnectionStore, active: @escaping @MainActor () -> String?,
     visited: @escaping @MainActor () -> [String], sidebarOrder: @escaping @MainActor () -> [String],
     open: @escaping @MainActor (String) -> Void
   ) {
-    self.connection = connection
-    self.active = active
-    self.visited = visited
-    self.sidebarOrder = sidebarOrder
-    self.open = open
+    (self.connection, self.active, self.visited) = (connection, active, visited)
+    (self.sidebarOrder, self.open) = (sidebarOrder, open)
   }
-
   @MainActor static func rows(_ list: SessionListStore, visited: [String], sidebar: [String])
     -> [RecentSessionRow]
   {
-    var seen = Set<String>()
+    var seen: Set<String> = []
     return (visited + sidebar).compactMap { id in
       guard seen.insert(id).inserted, let row = list.session(id), !row.isArchived else {
         return nil
@@ -321,10 +289,8 @@ final class WindowPage: NativeLayoutView {
     var lastVisit: String?
     var overlay: NSView?
   }
-
   extension RecentSessionsSwitching {
     private var isQuickPickEnabled: Bool { connection.pages?.quickPickEnabled == true }
-
     func update(_ context: inout NativeViewContext, window: ConnectedServerView) {
       platform.context = context
       platform.keys.numbered = SidebarSessionShortcuts(open: window.openNumberedSession)
@@ -338,14 +304,12 @@ final class WindowPage: NativeLayoutView {
         anchor.addSubview(platform.keys)
       }
       let actions = windowActions
-      context.paletteRecentSessions = actions
-      context.recentSessions = actions
+      (context.paletteRecentSessions, context.recentSessions) = (actions, actions)
       platform.visits.observe { [weak self] in
         guard let self else { return }
         let account = connection.connectedServer?.accountId
         if platform.account != account {
-          platform.account = account
-          platform.lastVisit = nil
+          (platform.account, platform.lastVisit) = (account, nil)
           cancel()
         }
         let current = active()
@@ -356,7 +320,6 @@ final class WindowPage: NativeLayoutView {
       }
       refreshOverlay()
     }
-
     func arrange(in rect: CGRect) {
       guard let overlay = platform.overlay else { return }
       let width = max(0, min(480, rect.width - 48))
@@ -367,14 +330,12 @@ final class WindowPage: NativeLayoutView {
           x: rect.midX - width / 2, y: top, width: width,
           height: min(max(0, rect.maxY - top), height)))
     }
-
     func stop() {
       platform.visits.cancel()
       platform.keys.numbered = nil
       platform.keys.removeFromSuperview()
       cancel()
     }
-
     private var windowActions: RecentSessionsAction {
       var actions = RecentSessionsAction { [weak self] in self?.begin($0, holding: true) }
       actions.choose = { [weak self] in self?.begin(1, holding: false) }
@@ -393,7 +354,6 @@ final class WindowPage: NativeLayoutView {
       }
       return actions
     }
-
     private func begin(_ offset: Int, holding: Bool) {
       let starting = state == nil && pending == nil
       if starting { self.holding = holding }
@@ -409,7 +369,6 @@ final class WindowPage: NativeLayoutView {
       // A fast Control-Tab may finish before the window installs its key monitor.
       if holding && !NSEvent.modifierFlags.contains(.control) { commit() }
     }
-
     private func refreshOverlay() {
       guard let anchor = platform.context.presentationAnchor else { return }
       if let state {
@@ -441,7 +400,6 @@ final class WindowPage: NativeLayoutView {
       }
       arrange(in: anchor.bounds)
     }
-
     private func sessionRows() -> [RecentSessionRow] {
       let list = connection.sessionList
       if isQuickPickEnabled {
@@ -456,7 +414,6 @@ final class WindowPage: NativeLayoutView {
       return Self.rows(
         list, visited: [], sidebar: active.prefix(RecentSessionsSwitcherState.limit).map(\.id))
     }
-
     private func step(_ offset: Int) {
       if pending != nil {
         pending?.additional += offset
@@ -475,16 +432,13 @@ final class WindowPage: NativeLayoutView {
         refreshOverlay()
       }
     }
-
     private func cancel() {
-      state = nil
-      pending = nil
+      (state, pending) = (nil, nil)
       platform.monitor.stop()
       platform.availability.cancel()
       platform.overlay?.removeFromSuperview()
       platform.overlay = nil
     }
-
     private func resumePending() {
       guard let pending, connection.sessionList.isLoaded || connection.sessionList.lastError != nil
       else { return }
@@ -493,14 +447,12 @@ final class WindowPage: NativeLayoutView {
       state?.step(by: pending.additional)
       if pending.released { commit() }
     }
-
     private func reconcile() {
       guard var switcher = state else { return }
       let list = connection.sessionList
       switcher.keepAvailable(direction: direction) { list.session($0)?.isArchived == false }
       state = switcher.rows.isEmpty ? nil : switcher
     }
-
     private func commit() {
       if pending != nil {
         pending?.released = true
@@ -511,7 +463,6 @@ final class WindowPage: NativeLayoutView {
       cancel()
       if let target, target != active() { open(target) }
     }
-
     private func handle(_ event: NSEvent) -> Bool {
       if event.type == .flagsChanged {
         if holding && !event.modifierFlags.contains(.control) { commit() }
@@ -533,19 +484,15 @@ final class WindowPage: NativeLayoutView {
       return true
     }
   }
-
   @MainActor final class SwitcherKeyMonitor {
     private var token: Any?
-
     isolated deinit { stop() }
-
     func start(_ handle: @escaping @MainActor (NSEvent) -> Bool) {
       stop()
       token = NSEvent.addLocalMonitorForEvents(matching: [.flagsChanged, .keyDown]) { event in
         MainActor.assumeIsolated { handle(event) } ? nil : event
       }
     }
-
     func stop() {
       if let token { NSEvent.removeMonitor(token) }
       token = nil
@@ -553,7 +500,6 @@ final class WindowPage: NativeLayoutView {
   }
 #else
   @MainActor private struct RecentSessionsPlatform {}
-
   extension RecentSessionsSwitching {
     func update(_ context: inout NativeViewContext, window: ConnectedServerView) {}
     func arrange(in rect: CGRect) {}
@@ -561,15 +507,11 @@ final class WindowPage: NativeLayoutView {
   }
 #endif
 
-// MARK: - Recent Session Visits
-
 @MainActor
 enum RecentSessionVisits {
   static func read(account: String?, defaults: UserDefaults = .standard) -> [String] {
-    guard let account else { return [] }
-    return defaults.stringArray(forKey: "sessionVisits." + account) ?? []
+    account.flatMap { defaults.stringArray(forKey: "sessionVisits." + $0) } ?? []
   }
-
   static func record(_ id: String?, account: String?, defaults: UserDefaults = .standard) {
     guard let id, let account else { return }
     let previous = read(account: account, defaults: defaults)

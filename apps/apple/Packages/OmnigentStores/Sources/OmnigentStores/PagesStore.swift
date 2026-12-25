@@ -17,8 +17,7 @@ enum OfferedPagesRead: Equatable {
 }
 
 /// The top-level pages beside the sessions.
-@Observable
-public final class PagesStore {
+@Observable public final class PagesStore: CoreBackedStore {
   private(set) var advertisedPages: ServerPages?
   private let deviceFeatures: DeviceUIFeaturePreferences
   /// Why the last read of ``offered`` failed; `nil` once one succeeds.
@@ -90,7 +89,6 @@ public final class PagesStore {
   public var requestedAutomationID: String?
   /// The requested automation opens on its share sheet (a session's managed-sharing notice).
   public var requestedAutomationShare = false
-
   let core: ClientCore
   private let defaults: UserDefaults
   private var seenKey: String?
@@ -99,15 +97,12 @@ public final class PagesStore {
   private(set) var offeredOwner: String?
   private var offeredReads = 0
   private var reportedTimezone: String?
-
   init(core: ClientCore, defaults: UserDefaults = .standard) {
-    self.core = core
-    self.defaults = defaults
+    (self.core, self.defaults) = (core, defaults)
     deviceFeatures =
       defaults === UserDefaults.standard ? .shared : DeviceUIFeaturePreferences(defaults)
     feeds = InboxFeedsStore(core: core, defaults: defaults)
   }
-
   func readOffered() async -> OfferedPagesRead {
     offeredReads += 1
     let read = offeredReads
@@ -116,7 +111,6 @@ public final class PagesStore {
       guard read == offeredReads else { return .superseded }
       advertisedPages = pages
       offeredError = nil
-      // Every read that lands records the zone, whichever caller started it, without waiting.
       Task { await reportAutomationTimezone(TimeZone.current.identifier) }
       return .read
     } catch {
@@ -126,125 +120,88 @@ public final class PagesStore {
       return .failed(error)
     }
   }
-
   func offeredBelong(to owner: String) {
     guard owner != offeredOwner else { return }
-    offeredOwner = owner
-    offeredReads += 1
-    advertisedPages = nil
+    (offeredOwner, offeredReads, advertisedPages, offeredError) = (
+      owner, offeredReads + 1, nil, nil
+    )
     if let featureServer { deviceFeatures.load(featureServer) }
-    offeredError = nil
     feeds.reset()
   }
-
   /// Reads the Inbox feeds this server offers: agent-posted items and automation failures.
   public func refreshInboxFeeds() async {
     guard let offered else { return }
-    // The advisor's tab follows its settings, so they come before the items.
     if offered.advisor { await feeds.advisor.loadSettings() }
     if offered.inboxItems { await feeds.refreshItems() }
     if offered.automationInbox { await feeds.refreshFailures() }
   }
-
-  // MARK: Automations
-
   /// Reads the automations; a reload keeps the list on screen until it lands.
   public func loadAutomations() async {
-    await loadSlot(on: self, \.automations, options: .keepExisting) { try await core.automations() }
+    await loadSlot(\.automations, options: .keepExisting) { try await $0.automations() }
   }
-
   /// Creates an automation, or saves the edits of `saved`.
-  @discardableResult
-  public func saveAutomation(_ draft: AutomationDraft, editing saved: Automation?) async -> Bool {
-    await writeAutomation(saved?.id) { core in
+  @discardableResult public func saveAutomation(
+    _ draft: AutomationDraft, editing saved: Automation?
+  ) async -> Bool {
+    await writeAutomation(saved?.id) {
       if let saved {
-        _ = try await core.updateAutomation(saved: saved, draft: draft)
+        _ = try await $0.updateAutomation(saved: saved, draft: draft)
       } else {
-        _ = try await core.createAutomation(draft: draft)
+        _ = try await $0.createAutomation(draft: draft)
       }
     }
   }
-
   /// Reads `id`'s run history; a reload keeps the runs on screen until it lands.
   public func loadAutomationRuns(_ id: String) async {
-    await loadEntry(on: self, \.automationRuns, for: id, options: .keepExisting) {
-      try await core.automationRuns(id: id)
+    await loadEntry(\.automationRuns, for: id, options: .keepExisting) {
+      try await $0.automationRuns(id: id)
     }
   }
-
   /// Reads the projects an automation can use, unless they are loaded.
   public func loadAutomationProjects() async {
-    await loadSlot(on: self, \.automationProjects, options: .skipIfLoaded) {
-      try await core.projects()
-    }
+    await loadSlot(\.automationProjects, options: .skipIfLoaded) { try await $0.projects() }
   }
-
   /// Pauses or resumes `id`.
-  @discardableResult
-  public func setAutomationPaused(_ id: String, _ paused: Bool) async -> Bool {
+  @discardableResult public func setAutomationPaused(_ id: String, _ paused: Bool) async -> Bool {
     await writeAutomation(id) { _ = try await $0.setAutomationPaused(id: id, paused: paused) }
   }
-
   /// Starts a run of `id` now.
-  @discardableResult
-  public func runAutomation(_ id: String) async -> Bool {
+  @discardableResult public func runAutomation(_ id: String) async -> Bool {
     await writeAutomation(id) { startedRuns[id] = try await $0.startAutomationRun(id: id) }
   }
-
   /// Deletes `id`; its sessions stay.
-  @discardableResult
-  public func deleteAutomation(_ id: String) async -> Bool {
+  @discardableResult public func deleteAutomation(_ id: String) async -> Bool {
     await writeAutomation(id) { try await $0.deleteAutomation(id: id) }
   }
-
   /// Reads the agents and hosts an automation can use, unless they are loaded.
   public func loadAutomationCatalog() async {
-    await loadSlot(on: self, \.automationCatalog, options: .skipIfLoaded) {
-      try await core.creationCatalog()
-    }
+    await loadSlot(\.automationCatalog, options: .skipIfLoaded) { try await $0.creationCatalog() }
   }
-
-  private func writeAutomation(_ id: String?, _ operation: (ClientCore) async throws -> Void)
-    async -> Bool
-  {
-    await writeAutomationValue(id, operation) != nil
-  }
-
+  private func writeAutomation(
+    _ id: String?, _ operation: (ClientCore) async throws -> Void
+  ) async -> Bool { await writeAutomationValue(id, operation) != nil }
   private func writeAutomationValue<Value>(
     _ id: String?, _ operation: (ClientCore) async throws -> Value
   ) async -> Value? {
     if let id { guard busyAutomationIDs.insert(id).inserted else { return nil } }
     defer { if let id { busyAutomationIDs.remove(id) } }
-    let result: Value
-    do {
-      result = try await operation(core)
-      automationError = nil
-    } catch {
-      automationError = coreError(error)
-      return nil
-    }
+    guard let result = await runCatching(error: \.automationError, operation) else { return nil }
     await loadAutomations()
     return result
   }
-
-  // MARK: Usage
-
   /// Reads the spend report.
   public func loadUsage() async {
-    await loadSlot(on: self, \.usage, options: .keepExisting) { try await core.usageReport() }
+    await loadSlot(\.usage, options: .keepExisting) { try await $0.usageReport() }
   }
-
-  // MARK: Inbox
-
   /// Reads the comments of every listed session whose comment count changed since its last read.
   public func refreshComments(_ sessions: [SessionSummary]) async {
-    let counts = sessions.filter { !$0.isArchived && $0.commentsCount > 0 }
-      .keyedFirst { ($0.id, $0.commentsCount) }
+    let counts = sessions.filter { !$0.isArchived && $0.commentsCount > 0 }.keyedFirst {
+      ($0.id, $0.commentsCount)
+    }
     await refreshInboxEntries(
       wanted: counts, values: \.comments, errors: \.commentErrors, stamps: \.commentCounts
     ) { try await core.sessionComments(sessionId: $0) }
   }
-
   /// Reads the latest output of each of `sessions` whose activity changed since its last read.
   public func refreshLatestOutputs(_ sessions: [SessionSummary]) async {
     await refreshInboxEntries(
@@ -252,10 +209,8 @@ public final class PagesStore {
       errors: \.outputErrors, stamps: \.outputStamps
     ) { try await core.latestOutput(sessionId: $0) }
   }
-
   private func refreshInboxEntries<Stamp: Equatable, Value>(
-    wanted: [String: Stamp],
-    values: ReferenceWritableKeyPath<PagesStore, [String: Value]>,
+    wanted: [String: Stamp], values: ReferenceWritableKeyPath<PagesStore, [String: Value]>,
     errors: ReferenceWritableKeyPath<PagesStore, [String: CoreError]>,
     stamps: ReferenceWritableKeyPath<PagesStore, [String: Stamp]>,
     fetch: (String) async throws -> Value?
@@ -263,46 +218,38 @@ public final class PagesStore {
     for id in self[keyPath: values].keys where wanted[id] == nil { self[keyPath: values][id] = nil }
     for id in self[keyPath: errors].keys where wanted[id] == nil { self[keyPath: errors][id] = nil }
     self[keyPath: stamps] = self[keyPath: stamps].filter { wanted[$0.key] != nil }
-    let stale = wanted.sorted(by: { $0.key < $1.key }).filter { id, stamp in
+    let stale = wanted.sorted { $0.key < $1.key }.filter { id, stamp in
       self[keyPath: stamps][id] != stamp || self[keyPath: errors][id] != nil
     }
-    if stale.isEmpty { return }
+    guard !stale.isEmpty else { return }
     inboxReads += 1
     defer { inboxReads -= 1 }
     for (id, stamp) in stale {
       self[keyPath: stamps][id] = stamp
       do {
-        let value = try await fetch(id)
-        self[keyPath: values][id] = value
+        self[keyPath: values][id] = try await fetch(id)
         self[keyPath: errors][id] = nil
-      } catch {
-        self[keyPath: errors][id] = coreError(error)
-      }
+      } catch { self[keyPath: errors][id] = coreError(error) }
     }
   }
-
   /// The comments the Inbox lists: open, by someone else, unseen; newest first.
   public func unseenComments(viewerID: String?) -> [FileComment] {
     commentInbox(
       comments: comments.values.flatMap { $0 }, seenIds: Array(seenCommentIDs), viewerId: viewerID)
   }
-
   /// Loads the comments already seen on this device for `key` (one server and user).
   public func bindSeenComments(key: String) {
     guard seenKey != key else { return }
     seenKey = key
     seenCommentIDs = Set(defaults.stringArray(forKey: key) ?? [])
   }
-
   /// Marks a comment seen on this device, which takes it out of the Inbox.
   public func markCommentSeen(_ id: String) {
     guard seenCommentIDs.insert(id).inserted, let seenKey else { return }
     defaults.set(seenCommentIDs.sorted(), forKey: seenKey)
   }
-
   /// Sends `text` to `session` from the Inbox. A failure keeps the draft with the caller.
-  @discardableResult
-  public func reply(_ text: String, to session: SessionSummary) async -> Bool {
+  @discardableResult public func reply(_ text: String, to session: SessionSummary) async -> Bool {
     if case .sending = replies[session.id] { return false }
     replies[session.id] = .sending
     do {
@@ -314,22 +261,178 @@ public final class PagesStore {
       return false
     }
   }
-
   /// Forgets `sessionID`'s reply state.
   public func clearReply(_ sessionID: String) {
     if replies[sessionID] != nil { replies[sessionID] = nil }
   }
-
   /// Settles sent replies whose session has moved on: new activity and no turn running.
   public func settleReplies(_ sessions: [String: SessionSummary]) {
     for (id, state) in replies {
-      guard case .sent(let since) = state, let session = sessions[id] else { continue }
-      if session.updatedAt > since, session.status != .running { replies[id] = nil }
+      guard case .sent(let since) = state, let session = sessions[id], session.updatedAt > since,
+        session.status != .running
+      else { continue }
+      replies[id] = nil
     }
   }
+  private var sharedAutomationsSlot: PagedSlot<PagesStore, Automation> {
+    PagedSlot(
+      items: \.sharedAutomations, cursor: \.sharedAutomationsCursor,
+      loading: \.isLoadingMoreSharedAutomations, error: \.automationError)
+  }
+  /// Asks the Automations page to open a new automation from `source`.
+  public func requestAutomation(from source: AutomationSource) { pendingAutomationSource = source }
+  /// The session the page should make an automation from, once; `nil` when none was asked.
+  public func takePendingAutomationSource() -> AutomationSource? {
+    defer { pendingAutomationSource = nil }
+    return pendingAutomationSource
+  }
+  /// Reads the first page of automations shared with the caller; a reload keeps the list.
+  public func loadSharedAutomations() async {
+    await loadFirstPage(sharedAutomationsSlot, items: \.automations, cursor: \.nextCursor) {
+      try await $0.sharedAutomations(after: nil)
+    }
+  }
+  /// Reads the next page of shared automations, if any; a failure keeps the rows read.
+  public func loadMoreSharedAutomations() async {
+    await loadNextPage(sharedAutomationsSlot, id: \.id, items: \.automations, cursor: \.nextCursor)
+    { try await $0.sharedAutomations(after: $1) }
+  }
+  /// Reads the PRs `id`'s newest runs created or worked on; a failure keeps the PRs known.
+  public func loadAutomationRunPullRequests(_ id: String) async {
+    if let runs = try? await core.automationRunPullRequests(id: id) {
+      automationRunPullRequests[id] = runs.keyedFirst { ($0.runId, $0) }
+    }
+  }
+  /// Reads the plans `id`'s newest runs follow; a failure keeps the plans known.
+  public func loadAutomationRunSteps(_ id: String) async {
+    if let runs = try? await core.automationRunSteps(id: id) {
+      automationRunSteps[id] = runs.keyedFirst { ($0.runId, $0) }
+    }
+  }
+  /// Reads who `id` is shared with.
+  public func loadAutomationGrants(_ id: String) async {
+    await loadEntry(\.automationGrants, for: id, options: .keepExisting) {
+      try await $0.automationGrants(id: id)
+    }
+  }
+  /// Shares `id` with `userID` at read access, then reads the grants again.
+  public func grantAutomationAccess(_ id: String, to userID: String) async {
+    await changeGrant(id) { try await $0.grantAutomationAccess(id: id, userId: userID) }
+  }
+  /// Stops sharing `id` with `userID`, then reads the grants again.
+  public func revokeAutomationAccess(_ id: String, from userID: String) async {
+    await changeGrant(id) { try await $0.revokeAutomationAccess(id: id, userId: userID) }
+  }
+  /// Clears the last share failure, as the sheet closes.
+  public func dismissAutomationGrantError() { automationGrantError = nil }
+  private func changeGrant(_ id: String, _ write: (ClientCore) async throws -> Void) async {
+    await performSaving(busy: \.isSavingAutomationGrant, error: \.automationGrantError) {
+      try await write($0)
+      await loadAutomationGrants(id)
+    }
+  }
+  /// Reads the MCP services runs can start with, unless they are loaded.
+  public func loadAutomationMcpServices() async {
+    await loadSlot(\.automationMcpServices, options: .skipIfLoaded) { try await $0.mcpServices() }
+  }
+  /// Reads which hosts deliver long session messages, unless known.
+  public func loadLongMessageHosts() async {
+    if longMessageHosts.value == nil {
+      longMessageHosts = await .fetch { Set(try await core.longMessageHosts()) }
+    }
+  }
+  /// Clears ``automationError`` after the user has seen it.
+  public func dismissAutomationError() { automationError = nil }
+  /// Copies `automation` under a new id, then reloads the list.
+  public func cloneAutomation(_ automation: Automation) async -> Automation? {
+    await writeAutomationValue(automation.id) {
+      try await $0.cloneAutomation(automation: automation)
+    }
+  }
+  /// Records this device's time zone for the caller's agent-created automations.
+  public func reportAutomationTimezone(_ timezone: String) async {
+    guard offered?.automationDefaultTimezone == true else { return }
+    let key = "\(offeredOwner ?? "")\n\(timezone)"
+    guard key != reportedTimezone else { return }
+    reportedTimezone = key
+    do { try await core.reportAutomationTimezone(timezone: timezone) } catch {
+      reportedTimezone = nil
+      automationTimezoneLogger.error(
+        "Recording the automation time zone failed: \(coreError(error).message, privacy: .public)")
+    }
+  }
+  /// The ``automationModels`` key of an agent on a host.
+  public static func modelsKey(agentID: String, hostID: String) -> String {
+    "\(agentID)\n\(hostID)"
+  }
+  /// The ``automationSandboxModels`` key of an agent on a new sandbox of `provider`.
+  public static func sandboxModelsKey(agentID: String, provider: String) -> String {
+    "\(agentID)\n\(provider)"
+  }
+  /// Reads the models `hostID` offers `agentID`, unless they are loaded or loading.
+  public func loadAutomationModels(agentID: String, hostID: String) async {
+    await loadEntry(
+      \.automationModels, for: Self.modelsKey(agentID: agentID, hostID: hostID), options: .once
+    ) { try await $0.creationModels(agentId: agentID, hostId: hostID) }
+  }
+  /// Reads what a new sandbox of `provider` offers `agentID`'s `harness`.
+  public func loadAutomationSandboxModels(agentID: String, harness: String, provider: String) async
+  {
+    await loadEntry(
+      \.automationSandboxModels, for: Self.sandboxModelsKey(agentID: agentID, provider: provider),
+      options: .once
+    ) { try await $0.sandboxModelPreview(provider: provider, harness: harness, agentId: agentID) }
+  }
+  /// Reads which pages the server offers.
+  @discardableResult public func loadOffered() async -> CoreError? {
+    if case .failed(let error) = await readOffered() { error } else { nil }
+  }
+  /// Server pages after applying the current device's presentation choices.
+  public var offered: ServerPages? {
+    guard var pages = advertisedPages else { return nil }
+    if quickPickEnabled {
+      for flag in pages.uiFeatureDefaults {
+        if let feature = LocalUIFeature(rawValue: flag.name) {
+          feature.apply(override(for: feature).resolved(flag.enabled), to: &pages)
+        }
+      }
+    }
+    return pages
+  }
+  private var featureServer: String? { offeredOwner?.components(separatedBy: "\n").first }
+  /// The advertised feature and default, if this server supports it.
+  public func featureDefault(_ feature: LocalUIFeature) -> UiFeatureDefault? {
+    advertisedPages?.uiFeatureDefaults.first { $0.name == feature.rawValue }
+  }
+  /// Returns the local device override for `feature`.
+  public func override(for feature: LocalUIFeature) -> DeviceFeatureChoice {
+    guard let featureServer, let value = deviceFeatures.values[featureServer]?[feature.rawValue]
+    else { return .automatic }
+    return value ? .enabled : .disabled
+  }
+  /// Whether the server and this device enable QuickPick.
+  public var quickPickEnabled: Bool {
+    featureDefault(.quickPick).map { override(for: .quickPick).resolved($0.enabled) } ?? false
+  }
+  /// Whether the sidebar exposes grouping controls.
+  public var sidebarGroupingEnabled: Bool {
+    guard let flag = featureDefault(.sidebarGrouping) else { return true }
+    return quickPickEnabled ? override(for: .sidebarGrouping).resolved(flag.enabled) : flag.enabled
+  }
+  /// Saves a device choice for an advertised feature.
+  public func setOverride(_ choice: DeviceFeatureChoice, for feature: LocalUIFeature) {
+    guard let featureServer, featureDefault(feature) != nil,
+      feature == .quickPick || quickPickEnabled
+    else { return }
+    var choices = deviceFeatures.values[featureServer] ?? [:]
+    choices[feature.rawValue] = choice == .automatic ? nil : (choice == .enabled)
+    deviceFeatures.save(choices, for: featureServer)
+  }
+  /// Restores this server's default presentation choices on this device.
+  public func clearUIFeatureOverrides() {
+    if let featureServer { deviceFeatures.save([:], for: featureServer) }
+  }
 }
-
-// MARK: - Automations
 
 /// The session an automation is created from: each run starts from a copy of it.
 public struct AutomationSource: Hashable, Sendable {
@@ -347,227 +450,17 @@ public struct AutomationSource: Hashable, Sendable {
   public var model: String?
   /// Its effort.
   public var effort: String?
-
   /// Creates a source.
   public init(
     sessionID: String, title: String, agentID: String? = nil, hostID: String? = nil,
     workspace: String? = nil, model: String? = nil, effort: String? = nil
   ) {
-    self.sessionID = sessionID
-    self.title = title
-    self.agentID = agentID
-    self.hostID = hostID
-    self.workspace = workspace
-    self.model = model
-    self.effort = effort
-  }
-}
-
-extension PagesStore {
-  private var sharedAutomationsSlot: PagedSlot<PagesStore, Automation> {
-    PagedSlot(
-      items: \.sharedAutomations, cursor: \.sharedAutomationsCursor,
-      loading: \.isLoadingMoreSharedAutomations, error: \.automationError)
-  }
-
-  /// Asks the Automations page to open a new automation from `source`.
-  public func requestAutomation(from source: AutomationSource) { pendingAutomationSource = source }
-
-  /// The session the page should make an automation from, once; `nil` when none was asked.
-  public func takePendingAutomationSource() -> AutomationSource? {
-    defer { pendingAutomationSource = nil }
-    return pendingAutomationSource
-  }
-
-  /// Reads the first page of automations shared with the caller; a reload keeps the list.
-  public func loadSharedAutomations() async {
-    await loadFirstPage(on: self, sharedAutomationsSlot) {
-      let page = try await core.sharedAutomations(after: nil)
-      return (page.automations, page.nextCursor)
-    }
-  }
-
-  /// Reads the next page of shared automations, if any; a failure keeps the rows read.
-  public func loadMoreSharedAutomations() async {
-    await loadNextPage(on: self, sharedAutomationsSlot, id: \.id) {
-      let page = try await core.sharedAutomations(after: $0)
-      return (page.automations, page.nextCursor)
-    }
-  }
-
-  /// Reads the PRs `id`'s newest runs created or worked on; a failure keeps the PRs known.
-  public func loadAutomationRunPullRequests(_ id: String) async {
-    if let runs = try? await core.automationRunPullRequests(id: id) {
-      automationRunPullRequests[id] = runs.keyedFirst { ($0.runId, $0) }
-    }
-  }
-
-  /// Reads the plans `id`'s newest runs follow; a failure keeps the plans known.
-  public func loadAutomationRunSteps(_ id: String) async {
-    if let runs = try? await core.automationRunSteps(id: id) {
-      automationRunSteps[id] = runs.keyedFirst { ($0.runId, $0) }
-    }
-  }
-
-  /// Reads who `id` is shared with.
-  public func loadAutomationGrants(_ id: String) async {
-    await loadEntry(on: self, \.automationGrants, for: id, options: .keepExisting) {
-      try await core.automationGrants(id: id)
-    }
-  }
-
-  /// Shares `id` with `userID` at read access, then reads the grants again.
-  public func grantAutomationAccess(_ id: String, to userID: String) async {
-    await changeGrant(id) { try await $0.grantAutomationAccess(id: id, userId: userID) }
-  }
-
-  /// Stops sharing `id` with `userID`, then reads the grants again.
-  public func revokeAutomationAccess(_ id: String, from userID: String) async {
-    await changeGrant(id) { try await $0.revokeAutomationAccess(id: id, userId: userID) }
-  }
-
-  /// Clears the last share failure, as the sheet closes.
-  public func dismissAutomationGrantError() { automationGrantError = nil }
-
-  private func changeGrant(_ id: String, _ write: (ClientCore) async throws -> Void) async {
-    await performSaving(on: self, busy: \.isSavingAutomationGrant, error: \.automationGrantError) {
-      try await write(core)
-      await loadAutomationGrants(id)
-    }
-  }
-
-  /// Reads the MCP services runs can start with, unless they are loaded.
-  public func loadAutomationMcpServices() async {
-    await loadSlot(on: self, \.automationMcpServices, options: .skipIfLoaded) {
-      try await core.mcpServices()
-    }
-  }
-
-  /// Reads which hosts deliver long session messages, unless known.
-  public func loadLongMessageHosts() async {
-    if longMessageHosts.value != nil { return }
-    longMessageHosts = await .fetch { Set(try await core.longMessageHosts()) }
-  }
-
-  /// Clears ``automationError`` after the user has seen it.
-  public func dismissAutomationError() { automationError = nil }
-
-  /// Copies `automation` under a new id, then reloads the list.
-  public func cloneAutomation(_ automation: Automation) async -> Automation? {
-    await writeAutomationValue(automation.id) {
-      try await $0.cloneAutomation(automation: automation)
-    }
-  }
-
-  /// Records this device's time zone for the caller's agent-created automations.
-  public func reportAutomationTimezone(_ timezone: String) async {
-    guard offered?.automationDefaultTimezone == true else { return }
-    let key = "\(offeredOwner ?? "")\n\(timezone)"
-    guard key != reportedTimezone else { return }
-    reportedTimezone = key
-    do {
-      try await core.reportAutomationTimezone(timezone: timezone)
-    } catch {
-      reportedTimezone = nil
-      automationTimezoneLogger.error(
-        "Recording the automation time zone failed: \(coreError(error).message, privacy: .public)")
-    }
-  }
-
-  // MARK: - Automation Models
-
-  /// The ``automationModels`` key of an agent on a host.
-  public static func modelsKey(agentID: String, hostID: String) -> String {
-    "\(agentID)\n\(hostID)"
-  }
-
-  /// The ``automationSandboxModels`` key of an agent on a new sandbox of `provider`.
-  public static func sandboxModelsKey(agentID: String, provider: String) -> String {
-    "\(agentID)\n\(provider)"
-  }
-
-  /// Reads the models `hostID` offers `agentID`, unless they are loaded or loading.
-  public func loadAutomationModels(agentID: String, hostID: String) async {
-    await loadEntry(
-      on: self, \.automationModels, for: Self.modelsKey(agentID: agentID, hostID: hostID),
-      options: .once
-    ) { try await core.creationModels(agentId: agentID, hostId: hostID) }
-  }
-
-  /// Reads what a new sandbox of `provider` offers `agentID`'s `harness`.
-  public func loadAutomationSandboxModels(agentID: String, harness: String, provider: String)
-    async
-  {
-    await loadEntry(
-      on: self, \.automationSandboxModels,
-      for: Self.sandboxModelsKey(agentID: agentID, provider: provider), options: .once
-    ) { try await core.sandboxModelPreview(provider: provider, harness: harness, agentId: agentID) }
-  }
-
-  /// Reads which pages the server offers.
-  @discardableResult
-  public func loadOffered() async -> CoreError? {
-    if case .failed(let error) = await readOffered() { return error }
-    return nil
-  }
-
-  /// Server pages after applying the current device's presentation choices.
-  public var offered: ServerPages? {
-    guard var pages = advertisedPages else { return nil }
-    if quickPickEnabled {
-      for flag in pages.uiFeatureDefaults {
-        guard let feature = LocalUIFeature(rawValue: flag.name) else { continue }
-        feature.apply(override(for: feature).resolved(flag.enabled), to: &pages)
-      }
-    }
-    return pages
-  }
-
-  private var featureServer: String? { offeredOwner?.components(separatedBy: "\n").first }
-
-  /// The advertised feature and default, if this server supports it.
-  public func featureDefault(_ feature: LocalUIFeature) -> UiFeatureDefault? {
-    advertisedPages?.uiFeatureDefaults.first { $0.name == feature.rawValue }
-  }
-
-  /// Returns the local device override for `feature`.
-  public func override(for feature: LocalUIFeature) -> DeviceFeatureChoice {
-    guard let featureServer, let value = deviceFeatures.values[featureServer]?[feature.rawValue]
-    else { return .automatic }
-    return value ? .enabled : .disabled
-  }
-
-  /// Whether the server and this device enable QuickPick.
-  public var quickPickEnabled: Bool {
-    featureDefault(.quickPick).map { self.override(for: .quickPick).resolved($0.enabled) } ?? false
-  }
-
-  /// Whether the sidebar exposes grouping controls.
-  public var sidebarGroupingEnabled: Bool {
-    guard let flag = featureDefault(.sidebarGrouping) else { return true }
-    return quickPickEnabled
-      ? self.override(for: .sidebarGrouping).resolved(flag.enabled) : flag.enabled
-  }
-
-  /// Saves a device choice for an advertised feature.
-  public func setOverride(_ choice: DeviceFeatureChoice, for feature: LocalUIFeature) {
-    guard let featureServer, featureDefault(feature) != nil,
-      feature == .quickPick || quickPickEnabled
-    else { return }
-    var choices = deviceFeatures.values[featureServer] ?? [:]
-    choices[feature.rawValue] = choice == .automatic ? nil : (choice == .enabled)
-    deviceFeatures.save(choices, for: featureServer)
-  }
-
-  /// Restores this server's default presentation choices on this device.
-  public func clearUIFeatureOverrides() {
-    if let featureServer { deviceFeatures.save([:], for: featureServer) }
+    (self.sessionID, self.title, self.agentID, self.hostID) = (sessionID, title, agentID, hostID)
+    (self.workspace, self.model, self.effort) = (workspace, model, effort)
   }
 }
 
 private let automationTimezoneLogger = Logger(subsystem: "ai.omnigent", category: "automations")
-
-// MARK: - DeviceUIFeaturePreferences
 
 /// Device-local presentation choices for features the connected server advertises.
 nonisolated public enum LocalUIFeature: String, CaseIterable, Identifiable, Sendable {
@@ -582,10 +475,8 @@ nonisolated public enum LocalUIFeature: String, CaseIterable, Identifiable, Send
   case projectRepository = "project_repository_creation"
   case floatingComposer = "floating_composer"
   case importReview = "import_review"
-
   /// Stable identity for settings lists.
   public var id: Self { self }
-
   /// The setting's label.
   public var title: String {
     switch self {
@@ -602,7 +493,6 @@ nonisolated public enum LocalUIFeature: String, CaseIterable, Identifiable, Send
     case .importReview: "Import review"
     }
   }
-
   func apply(_ enabled: Bool, to pages: inout ServerPages) {
     switch self {
     case .quickPick, .sidebarGrouping, .stackDiff: break
@@ -618,22 +508,17 @@ nonisolated public enum LocalUIFeature: String, CaseIterable, Identifiable, Send
   }
 }
 
-@Observable
-final class DeviceUIFeaturePreferences {
+@Observable final class DeviceUIFeaturePreferences {
   static let shared = DeviceUIFeaturePreferences(.standard)
   private let defaults: UserDefaults
   private(set) var values: [String: [String: Bool]] = [:]
-
   init(_ defaults: UserDefaults) { self.defaults = defaults }
-
   private func key(_ server: String) -> String { "omnigent:ui-feature-overrides:v1:" + server }
-
   func load(_ server: String) {
     if values[server] == nil {
       values[server] = defaults.dictionary(forKey: key(server)) as? [String: Bool] ?? [:]
     }
   }
-
   func save(_ choices: [String: Bool], for server: String) {
     values[server] = choices
     if choices.isEmpty {
@@ -649,6 +534,5 @@ nonisolated public enum DeviceFeatureChoice: String, CaseIterable, Hashable, Sen
   case automatic
   case enabled
   case disabled
-
   func resolved(_ server: Bool) -> Bool { self == .automatic ? server : self == .enabled }
 }

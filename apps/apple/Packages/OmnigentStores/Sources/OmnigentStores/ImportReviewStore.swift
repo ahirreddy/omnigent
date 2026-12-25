@@ -3,9 +3,7 @@ public import Observation
 public import OmnigentCoreFFI
 
 /// The review of what a newly connected host carries over.
-@MainActor
-@Observable
-public final class ImportReviewStore {
+@MainActor @Observable public final class ImportReviewStore {
   /// Where the review stands.
   public enum Phase: Equatable {
     case connecting
@@ -13,21 +11,15 @@ public final class ImportReviewStore {
     case loaded(ImportReview)
     case failed(String)
   }
-
   /// Where the review stands.
   public private(set) var phase = Phase.connecting
   /// The host.
   public let hostID: String
-
   private let core: ClientCore
   private let retryDelay: Duration
-
   init(core: ClientCore, hostID: String, retryDelay: Duration = .seconds(2)) {
-    self.core = core
-    self.hostID = hostID
-    self.retryDelay = retryDelay
+    (self.core, self.hostID, self.retryDelay) = (core, hostID, retryDelay)
   }
-
   /// Reads the review.
   public func load() async {
     while !Task.isCancelled {

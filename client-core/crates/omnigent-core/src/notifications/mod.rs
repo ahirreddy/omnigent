@@ -1,12 +1,4 @@
 //! Notification scope and push-payload decisions.
-//!
-//! - [`route`]: the account scope, the versioned push payload route, and the dedupe ledger.
-//! - [`push`]: device registration requests. A 404 is [`PushSupport::Unsupported`].
-//! - [`attention`]: what to notify and when (turn end with idle settle, elicitation, runner
-//!   offline, viewed-session suppression), with injected time.
-//!
-//! Everything is sans-IO: the host shows notifications, owns timers and permission prompts, and
-//! sends the requests.
 
 pub mod attention;
 pub mod push;

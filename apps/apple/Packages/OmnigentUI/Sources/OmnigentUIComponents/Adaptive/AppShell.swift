@@ -12,12 +12,8 @@ public import OmnigentPlatform
 #endif
 
 extension LayoutWidth {
-  /// Points past the threshold a compact layout must grow before it is regular again: the
-  /// compact layout can be a little narrower (a scroll bar, a column's minimum), and without
-  /// the slack the class would flip on every layout pass at the threshold.
   nonisolated static let regularSlack: CGFloat = 24
 
-  /// The class of a container `width` points wide, after `previous`.
   nonisolated static func measuring(_ width: CGFloat, compactBelow: CGFloat, previous: Self) -> Self
   {
     let threshold = previous == .compact ? compactBelow + regularSlack : compactBelow
@@ -26,18 +22,14 @@ extension LayoutWidth {
 }
 
 nonisolated enum ShortWindowLayout {
-  /// The horizontal size class to lay out by: compact whenever the window is short.
   static func horizontalClass(
     horizontal: WindowSizeClass?, vertical: WindowSizeClass?
-  ) -> WindowSizeClass? {
-    vertical == .compact ? .compact : horizontal
-  }
+  ) -> WindowSizeClass? { vertical == .compact ? .compact : horizontal }
 }
 
 typealias UnmeasuredMinimum = MinimumSizeLayout
 
 extension UnmeasuredMinimum {
-  /// With the narrowest sidebar and inspector this column still fits the smallest window.
   nonisolated static let column = CGSize(width: 240, height: 200)
 }
 
@@ -55,9 +47,7 @@ extension NativeViewContext {
 
 nonisolated enum SidebarVisibility: Equatable { case automatic, detailOnly, doubleColumn, all }
 
-/// Shows or hides a window's sidebar from outside ``AppShell`` (the palette's Toggle Sidebar and
-/// its Option-Command-[ alias), where iPad has no responder-chain action for it. The shell fills
-/// in ``toggle`` on each update. Keep one per window.
+/// Shows or hides a window's sidebar from outside ``AppShell``.
 @MainActor
 public final class SidebarToggle {
   var toggle: (@MainActor () -> Void)?
@@ -68,16 +58,13 @@ public final class SidebarToggle {
   /// Shows the sidebar when hidden, and hides it otherwise.
   public func callAsFunction() { toggle?() }
 
-  /// Returns the visibility after toggling between hidden and shown.
-  nonisolated static func toggled(_ visibility: SidebarVisibility)
-    -> SidebarVisibility
-  {
+  nonisolated static func toggled(_ visibility: SidebarVisibility) -> SidebarVisibility {
     visibility == .detailOnly ? .all : .detailOnly
   }
 }
 
 extension NativeViewContext {
-  /// The window's sidebar toggle, for ``AppShell`` to drive; `nil` where nothing toggles it.
+  /// The window's sidebar toggle, for ``AppShell`` to drive.
   public var sidebarToggle: SidebarToggle? {
     get { self[SidebarToggleOption.self] }
     set { self[SidebarToggleOption.self] = newValue }
@@ -88,26 +75,24 @@ extension NativeViewContext {
   }
 }
 
-/// A restored window keeps its own sidebar. Fresh windows inherit the last choice on this Mac.
+/// Persists the workspace sidebar visibility for fresh and restored windows.
 @MainActor
 public final class WindowSidebarVisibility {
   private static let key = "omnigent:workspace-sidebar-hidden"
   private let defaults: UserDefaults
   /// Whether this window opens with only its detail column visible.
   public private(set) var isHidden: Bool
-  /// Tells the owning window to refresh its restoration data after a user change.
+  /// Notifies the owning window to refresh restoration data after a user change.
   public var didChange: (() -> Void)?
 
-  /// Loads the most recent sidebar choice from the workspace preferences.
+  /// Loads the most recent sidebar choice from workspace preferences.
   public init(defaults: UserDefaults = .standard) {
     self.defaults = defaults
     isHidden = defaults.bool(forKey: Self.key)
   }
 
-  /// Reads window restoration data without changing the default for new windows.
-  public func restore(isHidden: Bool) {
-    self.isHidden = isHidden
-  }
+  /// Restores window sidebar state without changing the default for new windows.
+  public func restore(isHidden: Bool) { self.isHidden = isHidden }
 
   func remember(_ visibility: SidebarVisibility) {
     guard visibility == .detailOnly || visibility == .all else { return }
@@ -120,7 +105,7 @@ public final class WindowSidebarVisibility {
 }
 
 extension NativeViewContext {
-  /// The desktop workspace's sidebar choice across content and window restoration.
+  /// The desktop workspace's sidebar visibility choice.
   public var windowSidebarVisibility: WindowSidebarVisibility? {
     get { self[WindowSidebarVisibilityOption.self] }
     set { self[WindowSidebarVisibilityOption.self] = newValue }
@@ -131,8 +116,6 @@ extension NativeViewContext {
   }
 }
 
-/// How the sidebar starts, for UI tests and screenshots: `-OmnigentSidebar collapsed` or
-/// `-OmnigentSidebar peek` (collapsed, peeking until the pointer moves over the window).
 enum SidebarLaunchState: String {
   case collapsed
   case peek
@@ -140,23 +123,18 @@ enum SidebarLaunchState: String {
   static let defaultsKey = "OmnigentSidebar"
   static let current = read(.standard)
 
-  /// How the launch arguments in `defaults` ask the sidebar to start.
   static func read(_ defaults: UserDefaults) -> Self? {
     defaults.string(forKey: defaultsKey).flatMap(Self.init(rawValue:))
   }
 }
 
-// The parts of the shell that read what the window shows, each in a body of its own: the
-// selection and the tabs then render the part that shows them, and not the shell.
-
-/// The shell's column sizes.
 enum AppShellMetrics {
   static let sidebarMinWidth: CGFloat = 220
   static let sidebarIdealWidth: CGFloat = 248
   static let sidebarMaxWidth: CGFloat = 320
 }
 
-/// The window's tabs, for the views that show them to read.
+/// Titlebar tab state source for the active window.
 public struct ShellTabs {
   let isShown: () -> Bool
   let content: () -> TabStripContent
@@ -168,22 +146,14 @@ public struct ShellTabs {
   }
 }
 
-/// Where the shell keeps the sidebar's visibility, for the split view's binding to read and
-/// write. It is not observed: the shell's body renders for a change only when the split view
-/// has yet to show it, and the views that show the visibility read
-/// ``TitlebarStripSpace/isSidebarHidden``.
 @MainActor
 final class ShellColumns {
-  var visibility: SidebarVisibility {
-    didSet { saved?.remember(visibility) }
-  }
+  var visibility: SidebarVisibility { didSet { saved?.remember(visibility) } }
   private let saved: WindowSidebarVisibility?
   let stripSpace: TitlebarStripSpace
   #if os(macOS)
-    /// The split view's sidebar, once the shell is in a window (``SidebarSlideAnchor``).
     weak var sidebar: NSSplitViewItem?
 
-    /// Applies a toolbar request to this window's one-step sidebar, just as its View menu does.
     func applySidebarRequest(_ visibility: SidebarVisibility, in window: NSWindow?) -> Bool {
       guard let window, window.isVisible, !window.inLiveResize,
         visibility == .all || visibility == .detailOnly,
@@ -195,20 +165,17 @@ final class ShellColumns {
       return splitViewShows(visibility)
     }
 
-    /// A requested change or a concurrent resize must settle safely on both sides of the write.
     func needsLayoutAroundToggle(
       to visibility: SidebarVisibility, holdsAnimations: Bool, liveResize: Bool
     ) -> Bool {
       liveResize || !holdsAnimations || !splitViewShows(visibility)
     }
 
-    /// The split view can finish a collapse before its owner receives the new visibility.
     func splitViewShows(_ visibility: SidebarVisibility) -> Bool {
       guard let sidebar else { return false }
       return sidebar.isCollapsed == (visibility == .detailOnly)
     }
   #else
-    /// The split view can finish a collapse before its owner receives the new visibility.
     func splitViewShows(_ visibility: SidebarVisibility) -> Bool { false }
   #endif
 
@@ -232,19 +199,18 @@ extension NativeViewContext {
 @MainActor
 @Observable
 final class TitlebarStripSpace {
-  /// The detail column's width.
   var detailWidth: CGFloat = 0
-  /// Whether the sidebar is hidden, which the strip and the sidebar's peek read.
   var isSidebarHidden: Bool
-  /// The button widths the shown screen's trailing toolbar items take, if it reports them.
   var trailingItems: Int?
-  /// Minimum space for the mounted controls before AppKit lays out their groups.
   var controlWidth: CGFloat = 0
+  var stripOffer = 0
+  @ObservationIgnored var offeredWidth: CGFloat?
+
+  init(isSidebarHidden: Bool = false) { self.isSidebarHidden = isSidebarHidden }
+
   #if os(macOS)
-    /// The part of the detail width outside the strip after AppKit placed the toolbar.
     var measuredRoom: (reserved: CGFloat, sidebarHidden: Bool)?
 
-    /// Uses the estimate until the toolbar has laid out its controls in this sidebar state.
     func stripWidth(sidebarHidden: Bool) -> CGFloat {
       if let room = measuredRoom, room.sidebarHidden == sidebarHidden {
         return max(TitlebarMetrics.minimumStrip, (detailWidth - room.reserved).rounded(.down))
@@ -260,39 +226,21 @@ final class TitlebarStripSpace {
         controlWidth: controlWidth)
     }
   #endif
-
-  /// Counts the times the strip was offered to the toolbar again, as a new item, after the
-  /// toolbar left it out. Only the titlebar's items read it.
-  var stripOffer = 0
-  /// The strip width the last offer was made at, until the toolbar takes the strip.
-  @ObservationIgnored var offeredWidth: CGFloat?
-
-  init(isSidebarHidden: Bool = false) {
-    self.isSidebarHidden = isSidebarHidden
-  }
 }
 
-/// Room around the tab strip in the titlebar row.
 enum TitlebarMetrics {
   #if os(macOS)
-    /// Traffic lights and the sidebar toggle, when the sidebar is hidden.
     static let collapsedLeading: CGFloat = 150
-    /// The trailing cluster (viewers, Info, session menu, right-panel toggle) and toolbar margins.
     static let trailingReserve: CGFloat = 236
-    /// Room for `items` trailing toolbar buttons and the toolbar's margins.
     static func trailingWidth(items: Int) -> CGFloat { 32 + 36 * CGFloat(items) }
   #else
     static let collapsedLeading: CGFloat = 64
-    /// The navigation bar's trailing group needs more room than the Mac toolbar's.
     static let trailingReserve: CGFloat = 300
     static func trailingWidth(items: Int) -> CGFloat { trailingReserve }
   #endif
-  /// The strip never gets narrower than this; the toolbar then moves trailing items to overflow.
   static let minimumStrip: CGFloat = 220
-  /// New Tab and the overview menu, beside the trailing items.
   static let newTabControls: CGFloat = 64
 
-  /// Returns the titlebar tab strip width after reserving leading and trailing controls.
   static func stripWidth(
     detailWidth: CGFloat, isSidebarHidden: Bool, trailingItems: Int?, controlWidth: CGFloat = 0
   ) -> CGFloat {
@@ -303,14 +251,10 @@ enum TitlebarMetrics {
   }
 }
 
-/// How many button widths the detail's trailing toolbar items take, so the titlebar's tab strip
-/// reaches them instead of stopping short. `nil` when the detail does not say.
 enum TitlebarTrailingItems {
   static let defaultValue: Int? = nil
 
-  static func reduce(value: inout Int?, nextValue: () -> Int?) {
-    value = nextValue() ?? value
-  }
+  static func reduce(value: inout Int?, nextValue: () -> Int?) { value = nextValue() ?? value }
 }
 
 /// The tabs in the current pane and the actions they offer.

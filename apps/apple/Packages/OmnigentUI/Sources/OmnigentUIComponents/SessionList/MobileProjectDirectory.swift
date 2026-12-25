@@ -8,6 +8,14 @@
     nonisolated struct Key: Hashable, Sendable {
       let project: String
       let entry: ProjectFolderEntry.ID
+      nonisolated var reuseID: String {
+        switch entry {
+        case .folder: "folder"
+        case .session: "sidebar-recent"
+        case .more: "more"
+        case .notice, .composing: "note"
+        }
+      }
     }
 
     enum Item {
@@ -57,12 +65,53 @@
 
     typealias Coordinator = Void
     typealias Control = MobileProjectDirectoryController
-    func makeControl(context: Context) -> MobileProjectDirectoryController {
-      MobileProjectDirectoryController(style: .plain)
-    }
-
+    func makeControl(context: Context) -> MobileProjectDirectoryController { .init(style: .plain) }
     func refresh(_ controller: MobileProjectDirectoryController, context: Context) {
       controller.show(self, environment: context.environment)
+    }
+
+    func configure(_ cell: UITableViewCell, key: Key, environment: NativeViewContext) {
+      guard let item = items[key] else { return }
+      cell.selectionStyle = .none
+      var box = SidebarBoxPart.bottom
+      var selected = false
+      switch item {
+      case .header(let resolve):
+        let header = resolve()
+        box = header.box
+        selected = header.opensBoard && header.pages.isBoardShown
+        (cell as? MobileProjectHeaderCell)?.show(
+          header, account: sidebar.state.disclosureAccount, environment: environment)
+      case .session(let summary, let resolve):
+        let model = resolve()
+        box = model.box ?? .bottom
+        selected = sidebar.rowIsSelected(summary)
+        (cell as? MobileRecentSessionCell)?.show(model, environment: environment)
+      case .more(let more):
+        (cell as? MobileProjectMoreCell)?.show(more, environment: environment)
+      case .composing(let part):
+        selected = true
+        box = part
+        cell.showProjectNote(title: String(localized: "New session"), composing: key.project)
+      case .notice(let loading):
+        cell.showProjectNote(title: loading ? nil : String(localized: "No sessions"))
+      }
+      cell.showProjectBox(box, selected: selected)
+    }
+
+    @discardableResult
+    func open(_ cell: UITableViewCell, key: Key, environment: NativeViewContext) -> Bool {
+      guard environment.isEnabled, let item = items[key] else { return false }
+      switch item {
+      case .header:
+        guard let header = (cell as? MobileProjectHeaderCell)?.source else { return false }
+        if header.opensBoard { sidebar.select(.project(key.project)) } else { header.toggle() }
+      case .session(let session, _): sidebar.select(sidebar.state.destination(of: session))
+      case .composing: sidebar.select(.newSession)
+      case .more(let more) where !more.isWaiting: more.more()
+      default: return false
+      }
+      return true
     }
   }
 
@@ -129,8 +178,7 @@
     }
 
     override func refresh(_ cell: UITableViewCell, at path: IndexPath) {
-      guard let key = source.itemIdentifier(for: path) else { return }
-      configure(cell, key: key)
+      if let key = source.itemIdentifier(for: path) { configure(cell, key: key) }
     }
 
     @objc private func endSearch() { search.resignFirstResponder() }
@@ -166,9 +214,9 @@
 
     override func tableView(_ tableView: UITableView, didSelectRowAt path: IndexPath) {
       tableView.deselectRow(at: path, animated: false)
-      guard let key = source.itemIdentifier(for: path), let cell = tableView.cellForRow(at: path)
-      else { return }
-      directory?.open(cell, key: key, environment: environment)
+      if let key = source.itemIdentifier(for: path), let cell = tableView.cellForRow(at: path) {
+        directory?.open(cell, key: key, environment: environment)
+      }
     }
 
     override func tableView(
@@ -180,17 +228,6 @@
     }
   }
 
-  extension MobileProjectDirectory.Key {
-    nonisolated var reuseID: String {
-      switch entry {
-      case .folder: "folder"
-      case .session: "sidebar-recent"
-      case .more: "more"
-      case .notice, .composing: "note"
-      }
-    }
-  }
-
   extension MobileSessionTableController {
     func registerProjectCells() {
       tableView.register(MobileProjectHeaderCell.self, forCellReuseIdentifier: "folder")
@@ -198,61 +235,6 @@
       tableView.register(MobileSidebarHomeController.Cell.self, forCellReuseIdentifier: "note")
     }
   }
-
-  extension MobileProjectDirectory {
-    func configure(_ cell: UITableViewCell, key: Key, environment: NativeViewContext) {
-      guard let item = items[key] else { return }
-      cell.selectionStyle = .none
-      var box = SidebarBoxPart.bottom
-      var selected = false
-      switch item {
-      case .header(let resolve):
-        let header = resolve()
-        box = header.box
-        selected = header.opensBoard && header.pages.isBoardShown
-        (cell as? MobileProjectHeaderCell)?.show(
-          header, account: sidebar.state.disclosureAccount, environment: environment)
-      case .session(let summary, let resolve):
-        let model = resolve()
-        box = model.box ?? .bottom
-        selected = sidebar.rowIsSelected(summary)
-        (cell as? MobileRecentSessionCell)?.show(model, environment: environment)
-      case .more(let more):
-        (cell as? MobileProjectMoreCell)?.show(more, environment: environment)
-      case .composing(let part):
-        selected = true
-        box = part
-        cell.showProjectNote(title: String(localized: "New session"), composing: key.project)
-      case .notice(let loading):
-        cell.showProjectNote(title: loading ? nil : String(localized: "No sessions"))
-      }
-      cell.showProjectBox(box, selected: selected)
-    }
-
-    @discardableResult
-    func open(_ cell: UITableViewCell, key: Key, environment: NativeViewContext) -> Bool {
-      guard environment.isEnabled, let item = items[key] else {
-        return false
-      }
-      switch item {
-      case .header:
-        guard let header = (cell as? MobileProjectHeaderCell)?.source else { return false }
-        if header.opensBoard {
-          sidebar.select(.project(key.project))
-        } else {
-          header.toggle()
-        }
-      case .session(let session, _):
-        sidebar.select(sidebar.state.destination(of: session))
-      case .composing: sidebar.select(.newSession)
-      case .more(let more) where !more.isWaiting: more.more()
-      default: return false
-      }
-      return true
-    }
-  }
-
-  // MARK: - MobileProjectHeaderCell
 
   final class MobileProjectHeaderCell: MobileSidebarHomeController.Cell {
     private let name = TouchPrimaryActionButton(type: .system)
@@ -285,7 +267,7 @@
       ])
       addInteraction(UIDragInteraction(delegate: self))
       addInteraction(UIDropInteraction(delegate: self))
-      addGestureRecognizer(UIHoverGestureRecognizer(target: self, action: #selector(hover(_:))))
+      onHover { [weak self] in self?.showHoverActions($0) }
       isAccessibilityElement = false
     }
 
@@ -315,16 +297,16 @@
       }
       source = header
       if hoverActions != nil { showHoverActions(true) }
-      name.accessibilityLabel = project.name
-      name.accessibilityIdentifier = "sidebar-project-\(id)"
-      name.accessibilityValue = project.isMuted ? String(localized: "Muted project") : nil
       name.isEnabled = environment.isEnabled
-      name.configureAccessibility(selected: header.opensBoard && header.pages.isBoardShown)
+      name.configureAccessibility(
+        id: "sidebar-project-\(id)", label: project.name,
+        value: project.isMuted ? String(localized: "Muted project") : nil,
+        selected: header.opensBoard && header.pages.isBoardShown)
       name.accessibilityCustomActions = nil
       if !project.isPlaceholder, header.menu.actions.newSessionInProject != nil {
-        let title = String(localized: "New session in project")
         name.accessibilityCustomActions = [
-          UIAccessibilityCustomAction(name: title) { [weak self] _ in
+          UIAccessibilityCustomAction(name: String(localized: "New session in project")) {
+            [weak self] _ in
             guard let self, matches(id, account: account), let source,
               let newSession = source.menu.actions.newSessionInProject
             else { return false }
@@ -335,13 +317,14 @@
       }
       mute.isHidden = !project.isMuted
       activity.show(.init(projectID: id, hidden: header.marker), environment: environment)
-      let symbol = expanded ? "rectangle.compress.vertical" : "rectangle.expand.vertical"
-      toggle.setImage(UIImage(systemName: symbol), for: .normal)
-      toggle.accessibilityIdentifier = "sidebar-project-toggle-\(id)"
-      toggle.accessibilityLabel =
-        expanded ? String(localized: "Collapse project") : String(localized: "Expand project")
-      toggle.accessibilityValue =
-        expanded ? String(localized: "Expanded") : String(localized: "Collapsed")
+      toggle.setImage(
+        UIImage(systemName: expanded ? "rectangle.compress.vertical" : "rectangle.expand.vertical"),
+        for: .normal)
+      toggle.configureAccessibility(
+        id: "sidebar-project-toggle-\(id)",
+        label: expanded
+          ? String(localized: "Collapse project") : String(localized: "Expand project"),
+        value: expanded ? String(localized: "Expanded") : String(localized: "Collapsed"))
       toggle.isEnabled = environment.isEnabled
       pager.update(header)
     }
@@ -354,8 +337,8 @@
       label.baseForegroundColor = PhoneSidebarStyle.ink
       label.titleLineBreakMode = .byTruncatingTail
       label.contentInsets = .zero
-      label.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { input in
-        var output = input
+      label.titleTextAttributesTransformer = .init {
+        var output = $0
         output.font = .preferredFont(forTextStyle: .body)
         return output
       }
@@ -369,8 +352,8 @@
 
     func menuConfiguration() -> UIContextMenuConfiguration? {
       guard let id = source?.project.id, matches(id, account: account) else { return nil }
-      let account = account
-      return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
+      return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) {
+        [weak self, account] _ in
         self?.menu(id, account: account)
       }
     }
@@ -380,12 +363,6 @@
       return source.menu.nativeMenu(in: environment) { [weak self] in
         self?.matches(id, account: account) == true
       }
-    }
-  }
-
-  extension MobileProjectHeaderCell {
-    @objc private func hover(_ gesture: UIHoverGestureRecognizer) {
-      showHoverActions(gesture.state == .began || gesture.state == .changed)
     }
 
     func showHoverActions(_ visible: Bool) {
@@ -405,8 +382,8 @@
       let id = source.project.id
       let create = TouchPrimaryActionButton(type: .system)
       create.setImage(UIImage(systemName: "plus.bubble"), for: .normal)
-      create.accessibilityIdentifier = "project-new-session"
-      create.accessibilityLabel = String(localized: "New session in project")
+      create.configureAccessibility(
+        id: "project-new-session", label: String(localized: "New session in project"))
       create.addAction(
         UIAction { [weak self, account] _ in
           guard let self, matches(id, account: account), let header = self.source else { return }
@@ -455,9 +432,7 @@
 
     func dropInteraction(
       _ interaction: UIDropInteraction, sessionDidExit session: any UIDropSession
-    ) {
-      isHighlighted = false
-    }
+    ) { isHighlighted = false }
 
     func dropInteraction(_ interaction: UIDropInteraction, performDrop session: any UIDropSession) {
       isHighlighted = false
@@ -471,9 +446,6 @@
     }
   }
 
-  // MARK: - MobileProjectActivity
-
-  /// Hidden activity on a project header or its full-width paging button.
   struct MobileProjectActivity {
     let projectID: String
     let hidden: SidebarHiddenMarker?
@@ -533,11 +505,7 @@
       observation.cancel()
       source = nil
     }
-
-    private func observe() {
-      observation.show(source?.hidden) { [weak self] marker in self?.render(marker) }
-    }
-
+    private func observe() { observation.show(source?.hidden) { [weak self] in self?.render($0) } }
     @objc private func loadMore() { source?.more?.more() }
 
     override func accessibilityActivate() -> Bool {
@@ -556,13 +524,10 @@
       accessibilityTraits = source?.more == nil ? .staticText : .button
       if !isEnabled { accessibilityTraits.insert(.notEnabled) }
       isAccessibilityElement = source?.more != nil || next != nil
-      accessibilityLabel = [source?.more?.title, next?.accessibilityText].compactMap(\.self)
-        .joined(separator: ", ")
-      if case .needsYou(let count) = next {
-        tooltip.defaultToolTip = NeedsYouCapsule.help(requests: count)
-      } else {
-        tooltip.defaultToolTip = nil
-      }
+      accessibilityLabel = [source?.more?.title, next?.accessibilityText].compactMap(\.self).joined(
+        separator: ", ")
+      tooltip.defaultToolTip =
+        if case .needsYou(let count) = next { NeedsYouCapsule.help(requests: count) } else { nil }
       invalidateIntrinsicContentSize()
       setNeedsLayout()
     }
@@ -592,22 +557,17 @@
     }
   }
 
-  // MARK: - MobileProjectRows
-
   final class MobileProjectMoreCell: UITableViewCell {
     private let action = MobileProjectActivityButton()
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
       super.init(style: style, reuseIdentifier: reuseIdentifier)
       pinToContentView(action, leading: 28, trailing: 28, minHeight: 48)
     }
-
     required init?(coder: NSCoder) { nil }
-
     override func prepareForReuse() {
       super.prepareForReuse()
       action.clear()
     }
-
     func show(_ more: SidebarProjectMore, environment: NativeViewContext) {
       action.show(
         .init(projectID: more.projectID, hidden: more.marker, more: more), environment: environment)

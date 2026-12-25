@@ -8,18 +8,18 @@ public import OmnigentPlatform
   public import UIKit
 #endif
 
-/// Short profile lists fit in the tray. Longer catalogs open a searchable picker.
+/// Inline segmented or searchable sheet picker for sandbox profiles.
 public struct SandboxProfilePicker {
   let state: SandboxProfilesState
   let actions: SandboxProfilesActions
 
-  /// Creates the picker.
+  /// Creates the sandbox profile picker.
   public init(state: SandboxProfilesState, actions: SandboxProfilesActions) {
     self.state = state
     self.actions = actions
   }
 
-  /// The chip.
+  /// Builds the picker chip or inline segmented control.
   public func makeView(in context: NativeViewContext) -> NativeView {
     button(in: context) { _, _ in }
   }
@@ -54,10 +54,7 @@ public struct SandboxProfilePicker {
     else { return nil }
     let selection = NativeValue(
       get: { index },
-      set: { choice in
-        guard profiles.indices.contains(choice) else { return }
-        actions.select(profiles[choice])
-      })
+      set: { choice in if profiles.indices.contains(choice) { actions.select(profiles[choice]) } })
     let segments = ContentSegments(
       "Sandbox profile", labels: profiles.map(\.name), selection: selection, in: context)
     #if os(macOS)
@@ -70,8 +67,7 @@ public struct SandboxProfilePicker {
     #else
       (segments.content as? UISegmentedControl)?.apportionsSegmentWidthsByContent = true
     #endif
-    guard segments.contentSizeThatFits().width <= 250 else { return nil }
-    return segments.named("sandbox-profile")
+    return segments.contentSizeThatFits().width <= 250 ? segments.named("sandbox-profile") : nil
   }
 }
 
@@ -80,9 +76,7 @@ struct SandboxProfileList {
   let actions: SandboxProfilesActions
   let close: () -> Void
 
-  func makeView(in context: NativeViewContext) -> NativeView {
-    ProfileResults(self, in: context)
-  }
+  func makeView(in context: NativeViewContext) -> NativeView { ProfileResults(self, in: context) }
 
   func update(_ view: NativeView, in context: NativeViewContext) {
     (view as? ProfileResults)?.refresh(self, in: context)
@@ -119,9 +113,7 @@ private final class ProfileResults: NativeSlot {
     model = next
     if area.content != nil && (previous == state || !search.value.isEmpty) { return }
     area.content = ObservedContent(
-      reading: { [search] in
-        search.value.trimmingCharacters(in: .whitespaces)
-      },
+      reading: { [search] in search.value.trimmingCharacters(in: .whitespaces) },
       render: { [weak self] text in
         guard let self else { return nil }
         guard !text.isEmpty, let find = actions.search else {
@@ -146,18 +138,21 @@ private final class ProfileResults: NativeSlot {
   ) -> NativeView {
     let stack = NativeStack(.vertical, spacing: Theme.Spacing.medium)
     for profile in rows {
-      let item = NativeStack(.vertical, spacing: 2)
-      item.append(contentLabel(profile.name, font: context.font(.body)))
+      let item = NativeStack(
+        .vertical, spacing: 2,
+        views: [
+          contentLabel(profile.name, font: context.font(.body))
+        ])
       if !profile.description.isEmpty {
         item.append(
           contentLabel(
             profile.description, font: context.font(.caption1), color: .secondaryText, lines: 2))
       }
-      let choice = PressableContent(item, label: profile.name, in: context) { [weak self] in
-        self?.actions.select(profile)
-        self?.model.close()
-      }
-      stack.append(choice)
+      stack.append(
+        PressableContent(item, label: profile.name, in: context) { [weak self] in
+          self?.actions.select(profile)
+          self?.model.close()
+        })
     }
     if let error {
       stack.append(context.formDetail(error, color: Theme.failure.resolve(in: context)))
@@ -177,14 +172,12 @@ private final class ProfileResults: NativeSlot {
   }
 }
 
-/// The web's sandbox repository picker: each chosen repository with its branch (a menu of the
-/// GitHub branches, or a field) and a remove button, then the caller's GitHub repositories and
-/// a URL field to add another, up to the provider's limit.
+/// Picker for repositories and branches cloned into a new sandbox workspace.
 public struct SandboxRepositoriesEditor {
   let state: SandboxRepositoriesState
   let actions: SandboxRepositoriesActions
 
-  /// Creates the editor.
+  /// Creates the sandbox repositories editor.
   public init(state: SandboxRepositoriesState, actions: SandboxRepositoriesActions) {
     self.state = state
     self.actions = actions
@@ -238,15 +231,15 @@ private final class RepositoryEditor: NativeSlot {
   func refresh(_ model: SandboxRepositoriesEditor, in context: NativeViewContext) {
     let next = model.state
     let structureChanged =
-      next.repos.map(\.url) != state.repos.map(\.url)
-      || next.maxRepos != state.maxRepos || next.githubRepos != state.githubRepos
-      || next.githubError != state.githubError || next.githubTruncated != state.githubTruncated
-      || self.context.isDark != context.isDark || self.context.isEnabled != context.isEnabled
+      next.repos.map(\.url) != state.repos.map(\.url) || next.maxRepos != state.maxRepos
+      || next.githubRepos != state.githubRepos || next.githubError != state.githubError
+      || next.githubTruncated != state.githubTruncated || self.context.isDark != context.isDark
+      || self.context.isEnabled != context.isEnabled
     self.context = context
     state = next
     actions = model.actions
     if structureChanged { rebuild() } else { refreshValues() }
-    if contentIsAttached { requestBranches() }
+    if isAttachedToWindow { requestBranches() }
   }
 
   private func bindURL() {
@@ -386,22 +379,19 @@ private final class RepositoryEditor: NativeSlot {
     }
     if !available.isEmpty {
       stack.append(
-        contentMenu(
-          "Choose a Repository…", symbol: "chevron.down", iconOnly: false, in: context,
-          entries: { [weak self] in
-            available.map { option in
-              .action(
-                .init(
-                  title: option.fullName, symbol: option.isPrivate ? "lock" : "book.closed",
-                  run: { [weak self] in
-                    guard let self, state.repos.count < state.maxRepos,
-                      !state.repos.contains(where: { actions.isSameRepo($0.url, option.cloneURL) })
-                    else { return }
-                    actions.setRepos(state.repos + [SandboxRepoChoice(url: option.cloneURL)])
-                  }))
-            }
+        contentMenu("Choose a Repository…", symbol: "chevron.down", iconOnly: false, in: context) {
+          [weak self] in
+          available.map { option in
+            .action(
+              .init(title: option.fullName, symbol: option.isPrivate ? "lock" : "book.closed") {
+                [weak self] in
+                guard let self, state.repos.count < state.maxRepos,
+                  !state.repos.contains(where: { actions.isSameRepo($0.url, option.cloneURL) })
+                else { return }
+                actions.setRepos(state.repos + [SandboxRepoChoice(url: option.cloneURL)])
+              })
           }
-        ).named("sandbox-github-repos"))
+        }.named("sandbox-github-repos"))
       if state.githubTruncated {
         stack.append(
           caption("Showing your most recently pushed repositories. Paste a URL for another."))

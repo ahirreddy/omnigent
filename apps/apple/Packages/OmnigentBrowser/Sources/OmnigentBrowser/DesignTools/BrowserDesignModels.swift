@@ -5,25 +5,13 @@ internal import ImageIO
 
 /// Browser design tools: Annotate (element picker) and Draw (screenshot markup).
 nonisolated public enum BrowserDesignTool: String, CaseIterable, Hashable, Sendable {
-  /// Pick an element and describe a change.
   case annotate
-  /// Pen, rectangle, arrow and text marks with a note.
   case draw
-
   /// The tool's name.
-  public var title: String {
-    switch self {
-    case .annotate: "Annotate"
-    case .draw: "Draw"
-    }
-  }
-
+  public var title: String { self == .annotate ? "Annotate" : "Draw" }
   /// The tool's SF Symbol.
   public var systemImage: String {
-    switch self {
-    case .annotate: "cursorarrow.click.2"
-    case .draw: "pencil.and.scribble"
-    }
+    self == .annotate ? "cursorarrow.click.2" : "pencil.and.scribble"
   }
 }
 
@@ -43,28 +31,21 @@ nonisolated public struct BrowserDesignElement: Hashable, Sendable {
   public var ariaLabel: String
   /// Its `role`, or empty.
   public var role: String
-
   /// Creates an element.
   public init(
     tag: String = "", id: String = "", classes: String = "", text: String = "",
     testID: String = "", ariaLabel: String = "", role: String = ""
   ) {
-    self.tag = tag
-    self.id = id
-    self.classes = classes
-    self.text = text
-    self.testID = testID
-    self.ariaLabel = ariaLabel
-    self.role = role
+    (self.tag, self.id, self.classes, self.text, self.testID, self.ariaLabel, self.role) = (
+      tag, id, classes, text, testID, ariaLabel, role
+    )
   }
-
   /// A short name: the tag and the start of the text, as `p "Your orders…"`.
   public var shortName: String {
     let name = tag.isEmpty ? "element" : tag
     let words = text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
     guard !words.isEmpty else { return name }
-    let clipped = words.count > 28 ? "\(words.prefix(27))\u{2026}" : words
-    return "\(name) \"\(clipped)\""
+    return "\(name) \"\(words.count > 28 ? "\(words.prefix(27))\u{2026}" : words)\""
   }
 }
 
@@ -78,47 +59,29 @@ nonisolated public struct BrowserDesignHit: Hashable, Sendable {
   public var viewport: CGSize
   /// The page's key for the element itself, to tell alike ones apart.
   public var key: String
-
   /// Creates a hit.
   public init(element: BrowserDesignElement, rect: CGRect, viewport: CGSize, key: String) {
-    self.element = element
-    self.rect = rect
-    self.viewport = viewport
-    self.key = key
+    (self.element, self.rect, self.viewport, self.key) = (element, rect, viewport, key)
   }
-
   /// The element's bounds in a view of `size` showing the viewport.
   public func rect(in size: CGSize) -> CGRect {
     guard viewport.width > 0, viewport.height > 0 else { return .zero }
-    let scaleX = size.width / viewport.width
-    let scaleY = size.height / viewport.height
+    let (scaleX, scaleY) = (size.width / viewport.width, size.height / viewport.height)
     return CGRect(
       x: rect.minX * scaleX, y: rect.minY * scaleY, width: rect.width * scaleX,
       height: rect.height * scaleY)
   }
+  func isSameElement(as other: Self) -> Bool { key == other.key && element == other.element }
 }
 
 /// A Draw mark's shape.
 nonisolated public enum BrowserDesignMarkKind: String, CaseIterable, Hashable, Sendable {
-  /// A freehand line.
   case pen
-  /// A rectangle from one corner to the other.
   case rectangle
-  /// An arrow from start to end.
   case arrow
-  /// Words at a point.
   case text
-
   /// The shape's name.
-  public var title: String {
-    switch self {
-    case .pen: "Pen"
-    case .rectangle: "Rectangle"
-    case .arrow: "Arrow"
-    case .text: "Text"
-    }
-  }
-
+  public var title: String { rawValue.capitalized }
   /// The shape's SF Symbol.
   public var systemImage: String {
     switch self {
@@ -132,24 +95,15 @@ nonisolated public enum BrowserDesignMarkKind: String, CaseIterable, Hashable, S
 
 /// A mark's color. Fixed rather than themed: marks are drawn into the screenshot.
 nonisolated public enum BrowserDesignMarkColor: String, CaseIterable, Hashable, Sendable {
-  /// Red.
   case red
-  /// Orange.
   case orange
-  /// Yellow.
   case yellow
-  /// Green.
   case green
-  /// Blue.
   case blue
-  /// Black.
   case black
-  /// White.
   case white
-
   /// The color's name.
   public var title: String { rawValue.capitalized }
-
   /// The color as `0xRRGGBB`, the web's palette.
   public var hex: UInt32 {
     switch self {
@@ -162,7 +116,6 @@ nonisolated public enum BrowserDesignMarkColor: String, CaseIterable, Hashable, 
     case .white: 0xFFFFFF
     }
   }
-
   /// The color for the page's drawing.
   public var cgColor: CGColor {
     let channel = { (shift: UInt32) in Double((hex >> shift) & 0xFF) / 255 }
@@ -180,18 +133,10 @@ nonisolated public struct BrowserDesignMark: Hashable, Sendable {
   public var color: BrowserDesignMarkColor
   /// A text mark's words.
   public var text: String
-
   /// Creates a mark.
   public init(
-    kind: BrowserDesignMarkKind, points: [CGPoint], color: BrowserDesignMarkColor,
-    text: String = ""
-  ) {
-    self.kind = kind
-    self.points = points
-    self.color = color
-    self.text = text
-  }
-
+    kind: BrowserDesignMarkKind, points: [CGPoint], color: BrowserDesignMarkColor, text: String = ""
+  ) { (self.kind, self.points, self.color, self.text) = (kind, points, color, text) }
   /// The mark drawn on to `point`: a pen adds it, a rectangle or arrow ends there.
   public func extended(to point: CGPoint) -> Self {
     guard let first = points.first, points.last != point else { return self }
@@ -199,13 +144,10 @@ nonisolated public struct BrowserDesignMark: Hashable, Sendable {
     mark.points = kind == .pen ? points + [point] : [first, point]
     return mark
   }
-
   /// Whether it went anywhere: a click without a drag draws nothing.
   public var isDrawn: Bool {
-    guard let first = points.first else { return false }
-    return points.contains { $0 != first }
+    points.first.map { first in points.contains { $0 != first } } ?? false
   }
-
   func mapped(_ move: (CGPoint) -> CGPoint) -> Self {
     var mark = self
     mark.points = points.map(move)
@@ -217,32 +159,21 @@ nonisolated public struct BrowserDesignMark: Hashable, Sendable {
 nonisolated public struct BrowserDesignRequest: Hashable, Sendable {
   /// What it asks for.
   public enum Content: Hashable, Sendable {
-    /// A picked element and what should change about it.
     case element(BrowserDesignElement, request: String)
-    /// A marked-up screenshot and the note, with how many marks it has.
     case drawing(note: String, marks: Int)
   }
-
   /// What it asks for.
   public var content: Content
   /// The page it was made on.
   public var pageURL: URL?
   /// The screenshot (PNG); `nil` when Annotate's couldn't be taken.
   public var screenshotPNG: Data?
-
   /// Creates a request.
   public init(content: Content, pageURL: URL?, screenshotPNG: Data?) {
-    self.content = content
-    self.pageURL = pageURL
-    self.screenshotPNG = screenshotPNG
+    (self.content, self.pageURL, self.screenshotPNG) = (content, pageURL, screenshotPNG)
   }
-
   /// The tool that made it.
-  public var tool: BrowserDesignTool {
-    if case .element = content { return .annotate }
-    return .draw
-  }
-
+  public var tool: BrowserDesignTool { if case .element = content { .annotate } else { .draw } }
   /// A one-line name for lists: `Annotate p "Hello"`, or `Draw: the note`.
   public var label: String {
     switch content {
@@ -262,12 +193,9 @@ nonisolated public struct BrowserDesignNotice: Hashable, Sendable, Identifiable 
   public let message: String
   /// Whether it reports a failure.
   public let isError: Bool
-
   /// Creates a notice.
   public init(_ message: String, isError: Bool) {
-    id = UUID()
-    self.message = message
-    self.isError = isError
+    (id, self.message, self.isError) = (UUID(), message, isError)
   }
 }
 
@@ -277,46 +205,35 @@ nonisolated public struct BrowserDesignViewport: Hashable, Sendable {
   public var origin: CGPoint
   /// How many CSS pixels the view's width shows: the page's zoom (and a pinch's) as a width.
   public var width: CGFloat
-
   /// Creates a viewport.
-  public init(origin: CGPoint, width: CGFloat) {
-    self.origin = origin
-    self.width = width
-  }
-
+  public init(origin: CGPoint, width: CGFloat) { (self.origin, self.width) = (origin, width) }
   /// The unscrolled page at 100%, `viewWidth` points wide: the stand-in until the page answers.
   public static func unscrolled(viewWidth: CGFloat) -> Self {
     Self(origin: .zero, width: max(viewWidth, 1))
   }
-
   /// The page point under `point` in a view `viewWidth` points wide.
   public func pagePoint(_ point: CGPoint, viewWidth: CGFloat) -> CGPoint {
     let factor = viewWidth > 0 ? width / viewWidth : 1
     return CGPoint(x: origin.x + point.x * factor, y: origin.y + point.y * factor)
   }
-
   /// Where the page point `page` shows in a view `viewWidth` points wide.
   public func viewPoint(_ page: CGPoint, viewWidth: CGFloat) -> CGPoint {
     let factor = width > 0 ? viewWidth / width : 1
     return CGPoint(x: (page.x - origin.x) * factor, y: (page.y - origin.y) * factor)
   }
-
   /// Maps CSS pixels into a `targetWidth`-wide top-left coordinate space.
   public func transform(toWidth targetWidth: CGFloat) -> CGAffineTransform {
     let factor = width > 0 ? targetWidth / width : 1
     return CGAffineTransform(scaleX: factor, y: factor).translatedBy(x: -origin.x, y: -origin.y)
   }
-
   func rebased(_ page: CGPoint, from old: Self) -> CGPoint {
     pagePoint(old.viewPoint(page, viewWidth: 1), viewWidth: 1)
   }
-
   static let script = """
     (() => { const v = window.visualViewport; const pinched = !!v && v.scale > 1.001; \
     return JSON.stringify({ x: v ? v.pageLeft : window.scrollX, \
     y: v ? v.pageTop : window.scrollY, width: pinched ? v.width : window.innerWidth }); })()
     """
-
   static func viewport(from answer: BrowserScriptValue) throws(BrowserError) -> Self {
     guard let json = answer.stringValue,
       case .object(let fields) = try BrowserScriptValue(jsonData: Data(json.utf8)),
@@ -334,12 +251,10 @@ nonisolated public enum BrowserDesignMarkDrawing {
   static let arrowHead: CGFloat = 14
   static let arrowAngle: CGFloat = 0.5
   static let textSize: CGFloat = 18
-
   /// Draws `marks` (oldest first) in `context` using top-left point coordinates.
   public static func draw(_ marks: [BrowserDesignMark], in context: CGContext) {
     for mark in marks { draw(mark, in: context) }
   }
-
   private static func draw(_ mark: BrowserDesignMark, in context: CGContext) {
     guard let start = mark.points.first else { return }
     let end = mark.points.last ?? start
@@ -363,51 +278,47 @@ nonisolated public enum BrowserDesignMarkDrawing {
       context.addLines(between: [start, end])
       let angle = atan2(end.y - start.y, end.x - start.x)
       for side: CGFloat in [-1, 1] {
-        let barb = CGPoint(
-          x: end.x - arrowHead * cos(angle + side * arrowAngle),
-          y: end.y - arrowHead * sin(angle + side * arrowAngle))
-        context.addLines(between: [end, barb])
+        context.addLines(between: [
+          end,
+          CGPoint(
+            x: end.x - arrowHead * cos(angle + side * arrowAngle),
+            y: end.y - arrowHead * sin(angle + side * arrowAngle)),
+        ])
       }
     case .text: break
     }
     context.strokePath()
   }
-
   private static func drawText(
     _ text: String, color: BrowserDesignMarkColor, at point: CGPoint, in context: CGContext
   ) {
     guard !text.isEmpty else { return }
-    let attributes = [NSAttributedString.Key(kCTFontAttributeName as String): font]
     let line = CTLineCreateWithAttributedString(
-      NSAttributedString(string: text, attributes: attributes))
-    var ascent: CGFloat = 0
-    var descent: CGFloat = 0
-    var leading: CGFloat = 0
+      NSAttributedString(
+        string: text, attributes: [NSAttributedString.Key(kCTFontAttributeName as String): font]))
+    var (ascent, descent, leading): (CGFloat, CGFloat, CGFloat) = (0, 0, 0)
     _ = CTLineGetTypographicBounds(line, &ascent, &descent, &leading)
+    let origin = CGPoint(x: point.x, y: point.y + (ascent - descent) / 2)
     context.saveGState()
     defer { context.restoreGState() }
-    // The coordinates run down the page; glyphs are drawn upright.
     context.textMatrix = CGAffineTransform(scaleX: 1, y: -1)
-    context.textPosition = CGPoint(x: point.x, y: point.y + (ascent - descent) / 2)
-    let halo: BrowserDesignMarkColor = color == .white ? .black : .white
+    context.textPosition = origin
     context.setLineWidth(4)
     context.setLineJoin(.round)
-    context.setStrokeColor(halo.cgColor)
+    context.setStrokeColor((color == .white ? BrowserDesignMarkColor.black : .white).cgColor)
     context.setTextDrawingMode(.stroke)
     CTLineDraw(line, context)
-    context.textPosition = CGPoint(x: point.x, y: point.y + (ascent - descent) / 2)
+    context.textPosition = origin
     context.setFillColor(color.cgColor)
     context.setTextDrawingMode(.fill)
     CTLineDraw(line, context)
   }
-
   private static var font: CTFont {
     let base =
       CTFontCreateUIFontForLanguage(.system, textSize, nil)
       ?? CTFontCreateWithName("Helvetica" as CFString, textSize, nil)
-    let traits = [kCTFontWeightTrait: 0.3] as CFDictionary
     let descriptor = CTFontDescriptorCreateWithAttributes(
-      [kCTFontTraitsAttribute: traits] as CFDictionary)
+      [kCTFontTraitsAttribute: [kCTFontWeightTrait: 0.3] as CFDictionary] as CFDictionary)
     return CTFontCreateCopyWithAttributes(base, textSize, nil, descriptor)
   }
 }
@@ -415,44 +326,41 @@ nonisolated public enum BrowserDesignMarkDrawing {
 nonisolated enum BrowserDesignCapture {
   static let padding: CGFloat = 8
   static let maxPNGBytes = 5 * 1024 * 1024
-
   static func image(fromPNG data: Data) throws(BrowserError) -> CGImage {
     guard let source = CGImageSourceCreateWithData(data as CFData, nil),
       let image = CGImageSourceCreateImageAtIndex(source, 0, nil)
     else { throw .snapshotFailed("The page's snapshot couldn't be read.") }
     return image
   }
-
   static func elementCrop(_ rect: CGRect, viewport: CGSize, imageSize: CGSize) throws(BrowserError)
     -> CGRect
   {
     let offScreen = BrowserError.snapshotFailed("The element isn't on screen.")
-    guard viewport.width > 0, viewport.height > 0, rect.width.isFinite, rect.height.isFinite
-    else { throw offScreen }
-    let left = max(0, rect.minX - padding)
-    let top = max(0, rect.minY - padding)
-    let right = min(viewport.width, rect.maxX + padding)
-    let bottom = min(viewport.height, rect.maxY + padding)
+    guard viewport.width > 0, viewport.height > 0, rect.width.isFinite, rect.height.isFinite else {
+      throw offScreen
+    }
+    let (left, top) = (max(0, rect.minX - padding), max(0, rect.minY - padding))
+    let (right, bottom) = (
+      min(viewport.width, rect.maxX + padding), min(viewport.height, rect.maxY + padding)
+    )
     guard right - left >= 2, bottom - top >= 2 else { throw offScreen }
-    let scaleX = imageSize.width / viewport.width
-    let scaleY = imageSize.height / viewport.height
-    let pixels = CGRect(
+    let (scaleX, scaleY) = (imageSize.width / viewport.width, imageSize.height / viewport.height)
+    let inside = CGRect(
       x: (left * scaleX).rounded(.down), y: (top * scaleY).rounded(.down),
-      width: ((right - left) * scaleX).rounded(.up), height: ((bottom - top) * scaleY).rounded(.up))
-    let inside = pixels.intersection(CGRect(origin: .zero, size: imageSize))
+      width: ((right - left) * scaleX).rounded(.up), height: ((bottom - top) * scaleY).rounded(.up)
+    ).intersection(CGRect(origin: .zero, size: imageSize))
     guard !inside.isNull, inside.width >= 1, inside.height >= 1 else { throw offScreen }
     return inside
   }
-
   static func elementPNG(snapshot: CGImage, hit: BrowserDesignHit) throws(BrowserError) -> Data {
-    let size = CGSize(width: snapshot.width, height: snapshot.height)
-    let crop = try elementCrop(hit.rect, viewport: hit.viewport, imageSize: size)
+    let crop = try elementCrop(
+      hit.rect, viewport: hit.viewport,
+      imageSize: CGSize(width: snapshot.width, height: snapshot.height))
     guard let cropped = snapshot.cropping(to: crop) else {
       throw .snapshotFailed("The element's screenshot couldn't be cut from the page's.")
     }
     return try pngData(cropped)
   }
-
   static func drawingPNG(
     snapshot: CGImage, marks: [BrowserDesignMark], viewport: BrowserDesignViewport
   ) throws(BrowserError) -> Data {
@@ -462,7 +370,6 @@ nonisolated enum BrowserDesignCapture {
     let context = try bitmap(width: snapshot.width, height: snapshot.height)
     let size = CGSize(width: snapshot.width, height: snapshot.height)
     context.draw(snapshot, in: CGRect(origin: .zero, size: size))
-    // Top-left origin, then the page's CSS pixels as the snapshot shows them.
     context.translateBy(x: 0, y: size.height)
     context.scaleBy(x: 1, y: -1)
     context.concatenate(viewport.transform(toWidth: size.width))
@@ -472,7 +379,6 @@ nonisolated enum BrowserDesignCapture {
     }
     return try pngData(image)
   }
-
   static func pngData(_ image: CGImage, limit: Int = maxPNGBytes) throws(BrowserError) -> Data {
     var current = image
     while true {
@@ -484,11 +390,9 @@ nonisolated enum BrowserDesignCapture {
       current = try halved(current)
     }
   }
-
   private static func encodePNG(_ image: CGImage) throws(BrowserError) -> Data {
     let data = NSMutableData()
-    guard
-      let destination = CGImageDestinationCreateWithData(data, "public.png" as CFString, 1, nil)
+    guard let destination = CGImageDestinationCreateWithData(data, "public.png" as CFString, 1, nil)
     else { throw .snapshotFailed("PNG encoding is unavailable.") }
     CGImageDestinationAddImage(destination, image, nil)
     guard CGImageDestinationFinalize(destination) else {
@@ -496,24 +400,20 @@ nonisolated enum BrowserDesignCapture {
     }
     return data as Data
   }
-
   private static func halved(_ image: CGImage) throws(BrowserError) -> CGImage {
-    let width = image.width / 2
-    let height = image.height / 2
-    let context = try bitmap(width: width, height: height)
+    let context = try bitmap(width: image.width / 2, height: image.height / 2)
     context.interpolationQuality = .high
-    context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+    context.draw(image, in: CGRect(x: 0, y: 0, width: image.width / 2, height: image.height / 2))
     guard let smaller = context.makeImage() else {
       throw .snapshotFailed("The screenshot couldn't be made smaller.")
     }
     return smaller
   }
-
   private static func bitmap(width: Int, height: Int) throws(BrowserError) -> CGContext {
     guard width > 0, height > 0, let space = CGColorSpace(name: CGColorSpace.sRGB),
       let context = CGContext(
-        data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
-        space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0, space: space,
+        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
     else { throw .snapshotFailed("The screenshot couldn't be drawn.") }
     return context
   }
@@ -521,11 +421,11 @@ nonisolated enum BrowserDesignCapture {
 
 nonisolated enum BrowserDesignPicker {
   static let fieldLimit = 1000
-
   static func script(at fraction: CGPoint) -> String? {
     guard fraction.x.isFinite, fraction.y.isFinite else { return nil }
-    let fractionX = min(max(Double(fraction.x), 0), 1)
-    let fractionY = min(max(Double(fraction.y), 0), 1)
+    let (fractionX, fractionY) = (
+      min(max(Double(fraction.x), 0), 1), min(max(Double(fraction.y), 0), 1)
+    )
     return """
       (() => { \(describe)\(keyOf)\(deepAt)\
       const width = window.innerWidth, height = window.innerHeight; \
@@ -537,28 +437,22 @@ nonisolated enum BrowserDesignPicker {
       viewport: { width, height }, key: keyOf(el) }); })()
       """
   }
-
   private static let describe =
-    "const describe = (el) => { "
-    + "const classes = typeof el.className === 'string' && el.className.trim() "
+    "const describe = (el) => { const classes = typeof el.className === 'string' && el.className.trim() "
     + "? '.' + el.className.trim().split(/\\s+/).slice(0, 4).join('.') : ''; "
     + "return { tag: el.tagName.toLowerCase(), id: el.id ? '#' + el.id : '', classes, "
     + "text: (el.innerText || el.textContent || '').trim().slice(0, 200), "
-    + "testId: el.getAttribute('data-testid') || '', "
-    + "ariaLabel: el.getAttribute('aria-label') || '', "
+    + "testId: el.getAttribute('data-testid') || '', ariaLabel: el.getAttribute('aria-label') || '', "
     + "role: el.getAttribute('role') || '' }; }; "
-
   private static let keyOf =
     "const keyOf = (el) => { const keys = window.omnigentElementKeys || "
     + "(window.omnigentElementKeys = new WeakMap()); let key = keys.get(el); "
     + "if (!key) { window.omnigentElementNext = (window.omnigentElementNext || 0) + 1; "
     + "key = 'e' + window.omnigentElementNext; keys.set(el, key); } return key; }; "
-
   private static let deepAt =
     "const at = (x, y) => { let el = document.elementFromPoint(x, y); "
     + "while (el && el.shadowRoot) { const inner = el.shadowRoot.elementFromPoint(x, y); "
     + "if (!inner || inner === el) break; el = inner; } return el; }; "
-
   static func hit(from answer: BrowserScriptValue) throws(BrowserError) -> BrowserDesignHit? {
     guard let json = answer.stringValue else {
       throw .scriptFailed(message: "The element picker gave no answer.")
@@ -577,35 +471,19 @@ nonisolated enum BrowserDesignPicker {
       rect: rect, viewport: viewport,
       key: String((fields["key"]?.stringValue ?? "").prefix(fieldLimit)))
   }
-
   private static func rect(_ value: BrowserScriptValue?) -> CGRect? {
-    guard case .object(let fields)? = value,
-      let origin = point(fields["x"], fields["y"]), let size = size(value)
+    guard case .object(let fields)? = value, let horizontal = finite(fields["x"]),
+      let vertical = finite(fields["y"]), let size = size(value)
     else { return nil }
-    return CGRect(origin: origin, size: size)
+    return CGRect(origin: CGPoint(x: horizontal, y: vertical), size: size)
   }
-
   private static func size(_ value: BrowserScriptValue?) -> CGSize? {
-    guard case .object(let fields)? = value,
-      let width = finite(fields["width"]), let height = finite(fields["height"]),
-      width >= 0, height >= 0
+    guard case .object(let fields)? = value, let width = finite(fields["width"]),
+      let height = finite(fields["height"]), width >= 0, height >= 0
     else { return nil }
     return CGSize(width: width, height: height)
   }
-
-  private static func point(_ first: BrowserScriptValue?, _ second: BrowserScriptValue?)
-    -> CGPoint?
-  {
-    guard let horizontal = finite(first), let vertical = finite(second) else { return nil }
-    return CGPoint(x: horizontal, y: vertical)
-  }
-
   private static func finite(_ value: BrowserScriptValue?) -> Double? {
-    guard let number = value?.numberValue, number.isFinite else { return nil }
-    return number
+    value?.numberValue.flatMap { $0.isFinite ? $0 : nil }
   }
-}
-
-nonisolated extension BrowserDesignHit {
-  func isSameElement(as other: Self) -> Bool { key == other.key && element == other.element }
 }

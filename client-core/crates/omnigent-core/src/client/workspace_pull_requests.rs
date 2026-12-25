@@ -1,10 +1,8 @@
-//! Pull request reads over the session's capability-filtered Connect endpoint.
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Map, Value, json};
 
-use super::requests::validate_identifier;
+use super::requests::{malformed_detail, rejected, validate_identifier};
 use super::{ClientCore, SessionError, lock};
 use crate::http::HttpTransport;
 
@@ -82,20 +80,17 @@ fn resource_request(resource: &str, segments: &[&str], query: &[(&str, String)])
 }
 
 pub(super) fn method_missing(method: &str) -> SessionError {
-    SessionError::Rejected {
-        status: 501,
-        message: format!("This session’s host does not offer {method} to this account."),
-    }
+    rejected(
+        501,
+        format!("This session’s host does not offer {method} to this account."),
+    )
 }
 
 impl<T: HttpTransport> ClientCore<T> {
-    /// Refresh the methods granted to this account on the session's host. An old host uses
-    /// the classic page. A transport failure leaves the previous decision in place.
+    /// Refresh the methods granted to this account on the session's host.
     ///
     /// # Errors
-    ///
     /// Returns the connection or host error if the advertised capabilities could not be read.
-    #[allow(clippy::future_not_send, reason = "WASM transports are !Send")]
     pub async fn pull_request_host_methods(
         &self,
         session: &str,
@@ -117,11 +112,8 @@ impl<T: HttpTransport> ClientCore<T> {
                     .get("capabilities")
                     .cloned()
                     .unwrap_or_else(|| json!([]));
-                serde_json::from_value::<BTreeSet<String>>(values).map_err(|error| {
-                    SessionError::MalformedResponse {
-                        detail: format!("GetCapabilities: {error}"),
-                    }
-                })?
+                serde_json::from_value::<BTreeSet<String>>(values)
+                    .map_err(|error| malformed_detail(format!("GetCapabilities: {error}")))?
             }
             Err(SessionError::HttpStatus { status: 404 | 501 }) => BTreeSet::new(),
             Err(error) => return Err(error),
@@ -143,7 +135,6 @@ impl<T: HttpTransport> ClientCore<T> {
         Ok(answer)
     }
 
-    #[allow(clippy::future_not_send, reason = "WASM transports are !Send")]
     pub(super) async fn served_pr_method(
         &self,
         session: &str,
@@ -175,7 +166,6 @@ impl<T: HttpTransport> ClientCore<T> {
         }
     }
 
-    #[allow(clippy::future_not_send, reason = "WASM transports are !Send")]
     pub(super) async fn read_host_pull_request_resource(
         &self,
         path: &str,
@@ -196,7 +186,6 @@ impl<T: HttpTransport> ClientCore<T> {
         .await
     }
 
-    #[allow(clippy::future_not_send, reason = "WASM transports are !Send")]
     pub(super) async fn read_served_pull_request(
         &self,
         session: &str,
@@ -214,9 +203,7 @@ impl<T: HttpTransport> ClientCore<T> {
         let payload = answer
             .get("payload")
             .filter(|value| value.is_object())
-            .ok_or_else(|| SessionError::MalformedResponse {
-                detail: format!("{method}: missing payload"),
-            })?;
+            .ok_or_else(|| malformed_detail(format!("{method}: missing payload")))?;
         if method == "ComparePullRequestRange"
             && ((!payload["patch"].is_string() && !payload["unavailable_reason"].is_string())
                 || payload
@@ -226,10 +213,9 @@ impl<T: HttpTransport> ClientCore<T> {
                     .get("pr_url")
                     .is_some_and(|url| url != &body["pr_url"]))
         {
-            return Err(SessionError::MalformedResponse {
-                detail: "The comparison didn't match the selected pull request and revision."
-                    .into(),
-            });
+            return Err(malformed_detail(
+                "The comparison didn't match the selected pull request and revision.",
+            ));
         }
         Ok(Some(payload.clone()))
     }

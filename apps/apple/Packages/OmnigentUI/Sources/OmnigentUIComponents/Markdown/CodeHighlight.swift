@@ -10,12 +10,7 @@ import OmnigentWorkspaceUI
   import UIKit
 #endif
 
-/// What a code block's header calls its language: "Python" for a ```` ```py title=x ```` fence.
 nonisolated enum CodeLanguageName {
-  /// The language's name as people write it, a name this table doesn't know as the fence wrote it,
-  /// and "Code" when the fence names none.
-  /// - Parameter language: The fence's info string.
-  /// - Returns: The header's label.
   static func label(for language: String?) -> String {
     guard let name = CodeHighlighting.fenceName(language) else { return "Code" }
     if let known = known[name] { return known }
@@ -35,45 +30,31 @@ nonisolated enum CodeLanguageName {
   ]
 }
 
-/// A colored class of code text in a markdown code block.
 nonisolated enum CodeToken: Hashable, Sendable {
-  /// A token from the shared ``SyntaxHighlighter``.
   case syntax(SyntaxToken)
-  /// A diff's added line.
-  case inserted
-  /// A diff's removed line.
-  case deleted
-  /// A diff's file header or hunk header.
-  case header
+  case inserted, deleted, header
 }
 
-/// One colored span of a code block, in UTF-16 offsets of its code.
 nonisolated struct CodeSpan: Hashable, Sendable {
   var token: CodeToken
   var range: Range<Int>
 }
 
-/// Syntax coloring for fenced code: the shared ``SyntaxHighlighter`` for the languages it knows
-/// (the web uses Shiki), and added, removed and header lines for diffs.
 nonisolated enum CodeHighlighting {
-  /// Whether `code` has at least `maxLines` line breaks.
   static func exceedsLineCap(_ code: String, maxLines: Int) -> Bool {
     let limit = max(1, maxLines)
     return code.utf8.lazy.filter { $0 == 10 }.prefix(limit).count == limit
   }
 
-  /// The language a fence's info string names, lowercased: its first word.
   static func fenceName(_ language: String?) -> String? {
     language?.split(whereSeparator: \.isWhitespace).first.map { $0.lowercased() }
   }
 
-  /// Whether `language` names something this highlighter colors.
   static func supports(_ language: String?) -> Bool {
     guard let name = fenceName(language) else { return false }
     return isDiff(name) || SyntaxLanguage(fenceName: name) != nil
   }
 
-  /// The colored spans of `code`, or none for a language it does not know.
   static func spans(_ code: String, language: String?) -> [CodeSpan] {
     guard let name = fenceName(language) else { return [] }
     if isDiff(name) { return diffSpans(code) }
@@ -93,15 +74,9 @@ nonisolated enum CodeHighlighting {
       let token: CodeToken? =
         if line.hasPrefix("+++") || line.hasPrefix("---") || line.hasPrefix("@@")
           || line.hasPrefix("diff ") || line.hasPrefix("index ")
-        {
-          .header
-        } else if line.hasPrefix("+") {
-          .inserted
-        } else if line.hasPrefix("-") {
+        { .header } else if line.hasPrefix("+") { .inserted } else if line.hasPrefix("-") {
           .deleted
-        } else {
-          nil
-        }
+        } else { nil }
       if let token, length > 0 {
         spans.append(CodeSpan(token: token, range: offset..<offset + length))
       }
@@ -110,16 +85,12 @@ nonisolated enum CodeHighlighting {
     return spans
   }
 
-  /// `code` with `spans` colored for `scheme`.
   @MainActor static func attributed(_ code: String, spans: [CodeSpan], scheme: InterfaceScheme)
     -> AttributedString
   {
     attributed(code, spans: spans) { color($0, scheme: scheme) }
   }
 
-  /// `code` with each span in the color `color` gives its token, built in one pass over the
-  /// code. Spans come in order without overlapping; one that overlaps or runs past the end, or
-  /// splits a character, is skipped.
   static func attributed(
     _ code: String, spans: [CodeSpan], color: (CodeToken) -> NativeColor
   ) -> AttributedString {
@@ -157,9 +128,6 @@ nonisolated enum CodeHighlighting {
   }
 }
 
-/// Highlighted code, cached by code, language and scheme so a transcript's code blocks color
-/// once however often they redraw. The spans usually come tokenized already
-/// (``MarkdownWarmup``), so a miss here only colors them.
 @MainActor
 final class CodeHighlightCache {
   static let shared = CodeHighlightCache(limit: 256)
@@ -171,12 +139,8 @@ final class CodeHighlightCache {
   }
 
   private var entries: BoundedCache<Key, AttributedString>
+  init(limit: Int) { entries = BoundedCache(limit: limit) }
 
-  init(limit: Int) {
-    entries = BoundedCache(limit: limit)
-  }
-
-  /// `code` colored for `scheme`, or `nil` when the language is not highlighted.
   func attributed(_ code: String, language: String?, scheme: InterfaceScheme) -> AttributedString? {
     guard CodeHighlighting.supports(language) else { return nil }
     let key = Key(code: code, language: language, dark: scheme == .dark)
@@ -212,7 +176,6 @@ extension MessageTextPalette {
 }
 
 #if os(macOS)
-  /// A selectable code document. Tool output can cap its height and scroll vertically.
   struct MacCodeBlock: NativeControlConfiguration {
     let code: String
     let language: String?
@@ -319,7 +282,9 @@ extension MessageTextPalette {
           CGFloat($0) * style.ramp.codeLineHeight + Theme.Spacing.extraLarge
         }
         if changed || maxHeight != limit {
-          fillsViewport = block.maxLines.map { CodeHighlighting.exceedsLineCap(block.code, maxLines: $0) } ?? false
+          fillsViewport =
+            block.maxLines.map { CodeHighlighting.exceedsLineCap(block.code, maxLines: $0) }
+            ?? false
         }
         if wraps != block.wraps || maxHeight != limit {
           measuredSize = nil
@@ -358,9 +323,8 @@ extension MessageTextPalette {
           cornerRadius: Theme.Radius.large, continuous: false)
       }
 
-      private func updateDocument(
-        _ block: MacCodeBlock, palette: MessageTextPalette, restyle: Bool
-      ) {
+      private func updateDocument(_ block: MacCodeBlock, palette: MessageTextPalette, restyle: Bool)
+      {
         let keepsPrefix = code.map { block.code.utf8.starts(with: $0.utf8) } ?? false
         let ranges = keepsPrefix ? textView.selectedRanges : [NSValue(range: NSRange())]
         palette.updateCodeStorage(
@@ -378,20 +342,17 @@ extension MessageTextPalette {
       private func documentSize(wrappingAt width: CGFloat?) -> CGSize {
         let lineWidth = width.map { max(1, $0 - 2 * Self.inset) } ?? .greatestFiniteMagnitude
         if measuredWidth == lineWidth, let measuredSize { return measuredSize }
-        container.containerSize = CGSize(width: lineWidth, height: CGFloat.greatestFiniteMagnitude)
+        container.containerSize = CGSize(width: lineWidth, height: .greatestFiniteMagnitude)
         engine.ensureLayout(for: container)
         let used = engine.usedRect(for: container)
-        let lineHeight = palette?.style.ramp.codeLineHeight ?? 0
-        let textHeight = max(lineHeight, used.maxY, engine.extraLineFragmentUsedRect.maxY)
+        let textHeight = max(
+          palette?.style.ramp.codeLineHeight ?? 0, used.maxY, engine.extraLineFragmentUsedRect.maxY)
         var textWidth = used.maxX
         if width == nil {
-          // For an unbounded container usedRect can include the entire line fragment beyond the glyphs.
           textWidth = 0
           unsafe engine.enumerateLineFragments(
             forGlyphRange: NSRange(location: 0, length: engine.numberOfGlyphs)
-          ) { _, occupied, _, _, _ in
-            textWidth = max(textWidth, occupied.maxX)
-          }
+          ) { _, occupied, _, _, _ in textWidth = max(textWidth, occupied.maxX) }
         }
         let size = CGSize(
           width: ceil(textWidth) + 2 * Self.inset, height: ceil(textHeight) + 2 * Self.inset)
@@ -411,7 +372,6 @@ extension MessageTextPalette {
       func height(for width: CGFloat) -> CGFloat {
         if fillsViewport, let maxHeight { return Self.headerHeight + 1 + maxHeight }
         let size = documentSize(wrappingAt: wraps ? width : nil)
-        // A width proposal may be temporary. Keep the visible width for selection and drawing.
         let visibleWidth = scroll.contentSize.width
         if wraps, scroll.frame.width > 0, abs(visibleWidth - width) > 0.5 {
           _ = documentSize(wrappingAt: visibleWidth)
@@ -441,7 +401,6 @@ extension MessageTextPalette {
     }
   }
 #else
-  /// A tool's code field keeps its selectable document when the result grows or wrapping changes.
   struct MobileBoundedCodeBlock: NativeControlConfiguration {
     let code: String
     let language: String?
@@ -606,8 +565,7 @@ extension MessageTextPalette {
             limit,
             ceil(
               text.sizeThatFits(
-                CGSize(
-                  width: max(1, documentWidth(for: width)), height: .greatestFiniteMagnitude)
+                CGSize(width: max(1, documentWidth(for: width)), height: .greatestFiniteMagnitude)
               ).height))
         let height = Self.headerHeight + 1 + body
         measurement = CGSize(width: width, height: height)
@@ -641,7 +599,6 @@ extension MessageTextPalette {
     }
   }
 
-  /// The same wrap control in a drawn header and in a horizontally scrolling code block.
   final class TouchCodeWrapButton: UIButton {
     private var setWrapped: (Bool) -> Void = { _ in }
 

@@ -4,49 +4,37 @@
   import OmnigentPlatform
   import UIKit
 
-  /// A settled CLI message in the collection. TextKit keeps its formatted text selectable.
-  final class TranscriptCollectionCLIMessage: UIView, TranscriptCollectionFlashRow,
+  final class TranscriptCollectionCLIMessage: TranscriptNativeCellView,
+    TranscriptCollectionFlashRow,
     TranscriptCollectionMessageActions, UITextViewDelegate, UIContextMenuInteractionDelegate
   {
     let style: TranscriptCollectionTextStyle
     let textView = MessageTextSelectionView(usingTextLayoutManager: true)
     let band = UIView()
-    let marker = UILabel()
-    var rowView: UIView { self }
+    let marker = NativeLabel("", lines: 1)
     private(set) var kind: TranscriptTableCellKind?
     private(set) var shown: TranscriptTableShown?
     private(set) var actionRow: Row?
     private var document: CLITextDocument?
     var selectionDocument: NSAttributedString? { document?.text.text }
     private var styleSerial = -1
-    private var height: CGFloat = 0
     var flashView: UIView?
     var flashingRowID: String?
     var flashFading: Task<Void, Never>?
     var flashFrame: CGRect { band.frame }
-
     init(style: TranscriptCollectionTextStyle) {
       self.style = style
       super.init(frame: .zero)
-      accessibilityContainerType = .semanticGroup
-      band.isUserInteractionEnabled = false
-      marker.isAccessibilityElement = false
-      textView.isEditable = false
-      textView.isSelectable = true
-      textView.isScrollEnabled = false
-      textView.backgroundColor = .clear
-      textView.textContainer.lineFragmentPadding = 0
-      textView.linkTextAttributes = [:]
-      textView.delegate = self
+      configureSemanticGroup()
+      band.setInteractionEnabled(false)
+      marker.configureAccessibility(isElement: false)
+      textView.configureForTranscript(delegate: self)
       addSubview(band)
       addSubview(marker)
       addSubview(textView)
       addInteraction(UIContextMenuInteraction(delegate: self))
     }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
-
+    required init?(coder: NSCoder) { nil }
     func show(_ row: TranscriptTableRow, version: Int, width: CGFloat) {
       let next = TranscriptTableShown(id: row.id, version: version, width: width)
       guard next != shown || style.serial != styleSerial else { return }
@@ -65,16 +53,14 @@
         }
         document = nextDocument
       }
-      shown = next
-      styleSerial = style.serial
-      kind = .cliText(row.kind)
-      actionRow = message
-      accessibilityIdentifier = "message-\(row.id)"
-      textView.accessibilityIdentifier = "message-text-\(row.id)"
+      (shown, styleSerial, kind, actionRow) = (next, style.serial, .cliText(row.kind), message)
+      identify("message-\(row.id)")
+      textView.identify("message-text-\(row.id)")
       let prompt = block.kind == .prompt
-      accessibilityLabel =
+      setAccessibilityLabelOptional(
         prompt
-        ? (block.decoration.showsAvatar ? "\(message.author ?? "Someone") said" : "You said") : nil
+          ? (block.decoration.showsAvatar ? "\(message.author ?? "Someone") said" : "You said")
+          : nil)
       textView.accessibilityCustomActions = messageAccessibilityActions()
       let top = layout.verticalPadding
       let textX = cli.rtl ? width - column.leading - column.width : column.leading
@@ -85,30 +71,25 @@
       let symbol = prompt ? "\u{203A}" : CLIBullet.glyph
       let color = prompt ? cli.text.palette.prompt : cli.text.palette.bullet
       marker.attributedText = CLITextBuilder.glyphs(symbol, lines: 1, color: color, style: cli.text)
-      marker.textAlignment = cli.rtl ? .right : .left
+      marker.align(cli.rtl ? .right : .left)
       marker.frame = CGRect(
         x: cli.rtl ? textView.frame.maxX : textX - markerWidth,
         y: top, width: markerWidth, height: cli.text.metrics.lineHeight)
       band.backgroundColor = prompt ? cli.text.palette.band.platformColor : .clear
       band.frame = CGRect(x: 0, y: 0, width: width, height: nextDocument.height + 2 * top)
-      height = layout.height
+      idealHeight = layout.height
       if flashingRowID != nil { flashView?.frame = flashFrame }
       showFlash(style.environment.values?.transcriptFocus?.flashedRowID)
       if let flashView { insertSubview(flashView, aboveSubview: band) }
     }
-
-    func idealHeight(at width: CGFloat) -> CGFloat { height }
-
     func endMessageSelection() {
       textView.selectedRange = NSRange(location: 0, length: 0)
       if textView.isFirstResponder { textView.resignFirstResponder() }
     }
-
-    func didLeaveScreen() {
-      endFlash()
+    override func didLeaveScreen() {
+      super.didLeaveScreen()
       endMessageSelection()
     }
-
     func contextMenuInteraction(
       _ interaction: UIContextMenuInteraction,
       configurationForMenuAtLocation location: CGPoint
@@ -118,7 +99,6 @@
         UIMenu(children: self?.messageMenu() ?? [])
       }
     }
-
     func textView(
       _ textView: UITextView, primaryActionFor textItem: UITextItem,
       defaultAction: UIAction
@@ -126,7 +106,6 @@
       guard case .link(let url) = textItem.content else { return defaultAction }
       return UIAction { [weak self] _ in self?.openLink(url) }
     }
-
     func textView(
       _ textView: UITextView, editMenuForTextIn range: NSRange,
       suggestedActions: [UIMenuElement]
@@ -142,19 +121,15 @@
     }
   }
 
-  // MARK: - TranscriptCollectionCLIStyle
-
   struct TranscriptCollectionCLIStyle: Equatable {
     struct Version: Hashable {
       let id: String
       let version: Int
     }
-
     let text: CLITextStyle
     let rendering: OutputRendering
     let showsVoiceOverActions: Bool
     let rtl: Bool
-
     init?(_ values: NativeViewContext, bodyScale: CGFloat) {
       let appearance = values.transcriptAppearance
       guard appearance.isCLI else { return nil }
@@ -185,12 +160,10 @@
     }
   }
 
-  /// The same CLI document and insets size an offscreen row and place its visible text.
   struct TranscriptCollectionCLIMessageLayout {
     let column: TranscriptTableCLIColumn
     let document: CLITextDocument
     let verticalPadding: CGFloat
-
     var height: CGFloat { ceil(document.height + 2 * verticalPadding + CLIMetrics.blockGap) }
   }
 
@@ -210,7 +183,6 @@
   }
 
   extension TranscriptCollectionCLIStyle {
-    /// Historical prose with no extra controls or independently scrolling blocks.
     func message(_ row: Row, decoration: MessageDecoration) -> TranscriptTableCLIText? {
       guard !decoration.showsActions,
         let block = TranscriptTableCLIText.settledMessage(
@@ -237,32 +209,25 @@
     }
   }
 
-  // MARK: - TranscriptCollectionCLIFooter
-
-  final class TranscriptCollectionCLIFooter: UIView, TranscriptCollectionFlashRow {
+  final class TranscriptCollectionCLIFooter: TranscriptNativeCellView, TranscriptCollectionFlashRow
+  {
     let style: TranscriptCollectionTextStyle
-    private let label = UILabel()
+    private let label = NativeLabel()
     private var styleSerial = -1
     private(set) var shown: TranscriptTableShown?
     var kind: TranscriptTableCellKind? { .native(.cliFooter) }
-    var rowView: UIView { self }
     var flashView: UIView?
     var flashingRowID: String?
     var flashFading: Task<Void, Never>?
     var flashFrame: CGRect {
       CGRect(x: 0, y: 0, width: shown?.width ?? 0, height: label.frame.height)
     }
-
     init(style: TranscriptCollectionTextStyle) {
       self.style = style
       super.init(frame: .zero)
-      label.numberOfLines = 0
       addSubview(label)
     }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
-
+    required init?(coder: NSCoder) { nil }
     func show(_ row: TranscriptTableRow, version: Int, width: CGFloat) {
       guard case .block(let entry) = row.content, case .footer(_, let text) = entry.block,
         let cli = style.cli
@@ -271,10 +236,9 @@
       guard next != shown || style.serial != styleSerial else { return }
       if next.id != shown?.id || next.version != shown?.version || style.serial != styleSerial {
         label.attributedText = CLITextBuilder.build(.footer(text), style: cli.text).text
-        label.textAlignment = cli.rtl ? .right : .left
+        label.align(cli.rtl ? .right : .left)
       }
-      styleSerial = style.serial
-      shown = next
+      (styleSerial, shown) = (style.serial, next)
       let column = TranscriptTableCLIColumn(
         rowWidth: width, points: cli.text.points, layoutWidth: style.layoutWidth,
         maxWidth: style.maxWidth, scale: cli.text.scale, hasHinge: style.hasHinge)
@@ -282,11 +246,9 @@
       label.frame = CGRect(
         x: cli.rtl ? width - column.leading - column.width : column.leading, y: 0,
         width: column.width, height: ceil(size.height))
+      idealHeight = label.frame.height + CLIMetrics.blockGap
       if flashingRowID != nil { flashView?.frame = flashFrame }
       showFlash(style.environment.values?.transcriptFocus?.flashedRowID)
     }
-
-    func idealHeight(at width: CGFloat) -> CGFloat { label.frame.height + CLIMetrics.blockGap }
-    func didLeaveScreen() { endFlash() }
   }
 #endif

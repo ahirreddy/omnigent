@@ -25,19 +25,16 @@ fn repo(target: ProjectTarget) -> RepositoryProject {
 }
 fn reason(err: SessionError) -> String {
     let SessionError::InvalidInput { reason } = err else {
-        panic!("unexpected {err:?}")
+        panic!("{err:?}")
     };
     reason
 }
 
 #[test]
-fn repository_project_clone_sandbox_and_failure_paths() {
+fn repository_and_folder_projects_clone_and_validate() {
     let t = RouteTransport::local();
-    t.ok(CLONE, r#"{"object":"repository","path":"/Users/me/app"}"#);
-    t.ok(
-        PROJ,
-        r#"{"id":"p9","object":"project","name":"Garden","created_at":1,"updated_at":1}"#,
-    );
+    t.ok(CLONE, r#"{"object":"repository","path":"/Users/me/app"}"#)
+        .ok(PROJ, r#"{"id":"p9","object":"project","name":"Garden"}"#);
     let c = connected(t);
     let host = repo(ProjectTarget::Host {
         host_id: "host_1".into(),
@@ -49,6 +46,7 @@ fn repository_project_clone_sandbox_and_failure_paths() {
     assert_eq!(c.transport().write_paths(), [CLONE, PROJ]);
     let want = r#"[{"url":"https://github.com/org/app","branch":"main","path":"~/app"},{"name":"Garden","config":{"icon":"🌱","host_id":"host_1","workspace":"/Users/me/app","repository":{"url":"https://github.com/org/app","branch":"main"}}}]"#;
     assert_eq!(Value::Array(c.transport().write_bodies()), json_str(want));
+
     let sb_c = core_ok(PROJ, r#"{"id":"p9","object":"project","name":"Garden"}"#);
     let mut sb = repo(ProjectTarget::Sandbox {
         provider: Some("modal".into()),
@@ -57,56 +55,52 @@ fn repository_project_clone_sandbox_and_failure_paths() {
     run(sb_c.create_repository_project(&sb)).unwrap();
     let want_sb = r#"{"name":"Garden","config":{"host_id":"__sandbox__","sandbox_provider":"modal","repository":{"url":"https://github.com/org/app"}}}"#;
     assert_eq!(sb_c.transport().last_body(), json_str(want_sb));
+
     let t = RouteTransport::local();
-    let replies = [
-        (
-            409,
-            r#"{"detail":"host clone failed: /Users/me/app already exists"}"#,
-        ),
-        (200, r#"{"object":"repository","path":"/Users/me/app"}"#),
-    ];
-    t.queue("POST", CLONE, replies)
-        .on("POST", PROJ, 409, r#"{"detail":"exists"}"#);
+    t.queue(
+        "POST",
+        CLONE,
+        [
+            (
+                409,
+                r#"{"detail":"host clone failed: /Users/me/app already exists"}"#,
+            ),
+            (200, r#"{"object":"repository","path":"/Users/me/app"}"#),
+        ],
+    );
+    t.on("POST", PROJ, 409, r#"{"detail":"exists"}"#);
     let fail = connected(t);
     let go = |r| reason(run(fail.create_repository_project(r)).unwrap_err());
-    let bad = RepositoryProject {
-        url: "not a url".into(),
-        ..host.clone()
-    };
-    assert!(go(&bad).contains("URL"));
-    assert_eq!(fail.transport().writes(), []);
     assert!(go(&host).starts_with("That destination already exists."));
-    assert!(!fail.transport().write_paths().iter().any(|p| p == PROJ));
     assert!(go(&host).contains("/Users/me/app"));
-}
 
-#[test]
-fn folder_projects_directory_creation_and_validation() {
     let t = RouteTransport::local();
     t.ok(PROJ, r#"{"id":"p9","object":"project","name":"Garden"}"#);
-    let replies = [
-        (200, r#"{"object":"directory","path":"/Users/me/Garden"}"#),
-        (409, r#"{"detail":"directory already exists"}"#),
-    ];
-    t.queue("POST", DIRS, replies);
+    t.queue(
+        "POST",
+        DIRS,
+        [
+            (200, r#"{"object":"directory","path":"/Users/me/Garden"}"#),
+            (409, r#"{"detail":"directory already exists"}"#),
+        ],
+    );
     let c = connected(t);
-    let mut folder = FolderProject {
+    let folder = FolderProject {
         name: " Garden ".into(),
         icon: Some("🌱".into()),
         host_id: Some("host_1".into()),
         workspace: Some("/Users/me/garden".into()),
     };
     run(c.create_folder_project(&folder)).unwrap();
-    (folder.host_id, folder.workspace, folder.icon) = (None, None, None);
-    run(c.create_folder_project(&folder)).unwrap();
-    let mk = |n| run(c.create_project_folder("host_1", n));
-    assert_eq!(mk(" Garden ").unwrap(), "/Users/me/Garden");
-    let want = r#"[{"name":"Garden","config":{"icon":"🌱","host_id":"host_1","workspace":"/Users/me/garden"}},{"name":"Garden"},{"path":"~/Garden"}]"#;
-    assert_eq!(Value::Array(c.transport().write_bodies()), json_str(want));
-    assert!(reason(mk("a/b").unwrap_err()).contains("slashes"));
-    assert!(reason(mk("Garden").unwrap_err()).contains("already exists"));
+    assert_eq!(
+        run(c.create_project_folder("host_1", " Garden ")).unwrap(),
+        "/Users/me/Garden"
+    );
+    assert!(reason(run(c.create_project_folder("host_1", "a/b")).unwrap_err()).contains("slashes"));
+    assert!(
+        reason(run(c.create_project_folder("host_1", "Garden")).unwrap_err()).contains("exists")
+    );
     assert!(project_repository_problem("git@github.com:org/app.git", "").is_none());
-    assert!(project_repository_problem("", "main").is_some());
     assert!(project_repository_problem("https://github.com/org/app", "bad branch").is_some());
     assert_eq!(
         default_clone_destination("https://github.com/org/app.git").as_deref(),

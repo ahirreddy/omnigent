@@ -5,7 +5,6 @@ import OmnigentPlatform
 import OmnigentStores
 import OmnigentUIComponents
 
-// MARK: - Agent Tree
 enum AgentTreeAdapter {
   static let refreshInterval: Duration = .seconds(15)
   static func state(_ tools: SessionToolsStore, costs: [String: String] = [:]) -> AgentTreeState {
@@ -23,9 +22,8 @@ enum AgentTreeAdapter {
     }
   }
   static func childSignature(_ store: ConversationStore) -> [String] {
-    store.sections.filter { $0.id.hasPrefix("child-") }.map { section in
-      let state = section.details.first { $0.id == "state" }?.text ?? ""
-      return "\(section.id):\(state)"
+    store.sections.filter { $0.id.hasPrefix("child-") }.map {
+      "\($0.id):\($0.detail("state") ?? "")"
     }
   }
 }
@@ -72,7 +70,6 @@ struct AgentCostReading {
   }
 }
 
-// MARK: - Answer Session Directory
 extension AnswerSessionDirectory {
   init(list: SessionListStore, current: String) {
     let eligible: @MainActor @Sendable (OmnigentCoreFFI.SessionSummary) -> AnswerSession? = { row in
@@ -82,19 +79,13 @@ extension AnswerSessionDirectory {
       return AnswerSession(id: row.id, title: row.title)
     }
     self.init(
-      loaded: {
-        list.sessionsByID.values.sorted {
-          $0.updatedAt == $1.updatedAt ? $0.id < $1.id : $0.updatedAt > $1.updatedAt
-        }.compactMap(eligible)
-      },
+      loaded: { list.sessionsByID.values.sortedNewestFirst.compactMap(eligible) },
       search: { query in
         (try? await list.searchTitles(query, after: nil, limit: 50))?.sessions.compactMap(eligible)
           ?? []
       })
   }
 }
-
-// MARK: - Fork
 struct ForkContext: Equatable {
   let source: OmnigentCoreFFI.SessionSummary
   let upToResponseID: String?
@@ -137,17 +128,15 @@ enum ForkAdapter {
     return options
   }
   static func request(context: ForkContext, plan: ForkPlan, choices: ForkChoices) -> ForkRequest {
-    let branch = choices.branch.trimmingCharacters(in: .whitespaces)
     let forkStart: ForkStart? =
       if choices.start, !choices.isSandbox, let hostID = choices.hostID ?? plan.hostId {
         ForkStart(
-          hostId: hostID, workspace: choices.directory, branch: branch.isEmpty ? nil : branch)
+          hostId: hostID, workspace: choices.directory, branch: choices.branch.trimmedNonEmpty)
       } else { nil }
-    let title = choices.title.trimmingCharacters(in: .whitespaces)
     return ForkRequest(
       sourceId: context.source.id, upToResponseId: context.upToResponseID,
       agentId: choices.agentID == plan.agentId ? nil : choices.agentID,
-      title: title.isEmpty ? nil : title, start: forkStart,
+      title: choices.title.trimmedNonEmpty, start: forkStart,
       sandbox: choices.isSandbox
         ? ForkSandbox(provider: choices.sandboxProvider, workspaces: nil) : nil,
       model: choices.model, reasoningEffort: choices.effort, approvalMode: choices.approvalMode,
@@ -158,7 +147,6 @@ enum ForkAdapter {
   }
 }
 
-// MARK: - Share
 @MainActor
 enum ShareAdapter {
   static let restricted = "Restricted"
@@ -256,7 +244,6 @@ enum ShareAdapter {
   }
 }
 
-// MARK: - Execution Logs, Browser Target & Terminal
 enum ExecutionLogsAdapter {
   static func sessions(_ store: ConversationStore) -> [ExecutionLogSource.Session] {
     let children = store.sections.filter { $0.id.hasPrefix("child-") }.map {

@@ -1,9 +1,4 @@
-//! Projection of persisted items into rows: the single presentation used for history pages and
-//! for live commits (`response.output_item.done`, `session.input.consumed`).
-//!
-//! Ported from `NativeLab`'s `ConversationItemPresentation` and `ConversationContentPresentation`.
-//! Every visible string goes through the protocol crate's safe display, so credentials, private
-//! reasoning and embedded bytes never reach a row.
+//! Projection of persisted items into rows: the single presentation used for history pages and for live commits (`response.output_item.done`, `session.input.consumed`).
 
 use std::borrow::Cow;
 use std::collections::BTreeSet;
@@ -29,38 +24,27 @@ use super::reasoning_preview::reasoning_preview;
 use super::state::{
     Activity, ActivityKind, Attachment, AttachmentKind, DetailSection, Row, RowRole,
 };
+use crate::macros::pub_enums;
 
-/// Bound of an error message detail.
 const MESSAGE_DETAIL_CHARS: usize = 16_000;
-/// Bound of an attachment reference.
 const REFERENCE_CHARS: usize = 2_000;
 
-/// A persisted item that cannot be shown without inventing meaning.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum ProjectionError {
-    /// A message whose role this client does not know.
-    #[error("message `{item_id}` has unknown role `{role}`")]
-    UnknownRole {
-        /// The item.
-        item_id: String,
-        /// The role as sent.
-        role: String,
-    },
-    /// A session whose status this client does not know.
-    #[error("session `{session_id}` has unknown status `{status}`")]
-    UnknownStatus {
-        /// The session.
-        session_id: String,
-        /// The status as sent.
-        status: String,
-    },
+pub_enums! {
+    /// A persisted item that cannot be shown without inventing meaning.
+    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+    pub enum ProjectionError {
+        #[error("message `{item_id}` has unknown role `{role}`")] UnknownRole {
+            item_id: String => "The item.",
+            role: String => "The role as sent.",
+        } => "A message whose role this client does not know.",
+        #[error("session `{session_id}` has unknown status `{status}`")] UnknownStatus {
+            session_id: String => "The session.",
+            status: String => "The status as sent.",
+        } => "A session whose status this client does not know.",
+    }
 }
 
 /// The reply an interrupt marker refers to: the last message row, when it is the agent's.
-///
-/// An interrupt marker ([`ConversationItem::is_interrupt_marker`]) is hidden context, so the
-/// interrupt shows as [`Row::interrupted`] on the reply it cut off, as the web client's
-/// "Interrupted" indicator does. A turn interrupted before any reply text has nothing to mark.
 #[must_use]
 pub fn interrupted_reply(rows: &[Row]) -> Option<usize> {
     let at = rows
@@ -69,11 +53,8 @@ pub fn interrupted_reply(rows: &[Row]) -> Option<usize> {
     (rows.get(at)?.role == RowRole::Assistant).then_some(at)
 }
 
-/// Claude Code's tool that ends a sub-agent's turn by handing its final report to the caller.
 const SUBAGENT_HANDBACK_TOOL: &str = "SubagentHandback";
 
-/// The report a Claude sub-agent handed back, which is its answer. `None` for any other call, and
-/// for a handback whose arguments carry no report text (it stays an ordinary tool row).
 fn handback_report(call: &FunctionCallData) -> Option<String> {
     if call.name != SUBAGENT_HANDBACK_TOOL {
         return None;
@@ -84,8 +65,7 @@ fn handback_report(call: &FunctionCallData) -> Option<String> {
     (!report.trim().is_empty()).then(|| report.to_owned())
 }
 
-/// Drops the results of sub-agent handbacks shown as answers: such a result only confirms that the
-/// report was delivered. Returns whether any row went.
+/// Drops the results of sub-agent handbacks shown as answers: such a result only confirms that the report was delivered.
 pub fn drop_handback_results(rows: &mut Vec<Row>) -> bool {
     let handbacks = handback_calls(rows.iter());
     if handbacks.is_empty() {
@@ -102,7 +82,6 @@ pub(super) fn handback_calls<'a>(rows: impl Iterator<Item = &'a Row>) -> BTreeSe
         .collect()
 }
 
-/// Whether `row` is a tool result (or its live output) for one of `calls`.
 pub(super) fn is_result_of(row: &Row, calls: &BTreeSet<String>) -> bool {
     row.activity_kind() == Some(ActivityKind::ToolResult)
         && row
@@ -112,9 +91,7 @@ pub(super) fn is_result_of(row: &Row, calls: &BTreeSet<String>) -> bool {
 }
 
 /// The row for one persisted item, or `None` for hidden context.
-///
 /// # Errors
-///
 /// A message with an unknown role.
 pub fn project_item(item: &ConversationItem) -> Result<Option<Row>, ProjectionError> {
     let projector = Projector { item };
@@ -142,7 +119,6 @@ pub fn project_item(item: &ConversationItem) -> Result<Option<Row>, ProjectionEr
     }))
 }
 
-/// Builds detail sections, dropping empty texts and bounding the rest.
 fn sections(values: &[(&str, &str, &str, bool)]) -> Vec<DetailSection> {
     values
         .iter()
@@ -215,14 +191,10 @@ impl Projector<'_> {
         row
     }
 
-    /// A user message the person sent (`created_by` or `user_authored`), not harness context.
     const fn is_person_input(&self, message: &MessageData) -> bool {
         !message.is_meta && (self.item.created_by.is_some() || message.user_authored)
     }
 
-    /// Whether a user message is context that never shows, as the web's `itemToBlock` hides
-    /// it: `is_meta`, an interrupt marker (shown on the reply it cut off) and, unless the person
-    /// sent it, a legacy continuation summary.
     fn is_hidden_user_context(&self, message: &MessageData) -> bool {
         message.is_meta
             || message.is_interrupt_marker()
@@ -285,9 +257,6 @@ impl Projector<'_> {
         Ok(Some(row))
     }
 
-    /// The row of a `[System: …]` notice: a muted marker. A sub-agent's wake and a resumed
-    /// turn's prompt are control traffic the web never shows, and an interrupt shows on the
-    /// reply it cut off.
     fn system_notice(&self, notice: &SystemMessage) -> Option<Row> {
         if matches!(
             notice.kind,
@@ -308,8 +277,6 @@ impl Projector<'_> {
         ))
     }
 
-    /// A message row: `text` (the message's visible text when `None`), its attachments and the
-    /// content this client does not know.
     fn message_row(&self, message: &MessageData, role: RowRole, text: Option<&str>) -> Row {
         let text = text.map_or_else(|| content::visible_text(&message.content), str::to_owned);
         let mut row = self.row(role, text);
@@ -400,8 +367,6 @@ impl Projector<'_> {
         )
     }
 
-    /// A settled thought. Its summary is the first prose line its header previews; its whole
-    /// text is the `summary` detail.
     fn reasoning(&self, reasoning: &ReasoningData) -> Row {
         let summary = reasoning.public_summary();
         let has_text = !summary.trim().is_empty();
@@ -555,8 +520,6 @@ impl Projector<'_> {
         )
     }
 
-    /// A resource receipt. Sub-agent and task markers show as markers; the journal's other
-    /// receipts (checkpoints) never show, as on the web.
     fn resource(&self, resource: &ResourceEventData) -> Option<Row> {
         if let Some(marker) = markers::marker(resource) {
             return Some(self.activity(
@@ -677,7 +640,6 @@ impl Projector<'_> {
     }
 }
 
-/// Adds the same attachment references and unknown-part details to committed and failed messages.
 pub(super) fn apply_message_parts(row: &mut Row, parts: &[ContentPart], status: Option<&str>) {
     let mut attachments = Vec::new();
     let mut details = Vec::new();

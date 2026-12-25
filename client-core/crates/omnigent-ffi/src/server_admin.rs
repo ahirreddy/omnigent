@@ -31,7 +31,9 @@ use serde_json::Value;
 use crate::client::ClientCore;
 use crate::creation::{CreationReceipt, CreationSelection, RunnerLaunch};
 use crate::errors::CoreError;
-use crate::macros::{bidi_struct_from, export_fns, ffi_records, session_methods, struct_from};
+use crate::macros::{
+    bidi_struct_from, export_fns, ffi_enums, ffi_records, session_methods, struct_from,
+};
 use crate::sessions::{ProjectSummary, SessionSummary};
 
 ffi_records! {
@@ -96,33 +98,20 @@ ffi_records! {
     pub struct ExtensionProjectRow { id: Option<String>, name: String, icon: Option<String> }
 }
 
-/// Transport mode of an MCP server in the custom-agent form.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
-#[allow(missing_docs, reason = "variants name MCP server transport modes")]
-pub enum McpTransport {
-    Stdio,
-    Http,
-}
-
-/// Inbound message sent by an extension page.
-#[derive(Debug, Clone, PartialEq, uniffi::Enum)]
-#[allow(missing_docs, reason = "variants mirror extension bridge messages")]
-pub enum ExtensionInbound {
-    Ready,
-    Incompatible {
-        sdk_api_version: f64,
-    },
-    Failed {
-        message: String,
-    },
-    Request {
-        request_id: String,
-        method: String,
-        params_json: Option<String>,
-    },
-    Cancel {
-        request_id: String,
-    },
+ffi_enums! {
+    /// Transport mode of an MCP server in the custom-agent form.
+    [Clone, Copy, PartialEq, Eq, Hash]
+    pub enum McpTransport { Stdio, Http }
+    /// Inbound message sent by an extension page.
+    [Clone, PartialEq]
+    pub enum ExtensionInbound {
+        Ready, Incompatible { sdk_api_version: f64 }, Failed { message: String },
+        Request { request_id: String, method: String, params_json: Option<String> },
+        Cancel { request_id: String },
+    }
+    /// A gadget directory scope the viewer may browse.
+    []
+    pub enum GadgetDirectory { Owned, Shared, Pinned, Session { id: String } }
 }
 
 /// Error reported back to an extension host call.
@@ -134,16 +123,6 @@ pub enum ExtensionInbound {
 pub enum ExtensionHostFault {
     #[error("{code}: {message}")]
     Failed { code: String, message: String },
-}
-
-/// A gadget directory scope the viewer may browse.
-#[derive(Debug, uniffi::Enum)]
-#[allow(missing_docs, reason = "variants mirror gadget directory scopes")]
-pub enum GadgetDirectory {
-    Owned,
-    Shared,
-    Pinned,
-    Session { id: String },
 }
 
 struct_from!(core::ServerSettingsInfo => ServerSettingsInfo {
@@ -276,69 +255,39 @@ extension_param_fns! {
 
 export_fns! {
     /// Lists local session import sources in menu order.
-    fn import_sources() -> Vec<ImportSourceRecord> => core::IMPORT_SOURCES
-        .iter()
-        .map(|source| ImportSourceRecord { id: source.id.to_owned(), title: source.title.to_owned() })
-        .collect();
+    fn import_sources() -> Vec<ImportSourceRecord>
+        => core::IMPORT_SOURCES.iter().map(|s| ImportSourceRecord { id: s.id.to_owned(), title: s.title.to_owned() }).collect();
     /// Returns the maximum recent sessions read by one import.
     const fn max_import_limit() -> u32 => core::MAX_IMPORT_LIMIT;
     /// Returns the shortest password accepted by the server.
     fn min_password_length() -> u32 => u32::try_from(core::MIN_PASSWORD_CHARS).unwrap_or(u32::MAX);
     /// Lists harnesses selectable for custom agents in menu order.
-    fn agent_harness_choices() -> Vec<AgentHarnessChoice> => agents_core::AGENT_HARNESSES
-        .iter()
-        .map(|(id, label)| AgentHarnessChoice { id: (*id).to_owned(), label: (*label).to_owned() })
-        .collect();
+    fn agent_harness_choices() -> Vec<AgentHarnessChoice>
+        => agents_core::AGENT_HARNESSES.iter().map(|(id, label)| AgentHarnessChoice { id: (*id).to_owned(), label: (*label).to_owned() }).collect();
     /// Returns why `draft` cannot be saved, if invalid.
-    fn agent_draft_problem(draft: AgentDraft) -> Option<String>
-        => agents_core::AgentDraft::from(draft).problem();
+    fn agent_draft_problem(draft: AgentDraft) -> Option<String> => agents_core::AgentDraft::from(draft).problem();
     /// Parses an inbound message from an extension page.
-    fn extension_inbound(text: String, identity: ExtensionIdentity) -> Option<ExtensionInbound> => {
-        Some(match ext_core::parse_inbound(&text, &identity)? {
-            ext_core::ExtensionInbound::Ready => ExtensionInbound::Ready,
-            ext_core::ExtensionInbound::Incompatible { sdk_api_version } => {
-                ExtensionInbound::Incompatible { sdk_api_version }
-            }
-            ext_core::ExtensionInbound::Failed { message } => ExtensionInbound::Failed { message },
-            ext_core::ExtensionInbound::Request { request_id, method, params } => {
-                ExtensionInbound::Request {
-                    request_id,
-                    method,
-                    params_json: params.map(|params| params.to_string()),
-                }
-            }
-            ext_core::ExtensionInbound::Cancel { request_id } => {
-                ExtensionInbound::Cancel { request_id }
-            }
-        })
-    };
+    fn extension_inbound(text: String, identity: ExtensionIdentity) -> Option<ExtensionInbound> => Some(match ext_core::parse_inbound(&text, &identity)? {
+        ext_core::ExtensionInbound::Ready => ExtensionInbound::Ready,
+        ext_core::ExtensionInbound::Incompatible { sdk_api_version } => ExtensionInbound::Incompatible { sdk_api_version },
+        ext_core::ExtensionInbound::Failed { message } => ExtensionInbound::Failed { message },
+        ext_core::ExtensionInbound::Request { request_id, method, params } => ExtensionInbound::Request {
+            request_id, method, params_json: params.map(|p| p.to_string()),
+        },
+        ext_core::ExtensionInbound::Cancel { request_id } => ExtensionInbound::Cancel { request_id },
+    });
     /// Serializes an extension response message from `result_json`.
-    fn extension_response_message(
-        identity: ExtensionIdentity,
-        request_id: String,
-        method: String,
-        result_json: String,
-    ) -> String => serde_json::from_str::<Value>(&result_json).map_or_else(
-        |_| ext_core::error_response_message(&identity, &request_id, "HostError", "Host call failed"),
-        |result| ext_core::response_message(&identity, &request_id, &method, &result),
-    );
+    fn extension_response_message(identity: ExtensionIdentity, request_id: String, method: String, result_json: String) -> String
+        => serde_json::from_str::<Value>(&result_json).map_or_else(
+            |_| ext_core::error_response_message(&identity, &request_id, "HostError", "Host call failed"),
+            |result| ext_core::response_message(&identity, &request_id, &method, &result),
+        );
     /// Serializes an event message for extension subscribers.
-    fn extension_event_message(
-        identity: ExtensionIdentity,
-        event: String,
-        value_json: String,
-    ) -> Option<String> => {
-        let value: Value = serde_json::from_str(&value_json).ok()?;
-        ext_core::event_message(&identity, &event, &value)
-    };
+    fn extension_event_message(identity: ExtensionIdentity, event: String, value_json: String) -> Option<String>
+        => ext_core::event_message(&identity, &event, &serde_json::from_str::<Value>(&value_json).ok()?);
     /// Resolves the owned page route for `navigation.openPage`.
-    fn extension_page_route(
-        params_json: Option<String>,
-        pages: Vec<ExtensionPage>,
-    ) -> Result<String, ExtensionHostFault> => Ok(ext_core::page_route_param(
-        parsed_params(params_json.as_deref()).as_ref(),
-        &pages,
-    )?);
+    fn extension_page_route(params_json: Option<String>, pages: Vec<ExtensionPage>) -> Result<String, ExtensionHostFault>
+        => Ok(ext_core::page_route_param(parsed_params(params_json.as_deref()).as_ref(), &pages)?);
     /// Encodes `sessions.listPage` output as JSON.
     fn extension_session_page_result(page: ExtensionSessionRows) -> Result<String, ExtensionHostFault>
         => Ok(ext_core::session_page_result(&page)?.to_string());
@@ -352,8 +301,7 @@ export_fns! {
     };
     /// Encodes `projects.create` output as JSON.
     fn extension_project_result(project: ExtensionProjectRow) -> Result<String, ExtensionHostFault>
-        => Ok(ext_core::project_result(project.id.as_deref(), &project.name, project.icon.as_deref())?
-            .to_string());
+        => Ok(ext_core::project_result(project.id.as_deref(), &project.name, project.icon.as_deref())?.to_string());
     /// Encodes `sessions.pullRequest` output as JSON.
     fn extension_pull_request_result(number: u64, title: String, state: String, url: String) -> String
         => ext_core::pull_request_result(number, &title, &state, &url).to_string();
@@ -363,18 +311,16 @@ export_fns! {
 
 impl ClientCore {
     pub(crate) fn multipart_boundary(&self) -> Result<String, CoreError> {
-        let bytes = omnigent_core::auth::EntropySource::random_bytes(self.inner.entropy()?, 16)
-            .map_err(CoreError::from)?;
         Ok(format!(
             "omnigent-{}",
-            omnigent_core::auth::pkce::base64url(&bytes)
+            omnigent_core::auth::pkce::base64url(&self.inner.random_bytes(16)?)
         ))
     }
 
     pub(crate) fn random_host_id(&self) -> Result<String, CoreError> {
-        let bytes = omnigent_core::auth::EntropySource::random_bytes(self.inner.entropy()?, 16)
-            .map_err(CoreError::from)?;
-        Ok(bytes
+        Ok(self
+            .inner
+            .random_bytes(16)?
             .iter()
             .flat_map(|byte| [byte >> 4, byte & 0xf])
             .filter_map(|nibble| char::from_digit(u32::from(nibble), 16))
@@ -469,129 +415,54 @@ session_methods! {
     fwd extensions() -> Vec<Extension>;
     /// Reads one bundle asset of `extension_id`.
     fwd extension_asset(extension_id: String = r, url: String = r) -> ExtensionAsset;
-}
-
-#[uniffi::export]
-impl ClientCore {
     /// Sets whether the admin view cookie is active on the next connect.
-    pub fn set_admin_view(&self, enabled: bool) {
-        crate::engine::lock(&self.inner.auth).admin_view_off = !enabled;
-    }
-
+    fn set_admin_view(enabled: bool) -> () => raw |this| {
+        crate::engine::lock(&this.inner.auth).admin_view_off = !enabled;
+    };
     /// Bundles and installs a custom agent from `draft`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`CoreError::Session`] or [`CoreError::Entropy`].
-    pub async fn install_agent(&self, draft: AgentDraft) -> Result<ManagedAgent, CoreError> {
+    async fn install_agent(draft: AgentDraft) -> ManagedAgent => raw |this| {
         let draft = agents_core::AgentDraft::from(draft);
         if let Some(reason) = draft.problem() {
             return Err(omnigent_core::SessionError::InvalidInput { reason }.into());
         }
-        let boundary = self.multipart_boundary()?;
-        self.sessions()
-            .install_agent_bundle(&draft.bundle(), "agent.tar.gz", &boundary)
-            .await
-            .map(Into::into)
-            .map_err(CoreError::from)
-    }
-
+        let boundary = this.multipart_boundary()?;
+        this.sessions().install_agent_bundle(&draft.bundle(), "agent.tar.gz", &boundary).await.map(Into::into).map_err(CoreError::from)
+    };
     /// Creates and starts a session with an unsaved custom agent bundle.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`CoreError::Session`] or [`CoreError::Entropy`].
-    pub async fn create_session_with_agent(
-        &self,
+    async fn create_session_with_agent(
         draft: AgentDraft,
         selection: CreationSelection,
         title: String,
-    ) -> Result<BundledSession, CoreError> {
-        let boundary = self.multipart_boundary()?;
-        let created = self
-            .sessions()
-            .create_session_with_agent(&draft.into(), &selection, &title, &boundary)
-            .await
-            .map_err(CoreError::from)?;
-        Ok(BundledSession {
-            receipt: created.receipt.into(),
-            launch: created.launch.into(),
-        })
-    }
-
+    ) -> BundledSession => raw |this| {
+        let boundary = this.multipart_boundary()?;
+        let created = this.sessions().create_session_with_agent(&draft.into(), &selection, &title, &boundary).await.map_err(CoreError::from)?;
+        Ok(BundledSession { receipt: created.receipt.into(), launch: created.launch.into() })
+    };
     /// Installs a user-supplied `.tar.gz` agent bundle.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`CoreError::Session`] or [`CoreError::Entropy`].
-    pub async fn install_agent_bundle(
-        &self,
-        bundle: Vec<u8>,
-        filename: String,
-    ) -> Result<ManagedAgent, CoreError> {
-        let boundary = self.multipart_boundary()?;
-        self.sessions()
-            .install_agent_bundle(&bundle, &filename, &boundary)
-            .await
-            .map(Into::into)
-            .map_err(CoreError::from)
-    }
-
+    async fn install_agent_bundle(bundle: Vec<u8>, filename: String) -> ManagedAgent => raw |this| {
+        let boundary = this.multipart_boundary()?;
+        this.sessions().install_agent_bundle(&bundle, &filename, &boundary).await.map(Into::into).map_err(CoreError::from)
+    };
     /// Saves changed fields of `edit` over `current` agent config.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`CoreError::Session`].
-    pub async fn update_agent_config(
-        &self,
-        current: AgentConfig,
-        edit: AgentConfigEdit,
-    ) -> Result<AgentConfig, CoreError> {
+    async fn update_agent_config(current: AgentConfig, edit: AgentConfigEdit) -> AgentConfig => raw |this| {
         let patch = agents_core::config_patch(&current, &edit)
             .map_err(|reason| omnigent_core::SessionError::InvalidInput { reason })?;
         if patch.as_object().is_some_and(serde_json::Map::is_empty) {
             return Ok(current);
         }
-        self.sessions()
-            .update_agent_config(&current.id, current.etag.as_deref(), &patch)
-            .await
-            .map_err(CoreError::from)
-    }
-
+        this.sessions().update_agent_config(&current.id, current.etag.as_deref(), &patch).await.map_err(CoreError::from)
+    };
     /// Reads one session page for extension `sessions.listPage`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ExtensionHostFault`].
-    pub async fn extension_session_rows(
-        &self,
-        request: ExtensionSessionPageRequest,
-    ) -> Result<ExtensionSessionRows, ExtensionHostFault> {
-        self.sessions()
-            .extension_session_rows(&request)
-            .await
-            .map_err(ExtensionHostFault::from)
-    }
-
+    async fn extension_session_rows(request: ExtensionSessionPageRequest) -> Result<ExtensionSessionRows, ExtensionHostFault> => raw |this|
+        this.sessions().extension_session_rows(&request).await.map_err(ExtensionHostFault::from);
     /// Reads a gadget directory page for the signed-in viewer.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`CoreError::Session`].
-    pub async fn gadget_directory(
-        &self,
-        directory: GadgetDirectory,
-        after: Option<String>,
-    ) -> Result<GadgetDirectoryPage, CoreError> {
+    async fn gadget_directory(directory: GadgetDirectory, after: Option<String>) -> GadgetDirectoryPage => raw |this| {
         let scope = match &directory {
             GadgetDirectory::Owned => gadgets_core::GadgetDirectory::Owned,
             GadgetDirectory::Pinned => gadgets_core::GadgetDirectory::Pinned,
             GadgetDirectory::Shared => gadgets_core::GadgetDirectory::Shared,
             GadgetDirectory::Session { id } => gadgets_core::GadgetDirectory::Session(id),
         };
-        self.sessions()
-            .gadget_directory(scope, after.as_deref())
-            .await
-            .map_err(CoreError::from)
-    }
+        this.sessions().gadget_directory(scope, after.as_deref()).await.map_err(CoreError::from)
+    };
 }

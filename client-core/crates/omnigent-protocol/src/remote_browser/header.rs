@@ -1,5 +1,6 @@
-//! The 24-byte little-endian `RB` media header that starts every binary frame (design doc
-//! section 5.2).
+//! The 24-byte little-endian `RB` media header that starts every binary frame (design doc section 5.2).
+
+use crate::wire_enum::{pub_enums, pub_structs};
 
 /// `magic`: the bytes `52 42` ("RB") read as a little-endian `u16`.
 pub const MAGIC: u16 = 0x4252;
@@ -13,17 +14,15 @@ pub const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
 const FLAG_KEYFRAME: u16 = 1;
 const FLAG_NEW_STREAM: u16 = 1 << 1;
 
-/// What a binary frame carries.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum MediaKind {
-    /// One H.264 access unit, Annex-B.
-    H264,
-    /// A full-viewport JPEG.
-    JpegStill,
-    /// A JPEG thumbnail, at most 320 px wide.
-    JpegThumbnail,
-    /// A kind newer than this client. Ack it, then ignore it.
-    Unknown(u8),
+pub_enums! {
+    /// What a binary frame carries.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+    pub enum MediaKind {
+        H264 => "One H.264 access unit, Annex-B.",
+        JpegStill => "A full-viewport JPEG.",
+        JpegThumbnail => "A JPEG thumbnail, at most 320 px wide.",
+        Unknown(u8) => "A kind newer than this client. Ack it, then ignore it.",
+    }
 }
 
 impl MediaKind {
@@ -50,62 +49,36 @@ impl MediaKind {
     }
 }
 
-/// A decoded media header.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct MediaHeader {
-    /// What the payload is.
-    pub kind: MediaKind,
-    /// The access unit is an IDR.
-    pub keyframe: bool,
-    /// The first frame of `stream_id`.
-    pub new_stream: bool,
-    /// Per-connection sequence number, from 1. Acked by the client.
-    pub seq: u32,
-    /// The H.264 stream (0 for JPEG).
-    pub stream_id: u32,
-    /// Host monotonic capture time, µs.
-    pub pts_us: u64,
+pub_structs! {
+    /// A decoded media header.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+    pub struct MediaHeader {
+        pub kind: MediaKind => "What the payload is.",
+        pub keyframe: bool => "The access unit is an IDR.",
+        pub new_stream: bool => "The first frame of `stream_id`.",
+        pub seq: u32 => "Per-connection sequence number, from 1. Acked by the client.",
+        pub stream_id: u32 => "The H.264 stream (0 for JPEG).",
+        pub pts_us: u64 => "Host monotonic capture time, µs.",
+    }
 }
 
-/// Why a binary frame could not be decoded.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum HeaderError {
-    /// Fewer bytes than a header.
-    #[error("binary frame of {len} bytes is shorter than the 24-byte media header")]
-    Truncated {
-        /// The frame length.
-        len: usize,
-    },
-    /// The first two bytes are not `RB`.
-    #[error("binary frame magic is {found:#06x}, not 0x4252")]
-    BadMagic {
-        /// The value read.
-        found: u16,
-    },
-    /// A header version this client does not speak.
-    #[error("binary frame header version {version} is not supported")]
-    UnsupportedVersion {
-        /// The version read.
-        version: u8,
-        /// The sequence number, so the frame can still be acked.
-        seq: u32,
-    },
-    /// `header_len` is below 24 or past the end of the frame.
-    #[error("binary frame header length {header_len} does not fit a {frame_len}-byte frame")]
-    BadHeaderLen {
-        /// The value read.
-        header_len: u16,
-        /// The frame length.
-        frame_len: usize,
-        /// The sequence number, so the frame can still be acked.
-        seq: u32,
-    },
-    /// The frame is over [`MAX_FRAME_BYTES`].
-    #[error("binary frame of {len} bytes exceeds the 16 MiB limit")]
-    TooLarge {
-        /// The frame length.
-        len: usize,
-    },
+pub_enums! {
+    /// Why a binary frame could not be decoded.
+    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+    pub enum HeaderError {
+        #[error("binary frame of {len} bytes is shorter than the 24-byte media header")] Truncated { len: usize => "The frame length." } => "Fewer bytes than a header.",
+        #[error("binary frame magic is {found:#06x}, not 0x4252")] BadMagic { found: u16 => "The value read." } => "The first two bytes are not `RB`.",
+        #[error("binary frame header version {version} is not supported")] UnsupportedVersion {
+            version: u8 => "The version read.",
+            seq: u32 => "The sequence number, so the frame can still be acked.",
+        } => "A header version this client does not speak.",
+        #[error("binary frame header length {header_len} does not fit a {frame_len}-byte frame")] BadHeaderLen {
+            header_len: u16 => "The value read.",
+            frame_len: usize => "The frame length.",
+            seq: u32 => "The sequence number, so the frame can still be acked.",
+        } => "`header_len` is below 24 or past the end of the frame.",
+        #[error("binary frame of {len} bytes exceeds the 16 MiB limit")] TooLarge { len: usize => "The frame length." } => "The frame is over [`MAX_FRAME_BYTES`].",
+    }
 }
 
 impl HeaderError {
@@ -184,9 +157,7 @@ impl MediaHeader {
 }
 
 /// Decodes one binary frame.
-///
 /// # Errors
-///
 /// [`HeaderError`] for a short, oversized or malformed frame.
 pub fn decode_frame(bytes: &[u8]) -> Result<MediaFrame<'_>, HeaderError> {
     let len = bytes.len();

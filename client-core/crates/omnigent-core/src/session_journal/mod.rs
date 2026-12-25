@@ -1,18 +1,4 @@
-//! A session's journal and the tasks it shows: the plan its agent follows and each step's
-//! statuses, as the web's Tasks tab reads them.
-//!
-//! The server keeps the journal (`omnigent/server/session_journal.py`): `GET
-//! /v1/sessions/{id}/journal` pages it by position, and the session stream pushes each new entry
-//! (`session.journal.appended`). It is served only when `/v1/info` says `session_journal` and
-//! `features.workflows`. Ground truth for how tasks read: `web/src/lib/sessionJournal.ts`,
-//! `web/src/lib/taskActivity.ts` and `web/src/shell/TasksPanel.tsx`.
-//!
-//! - [`JournalEntry`] and [`JournalPage`]: the decoded records, keeping the content fields the
-//!   Tasks tab reads.
-//! - [`tasks`]: where each task stands ([`tasks::session_tasks`]), from the plan's steps or, without
-//!   one, the agent's own task list.
-//! - [`view`]: the tab row by row ([`view::tasks_view`]).
-//! - [`messages`]: what a task's menu and the plan's controls ask the agent.
+//! A session's journal and the tasks it shows: the plan its agent follows and each step's statuses, as the web's Tasks tab reads them.
 
 pub mod messages;
 pub mod tasks;
@@ -21,27 +7,23 @@ pub mod view;
 use serde_json::{Map, Value};
 
 use crate::client::json::{as_object, opt_array, opt_bool, opt_str, req_str};
+use crate::macros::{enum_table, pub_enums, pub_structs};
 
 /// What a task waiting for the user says.
 pub const WAITING_FOR_YOU: &str = "Waiting for you";
 
-/// The kind of a journal entry.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub enum JournalEntryKind {
-    /// A step's status.
-    Status,
-    /// A note.
-    Note,
-    /// Work handed to another session.
-    Dispatch,
-    /// What handed-off work returned.
-    DispatchResult,
-    /// A plan: the steps and what each depends on.
-    Plan,
-    /// The start of a workflow run, which resets the steps' statuses.
-    PlanStatus,
-    /// A kind newer than this client.
-    Unknown(String),
+pub_enums! {
+    /// The kind of a journal entry.
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+    pub enum JournalEntryKind {
+        Status => "A step's status.",
+        Note => "A note.",
+        Dispatch => "Work handed to another session.",
+        DispatchResult => "What handed-off work returned.",
+        Plan => "A plan: the steps and what each depends on.",
+        PlanStatus => "The start of a workflow run, which resets the steps' statuses.",
+        Unknown(String) => "A kind newer than this client.",
+    }
 }
 
 impl JournalEntryKind {
@@ -80,68 +62,44 @@ uniffi::custom_type!(JournalEntryKind, String, {
     try_lift: |value| Ok(JournalEntryKind::of(value.as_str())),
 });
 
-/// A step status the agent writes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-pub enum StepStatus {
-    /// The step started, or resumed.
-    Started,
-    /// The step is done.
-    Done,
-    /// The step waits for the user.
-    NeedsInput,
-    /// The step failed.
-    Failed,
+pub_enums! {
+    /// A step status the agent writes.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+    #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+    pub enum StepStatus {
+        Started => "The step started, or resumed.",
+        Done => "The step is done.",
+        NeedsInput => "The step waits for the user.",
+        Failed => "The step failed.",
+    }
 }
 
-impl StepStatus {
-    /// The status named `value`, when it is one.
-    #[must_use]
-    pub fn parse(value: &str) -> Option<Self> {
-        Some(match value {
-            "started" => Self::Started,
-            "done" => Self::Done,
-            "needs_input" => Self::NeedsInput,
-            "failed" => Self::Failed,
-            _ => return None,
-        })
-    }
-
-    /// How a step's history names it (`ENTRY_LABELS`).
-    #[must_use]
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Started => "Started",
-            Self::Done => "Done",
-            Self::NeedsInput => WAITING_FOR_YOU,
-            Self::Failed => "Failed",
-        }
-    }
-
+enum_table! {
+    impl StepStatus;
     /// The name the server writes.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Started => "started",
-            Self::Done => "done",
-            Self::NeedsInput => "needs_input",
-            Self::Failed => "failed",
-        }
+    #[must_use] pub const fn as_str;
+    /// How a step's history names it (`ENTRY_LABELS`).
+    #[must_use] pub const fn label;
+    /// The status named `value`, when it is one.
+    #[must_use] pub fn parse;
+    {
+        Started => ("started", "Started"),
+        Done => ("done", "Done"),
+        NeedsInput => ("needs_input", WAITING_FOR_YOU),
+        Failed => ("failed", "Failed"),
     }
 }
 
-/// One step of a plan.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-pub struct PlanStep {
-    /// Stable id, for example `build`.
-    pub id: String,
-    /// One line, for example `Build`.
-    pub name: String,
-    /// What it achieves.
-    pub goal: Option<String>,
-    /// The steps that must be done first.
-    pub depends_on: Vec<String>,
+pub_structs! {
+    /// One step of a plan.
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+    pub struct PlanStep {
+        pub id: String => "Stable id, for example `build`.",
+        pub name: String => "One line, for example `Build`.",
+        pub goal: Option<String> => "What it achieves.",
+        pub depends_on: Vec<String> => "The steps that must be done first.",
+    }
 }
 
 /// The revision of a plan's graph: the server's id, or (from older servers) a position.
@@ -164,39 +122,26 @@ impl GraphRevision {
     }
 }
 
-/// One entry of a session's journal, with the content fields the Tasks tab reads.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-pub struct JournalEntry {
-    /// Entry id.
-    pub id: String,
-    /// Its place in the journal: 0, 1, 2, ...
-    pub position: i64,
-    /// When it was appended, in epoch seconds.
-    pub created_at: i64,
-    /// The automation run the session was serving.
-    pub scheduled_task_run_id: Option<String>,
-    /// The plan step it is about.
-    pub step: Option<String>,
-    /// The kind.
-    pub kind: JournalEntryKind,
-    /// The saved workflow it was written under.
-    pub workflow_id: Option<String>,
-    /// `content.status`, when it is a step status.
-    pub status: Option<StepStatus>,
-    /// `content.text`.
-    pub text: Option<String>,
-    /// `content.name`: a plan's name.
-    pub name: Option<String>,
-    /// `content.steps`: a plan's steps.
-    pub steps: Vec<PlanStep>,
-    /// `content.version`: 1 for the session's first plan.
-    pub version: Option<i64>,
-    /// `content.graph_revision`.
-    pub graph_revision: Option<GraphRevision>,
-    /// `content.description`: the workflow description a planning chat proposed with its plan.
-    #[cfg_attr(feature = "uniffi", uniffi(default))]
-    pub description: Option<String>,
+pub_structs! {
+    /// One entry of a session's journal, with the content fields the Tasks tab reads.
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+    pub struct JournalEntry {
+        pub id: String => "Entry id.",
+        pub position: i64 => "Its place in the journal: 0, 1, 2, ...",
+        pub created_at: i64 => "When it was appended, in epoch seconds.",
+        pub scheduled_task_run_id: Option<String> => "The automation run the session was serving.",
+        pub step: Option<String> => "The plan step it is about.",
+        pub kind: JournalEntryKind => "The kind.",
+        pub workflow_id: Option<String> => "The saved workflow it was written under.",
+        pub status: Option<StepStatus> => "`content.status`, when it is a step status.",
+        pub text: Option<String> => "`content.text`.",
+        pub name: Option<String> => "`content.name`: a plan's name.",
+        pub steps: Vec<PlanStep> => "`content.steps`: a plan's steps.",
+        pub version: Option<i64> => "`content.version`: 1 for the session's first plan.",
+        pub graph_revision: Option<GraphRevision> => "`content.graph_revision`.",
+        #[cfg_attr(feature = "uniffi", uniffi(default))] pub description: Option<String> => "`content.description`: the workflow description a planning chat proposed with its plan.",
+    }
 }
 
 pub(crate) fn plan_steps(content: &Map<String, Value>) -> Vec<PlanStep> {
@@ -234,9 +179,7 @@ pub(crate) fn plan_steps(content: &Map<String, Value>) -> Vec<PlanStep> {
 
 impl JournalEntry {
     /// Decodes one entry of `GET /v1/sessions/{id}/journal` or `session.journal.appended`.
-    ///
     /// # Errors
-    ///
     /// A description of the first field with the wrong shape.
     pub fn from_value(value: &Value) -> Result<Self, String> {
         let object = as_object(value, "journal entry")?;
@@ -274,8 +217,7 @@ impl JournalEntry {
         })
     }
 
-    /// The workflow description a planning chat proposed with this plan, when it is not blank
-    /// (`planDescription`).
+    /// The workflow description a planning chat proposed with this plan, when it is not blank (`planDescription`).
     #[must_use]
     pub fn plan_description(&self) -> Option<&str> {
         self.description
@@ -290,22 +232,19 @@ impl JournalEntry {
     }
 }
 
-/// One page of a session's journal.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct JournalPage {
-    /// The entries, in the order asked for.
-    pub data: Vec<JournalEntry>,
-    /// The last entry's id, the cursor for the next page.
-    pub last_id: Option<String>,
-    /// More entries follow in the order asked for.
-    pub has_more: bool,
+pub_structs! {
+    /// One page of a session's journal.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct JournalPage {
+        pub data: Vec<JournalEntry> => "The entries, in the order asked for.",
+        pub last_id: Option<String> => "The last entry's id, the cursor for the next page.",
+        pub has_more: bool => "More entries follow in the order asked for.",
+    }
 }
 
 impl JournalPage {
     /// Decodes a `GET /v1/sessions/{id}/journal` body.
-    ///
     /// # Errors
-    ///
     /// A description of the first field with the wrong shape.
     pub fn from_value(value: &Value) -> Result<Self, String> {
         let object = as_object(value, "journal page")?;
@@ -326,8 +265,7 @@ impl JournalPage {
     }
 }
 
-/// Entries in position order without repeats; a later copy of an entry wins
-/// (`mergeJournalEntries`).
+/// Entries in position order without repeats; a later copy of an entry wins (`mergeJournalEntries`).
 #[must_use]
 pub fn merge_journal_entries(lists: &[&[JournalEntry]]) -> Vec<JournalEntry> {
     let mut merged: Vec<JournalEntry> = Vec::new();
@@ -350,8 +288,7 @@ pub fn current_plan(entries: &[JournalEntry]) -> Option<&JournalEntry> {
         .find(|entry| entry.kind == JournalEntryKind::Plan)
 }
 
-/// The current graph's revision, kept across plans that change only its names
-/// (`planGraphRevision`).
+/// The current graph's revision, kept across plans that change only its names (`planGraphRevision`).
 #[must_use]
 pub fn plan_graph_revision(entries: &[JournalEntry]) -> Option<GraphRevision> {
     let plan_index = entries
@@ -396,8 +333,7 @@ pub fn plan_graph_revision(entries: &[JournalEntry]) -> Option<GraphRevision> {
     Some(GraphRevision::Number(position))
 }
 
-/// The saved workflow the current plan came from (`planWorkflowId`): the plan that started the
-/// run names it, and a later plan keeping one of its steps came from it too.
+/// The saved workflow the current plan came from (`planWorkflowId`): the plan that started the run names it, and a later plan keeping one of its steps came from it too.
 #[must_use]
 pub fn plan_workflow_id(entries: &[JournalEntry]) -> Option<String> {
     let boundary = entries

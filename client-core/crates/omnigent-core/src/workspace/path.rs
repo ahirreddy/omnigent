@@ -1,44 +1,22 @@
 //! Validated paths for workspace resources and explicit owner-directed host browsing.
-//!
-//! Every path the workspace API sends is a [`WorkspacePath`]. Parsing normalizes the input the
-//! way the runner does (`os.path.normpath` in `environment_filesystem._validate_path`) and then
-//! rejects what the server would refuse, before any request:
-//!
-//! - an absolute path (a leading `/`). Only the explicit host-browsing constructor accepts it;
-//! - any `..` segment, wherever it appears. The server's route layer rejects these even when they
-//!   would resolve inside the root (`_runner_path_segment`), so `a/../b` is refused too;
-//! - NUL and other control characters, which no workspace file name the server serves contains;
-//! - paths longer than [`MAX_PATH_BYTES`].
-//!
-//! `.` segments, empty segments (`a//b`) and a trailing slash are dropped. The empty path is the
-//! environment root.
 
+use crate::macros::pub_enums;
 use std::fmt;
 
 /// The longest path accepted, in UTF-8 bytes.
 pub const MAX_PATH_BYTES: usize = 4096;
 
-/// Why a path cannot be sent.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum PathError {
-    /// The path starts with `/`.
-    #[error("Use a path inside the workspace, not an absolute path.")]
-    Absolute,
-    /// An owner-directed browse location was relative.
-    #[error("Choose an absolute host path.")]
-    HostExpected,
-    /// The path has a `..` segment.
-    #[error("Paths cannot contain `..`.")]
-    Traversal,
-    /// The path contains NUL or another control character.
-    #[error("The path contains a control character.")]
-    ControlCharacter,
-    /// The path is longer than [`MAX_PATH_BYTES`].
-    #[error("The path is too long.")]
-    TooLong,
-    /// The root was given where a file or directory below it is required.
-    #[error("Choose a file inside the workspace.")]
-    Root,
+pub_enums! {
+    /// Why a path cannot be sent.
+    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+    pub enum PathError {
+        #[error("Use a path inside the workspace, not an absolute path.")] Absolute => "The path starts with `/`.",
+        #[error("Choose an absolute host path.")] HostExpected => "An owner-directed browse location was relative.",
+        #[error("Paths cannot contain `..`.")] Traversal => "The path has a `..` segment.",
+        #[error("The path contains a control character.")] ControlCharacter => "The path contains NUL or another control character.",
+        #[error("The path is too long.")] TooLong => "The path is longer than [`MAX_PATH_BYTES`].",
+        #[error("Choose a file inside the workspace.")] Root => "The root was given where a file or directory below it is required.",
+    }
 }
 
 /// A normalized workspace-relative path, or an explicitly selected host path with a leading slash.
@@ -56,7 +34,6 @@ impl WorkspacePath {
     }
 
     /// An absolute filesystem location selected by the viewer. The session server verifies owner access and reach.
-    ///
     /// # Errors
     /// Returns [`PathError`] for a relative location, traversal or malformed path.
     pub fn host(raw: &str) -> Result<Self, PathError> {
@@ -75,9 +52,7 @@ impl WorkspacePath {
     }
 
     /// Parses and normalizes `raw`.
-    ///
     /// # Errors
-    ///
     /// See [`PathError`].
     pub fn parse(raw: &str) -> Result<Self, PathError> {
         if raw.len() > MAX_PATH_BYTES {
@@ -101,9 +76,7 @@ impl WorkspacePath {
     }
 
     /// Parses `raw` and requires a path below the root.
-    ///
     /// # Errors
-    ///
     /// See [`WorkspacePath::parse`]; [`PathError::Root`] for the root itself.
     pub fn parse_file(raw: &str) -> Result<Self, PathError> {
         let path = Self::parse(raw)?;
@@ -142,8 +115,7 @@ impl WorkspacePath {
         self.0.rsplit('/').next().unwrap_or_default()
     }
 
-    /// The extension of [`WorkspacePath::name`], without the dot. A leading dot (`.gitignore`)
-    /// is part of the name, not an extension.
+    /// The extension of [`WorkspacePath::name`], without the dot.
     #[must_use]
     pub fn extension(&self) -> Option<&str> {
         let name = self.name();
@@ -184,9 +156,7 @@ impl WorkspacePath {
     }
 
     /// `relative` resolved under this path.
-    ///
     /// # Errors
-    ///
     /// See [`WorkspacePath::parse`]; the joined path is checked as a whole.
     pub fn join(&self, relative: &str) -> Result<Self, PathError> {
         if relative.starts_with('/') {
@@ -232,9 +202,6 @@ impl fmt::Display for WorkspacePath {
 }
 
 /// The absolute location of `path` on the environment's own filesystem.
-///
-/// For "Reveal in Finder" or "Copy absolute path". `root` is the environment root the server reports (for example
-/// `metadata.root`); it is only meaningful on the machine that runs the environment.
 #[must_use]
 pub fn absolute_location(root: &str, path: &WorkspacePath) -> String {
     if path.is_host() {

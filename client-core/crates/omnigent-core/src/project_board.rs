@@ -1,14 +1,10 @@
-//! A project's kanban board: its sessions as cards in five status lanes. Port of the web's
-//! `projectHome/projectKanban.ts`.
-//!
-//! Lanes follow live status, as the sidebar's Status grouping files sessions; a session family is
-//! one card, in its most urgent member's lane. Only the read state can move a card, so a drag
-//! between Unread and Done marks it read or unread and any other drop snaps back.
+//! A project's kanban board: its sessions as cards in five status lanes.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::client::projects::ProjectSummary;
 use crate::client::sessions::SessionSummary;
+use crate::macros::{enum_table, pub_enums, pub_structs};
 use crate::session_attention::{AttentionState, SessionAttention};
 use crate::session_query::fold;
 
@@ -18,33 +14,35 @@ pub const ARRIVAL_WINDOW_SECONDS: i64 = 60;
 /// How many sentences of the last reply a card previews.
 pub const REPLY_PREVIEW_SENTENCES: usize = 2;
 
-/// One of the board's lanes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-pub enum BoardLane {
-    /// Idle with an unsent draft.
-    Draft,
-    /// A decision is pending, the last turn failed, or the agent waits in its terminal.
-    NeedsAttention,
-    /// A turn or background work is in progress.
-    Working,
-    /// Finished with activity the user has not seen.
-    Unread,
-    /// Finished and seen.
-    Done,
+pub_enums! {
+    /// One of the board's lanes.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+    #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+    pub enum BoardLane {
+        Draft => "Idle with an unsent draft.",
+        NeedsAttention => "A decision is pending, the last turn failed, or the agent waits in its terminal.",
+        Working => "A turn or background work is in progress.",
+        Unread => "Finished with activity the user has not seen.",
+        Done => "Finished and seen.",
+    }
+}
+
+enum_table! {
+    impl BoardLane;
+    /// The lanes left to right, so a finished turn moves right into Unread beside Done.
+    pub const ALL: [Self; 5];
+    /// The lane's title.
+    #[must_use] pub const fn title;
+    {
+        Draft => "Draft",
+        NeedsAttention => "Needs attention",
+        Working => "Working",
+        Unread => "Unread",
+        Done => "Done",
+    }
 }
 
 impl BoardLane {
-    /// The lanes left to right, so a finished turn moves right into Unread beside Done.
-    pub const ALL: [Self; 5] = [
-        Self::Draft,
-        Self::NeedsAttention,
-        Self::Working,
-        Self::Unread,
-        Self::Done,
-    ];
-
-    /// The sidebar's Status groups, most urgent first: a family takes the first of its members'.
     const URGENCY: [Self; 5] = [
         Self::NeedsAttention,
         Self::Unread,
@@ -52,18 +50,6 @@ impl BoardLane {
         Self::Draft,
         Self::Done,
     ];
-
-    /// The lane's title.
-    #[must_use]
-    pub const fn title(self) -> &'static str {
-        match self {
-            Self::Draft => "Draft",
-            Self::NeedsAttention => "Needs attention",
-            Self::Working => "Working",
-            Self::Unread => "Unread",
-            Self::Done => "Done",
-        }
-    }
 
     fn urgency(self) -> usize {
         Self::URGENCY
@@ -73,8 +59,7 @@ impl BoardLane {
     }
 }
 
-/// The lane `session` goes in: the sidebar's status bucket. `is_unread` is the host's read
-/// state and `has_draft` whether its composer holds an unsent message.
+/// The lane `session` goes in: the sidebar's status bucket.
 #[must_use]
 pub const fn lane_of(session: &SessionSummary, is_unread: bool, has_draft: bool) -> BoardLane {
     match SessionAttention::of(session, is_unread).state {
@@ -86,30 +71,25 @@ pub const fn lane_of(session: &SessionSummary, is_unread: bool, has_draft: bool)
     }
 }
 
-/// One card: a family, or a session on its own.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-pub struct BoardCard {
-    /// The family's head, or the lone session: what the card shows and opens.
-    pub session_id: String,
-    /// Every session the card stands for, head first.
-    pub member_ids: Vec<String>,
-    /// Its lane.
-    pub lane: BoardLane,
+pub_structs! {
+    /// One card: a family, or a session on its own.
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+    pub struct BoardCard {
+        pub session_id: String => "The family's head, or the lone session: what the card shows and opens.",
+        pub member_ids: Vec<String> => "Every session the card stands for, head first.",
+        pub lane: BoardLane => "Its lane.",
+    }
+    /// One lane and its cards, in the board's order.
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+    #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+    pub struct BoardColumn {
+        pub lane: BoardLane => "The lane.",
+        pub cards: Vec<BoardCard> => "Its cards that match the filter.",
+    }
 }
 
-/// One lane and its cards, in the board's order.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-pub struct BoardColumn {
-    /// The lane.
-    pub lane: BoardLane,
-    /// Its cards that match the filter.
-    pub cards: Vec<BoardCard>,
-}
-
-/// The board's sessions: `project`'s unarchived ones as its sidebar folder files them, most
-/// recently updated first (ties by id), each once.
+/// The board's sessions: `project`'s unarchived ones as its sidebar folder files them, most recently updated first (ties by id), each once.
 #[must_use]
 pub fn board_sessions<'a>(
     project: &ProjectSummary,
@@ -130,8 +110,6 @@ pub fn board_sessions<'a>(
     rows
 }
 
-/// Each loaded family's members, head first: the representative (else the oldest), then the
-/// others newest first, as the web's `sessionFamilyGroups`.
 fn family_groups<'a>(rows: &[&'a SessionSummary]) -> BTreeMap<&'a str, Vec<&'a SessionSummary>> {
     let mut families: BTreeMap<&str, Vec<&SessionSummary>> = BTreeMap::new();
     for &row in rows {
@@ -164,8 +142,7 @@ fn family_groups<'a>(rows: &[&'a SessionSummary]) -> BTreeMap<&'a str, Vec<&'a S
     families
 }
 
-/// One card per family (or lone session) in each lane, keeping `rows`' order. A family sits in
-/// its most urgent member's lane.
+/// One card per family (or lone session) in each lane, keeping `rows`' order.
 #[must_use]
 pub fn board_columns(
     rows: &[&SessionSummary],
@@ -211,8 +188,7 @@ pub fn board_columns(
     columns
 }
 
-/// Whether `session` matches the board's filter: its title or id contains `query`, ignoring
-/// case (the sidebar search's title-or-id rule). An empty query matches everything.
+/// Whether `session` matches the board's filter: its title or id contains `query`, ignoring case (the sidebar search's title-or-id rule).
 #[must_use]
 pub fn matches_filter(session: &SessionSummary, query: &str) -> bool {
     let query = fold(query.trim());
@@ -263,8 +239,7 @@ pub enum BoardDropAction {
     MarkUnread,
 }
 
-/// What dropping a card from lane `from` on lane `to` does; `None` snaps it back. Lanes follow
-/// live status, so only the read state can move a card: Unread to Done and back.
+/// What dropping a card from lane `from` on lane `to` does; `None` snaps it back.
 #[must_use]
 #[cfg_attr(feature = "uniffi", uniffi::export(name = "board_drop_action"))]
 pub const fn drop_action(from: BoardLane, to: BoardLane) -> Option<BoardDropAction> {
@@ -275,8 +250,7 @@ pub const fn drop_action(from: BoardLane, to: BoardLane) -> Option<BoardDropActi
     }
 }
 
-/// The sessions whose read state `action` on `card` changes: marking read clears every unread
-/// member, marking unread flags the head alone.
+/// The sessions whose read state `action` on `card` changes: marking read clears every unread member, marking unread flags the head alone.
 #[must_use]
 pub fn read_marks(
     card: &BoardCard,
@@ -294,8 +268,7 @@ pub fn read_marks(
     }
 }
 
-/// The ids among `sessions` that just joined the board: not in `known` and created within
-/// [`ARRIVAL_WINDOW_SECONDS`] of `now`. Older sessions revealed by paging don't count.
+/// The ids among `sessions` that just joined the board: not in `known` and created within [`ARRIVAL_WINDOW_SECONDS`] of `now`.
 #[must_use]
 pub fn arrivals<'a>(
     sessions: impl IntoIterator<Item = &'a SessionSummary>,
@@ -310,8 +283,7 @@ pub fn arrivals<'a>(
         .collect()
 }
 
-/// The first `count` sentences of a reply as plain prose: code blocks and heading lines are
-/// dropped, and list and quote markers and emphasis are stripped (the web's `leadingSentences`).
+/// The first `count` sentences of a reply as plain prose: code blocks and heading lines are dropped, and list and quote markers and emphasis are stripped (the web's `leadingSentences`).
 #[must_use]
 pub fn leading_sentences(text: &str, count: usize) -> String {
     let prose = without_code_blocks(text)
@@ -332,7 +304,6 @@ pub fn leading_sentences(text: &str, count: usize) -> String {
         .join(" ")
 }
 
-/// `text` with each fenced code block, and an unclosed one to the end, replaced by a line break.
 fn without_code_blocks(text: &str) -> String {
     let mut kept = String::with_capacity(text.len());
     let mut rest = text;
@@ -354,7 +325,6 @@ fn is_heading(line: &str) -> bool {
     (1..=6).contains(&hashes) && trimmed.chars().nth(hashes).is_some_and(char::is_whitespace)
 }
 
-/// `line` without a leading quote, bullet or numbered-list marker.
 fn without_marker(line: &str) -> &str {
     let trimmed = line.trim_start();
     if let Some(rest) = trimmed.strip_prefix('>') {
@@ -378,9 +348,6 @@ fn without_marker(line: &str) -> &str {
     line
 }
 
-/// One line's sentences, each trimmed: a break follows `.`, `!` or `?` (and any closing quotes
-/// or brackets) before a space, except a `.` that runs on into lower case ("e.g. this").
-/// Ideographic full stops end a sentence at once.
 fn sentences(line: &str) -> Vec<&str> {
     let mut found = Vec::new();
     let mut start = 0;

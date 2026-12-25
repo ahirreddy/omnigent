@@ -9,6 +9,7 @@ use crate::client::ClientCore;
 use crate::engine::{Engine, Msg, View};
 use crate::errors::CoreError;
 use crate::events::{CoreEvent, ErrorScope};
+use crate::macros::session_methods;
 use crate::message_cache::MarkEdit;
 use crate::runtime::post;
 
@@ -202,12 +203,7 @@ impl Engine {
                 if reply.is_some() {
                     answer(reply, Err(error));
                 } else {
-                    self.error(
-                        ErrorScope::Session {
-                            session_id: mark.session_id.clone(),
-                        },
-                        error,
-                    );
+                    self.session_error(&mark.session_id, error);
                 }
             }
         }
@@ -245,32 +241,15 @@ impl ClientCore {
     }
 }
 
-#[uniffi::export]
-impl ClientCore {
+session_methods! {
     /// Marks `session_id` seen now and clears an explicit unread.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`CoreError::Session`] when writing read state fails.
-    pub async fn mark_session_seen(&self, session_id: String) -> Result<(), CoreError> {
-        self.send_read_mark(|reply| ReadMsg::MarkSeen { session_id, reply })
-            .await
-    }
-
+    async fn mark_session_seen(session_id: String) -> () => raw |this|
+        this.send_read_mark(|reply| ReadMsg::MarkSeen { session_id, reply }).await;
     /// Marks `session_id` unread or read.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`CoreError::Session`] when writing read state fails.
-    pub async fn set_session_unread(
-        &self,
-        session_id: String,
-        unread: bool,
-    ) -> Result<(), CoreError> {
+    async fn set_session_unread(session_id: String, unread: bool) -> () => raw |this| {
         if !unread {
-            return self.mark_session_seen(session_id).await;
+            return this.mark_session_seen(session_id).await;
         }
-        self.send_read_mark(|reply| ReadMsg::MarkUnread { session_id, reply })
-            .await
-    }
+        this.send_read_mark(|reply| ReadMsg::MarkUnread { session_id, reply }).await
+    };
 }

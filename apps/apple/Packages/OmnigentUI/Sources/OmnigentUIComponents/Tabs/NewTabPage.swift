@@ -9,15 +9,15 @@ import OmnigentWorkspaceUI
   public import UIKit
 #endif
 
-/// The terminals a session's agent declares, as the new-tab page offers them.
+/// Declared terminal destinations offered by the new-tab page.
 nonisolated public enum NewTabTerminals: Hashable, Sendable {
-  /// Not known yet: Terminal starts the default shell.
+  /// Terminal names are not known yet; launch the default shell.
   case unknown
-  /// The declared names; empty when the agent declares none.
+  /// Declared terminal names, or empty when the agent provides none.
   case declared([String])
 }
 
-/// Why a streamed browser cannot be opened immediately.
+/// Reason a remote browser cannot be launched immediately.
 nonisolated public enum RemoteBrowserLaunchIssue: Hashable, Sendable {
   case unconfirmed, serverDisabled, sandboxUnavailable, offline, missingConnector
 
@@ -31,7 +31,7 @@ nonisolated public enum RemoteBrowserLaunchIssue: Hashable, Sendable {
     }
   }
 
-  /// The explanation shown on the New Tab page.
+  /// Explanation displayed on the New Tab page.
   public var detail: String {
     switch self {
     case .unconfirmed: "Check this server and open a live browser on the session’s host."
@@ -43,21 +43,21 @@ nonisolated public enum RemoteBrowserLaunchIssue: Hashable, Sendable {
   }
 }
 
-/// What the new-tab page offers. Everything opens in the page's session.
+/// Destinations available to open in a session's new-tab page.
 nonisolated public struct NewTabPageState: Hashable, Sendable {
-  /// The session the page's tabs open in.
+  /// Session title that new tabs open in.
   public var sessionTitle: String?
-  /// Whether this build can open a browser tab.
+  /// Whether this build supports opening a browser tab.
   public var canOpenBrowser: Bool
-  /// The terminals the session's agent declares.
+  /// Declared terminals on the session's agent.
   public var terminals: NewTabTerminals
-  /// The remote browser profiles on the agent's machine; empty offers the default profile.
+  /// Available remote browser profiles on the host.
   public var remoteBrowserProfiles: [String]
-  /// The host shares its session Chrome instead of creating a tab in a profile.
+  /// Whether the host shares its session Chrome instance.
   public var usesRemoteChrome: Bool
-  /// The reason the remote entry offers recovery or instructions.
+  /// Optional launch issue explaining why remote browser is unavailable.
   public var remoteBrowserIssue: RemoteBrowserLaunchIssue?
-  /// The server explicitly declined remote browser support.
+  /// Whether the server explicitly disabled remote browser support.
   public var remoteBrowserUnavailable: Bool {
     get { remoteBrowserIssue == .serverDisabled }
     set { remoteBrowserIssue = newValue ? .serverDisabled : nil }
@@ -79,7 +79,7 @@ nonisolated public struct NewTabPageState: Hashable, Sendable {
       remoteBrowserIssue ?? (remoteBrowserUnavailable ? .serverDisabled : nil)
   }
 
-  /// The primary launch always uses the default profile when the host offers it.
+  /// Primary profile selected for remote browser launch.
   public var remoteBrowserProfile: String {
     remoteBrowserProfiles.contains("default") ? "default" : remoteBrowserProfiles.first ?? "default"
   }
@@ -89,19 +89,19 @@ nonisolated public struct NewTabPageState: Hashable, Sendable {
   }
 }
 
-/// What the new-tab page does. Each action replaces the new tab with what it opens in the session.
+/// Callbacks that launch each destination on the new-tab page.
 public struct NewTabPageActions {
-  /// Opens the current session’s linked pull request list.
+  /// Opens the session's linked pull request list.
   public var openPullRequests: (@MainActor () -> Void)?
-  /// Start a side chat of the session; `nil` hides it.
+  /// Starts a side chat in the session.
   public var newSideChat: (@MainActor () -> Void)?
-  /// Open a new terminal by declared name, or `nil` to resolve via ``PreferredTerminal``.
+  /// Opens a terminal by declared name, or uses the preferred terminal when `nil`.
   public var newTerminal: (@MainActor (String?) -> Void)?
-  /// Open a browser tab.
+  /// Opens a browser tab.
   public var openBrowser: (@MainActor () -> Void)?
-  /// Open a remote browser tab in a profile; `nil` hides it.
+  /// Opens a remote browser tab in the named profile.
   public var openRemoteBrowser: (@MainActor (String) -> Void)?
-  /// Checks availability and launches, or reconnects an offline window.
+  /// Recovers or checks availability for remote browser streaming.
   public var recoverRemoteBrowser: (@MainActor () -> Void)?
 
   /// Creates the new-tab page actions.
@@ -127,11 +127,11 @@ public struct NewTabPageActions {
   }
 }
 
-/// What a session opens in a new tab, as both the New Tab page and the + button's menu offer it.
+/// Combined state and actions for the new-tab page and `+` tab menu.
 public struct NewTabOptions {
-  /// What the session offers.
+  /// Available destinations for the session.
   public var state: NewTabPageState
-  /// What opens each of them in a new tab.
+  /// Handlers opening each destination.
   public var actions: NewTabPageActions
 
   /// Creates the new-tab options for a session.
@@ -141,7 +141,7 @@ public struct NewTabOptions {
   }
 }
 
-/// The new-tab page (Command-T): a side chat, terminal, browser or remote browser in the session.
+/// New-tab launcher page offering side chat, terminals, pull requests, and browsers.
 public struct NewTabPage {
   private let state: NewTabPageState
   private let actions: NewTabPageActions
@@ -165,9 +165,6 @@ public struct NewTabPage {
   }
 }
 
-// MARK: - NewTabLauncher
-
-/// A launcher and its optional secondary menu, in the same order on the page and in the tab menu.
 enum NewTabLauncher: Equatable, Identifiable {
   case sideChat
   case terminal(NewTabTerminals, selected: String?)
@@ -335,8 +332,6 @@ extension NewTabOptions {
   }
 }
 
-// MARK: - Native New Tab Surface
-
 private struct NewTabPageStyle: Equatable {
   let title, body, label, caption: NativeFont
   let primary, secondary, surface, border, hover: NativeColor
@@ -431,7 +426,8 @@ private final class NewTabPageGrid: NativeLayoutView {
     self.chooseTerminal = chooseTerminal
     guard changed else { return }
     self.style = style
-    apply(heading, String(localized: "New Tab"), font: style.title, color: style.primary, style: style)
+    apply(
+      heading, String(localized: "New Tab"), font: style.title, color: style.primary, style: style)
     subtitle.isHidden = title == nil
     apply(
       subtitle, title.map { String(localized: "Opens in \($0)") } ?? "", font: style.body,
@@ -465,7 +461,8 @@ private final class NewTabPageGrid: NativeLayoutView {
     }
     let elements: [NativeView] =
       [heading, subtitle, empty].filter { !$0.isHidden } + launchers.compactMap { cards[$0.id] }
-    setAccessibleChildren(elements, inNavigationOrder: true)
+    setAccessibleElements(elements)
+    setAccessibilityNavigationOrder(elements)
     invalidateMeasurement()
   }
 
@@ -484,9 +481,7 @@ private final class NewTabPageGrid: NativeLayoutView {
     return CGSize(width: width, height: layoutPass(width: width, placing: false))
   }
 
-  override func arrange(in rect: CGRect) {
-    _ = layoutPass(width: rect.width, placing: true)
-  }
+  override func arrange(in rect: CGRect) { _ = layoutPass(width: rect.width, placing: true) }
 
   private func layoutPass(width: CGFloat, placing: Bool) -> CGFloat {
     guard width > 0, let style else { return 0 }
@@ -547,10 +542,9 @@ private final class NewTabLauncherCard: NativeLayoutView {
     }
     hoverTracker = onHover { [weak self] inside in
       guard let self, let style = self.style else { return }
-      let fill = inside && self.launcher?.enabled == true ? style.hover : style.surface
-      self.setSurface(
-        background: fill, border: style.border, borderWidth: style.borderWidth,
-        cornerRadius: Theme.Radius.medium)
+      setSurface(
+        background: inside && launcher?.enabled == true ? style.hover : style.surface,
+        border: style.border, borderWidth: style.borderWidth, cornerRadius: Theme.Radius.medium)
     }
   }
 
@@ -573,12 +567,11 @@ private final class NewTabLauncherCard: NativeLayoutView {
     primary.configureAccessibility(
       id: "newtab-\(next.id)", label: "\(next.title), \(next.detail)", isElement: true)
     setOpacity(next.enabled ? 1 : 0.5)
-    let fill = hoverTracker?.isHovered == true && next.enabled ? style.hover : style.surface
     setSurface(
-      background: fill, border: style.border, borderWidth: style.borderWidth,
-      cornerRadius: Theme.Radius.medium)
+      background: hoverTracker?.isHovered == true && next.enabled ? style.hover : style.surface,
+      border: style.border, borderWidth: style.borderWidth, cornerRadius: Theme.Radius.medium)
     updateChooser(for: next)
-    setAccessibleChildren([primary, chooser].compactMap { $0 })
+    setAccessibleElements([primary, chooser].compactMap { $0 })
     requestLayout()
   }
 
@@ -603,9 +596,9 @@ private final class NewTabLauncherCard: NativeLayoutView {
     let text = textHeights(width: width)
     let rtl = style?.rtl == true
     let side = min(width, symbolHeight)
-    symbol.place(
-      x: rtl ? rect.width - pad - side : pad, y: pad, width: side, height: symbolHeight)
-    title.place(x: pad, y: symbol.frame.maxY + Theme.Spacing.small, width: width, height: text.title)
+    symbol.place(x: rtl ? rect.width - pad - side : pad, y: pad, width: side, height: symbolHeight)
+    title.place(
+      x: pad, y: symbol.frame.maxY + Theme.Spacing.small, width: width, height: text.title)
     detail.place(
       x: pad, y: title.frame.maxY + Theme.Spacing.small, width: width, height: text.detail)
     primary.place(in: rect)
@@ -626,18 +619,32 @@ private final class NewTabLauncherCard: NativeLayoutView {
       chooser = nil
       return
     }
-    let selected: String? =
-      if case .terminal(_, let name) = launcher { name } else { nil }
+    let selected: String? = if case .terminal(_, let name) = launcher { name } else { nil }
     let title = selected ?? String(localized: "Other Profiles")
     let label = selected == nil ? title : String(localized: "Terminal to open")
     let identifier = selected == nil ? "newtab-remote-browser-profiles" : "newtab-terminal-choice"
     let items = launcher.choices.map { name in
-      NativeMenuItem(title: name, isSelected: name == selected) { [weak self] in
+      NativeMenuItem(title: name, identifier: name, isSelected: name == selected) { [weak self] in
         if let current = self?.launcher { self?.choose?(current, name) }
       }
     }
-    let button = makeChooserButton(
-      choices: launcher.choices, title: title, selected: selected, items: items)
+    let button: NativeView
+    if let selected {
+      let picker = (chooser as? NativeChoicePicker) ?? NativeChoicePicker(id: identifier)
+      picker.items = items
+      picker.selectedID = selected
+      picker.onSelect = { [weak self] name in
+        if let current = self?.launcher { self?.choose?(current, name) }
+      }
+      picker.setToolTip(String(localized: "Choose the terminal that opens"))
+      button = picker
+    } else {
+      let menu = (chooser as? NativeMenuButton) ?? NativeMenuButton()
+      menu.show(title, symbol: "", help: title)
+      menu.items = { items }
+      button = menu
+    }
+    TabPlatform.configureSmallChooserControl(button, captionFont: style?.caption)
     button.identify(identifier, label: label)
     if chooser !== button {
       chooser?.removeFromSuperview()
@@ -645,52 +652,4 @@ private final class NewTabLauncherCard: NativeLayoutView {
       chooser = button
     }
   }
-
-  #if os(macOS)
-    private func makeChooserButton(
-      choices: [String], title: String, selected: String?, items: [NativeMenuItem]
-    ) -> NativeView {
-      let button: NSButton
-      if let selected {
-        let popup = chooser as? NSPopUpButton ?? NSPopUpButton(frame: .zero, pullsDown: false)
-        popup.removeAllItems()
-        popup.addItems(withTitles: choices)
-        popup.selectItem(withTitle: selected)
-        popup.toolTip = String(localized: "Choose the terminal that opens")
-        for item in popup.itemArray {
-          item.target = self
-          item.action = #selector(chooseItem(_:))
-        }
-        button = popup
-      } else {
-        let existing = (chooser as? NSButton).flatMap { $0 is NSPopUpButton ? nil : $0 }
-        button =
-          existing ?? NSButton(title: title, target: self, action: #selector(openProfiles(_:)))
-        button.menu = NativeMenu.makeNSMenu(items)
-        button.toolTip = title
-      }
-      button.controlSize = .small
-      return button
-    }
-
-    @objc private func openProfiles(_ sender: NSButton) {
-      sender.menu?.popUp(positioning: nil, at: NSPoint(x: 0, y: sender.bounds.minY), in: sender)
-    }
-
-    @objc private func chooseItem(_ item: NSMenuItem) {
-      if let launcher { choose?(launcher, item.title) }
-    }
-  #else
-    private func makeChooserButton(
-      choices: [String], title: String, selected: String?, items: [NativeMenuItem]
-    ) -> NativeView {
-      let button = (chooser as? UIButton) ?? UIButton(type: .system)
-      button.setTitle(title, for: .normal)
-      button.titleLabel?.font = style?.caption
-      button.titleLabel?.lineBreakMode = .byTruncatingTail
-      button.showsMenuAsPrimaryAction = true
-      button.menu = NativeMenu.makeUIMenu(items)
-      return button
-    }
-  #endif
 }

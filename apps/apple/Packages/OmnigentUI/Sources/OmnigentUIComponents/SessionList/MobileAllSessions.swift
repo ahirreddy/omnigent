@@ -4,7 +4,6 @@
   import OmnigentPlatform
   import UIKit
 
-  /// The full directory is shared by the phone's All Sessions page and the tablet sidebar.
   struct MobileAllSessions: NativeControlConfiguration {
     nonisolated enum Group: Hashable, Sendable {
       case navigation, gridsHeading, grids
@@ -68,7 +67,8 @@
       }
       for section in groups.sections where headings[section.title] == nil {
         headings[section.title] = section
-        guard appendHeading(section.title) else { continue }
+        blocks.append(Block(group: .heading(section.title), rows: [.heading(section.title)]))
+        guard sidebar.expansion(of: section.title).wrappedValue else { continue }
         if section.isProjects {
           let directory = MobileProjectDirectory(sidebar: sidebar, index: groups.projectIndex)
           projects = directory
@@ -83,11 +83,6 @@
       if paging.search != nil || paging.nextPage != nil { footer.append(.paging) }
       if empty != .nothing { footer.append(.empty) }
       if !footer.isEmpty { blocks.append(Block(group: .footer, rows: footer)) }
-    }
-
-    private mutating func appendHeading(_ title: String) -> Bool {
-      blocks.append(Block(group: .heading(title), rows: [.heading(title)]))
-      return sidebar.expansion(of: title).wrappedValue
     }
 
     private mutating func appendRoutes(_ items: [SidebarNavigationItem], to group: Group) {
@@ -124,16 +119,11 @@
 
     typealias Coordinator = Void
     typealias Control = MobileAllSessionsController
-    func makeControl(context: Context) -> MobileAllSessionsController {
-      MobileAllSessionsController(style: .plain)
-    }
-
+    func makeControl(context: Context) -> MobileAllSessionsController { .init(style: .plain) }
     func refresh(_ controller: MobileAllSessionsController, context: Context) {
       controller.show(self, environment: context.environment)
     }
   }
-
-  // MARK: - MobileAllSessionsController
 
   final class MobileAllSessionsController: MobileSessionTableController {
     private typealias Group = MobileAllSessions.Group
@@ -178,8 +168,7 @@
     }
 
     override func refresh(_ cell: UITableViewCell, at path: IndexPath) {
-      guard let key = source.itemIdentifier(for: path) else { return }
-      configure(cell, key: key)
+      if let key = source.itemIdentifier(for: path) { configure(cell, key: key) }
     }
 
     private func configure(_ cell: UITableViewCell, key: Row) {
@@ -191,15 +180,26 @@
       case .gridsHeading:
         (cell as? MobileSidebarHeadingCell)?.showGrids(sidebar: sidebar, environment: environment)
       case .heading(let title):
-        guard let section = list.headings[title] else { return }
-        (cell as? MobileSidebarHeadingCell)?.show(
-          section, sidebar: sidebar, environment: environment)
+        if let section = list.headings[title] {
+          (cell as? MobileSidebarHeadingCell)?.show(
+            section, sidebar: sidebar, environment: environment)
+        }
       case .project(let project):
         list.projects?.configure(cell, key: project, environment: environment)
       case .navigation(let route):
-        configureRoute(route, in: cell, list: list)
+        if let item = list.routes[route], let cell = cell as? Cell {
+          cell.begin(.navigation(route))
+          item.configure(cell, in: sidebar, environment: environment)
+          cell.markSelected(
+            item.isSelected(in: sidebar.state, selection: sidebar.selection),
+            environment: environment)
+        }
       case .session:
-        configureSession(key, in: cell, list: list)
+        if let (summary, place) = list.session(key), let cell = cell as? MobileRecentSessionCell {
+          cell.begin(.session(summary.id))
+          cell.show(sidebar.tableSession(summary, place: place), environment: environment)
+          cell.markSelected(sidebar.rowIsSelected(summary), environment: environment)
+        }
       case .paging:
         (cell as? MobileSidebarPagingCell)?.show(list.paging, environment: environment)
       case .empty:
@@ -209,36 +209,12 @@
         cell.backgroundColor = .clear
         cell.showProjectNote(title: String(localized: "No projects"))
       }
-      configureAction(cell, key: key)
-    }
-
-    private func configureAction(_ cell: UITableViewCell, key: Row) {
       (cell as? Cell)?.open = { [weak self, weak cell] in
         guard let self, let cell, let path = tableView.indexPath(for: cell),
           source.itemIdentifier(for: path) == key
         else { return false }
         return open(cell, key: key)
       }
-    }
-
-    private func configureSession(_ key: Row, in cell: UITableViewCell, list: MobileAllSessions) {
-      let sidebar = list.sidebar
-      guard let (summary, place) = list.session(key), let cell = cell as? MobileRecentSessionCell
-      else { return }
-      cell.begin(.session(summary.id))
-      cell.show(sidebar.tableSession(summary, place: place), environment: environment)
-      cell.markSelected(sidebar.rowIsSelected(summary), environment: environment)
-    }
-
-    private func configureRoute(_ route: String, in cell: UITableViewCell, list: MobileAllSessions)
-    {
-      let sidebar = list.sidebar
-      guard let item = list.routes[route], let cell = cell as? Cell else { return }
-      cell.begin(.navigation(route))
-      item.configure(cell, in: sidebar, environment: environment)
-      cell.markSelected(
-        item.isSelected(in: sidebar.state, selection: sidebar.selection), environment: environment
-      )
     }
 
     @discardableResult
@@ -260,9 +236,9 @@
 
     override func tableView(_ tableView: UITableView, didSelectRowAt path: IndexPath) {
       tableView.deselectRow(at: path, animated: false)
-      guard let key = source.itemIdentifier(for: path), let cell = tableView.cellForRow(at: path)
-      else { return }
-      open(cell, key: key)
+      if let key = source.itemIdentifier(for: path), let cell = tableView.cellForRow(at: path) {
+        open(cell, key: key)
+      }
     }
 
     override func tableView(
@@ -292,8 +268,6 @@
     }
   }
 
-  // MARK: - MobileRecentSessionCell
-
   final class MobileRecentSessionCell: MobileSidebarHomeController.Cell {
     private let feed = SidebarSessionFeed()
     private let standalone: MobileStandaloneSessionRow?
@@ -321,6 +295,8 @@
       standalone.attach(to: self)
     }
 
+    required init?(coder: NSCoder) { nil }
+
     private func configure() {
       line.addArrangedSubview(check)
       line.addArrangedSubview(face)
@@ -337,19 +313,6 @@
       isAccessibilityElement = standalone == nil
       accessibilityTraits = .button
       accessibilityLabelBlock = { [weak self] in self?.face.accessibilityLabel }
-      configureActions()
-      let rename = UITapGestureRecognizer(target: self, action: #selector(startEditing))
-      rename.numberOfTapsRequired = 2
-      contentView.addGestureRecognizer(rename)
-      if standalone == nil {
-        addInteraction(UIDragInteraction(delegate: self))
-        addInteraction(UIDropInteraction(delegate: self))
-      } else {
-        line.isLayoutMarginsRelativeArrangement = true
-      }
-    }
-
-    private func configureActions() {
       actionSurface.accessibilityCustomActionsBlock = { [weak self] in
         guard let self, let row, let identity = source?.identity, canPerformAction(for: identity)
         else { return [] }
@@ -369,9 +332,16 @@
         }
         return actions
       }
+      let rename = UITapGestureRecognizer(target: self, action: #selector(startEditing))
+      rename.numberOfTapsRequired = 2
+      contentView.addGestureRecognizer(rename)
+      if standalone == nil {
+        addInteraction(UIDragInteraction(delegate: self))
+        addInteraction(UIDropInteraction(delegate: self))
+      } else {
+        line.isLayoutMarginsRelativeArrangement = true
+      }
     }
-
-    required init?(coder: NSCoder) { nil }
 
     func show(_ source: SidebarSessionSource, environment: NativeViewContext) {
       if self.source?.identity != source.identity {
@@ -429,26 +399,26 @@
         disclosure = nil
         return
       }
-      let button: TouchPrimaryActionButton
-      if let disclosure {
-        button = disclosure
-      } else {
-        button = TouchPrimaryActionButton(type: .system)
-        button.addAction(
-          UIAction { [weak self] _ in
-            guard let self, field == nil, case .head(_, let toggle) = self.row?.family else {
-              return
-            }
-            toggle()
-          }, for: .primaryActionTriggered)
-        line.insertArrangedSubview(button, at: 0)
-        line.setCustomSpacing(SessionFamilyMetrics.gutterSpacing, after: button)
-        button.widthAnchor.constraint(equalToConstant: SessionFamilyMetrics.gutter).isActive = true
-        button.heightAnchor.constraint(
-          equalToConstant: standalone == nil ? 40 : SessionFamilyMetrics.gutter
-        ).isActive = true
-        disclosure = button
-      }
+      let button =
+        disclosure
+        ?? {
+          let b = TouchPrimaryActionButton(type: .system)
+          b.addAction(
+            UIAction { [weak self] _ in
+              guard let self, field == nil, case .head(_, let toggle) = self.row?.family else {
+                return
+              }
+              toggle()
+            }, for: .primaryActionTriggered)
+          line.insertArrangedSubview(b, at: 0)
+          line.setCustomSpacing(SessionFamilyMetrics.gutterSpacing, after: b)
+          b.widthAnchor.constraint(equalToConstant: SessionFamilyMetrics.gutter).isActive = true
+          b.heightAnchor.constraint(
+            equalToConstant: standalone == nil ? 40 : SessionFamilyMetrics.gutter
+          ).isActive = true
+          disclosure = b
+          return b
+        }()
       MobileSessionFamilyDisclosure(sessionID: row.session.id, isExpanded: expanded, toggle: toggle)
         .configure(button, environment: environment)
     }
@@ -472,7 +442,8 @@
         return nil
       }
       let actions = row.menu.swipes(leading: leading).map { item in
-        let handler: UIContextualAction.Handler = { [weak self] _, _, complete in
+        let action = UIContextualAction(style: .normal, title: item.title) {
+          [weak self] _, _, complete in
           guard let self, canPerformAction(for: identity), let current = self.row,
             let swipe = current.menu.swipes(leading: leading).first(where: {
               $0.symbol == item.symbol && $0.title == item.title
@@ -481,7 +452,6 @@
           swipe.perform()
           complete(true)
         }
-        let action = UIContextualAction(style: .normal, title: item.title, handler: handler)
         action.image = UIImage(systemName: item.symbol)
         action.backgroundColor = item.tint.resolve(in: environment)
         return action
@@ -510,7 +480,6 @@
       textField.resignFirstResponder()
       return true
     }
-
     func textFieldDidEndEditing(_ textField: UITextField) {
       if field === textField { finishEditing() }
     }
@@ -529,8 +498,6 @@
     }
   }
 
-  // MARK: - MobileRecentSessionDrag
-
   extension MobileRecentSessionCell: UIDragInteractionDelegate, UIDropInteractionDelegate {
     func dragInteraction(
       _ interaction: UIDragInteraction, itemsForBeginning session: any UIDragSession
@@ -545,9 +512,9 @@
       return [UIDragItem(itemProvider: provider)]
     }
 
-    func dropInteraction(
-      _ interaction: UIDropInteraction, canHandle session: any UIDropSession
-    ) -> Bool {
+    func dropInteraction(_ interaction: UIDropInteraction, canHandle session: any UIDropSession)
+      -> Bool
+    {
       source != nil && session.canLoadObjects(ofClass: String.self)
     }
 
@@ -560,13 +527,9 @@
 
     func dropInteraction(
       _ interaction: UIDropInteraction, sessionDidExit session: any UIDropSession
-    ) {
-      isHighlighted = false
-    }
+    ) { isHighlighted = false }
 
-    func dropInteraction(
-      _ interaction: UIDropInteraction, performDrop session: any UIDropSession
-    ) {
+    func dropInteraction(_ interaction: UIDropInteraction, performDrop session: any UIDropSession) {
       isHighlighted = false
       guard let source else { return }
       let identity = source.identity
@@ -584,31 +547,26 @@
     }
   }
 
-  // MARK: - MobileStandaloneSessionRow
-
-  /// Single rows in the component catalog use the same cell as the sidebar table.
   extension SessionRow: NativeControlConfiguration {
     typealias Coordinator = Void
     typealias Control = MobileRecentSessionCell
     func makeControl(context: Context) -> MobileRecentSessionCell {
       MobileRecentSessionCell(standalone: MobileStandaloneSessionRow())
     }
-
     func refresh(_ cell: MobileRecentSessionCell, context: Context) {
       cell.show(standaloneSource, environment: context.environment)
       cell.markSelected(standaloneSelection, environment: context.environment)
     }
-
     func measure(
       _ proposal: ControlSizeLimit, control cell: MobileRecentSessionCell, context: Context
     ) -> CGSize? {
       let ideal = cell.standaloneSize
-      let width = proposal.width.flatMap { $0.isFinite ? max(0, $0) : nil } ?? ideal.width
-      return CGSize(width: width, height: ideal.height)
+      return CGSize(
+        width: proposal.width.flatMap { $0.isFinite ? max(0, $0) : nil } ?? ideal.width,
+        height: ideal.height)
     }
   }
 
-  /// Standalone rows receive a bound rename draft and have no table delegate to supply a menu.
   final class MobileStandaloneSessionRow: NSObject, UIContextMenuInteractionDelegate,
     UITextFieldDelegate
   {
@@ -624,19 +582,19 @@
       cell.backgroundConfiguration = .clear()
       cell.addInteraction(UIContextMenuInteraction(delegate: self))
       cell.addInteraction(help)
-      cell.addGestureRecognizer(UIHoverGestureRecognizer(target: self, action: #selector(hover)))
+      cell.onHover { [weak self] active in
+        guard let self, active != hovered else { return }
+        hovered = active
+        updateHelp()
+      }
     }
 
     func contextMenuInteraction(
       _ interaction: UIContextMenuInteraction, configurationForMenuAtLocation location: CGPoint
-    ) -> UIContextMenuConfiguration? {
-      cell?.menuConfiguration()
-    }
+    ) -> UIContextMenuConfiguration? { cell?.menuConfiguration() }
 
     func show(_ row: SessionRow, face: MobileSessionFaceView, enabled: Bool) {
-      if row.session.id != self.row?.session.id || row.inlineRename == nil {
-        removeEditor()
-      }
+      if row.session.id != self.row?.session.id || row.inlineRename == nil { removeEditor() }
       self.row = row
       self.face = face
       updateHelp()
@@ -669,8 +627,7 @@
     }
 
     @objc private func textChanged(_ field: UITextField) {
-      guard face?.titleEditor === field else { return }
-      row?.inlineRename?.text.wrappedValue = field.text ?? ""
+      if face?.titleEditor === field { row?.inlineRename?.text.wrappedValue = field.text ?? "" }
     }
 
     func textFieldShouldReturn(_ textField: UITextField) -> Bool {
@@ -683,13 +640,6 @@
       textChanged(textField)
       removeEditor()
       rename.commit()
-    }
-
-    @objc private func hover(_ gesture: UIHoverGestureRecognizer) {
-      let active = gesture.state == .began || gesture.state == .changed
-      guard active != hovered else { return }
-      hovered = active
-      updateHelp()
     }
 
     private func updateHelp() {

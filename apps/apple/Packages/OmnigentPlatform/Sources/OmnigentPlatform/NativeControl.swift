@@ -123,7 +123,7 @@ public final class BoundControl<Configuration: NativeControlConfiguration>: Nati
     configuration = next
     context.environment = environment
     next.refresh(control, context: context)
-    invalidateIntrinsicContentSize()
+    invalidateMeasurement()
   }
 
   /// Prefer the configured measurement, then the control’s own size.

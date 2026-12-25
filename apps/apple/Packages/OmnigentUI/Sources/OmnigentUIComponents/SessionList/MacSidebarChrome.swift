@@ -10,9 +10,6 @@ import OmnigentPlatform
   import UIKit
 #endif
 
-// MARK: - SidebarHeaderView
-
-/// Cross-platform sidebar header: brand action, server switcher menu, and search/settings tools.
 final class SidebarHeaderView: NativeLayoutView {
   fileprivate let brand = ContentButton(frame: .zero)
   fileprivate let server = NativeMenuButton()
@@ -45,20 +42,6 @@ final class SidebarHeaderView: NativeLayoutView {
     let bold: Bool
   }
 
-  private struct Metrics: Equatable {
-    var brand: CGSize
-    var server: CGSize?
-    var hasSearch: Bool
-    var hasSettings: Bool
-    var rightToLeft: Bool
-  }
-
-  private var metrics: Metrics {
-    Metrics(
-      brand: brandSize, server: server.isHidden ? nil : serverSize, hasSearch: !search.isHidden,
-      hasSettings: !settings.isHidden, rightToLeft: rightToLeft)
-  }
-
   override init(frame: CGRect) {
     super.init(frame: frame)
     server.identify("server-switcher")
@@ -71,33 +54,41 @@ final class SidebarHeaderView: NativeLayoutView {
 
   func show(state: SidebarViewState, actions: SidebarActions, in environment: NativeViewContext) {
     newSession = actions.sessions.newSession
-    openSearch = environment.openCommandPalette.map { action in { action() } }
+    if let palette = environment.openCommandPalette {
+      openSearch = { palette() }
+    } else {
+      openSearch = nil
+    }
     openSettings = Self.settingsHandler(in: environment)
-    let brandName = environment.appBranding?.name ?? AppBranding.defaultAppName
-    let hasServer = !state.servers.isEmpty || actions.addServer != nil
     let current = state.currentServer
     let connected = current?.isConnected != false
-    let tone = connected ? Theme.success : ThemeColor.secondary
     serverSource = SidebarServerMenu(
       state: state, actions: actions, locale: environment.locale,
       openSettingsScreen: environment.openSettingsScreen,
       openAppearanceSettings: environment.openAppearanceSettings,
       openNotificationSettings: environment.openNotificationSettings)
     let next = Presentation(
-      brand: brandName, showsServer: hasServer, server: current?.name, connected: connected,
-      statusColor: tone.resolve(in: environment), newSession: newSession != nil,
-      search: openSearch != nil, settings: openSettings != nil, locale: environment.locale,
-      enabled: environment.isEnabled, rightToLeft: environment.layoutDirection == .rightToLeft,
+      brand: environment.appBranding?.name ?? AppBranding.defaultAppName,
+      showsServer: !state.servers.isEmpty || actions.addServer != nil, server: current?.name,
+      connected: connected,
+      statusColor: (connected ? Theme.success : ThemeColor.secondary).resolve(in: environment),
+      newSession: newSession != nil, search: openSearch != nil, settings: openSettings != nil,
+      locale: environment.locale, enabled: environment.isEnabled,
+      rightToLeft: environment.layoutDirection == .rightToLeft,
       size: environment.dynamicTypeSize, bold: environment.legibilityWeight == .bold)
     guard next != presentation else { return }
     presentation = next
-    let previous = metrics
+    let prevBrand = brandSize
+    let prevServer = server.isHidden ? nil : serverSize
+    let prevTools = (search.isHidden, settings.isHidden, rightToLeft)
     applyPlatformLayout(next)
     showBrand(next, in: environment)
     showServer(next, in: environment)
     showTools(next)
     rightToLeft = next.rightToLeft
-    if metrics != previous {
+    if prevBrand != brandSize || prevServer != (server.isHidden ? nil : serverSize)
+      || prevTools != (search.isHidden, settings.isHidden, rightToLeft)
+    {
       syncPlatformAccessibilityChildren()
       invalidateMeasurement()
     }
@@ -107,8 +98,7 @@ final class SidebarHeaderView: NativeLayoutView {
     let interactive = next.newSession
     applyPlatformBrand(next, interactive: interactive, in: environment)
     brand.isEnabled = next.enabled
-    brand.setToolTip(
-      interactive ? String(localized: "New session", locale: next.locale) : nil)
+    brand.setToolTip(interactive ? String(localized: "New session", locale: next.locale) : nil)
     brand.identify(interactive ? "sidebar-brand" : nil)
     brand.configureAccessibility(
       label: interactive
@@ -165,9 +155,9 @@ final class SidebarHeaderView: NativeLayoutView {
   @objc fileprivate func startSession() { newSession?() }
 
   private var toolsWidth: CGFloat {
-    let target = Self.toolTarget
     if search.isHidden && settings.isHidden { return 0 }
-    return search.isHidden || settings.isHidden ? target : 2 * target + Theme.Spacing.tiny
+    return search.isHidden || settings.isHidden
+      ? Self.toolTarget : 2 * Self.toolTarget + Theme.Spacing.tiny
   }
 
   func frames(width: CGFloat?) -> SidebarHeaderFrames {
@@ -188,22 +178,24 @@ final class SidebarHeaderView: NativeLayoutView {
     if let frame = layout.server { server.place(in: frame) }
     let leading = layout.tools.minX
     let trailing = layout.tools.maxX - target
-    func tool(at left: CGFloat) -> CGRect {
-      CGRect(x: left, y: layout.tools.minY, width: target, height: target)
+    if !search.isHidden {
+      search.place(
+        x: rightToLeft ? trailing : leading, y: layout.tools.minY, width: target, height: target)
     }
-    if !search.isHidden { search.place(in: tool(at: rightToLeft ? trailing : leading)) }
-    if !settings.isHidden { settings.place(in: tool(at: rightToLeft ? leading : trailing)) }
+    if !settings.isHidden {
+      settings.place(
+        x: rightToLeft ? leading : trailing, y: layout.tools.minY, width: target, height: target)
+    }
   }
 }
-
-// MARK: - Platform Header & Mac Heading
 
 #if os(macOS)
   extension SidebarHeaderView {
     fileprivate static let toolTarget: CGFloat = 22
 
     fileprivate static func settingsHandler(in environment: NativeViewContext) -> (() -> Void)? {
-      environment.openSettingsPage.map { action in { action() } }
+      guard let action = environment.openSettingsPage else { return nil }
+      return { action() }
     }
 
     fileprivate func configurePlatformControls() {
@@ -219,8 +211,7 @@ final class SidebarHeaderView: NativeLayoutView {
       (server.cell as? NSPopUpButtonCell)?.arrowPosition = .noArrow
       search.contentTintColor = .secondaryLabelColor
       settings.contentTintColor = .secondaryLabelColor
-      setAccessibilityElement(true)
-      setAccessibilityRole(.group)
+      configureAccessibility(role: .group, isElement: true)
     }
 
     fileprivate func applyPlatformLayout(_ next: Presentation) {
@@ -253,7 +244,7 @@ final class SidebarHeaderView: NativeLayoutView {
     }
 
     fileprivate func syncPlatformAccessibilityChildren() {
-      setAccessibilityChildren([brand, server, search, settings].filter { !$0.isHidden })
+      setAccessibleElements([brand, server, search, settings].filter { !$0.isHidden })
     }
   }
 
@@ -261,7 +252,7 @@ final class SidebarHeaderView: NativeLayoutView {
   typealias SidebarHeadingMenu = NSMenu
 
   final class MacSidebarHeadingCell: NSTableCellView {
-    private let name = NSTextField(labelWithString: "")
+    private let name = NativeLabel("", lines: 1)
     private let activity = SidebarActivityView()
     private let disclosure = MacSidebarHeadingButton()
     private var controls: [MacSidebarHeadingButton] = []
@@ -281,10 +272,8 @@ final class SidebarHeaderView: NativeLayoutView {
 
     override init(frame: NSRect) {
       super.init(frame: frame)
-      setAccessibilityElement(true)
-      setAccessibilityRole(.group)
-      name.lineBreakMode = .byTruncatingTail
-      name.setAccessibilityElement(false)
+      configureAccessibility(role: .group, isElement: true)
+      name.configureAccessibility(isElement: false)
       activity.isHidden = true
       for view in [name, activity, disclosure] as [NSView] { addSubview(view) }
     }
@@ -303,9 +292,8 @@ final class SidebarHeaderView: NativeLayoutView {
       if source?.title != next.title || next.drop == nil { setTargeted(false) }
       source = next
       self.environment = environment
-      if name.stringValue != next.title { name.stringValue = next.title }
-      let alignment: NSTextAlignment = environment.layoutDirection == .rightToLeft ? .right : .left
-      if name.alignment != alignment { name.alignment = alignment }
+      if name.value != next.title { name.value = next.title }
+      name.align(environment.layoutDirection == .rightToLeft ? .right : .left)
       name.textColor = Theme.mutedText.resolve(in: environment)
       let font = NSFont.systemFont(
         ofSize: fontSize, weight: environment.legibilityWeight == .bold ? .semibold : .medium)
@@ -315,7 +303,8 @@ final class SidebarHeaderView: NativeLayoutView {
       }
       setAccessibilityLabel(next.title)
       configureControls(next)
-      updateMarker()
+      if !activity.isHidden { showMarker(activity.marker) }
+      if unsafe window != nil { observeMarker() }
       needsLayout = true
     }
 
@@ -335,11 +324,6 @@ final class SidebarHeaderView: NativeLayoutView {
       inlineCount = nil
     }
 
-    private func updateMarker() {
-      if !activity.isHidden { showMarker(activity.marker) }
-      if unsafe window != nil { observeMarker() }
-    }
-
     private func observeMarker() {
       observation.show(source?.marker) { [weak self] in self?.showMarker($0) }
     }
@@ -356,9 +340,7 @@ final class SidebarHeaderView: NativeLayoutView {
     }
 
     private func showMarker(_ marker: SidebarMarker?) {
-      if let marker {
-        activity.show(marker, in: environment, help: marker.defaultHelp)
-      }
+      if let marker { activity.show(marker, in: environment, help: marker.defaultHelp) }
       activity.isHidden = marker == nil
       setAccessibilityValue(marker?.accessibilityText)
       needsLayout = true
@@ -380,11 +362,11 @@ final class SidebarHeaderView: NativeLayoutView {
       disclosure.frame = slot(trailing, width: buttonWidth, height: bounds.height)
       let mark = activity.isHidden ? CGSize.zero : activity.idealSize
       let markRoom = mark.width > 0 ? mark.width + Theme.Spacing.extraSmall : 0
-      // A truncating NSTextField also needs the two-point drawing inset on both ends.
+      // NSTextField adds a two-point horizontal drawing inset on both sides.
       let titleWidth = ceil(name.intrinsicContentSize.width) + 4
       let room = trailing - inset - Theme.Spacing.extraSmall - titleWidth - markRoom
-      let capacity = max(1, Int(floor(room / (buttonWidth + gap))))
-      let count = controls.count <= capacity ? controls.count : capacity - 1
+      let count = SidebarHeadingSource.inlineCount(
+        total: controls.count, room: room, slotWidth: buttonWidth + gap)
       updateControls(inline: count)
       if let overflow, !overflow.isHidden {
         trailing -= gap + buttonWidth
@@ -397,8 +379,9 @@ final class SidebarHeaderView: NativeLayoutView {
       let width = max(0, trailing - inset - Theme.Spacing.extraSmall - markRoom)
       name.frame = slot(inset, width: width, height: ceil(name.intrinsicContentSize.height))
       if !activity.isHidden {
-        let leading = inset + min(titleWidth, width) + Theme.Spacing.extraSmall
-        activity.frame = slot(leading, width: mark.width, height: mark.height)
+        activity.frame = slot(
+          inset + min(titleWidth, width) + Theme.Spacing.extraSmall, width: mark.width,
+          height: mark.height)
       }
     }
 
@@ -408,10 +391,10 @@ final class SidebarHeaderView: NativeLayoutView {
         overflow = button
         addSubview(button)
       }
-      let title = String(localized: "\(section) actions", locale: environment.locale)
+      let title = SidebarHeadingSource.overflowTitle(for: section, locale: environment.locale)
       button.show(
         .init(
-          id: "sidebar-more-\(section)", title: title, symbol: "ellipsis",
+          id: SidebarHeadingSource.overflowID(for: section), title: title, symbol: "ellipsis",
           menu: { [weak self] locale in
             let menu = NSMenu.sidebarMenu(title)
             self?.addOverflowItems(to: menu, locale: locale)
@@ -429,9 +412,8 @@ final class SidebarHeaderView: NativeLayoutView {
           item.submenu = submenu
           item.setAccessibilityIdentifier(control.id)
         } else if let press = control.press {
-          menu.sidebarAction(control.title, symbol: control.symbol, identifier: control.id) {
-            press()
-          }
+          menu.sidebarAction(
+            control.title, symbol: control.symbol, identifier: control.id, perform: press)
         }
       }
     }
@@ -445,7 +427,7 @@ final class SidebarHeaderView: NativeLayoutView {
         overflow.isHidden = count == controls.count
         if !overflow.isHidden { children.append(overflow) }
       }
-      setAccessibilityChildren(children + [disclosure])
+      setAccessibleElements(children + [disclosure])
     }
 
     private func setTargeted(_ value: Bool) {
@@ -506,14 +488,11 @@ final class SidebarHeaderView: NativeLayoutView {
       locale = environment.locale
       isEnabled = environment.isEnabled
       toolTip = next.title
-      setAccessibilityLabel(next.title)
-      setAccessibilityIdentifier(next.id)
-      setAccessibilityHelp(next.hint)
+      configureAccessibility(id: next.id, label: next.title, help: next.hint)
       setAccessibilityRole(next.menu == nil ? .button : .popUpButton)
     }
 
     private func currentMenu() -> NSMenu? { control?.menu?(locale) }
-
     override func menu(for event: NSEvent) -> NSMenu? { currentMenu() }
 
     override func accessibilityPerformShowMenu() -> Bool {
@@ -640,18 +619,19 @@ final class SidebarHeaderView: NativeLayoutView {
       guard let serverSource else { return [] }
       return serverSource.groups.compactMap { group in
         guard !group.items.isEmpty else { return nil }
-        let actions = group.items.map { item in
-          let action = UIAction(
-            title: item.title, image: item.symbol.flatMap { UIImage(systemName: $0) },
-            attributes: item.enabled ? [] : .disabled, state: item.checked ? .on : .off
-          ) { [weak self] _ in
-            guard let self, canRunServerAction, let latest = self.serverSource else { return }
-            item.perform(latest)
-          }
-          action.accessibilityIdentifier = item.identifier
-          return action
-        }
-        return UIMenu(title: group.title ?? "", options: .displayInline, children: actions)
+        return UIMenu(
+          title: group.title ?? "", options: .displayInline,
+          children: group.items.map { item in
+            let action = UIAction(
+              title: item.title, image: item.symbol.flatMap { UIImage(systemName: $0) },
+              attributes: item.enabled ? [] : .disabled, state: item.checked ? .on : .off
+            ) { [weak self] _ in
+              guard let self, canRunServerAction, let latest = self.serverSource else { return }
+              item.perform(latest)
+            }
+            action.accessibilityIdentifier = item.identifier
+            return action
+          })
       }
     }
   }
@@ -667,21 +647,19 @@ final class SidebarHeaderView: NativeLayoutView {
   }
 #endif
 
-// MARK: - SidebarHeadingSource
-
 struct SidebarHeadingSource {
   struct Control {
     let id: String
     let title: String
     let symbol: String
     var hint: String?
-    var press: (() -> Void)?
+    var press: (@MainActor () -> Void)?
     var menu: ((Locale) -> SidebarHeadingMenu)?
   }
 
   let title: String
   let expanded: Bool
-  let toggle: () -> Void
+  let toggle: @MainActor () -> Void
   var controls: [Control] = []
   var marker: SidebarHiddenMarker?
   var drop: ((SidebarDragItem) -> Bool)?
@@ -697,6 +675,17 @@ struct SidebarHeadingSource {
       id: "sidebar-disclosure-\(title)", title: "\(expanded ? "Collapse" : "Expand") \(title)",
       symbol: expanded ? "chevron.down" : "chevron.forward", press: toggle)
   }
+
+  static func inlineCount(total: Int, room: CGFloat, slotWidth: CGFloat) -> Int {
+    let capacity = max(1, Int(floor(room / slotWidth)))
+    return total <= capacity ? total : capacity - 1
+  }
+
+  static func overflowID(for section: String) -> String { "sidebar-more-\(section)" }
+
+  static func overflowTitle(for section: String, locale: Locale) -> String {
+    String(localized: "\(section) actions", locale: locale)
+  }
 }
 
 extension SidebarView {
@@ -711,11 +700,10 @@ extension SidebarView {
     if section.isPinned, !isBulkSelecting, let set = actions.setGroupSort {
       source.controls.append(
         .init(
-          id: "sidebar-sort-pinned", title: "Sort pinned sessions",
-          symbol: "arrow.up.arrow.down",
-          menu: { locale in
+          id: "sidebar-sort-pinned", title: "Sort pinned sessions", symbol: "arrow.up.arrow.down",
+          menu: {
             GroupSortPicker(sort: state.sort(of: .pinned)) { set(.pinned, $0) }.sectionMenu(
-              locale: locale)
+              locale: $0)
           }))
     }
     if section.isProjects, !isBulkSelecting { source.controls += projectHeadingControls }
@@ -728,14 +716,14 @@ extension SidebarView {
     if actions.createProject != nil {
       controls.append(
         .init(
-          id: "sidebar-new-project", title: "New project",
-          symbol: "plus", press: { paletteControls.beginNewProject() }))
+          id: "sidebar-new-project", title: "New project", symbol: "plus",
+          press: { paletteControls.beginNewProject() }))
     }
     if !state.projects.isEmpty {
       controls.append(
         .init(
-          id: "project-list-actions", title: "Project list actions",
-          symbol: "ellipsis", menu: { paletteControls.projectsMenu.sectionMenu(locale: $0) }))
+          id: "project-list-actions", title: "Project list actions", symbol: "ellipsis",
+          menu: { paletteControls.projectsMenu.sectionMenu(locale: $0) }))
     }
     return controls
   }
@@ -744,14 +732,13 @@ extension SidebarView {
     if !isBulkSelecting {
       if let new = actions.sessions.newSession {
         source.controls.append(
-          .init(
-            id: "sessions-new-session", title: "New session",
-            symbol: "plus.bubble", press: new))
+          .init(id: "sessions-new-session", title: "New session", symbol: "plus.bubble", press: new)
+        )
       }
       source.controls.append(
         .init(
-          id: "toggle-selection-mode", title: "Select sessions",
-          symbol: "checklist", press: beginSessionSelection))
+          id: "toggle-selection-mode", title: "Select sessions", symbol: "checklist",
+          press: beginSessionSelection))
     }
     if let set = actions.setDisplay {
       source.controls.append(
@@ -759,13 +746,10 @@ extension SidebarView {
           id: "sidebar-display-menu", title: "Group, sort, and filter sessions",
           symbol: "line.3.horizontal.decrease",
           hint: "Chooses which sessions show, how they are grouped and sorted",
-          menu: { DisplayMenu(state: state, actions: actions, set: set).sectionMenu(locale: $0) })
-      )
+          menu: { DisplayMenu(state: state, actions: actions, set: set).sectionMenu(locale: $0) }))
     }
   }
 }
-
-// MARK: - SidebarSectionMenus
 
 extension GroupSortPicker {
   func sectionMenu(locale: Locale) -> SidebarHeadingMenu {
@@ -781,9 +765,9 @@ extension ProjectsHeaderMenu {
   func sectionMenu(locale: Locale) -> SidebarHeadingMenu {
     let menu = SidebarHeadingMenu.sidebarMenu()
     if let sortSelection {
-      let sort = menu.sidebarSubmenu(
-        String(localized: "Sort projects by", locale: locale), enabled: state.projectSort != nil)
-      sort.addSidebarChoices(
+      menu.sidebarSubmenu(
+        String(localized: "Sort projects by", locale: locale), enabled: state.projectSort != nil
+      ).addSidebarChoices(
         ProjectSort.allCases.map { ($0, $0.title) }, selection: sortSelection,
         enabled: state.projectSort != nil)
     }
@@ -814,7 +798,9 @@ extension ProjectMenu {
     if let showAll {
       menu.sidebarAction(
         localized("Show All Sessions"), checked: showAll.wrappedValue, enabled: enabled
-      ) { showAll.wrappedValue.toggle() }
+      ) {
+        showAll.wrappedValue.toggle()
+      }
     }
     if let moveMenu {
       let move = menu.sidebarSubmenu(
@@ -868,22 +854,17 @@ extension SidebarSavedViewMenu {
     filters.sidebarSubmenu(String(localized: "Status", locale: locale)).addSidebarChoices(
       state.statusChoices.map { ($0.id, $0.label(locale: locale)) }, selection: binding(\.status))
     filters.sidebarSubmenu(String(localized: "Harness", locale: locale)).addSidebarChoices(
-      state.harnessChoices.map { ($0.id, $0.label(locale: locale)) },
-      selection: binding(\.harness))
+      state.harnessChoices.map { ($0.id, $0.label(locale: locale)) }, selection: binding(\.harness))
     filters.sidebarSubmenu(String(localized: "Project", locale: locale)).addSidebarChoices(
-      state.projectChoices.map { ($0.id, $0.label(locale: locale)) },
-      selection: binding(\.project))
+      state.projectChoices.map { ($0.id, $0.label(locale: locale)) }, selection: binding(\.project))
     filters.sidebarAction(
       String(localized: "Clear Filters", locale: locale), enabled: state.savedFilters != .init()
     ) { actions.choose(.init()) }
-
     let saved = menu.sidebarSubmenu(String(localized: "Saved Views", locale: locale))
     for view in state.savedViews {
       saved.sidebarAction(view.name, checked: state.matches(view)) { actions.apply(view.id) }
     }
-    saved.sidebarAction(
-      String(localized: "Save Current View…", locale: locale)
-    ) { actions.save() }
+    saved.sidebarAction(String(localized: "Save Current View…", locale: locale)) { actions.save() }
     if !state.savedViews.isEmpty {
       let delete = saved.sidebarSubmenu(String(localized: "Delete Saved View", locale: locale))
       for view in state.savedViews {

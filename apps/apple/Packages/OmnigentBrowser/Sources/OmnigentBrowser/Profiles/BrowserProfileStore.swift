@@ -3,18 +3,22 @@ public import Observation
 
 /// A profile color, Chrome-style. Rendered with the system's adaptive colors.
 nonisolated public enum BrowserProfileColor: String, Codable, CaseIterable, Sendable, Hashable {
-  case blue, purple, pink, red, orange, yellow, green, teal, gray
+  case blue
+  case purple
+  case pink
+  case red
+  case orange
+  case yellow
+  case green
+  case teal
+  case gray
 }
 
 /// What a profile's avatar shows.
 nonisolated public enum BrowserProfileAvatar: Codable, Hashable, Sendable {
-  /// The first letters of the name.
   case initials
-  /// An SF Symbol name.
   case symbol(String)
-  /// One emoji.
   case emoji(String)
-
   /// Symbols offered by the avatar picker.
   public static let symbols = [
     "person.fill", "briefcase.fill", "house.fill", "graduationcap.fill", "flask.fill",
@@ -27,7 +31,6 @@ nonisolated public enum BrowserProfileAvatar: Codable, Hashable, Sendable {
 nonisolated public struct BrowserUserProfile: Codable, Hashable, Identifiable, Sendable {
   /// Prefix of every user profile's storage identifier. Agent profiles never use it.
   public static let identifierPrefix = "user:"
-
   /// Stable identity.
   public let id: UUID
   /// Display name.
@@ -38,32 +41,26 @@ nonisolated public struct BrowserUserProfile: Codable, Hashable, Identifiable, S
   public var avatar: BrowserProfileAvatar
   /// When it was created.
   public let createdAt: Date
-
   /// Creates a profile.
   public init(
     id: UUID = UUID(), name: String, color: BrowserProfileColor,
     avatar: BrowserProfileAvatar = .initials, createdAt: Date = Date()
   ) {
-    self.id = id
-    self.name = name
-    self.color = color
-    self.avatar = avatar
-    self.createdAt = createdAt
+    (self.id, self.name, self.color, self.avatar, self.createdAt) = (
+      id, name, color, avatar, createdAt
+    )
   }
-
   /// Engine storage profile identity for Chromium contexts and WebKit data stores.
   public var browserProfile: BrowserProfile {
     BrowserProfile(
       identifier: Self.identifierPrefix + id.uuidString.lowercased(), persistence: .persistent)
   }
-
   /// Up to two initials of the name.
   public var initials: String {
-    let words = name.split(whereSeparator: \.isWhitespace)
-    let letters = words.prefix(2).compactMap(\.first).map(String.init)
+    let letters = name.split(whereSeparator: \.isWhitespace).prefix(2).compactMap(\.first)
+      .map(String.init)
     return letters.isEmpty ? "?" : letters.joined().uppercased()
   }
-
   /// Whether `profile` belongs to a user profile.
   public static func isUserProfile(_ profile: BrowserProfile) -> Bool {
     profile.identifier.hasPrefix(identifierPrefix)
@@ -79,18 +76,14 @@ public final class BrowserProfileStore {
   public private(set) var defaultProfileID: UUID
   /// The most recent load or save failure.
   public private(set) var lastError: BrowserError?
-
   @ObservationIgnored private let file: BrowserPersistentFile<Snapshot>
   @ObservationIgnored var cleanUp: ((BrowserUserProfile) async throws(BrowserError) -> Void)?
-
   struct Snapshot: Codable {
     var defaultProfileID: UUID
     var profiles: [BrowserUserProfile]
   }
-
   /// The file format version.
   public static let fileVersion = 1
-
   /// Loads profiles from `fileURL`, creating a "Personal" profile when there are none.
   public init(fileURL: URL) {
     file = BrowserPersistentFile(url: fileURL, version: Self.fileVersion)
@@ -105,27 +98,19 @@ public final class BrowserProfileStore {
       let personal = BrowserUserProfile(name: "Personal", color: .blue)
       profiles = [personal]
       defaultProfileID = personal.id
-      do {
-        try file.write(Snapshot(defaultProfileID: personal.id, profiles: [personal]))
-      } catch {
-        lastError = error  // Shown by the profile manager; the next change retries.
+      do { try file.write(Snapshot(defaultProfileID: personal.id, profiles: [personal])) } catch {
+        lastError = error
       }
     }
   }
-
   /// The default profile.
   public var defaultProfile: BrowserUserProfile { profile(id: defaultProfileID) ?? profiles[0] }
-
   /// The profile with `id`.
-  public func profile(id: UUID) -> BrowserUserProfile? {
-    profiles.first { $0.id == id }
-  }
-
+  public func profile(id: UUID) -> BrowserUserProfile? { profiles.first { $0.id == id } }
   /// The profile whose storage identity is `profile`.
   public func profile(for profile: BrowserProfile) -> BrowserUserProfile? {
     profiles.first { $0.browserProfile == profile }
   }
-
   /// Adds a profile.
   @discardableResult
   public func create(
@@ -136,7 +121,6 @@ public final class BrowserProfileStore {
     try saveOrThrow()
     return profile
   }
-
   /// Saves a renamed, recolored or re-avatared profile.
   public func update(_ profile: BrowserUserProfile) throws(BrowserError) {
     guard let index = profiles.firstIndex(where: { $0.id == profile.id }) else {
@@ -147,14 +131,12 @@ public final class BrowserProfileStore {
     profiles[index] = updated
     try saveOrThrow()
   }
-
   /// Makes `id` the default profile.
   public func setDefault(_ id: UUID) throws(BrowserError) {
     guard profile(id: id) != nil else { throw .profileNotFound(id) }
     defaultProfileID = id
     try saveOrThrow()
   }
-
   /// Reorders profiles.
   public func move(fromOffsets source: IndexSet, toOffset destination: Int) throws(BrowserError) {
     let moving = source.map { profiles[$0] }
@@ -164,7 +146,6 @@ public final class BrowserProfileStore {
     profiles = remaining
     try saveOrThrow()
   }
-
   /// Deletes a profile and all its data.
   public func delete(id: UUID) async throws(BrowserError) {
     guard let profile = profile(id: id) else { throw .profileNotFound(id) }
@@ -174,13 +155,11 @@ public final class BrowserProfileStore {
     try saveOrThrow()
     try await cleanUp?(profile)
   }
-
   private static func validName(_ name: String) throws(BrowserError) -> String {
     let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmed.isEmpty else { throw .profileInvalid("A profile needs a name.") }
     return String(trimmed.prefix(60))
   }
-
   private func saveOrThrow() throws(BrowserError) {
     do {
       try file.write(Snapshot(defaultProfileID: defaultProfileID, profiles: profiles))

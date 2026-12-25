@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import Observation
 import OmnigentCoreFFI
@@ -12,9 +13,7 @@ import OmnigentPlatform
 struct SandboxStatusControl {
   let state: SandboxStatusState
   let actions: SandboxStatusActions
-
   func makeView(in context: NativeViewContext) -> NativeView { SandboxControl(self, in: context) }
-
   func update(_ view: NativeView, in context: NativeViewContext) {
     (view as? SandboxControl)?.apply(self, in: context)
   }
@@ -29,10 +28,8 @@ private final class SandboxControl: NativeLayoutView {
   private let button = NativeSlot(frame: .zero)
   private var input: SandboxStatusControl
   private var context: NativeViewContext
-
   init(_ input: SandboxStatusControl, in context: NativeViewContext) {
-    self.input = input
-    self.context = context
+    (self.input, self.context) = (input, context)
     super.init(frame: .zero)
     addSubview(mark)
     addSubview(button)
@@ -47,14 +44,10 @@ private final class SandboxControl: NativeLayoutView {
       if presented, contentIsAttached { show() } else { popover.close() }
     }
   }
-
-  @available(*, unavailable)
   required init?(coder: NSCoder) { nil }
-
   func apply(_ input: SandboxStatusControl, in context: NativeViewContext) {
     if self.input.state.mark != input.state.mark { model.sandboxChanged() }
-    self.input = input
-    self.context = context
+    (self.input, self.context) = (input, context)
     let state = input.state
     let action = ContentAction(
       state.title, symbol: "shippingbox", iconOnly: true, in: context,
@@ -68,7 +61,6 @@ private final class SandboxControl: NativeLayoutView {
     mark.content = SandboxStatusMark(mark: state.mark).makeView(in: context)
     if popover.isShown { fillPanel() }
   }
-
   private func fillPanel() {
     let body = SandboxStatusPanel(state: input.state, actions: input.actions, model: model)
       .makeView(in: context)
@@ -77,11 +69,9 @@ private final class SandboxControl: NativeLayoutView {
       if let self, popover.isShown { popover.resize(panelSize) }
     }
   }
-
   private var panelSize: CGSize {
     CGSize(width: 320, height: min(560, panel.contentSizeThatFits(width: 320).height))
   }
-
   private func show() {
     fillPanel()
     let region = NativeScrollPane(content: panel)
@@ -90,11 +80,9 @@ private final class SandboxControl: NativeLayoutView {
     }
     popover.present(region, size: panelSize, from: button, in: context)
   }
-
   override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
     CGSize(width: 30, height: 28)
   }
-
   override func arrange(in rect: CGRect) {
     button.place(in: rect)
     mark.place(in: CGRect(x: rect.maxX - 10, y: rect.maxY - 10, width: 10, height: 10))
@@ -103,12 +91,10 @@ private final class SandboxControl: NativeLayoutView {
 
 struct SandboxStatusMark {
   let mark: SandboxStatusState.Mark
-
   func makeView(in context: NativeViewContext) -> NativeView {
     let status: NativeView
     switch mark {
-    case .progress:
-      status = LiveIndicator.makeView(in: context, color: .success)
+    case .progress: status = LiveIndicator.makeView(in: context, color: .success)
     case .attention:
       status = contentIcon(
         "exclamationmark.circle.fill", size: 10, color: Theme.attention.resolve(in: context))
@@ -116,54 +102,35 @@ struct SandboxStatusMark {
       status = contentIcon("xmark.circle.fill", size: 10, color: Theme.failure.resolve(in: context))
     case .running:
       status = contentIcon("circle.fill", size: 10, color: Theme.success.resolve(in: context))
-    case .resting:
-      status = contentIcon("moon.circle.fill", size: 10, color: .secondaryText)
+    case .resting: status = contentIcon("moon.circle.fill", size: 10, color: .secondaryText)
     }
     status.describeContent(mark.label)
     return status.named("sandbox-mark-\(mark.rawValue)")
   }
 }
 
-/// Whether the sandbox panel shows, and the operation it is asking the server for.
 @MainActor
 @Observable
 final class SandboxPanelModel {
-  /// How long the pointer rests on the control before the panel opens.
   let openDelay: Duration
-  /// How long the pointer may be off the control and the panel before the panel closes: time
-  /// to cross from one to the other.
   let closeDelay: Duration
-
-  /// The panel shows.
   var isPresented = false {
     didSet {
       guard !isPresented else { return }
-      isPinned = false
-      confirmingID = nil
+      (isPinned, confirmingID) = (false, nil)
     }
   }
-  /// A click, the keyboard or a request opened the panel: the pointer leaving does not close it.
   private(set) var isPinned = false
-  /// The operation whose request is in flight.
   private(set) var runningID: String?
-  /// The destructive operation waiting for the user to confirm it.
   private(set) var confirmingID: String?
-  /// Why the last operation failed.
   private(set) var failure: String?
-
   @ObservationIgnored private var isOverControl = false
   @ObservationIgnored private var isOverPanel = false
-  /// The wait before the panel follows the pointer; `nil` when the pointer asks for nothing.
   @ObservationIgnored private(set) var pending: Task<Void, Never>?
-  /// The request in flight.
   @ObservationIgnored private(set) var inFlight: Task<Void, Never>?
-
   init(openDelay: Duration = .milliseconds(350), closeDelay: Duration = .milliseconds(400)) {
-    self.openDelay = openDelay
-    self.closeDelay = closeDelay
+    (self.openDelay, self.closeDelay) = (openDelay, closeDelay)
   }
-
-  /// The control was clicked or activated: opens the panel to stay, or closes one that stays.
   func toggle() {
     pending?.cancel()
     pending = nil
@@ -174,26 +141,15 @@ final class SandboxPanelModel {
       isPresented = true
     }
   }
-
-  /// The pointer entered or left the control.
   func pointerChanged(overControl inside: Bool) {
     isOverControl = inside
     followPointer()
   }
-
-  /// The pointer entered or left the open panel.
   func pointerChanged(overPanel inside: Bool) {
     isOverPanel = inside
     followPointer()
   }
-
-  /// The sandbox moved on, so the last failure no longer describes it.
-  func sandboxChanged() {
-    failure = nil
-  }
-
-  /// Opens the panel once the pointer has rested on the control, and closes an unpinned one
-  /// once the pointer has left both.
+  func sandboxChanged() { failure = nil }
   private func followPointer() {
     pending?.cancel()
     pending = nil
@@ -203,15 +159,10 @@ final class SandboxPanelModel {
     pending = Task { [weak self] in
       do {
         try await Task.sleep(for: Theme.Timing.pause(delay))
-      } catch {
-        // The pointer moved on before the delay ended.
-        return
-      }
+      } catch { return }
       self?.isPresented = wantsOpen
     }
   }
-
-  /// A button was pressed: runs `operation`, after a confirmation when it would end a turn.
   func request(
     _ operation: SandboxStatusState.Operation, isTurnRunning: Bool,
     perform: @escaping @MainActor (String) async -> String?
@@ -220,30 +171,20 @@ final class SandboxPanelModel {
       confirmingID = operation.id
       return
     }
-    confirmingID = nil
-    failure = nil
-    runningID = operation.id
-    isPinned = true
+    (confirmingID, failure, runningID, isPinned) = (nil, nil, operation.id, true)
     inFlight = Task {
       let reason = await perform(operation.id)
       runningID = nil
       failure = reason.map { "\(operation.title) failed: \($0)" }
     }
   }
-
-  /// The user backed out of a confirmation.
-  func cancelConfirmation() {
-    confirmingID = nil
-  }
+  func cancelConfirmation() { confirmingID = nil }
 }
-
-// MARK: - SandboxStatusPanel
 
 struct SandboxStatusPanel {
   let state: SandboxStatusState
   let actions: SandboxStatusActions
   let model: SandboxPanelModel
-
   func makeView(in context: NativeViewContext) -> NativeView {
     let stack = NativeStack(
       .vertical, spacing: Theme.Spacing.small, insets: .init(Theme.Spacing.large))
@@ -280,7 +221,6 @@ struct SandboxStatusPanel {
     }
     return stack.named("sandbox-panel")
   }
-
   private func appendDetails(to stack: NativeStack, in context: NativeViewContext) {
     func row(
       _ title: String, _ text: String, _ identifier: String, color: NativeColor = .primaryText
@@ -311,7 +251,6 @@ private struct SandboxOperationRow {
   let isTurnRunning: Bool
   let model: SandboxPanelModel
   let perform: @MainActor (String) async -> String?
-
   func makeView(in context: NativeViewContext) -> NativeView {
     let column = NativeStack(.vertical, spacing: Theme.Spacing.extraSmall)
     let key = "sandbox-operation-\(operation.id)"

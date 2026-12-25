@@ -16,10 +16,7 @@ extension NativeViewContext {
     get { self[GridComposerFocusRequestOption.self] }
     set { self[GridComposerFocusRequestOption.self] = newValue }
   }
-
-  private enum GridComposerFocusRequestOption: NativeContextKey {
-    static let defaultValue: Int = 0
-  }
+  private enum GridComposerFocusRequestOption: NativeContextKey { static let defaultValue = 0 }
 }
 
 /// A saved grid or target session shown by its title.
@@ -40,7 +37,6 @@ extension SidebarGrid {
   var labelInfo: SidebarNavigationItem.LabelInfo {
     .init(title: title, symbol: "square.grid.2x2", identifier: "sidebar-grid-\(id)")
   }
-
   static var deleteTitle: String { String(localized: "Delete Grid") }
 
   @MainActor func deleteAction(in actions: SidebarActions) -> (@MainActor () -> Void)? {
@@ -54,11 +50,9 @@ extension UTType {
   nonisolated static let gridCell = UTType(exportedAs: "ai.omnigent.session-grid-cell")
 }
 
-/// Text proxy keeps existing sidebar project, pin and nest destinations working.
 nonisolated struct GridSessionDrag: Codable, Transferable {
   let id: String
   let account: String
-
   static var transferRepresentation: some TransferRepresentation {
     CodableRepresentation(contentType: .gridSession)
     ProxyRepresentation(exporting: { (row: Self) in SidebarDragItem.session(row.id).payload })
@@ -69,13 +63,12 @@ nonisolated struct GridCellDrag: Codable, Transferable {
   let id: String
   let grid: String
   let account: String
-
   static var transferRepresentation: some TransferRepresentation {
     CodableRepresentation(contentType: .gridCell)
   }
 }
 
-/// A conversation can receive another session at an edge, or a sibling pane at its center.
+/// Drop target surface allowing a conversation to split with a session or swap with a sibling pane.
 public final class SessionGridDropView: NativeSlot {
   private var account: String?
   private var grid: String?
@@ -98,7 +91,7 @@ public final class SessionGridDropView: NativeSlot {
   @available(*, unavailable)
   public required init?(coder: NSCoder) { nil }
 
-  /// Only cells belonging to this grid and sessions belonging to this account can be dropped.
+  /// Configures accepted drops for this grid and account.
   public func configure(
     account: String?, grid: String? = nil, acceptsSessions: Bool = true,
     move: (@MainActor (String, TabPaneEdge?) -> Void)? = nil,
@@ -210,12 +203,9 @@ public final class SessionGridDropView: NativeSlot {
       layer.addSublayer(highlight)
       addInteraction(UIDropInteraction(delegate: self))
     }
-
     private func updateDropRegistration() {}
   #endif
 }
-
-// MARK: - SessionGridPaneBar
 
 /// Title and actions at the top of one conversation in a saved session grid.
 public struct SessionGridPaneBar {
@@ -270,11 +260,9 @@ public struct SessionGridPaneBar {
     guard let mode else { return nil }
     let terminal = mode == .terminal
     return ButtonSpec(
-      id: "grid-pane-mode-\(cell.id)",
-      symbol: terminal ? "bubble.left" : "terminal",
+      id: "grid-pane-mode-\(cell.id)", symbol: terminal ? "bubble.left" : "terminal",
       label: terminal
-        ? String(localized: "Chat", locale: locale)
-        : String(localized: "Terminal", locale: locale))
+        ? String(localized: "Chat", locale: locale) : String(localized: "Terminal", locale: locale))
   }
 
   fileprivate func expandSpec(locale: Locale) -> ButtonSpec {
@@ -336,10 +324,7 @@ private final class SessionGridPaneBarView: NativeLayoutView {
   override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
     platform.preferredSize(in: self, limit: limit)
   }
-
-  override func arrange(in rect: CGRect) {
-    platform.arrange(in: self, rect: rect)
-  }
+  override func arrange(in rect: CGRect) { platform.arrange(in: self, rect: rect) }
 }
 
 private final class GridPaneActionButton: ContentButton {
@@ -350,9 +335,7 @@ private final class GridPaneActionButton: ContentButton {
     super.init(frame: frame)
     configurePlatform()
   }
-
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
+  @available(*, unavailable) required init?(coder: NSCoder) { nil }
 
   func show(_ spec: SessionGridPaneBar.ButtonSpec, accent: NativeColor, enabled: Bool) {
     isEnabled = enabled
@@ -364,16 +347,15 @@ private final class GridPaneActionButton: ContentButton {
   @objc fileprivate func trigger() { onPress?() }
 }
 
-// MARK: - Platform Grid Chrome & Drag
-
 #if os(macOS)
   private final class SessionGridPaneBarPlatform {
     let title = MacGridPaneTitle(frame: .zero)
 
     func install(in bar: SessionGridPaneBarView) {
-      for view in [title, bar.mode, bar.expand, bar.remove] as [NSView] { bar.addSubview(view) }
-      bar.setAccessibilityElement(false)
-      bar.setAccessibilityChildren([title, bar.mode, bar.expand, bar.remove])
+      let children: [NSView] = [title, bar.mode, bar.expand, bar.remove]
+      for view in children { bar.addSubview(view) }
+      bar.configureAccessibility(isElement: false)
+      bar.setAccessibleElements(children)
     }
 
     func updateTitle(
@@ -386,16 +368,15 @@ private final class GridPaneActionButton: ContentButton {
 
     func preferredSize(in bar: SessionGridPaneBarView, limit: ControlSizeLimit) -> CGSize {
       let idealWidth = 16 + title.idealWidth + 8 + 17 + 8 + 15 + (bar.mode.isHidden ? 0 : 27)
-      let width = limit.width.flatMap { $0.isFinite ? $0 : nil }
-      return CGSize(width: width ?? idealWidth, height: 24)
+      return CGSize(width: limit.width.flatMap { $0.isFinite ? $0 : nil } ?? idealWidth, height: 24)
     }
 
     func arrange(in bar: SessionGridPaneBarView, rect: CGRect) {
       var trailing = max(0, rect.width - 8)
       func frame(leading: CGFloat, width: CGFloat, height: CGFloat) -> CGRect {
         CGRect(
-          x: bar.rtl ? rect.width - leading - width : leading,
-          y: floor((rect.height - height) / 2), width: width, height: height)
+          x: bar.rtl ? rect.width - leading - width : leading, y: floor((rect.height - height) / 2),
+          width: width, height: height)
       }
       for (button, width, height) in [
         (bar.remove, CGFloat(15), CGFloat(13)), (bar.expand, 17, 15), (bar.mode, 19, 14),
@@ -405,8 +386,10 @@ private final class GridPaneActionButton: ContentButton {
         button.place(in: frame(leading: trailing, width: clamped, height: height))
         trailing = max(0, trailing - 8)
       }
-      let width = min(title.idealWidth, max(0, trailing - 8))
-      title.place(in: frame(leading: min(8, rect.width), width: width, height: 16))
+      title.place(
+        in: frame(
+          leading: min(8, rect.width), width: min(title.idealWidth, max(0, trailing - 8)),
+          height: 16))
     }
   }
 
@@ -428,7 +411,6 @@ private final class GridPaneActionButton: ContentButton {
     }
   }
 
-  /// Pane title owns both its press and its scoped in-app drag.
   final class MacGridPaneTitle: MacPressButton, NSDraggingSource {
     private var cellID = ""
     private var grid = ""
@@ -451,8 +433,9 @@ private final class GridPaneActionButton: ContentButton {
       action = #selector(activate)
     }
 
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
+    @available(*, unavailable) required init?(coder: NSCoder) {
+      fatalError("init(coder:) is unavailable")
+    }
 
     func show(_ source: SessionGridPaneBar, in environment: NativeViewContext) {
       select = source.select
@@ -466,9 +449,9 @@ private final class GridPaneActionButton: ContentButton {
       let name = source.cell.title
       let number = source.number.map(String.init) ?? ""
       let rtl = environment.layoutDirection == .rightToLeft
-      let weight: NSFont.Weight = environment.legibilityWeight == .bold ? .semibold : .regular
       let font = NSFont.systemFont(
-        ofSize: NSFont.preferredFont(forTextStyle: .body).pointSize, weight: weight)
+        ofSize: NSFont.preferredFont(forTextStyle: .body).pointSize,
+        weight: environment.legibilityWeight == .bold ? .semibold : .regular)
       let badgeFont = NSFont.monospacedDigitSystemFont(
         ofSize: NSFont.preferredFont(forTextStyle: .caption2).pointSize, weight: .semibold)
       if self.name != name || self.number != number || self.textFont != font
@@ -522,27 +505,28 @@ private final class GridPaneActionButton: ContentButton {
       let paragraph = NSMutableParagraphStyle()
       paragraph.alignment = alignment
       paragraph.lineBreakMode = .byTruncatingTail
-      let attributes: [NSAttributedString.Key: Any] = [
-        .font: font, .foregroundColor: NSColor.labelColor, .paragraphStyle: paragraph,
-      ]
       let height = ceil(font.ascender - font.descender)
       text.draw(
         in: CGRect(
           x: rect.minX, y: floor(rect.midY - height / 2), width: rect.width, height: height),
-        withAttributes: attributes)
+        withAttributes: [
+          .font: font, .foregroundColor: NSColor.labelColor, .paragraphStyle: paragraph,
+        ])
     }
 
     @objc private func activate() { select?() }
-
     override func mouseDown(with event: NSEvent) {
       start = event.locationInWindow
       super.mouseDown(with: event)
     }
+    override func mouseUp(with event: NSEvent) {
+      start = nil
+      super.mouseUp(with: event)
+    }
 
     override func mouseDragged(with event: NSEvent) {
       let point = event.locationInWindow
-      guard let start, hypot(point.x - start.x, point.y - start.y) >= 4,
-        let item = draggingItem()
+      guard let start, hypot(point.x - start.x, point.y - start.y) >= 4, let item = draggingItem()
       else {
         super.mouseDragged(with: event)
         return
@@ -550,11 +534,6 @@ private final class GridPaneActionButton: ContentButton {
       self.start = nil
       cancelPress()
       _ = beginDraggingSession(with: [item], event: event, source: self)
-    }
-
-    override func mouseUp(with event: NSEvent) {
-      start = nil
-      super.mouseUp(with: event)
     }
 
     func draggingItem() -> NSDraggingItem? {
@@ -624,13 +603,15 @@ private final class GridPaneActionButton: ContentButton {
       let point = session.location(in: self)
       if let provider = provider(session, type: .gridCell) {
         _ = provider.loadTransferable(type: GridCellDrag.self) { [weak self] result in
-          guard case .success(let cell) = result else { return }
-          Task { @MainActor in self?.perform(cell, at: point) }
+          if case .success(let cell) = result {
+            Task { @MainActor in self?.perform(cell, at: point) }
+          }
         }
       } else if let provider = provider(session, type: .gridSession) {
         _ = provider.loadTransferable(type: GridSessionDrag.self) { [weak self] result in
-          guard case .success(let row) = result else { return }
-          Task { @MainActor in self?.perform(row, at: point) }
+          if case .success(let row) = result {
+            Task { @MainActor in self?.perform(row, at: point) }
+          }
         }
       }
     }
@@ -675,7 +656,6 @@ private final class GridPaneActionButton: ContentButton {
     func preferredSize(in bar: SessionGridPaneBarView, limit: ControlSizeLimit) -> CGSize {
       row.preferredSize(in: limit)
     }
-
     func arrange(in bar: SessionGridPaneBarView, rect: CGRect) { row.place(in: rect) }
 
     func dragInteraction(

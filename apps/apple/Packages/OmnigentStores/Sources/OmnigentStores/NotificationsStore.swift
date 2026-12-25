@@ -2,8 +2,7 @@ public import Observation
 public import OmnigentCoreFFI
 
 /// Notifications the core decided to show, and the app badge.
-@Observable
-public final class NotificationsStore {
+@Observable public final class NotificationsStore {
   /// Notifications not yet taken by the presenter, oldest first.
   public private(set) var pending: [AttentionNotification] = []
   /// Sessions the core's notification tracker counts: waiting for input and not being viewed.
@@ -12,20 +11,13 @@ public final class NotificationsStore {
   public private(set) var isAllowed = false
   /// Hosts that went offline, for the runner-offline notification.
   public let offlineHosts = OfflineHosts()
-
   private let core: ClientCore
   private let list: SessionListStore
   private var rollup = ChildNotificationRollup()
   @ObservationIgnored private var ownTurnEnds: Set<Int> = []
-
-  init(core: ClientCore, list: SessionListStore) {
-    self.core = core
-    self.list = list
-  }
-
+  init(core: ClientCore, list: SessionListStore) { (self.core, self.list) = (core, list) }
   /// The badge count.
   public var badgeCount: Int { Int(list.attentionTotals.sessionsNeedingYou) }
-
   /// Hands the pending notifications to the presenter.
   public func take() -> [AttentionNotification] {
     defer {
@@ -35,7 +27,6 @@ public final class NotificationsStore {
     }
     return pending
   }
-
   /// Hands the pending notifications to the presenter, as the web does.
   public func takeWithReplyPreviews() async -> (
     notifications: [AttentionNotification], failures: [CoreError]
@@ -45,26 +36,24 @@ public final class NotificationsStore {
     var failures: [CoreError] = []
     for index in previewed.sorted() where notifications.indices.contains(index) {
       do {
-        let output = try await core.latestOutput(sessionId: notifications[index].sessionId)
-        if let preview = output?.preview, !preview.isEmpty { notifications[index].body = preview }
-      } catch {
-        failures.append(coreError(error))
-      }
+        if let preview = try await core.latestOutput(sessionId: notifications[index].sessionId)?
+          .preview, !preview.isEmpty
+        {
+          notifications[index].body = preview
+        }
+      } catch { failures.append(coreError(error)) }
     }
     return (notifications, failures)
   }
-
   /// Records whether notification permission was granted.
   public func setAllowed(_ allowed: Bool) {
     isAllowed = allowed
     core.setNotificationsAllowed(allowed: allowed)
   }
-
   func notify(_ notification: AttentionNotification) {
     let parent = list.parent(of: notification.sessionId).map {
       ChildNotificationRollup.Parent(id: $0, title: list.session($0)?.title)
     }
-    // A top-level turn end is appended as is; rollups only replace their own earlier entries.
     if notification.kind == .completed, parent == nil || parent?.id == notification.sessionId {
       ownTurnEnds.insert(pending.count)
     }
@@ -72,11 +61,8 @@ public final class NotificationsStore {
       notification, to: &pending, parent: parent,
       childTitle: list.session(notification.sessionId)?.title)
   }
-
   func badge(_ ids: [String]) { badgeSessionIDs = ids }
 }
-
-// MARK: - ChildNotificationRollup
 
 /// Rolls sub-agent notifications into their parent, as Warp and the roadmap describe.
 public struct ChildNotificationRollup: Sendable {
@@ -86,24 +72,16 @@ public struct ChildNotificationRollup: Sendable {
     public var id: String
     /// Its title, when known.
     public var title: String?
-
     /// Creates a parent.
-    public init(id: String, title: String?) {
-      self.id = id
-      self.title = title
-    }
+    public init(id: String, title: String?) { (self.id, self.title) = (id, title) }
   }
-
   private struct Key: Hashable {
     let parent: String
     let kind: NotificationKind
   }
-
   private var children: [Key: [String]] = [:]
-
   /// Creates an empty rollup.
   public init() {}
-
   /// Adds `notification` to `pending`, rolled into its parent when it comes from a child.
   public mutating func add(
     _ notification: AttentionNotification, to pending: inout [AttentionNotification],
@@ -122,7 +100,6 @@ public struct ChildNotificationRollup: Sendable {
     let rolled = AttentionNotification(
       sessionId: parent.id, kind: notification.kind, title: parent.title,
       body: Self.body(kind: notification.kind, names: names))
-    // Replace this parent's earlier rollup, never the parent's own notification.
     let earlier = previous.isEmpty ? nil : Self.body(kind: notification.kind, names: previous)
     if let earlier,
       let index = pending.firstIndex(where: {
@@ -134,23 +111,18 @@ public struct ChildNotificationRollup: Sendable {
       pending.append(rolled)
     }
   }
-
   /// The presenter took everything pending; the next child notification starts a new group.
   public mutating func reset() { children = [:] }
-
   static func body(kind: NotificationKind, names: [String]) -> String {
     let subject =
       names.count == 1 ? "Subagent \u{201C}\(names[0])\u{201D}" : "\(names.count) subagents"
-    switch kind {
-    case .approval:
-      return "\(subject) \(names.count == 1 ? "is" : "are") asking for your input."
-    case .completed: return "\(subject) finished."
-    case .failed: return "\(subject) failed."
+    return switch kind {
+    case .approval: "\(subject) \(names.count == 1 ? "is" : "are") asking for your input."
+    case .completed: "\(subject) finished."
+    case .failed: "\(subject) failed."
     }
   }
 }
-
-// MARK: - HostOfflineWatch
 
 /// A host that was online and went offline, for the "A runner goes offline" notification.
 public struct HostWentOffline: Hashable, Sendable {
@@ -158,17 +130,12 @@ public struct HostWentOffline: Hashable, Sendable {
   public let hostID: String
   /// Its display name.
   public let name: String
-
   /// Creates the record.
-  public init(hostID: String, name: String) {
-    self.hostID = hostID
-    self.name = name
-  }
+  public init(hostID: String, name: String) { (self.hostID, self.name) = (hostID, name) }
 }
 
 struct HostOfflineWatch: Equatable {
   private var online: [String: Bool] = [:]
-
   mutating func observe(_ hosts: [CreationHost]) -> [HostWentOffline] {
     guard !hosts.isEmpty else { return [] }
     var wentOffline: [HostWentOffline] = []
@@ -186,19 +153,15 @@ struct HostOfflineWatch: Equatable {
 }
 
 /// The hosts that went offline since the notifier last took them.
-@Observable
-public final class OfflineHosts {
+@Observable public final class OfflineHosts {
   /// Waiting for the notifier, oldest first.
   public private(set) var pending: [HostWentOffline] = []
   @ObservationIgnored private var watch = HostOfflineWatch()
-
   init() {}
-
   func observe(_ hosts: [CreationHost]) {
     let offline = watch.observe(hosts)
     if !offline.isEmpty { pending.append(contentsOf: offline) }
   }
-
   /// Hands the pending hosts to the notifier.
   public func take() -> [HostWentOffline] {
     defer { if !pending.isEmpty { pending = [] } }

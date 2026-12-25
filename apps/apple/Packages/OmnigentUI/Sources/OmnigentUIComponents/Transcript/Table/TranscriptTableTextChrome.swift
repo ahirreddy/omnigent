@@ -5,18 +5,11 @@
   import OmnigentPlatform
   import QuartzCore
 
-  /// A text cell's chrome: the actions hover reveals, and the message's context menu.
   extension TranscriptTableTextCell {
-    // MARK: Actions
-
-    /// A pending prompt keeps its note and submit button visible without hover.
     var revealsActions: Bool {
       awaitingPrompt != nil || isHovered || message?.decoration.showsActions == true
-        || hasKeyboardFocus
-        || Self.assistive.voiceOverIsOn()
+        || hasKeyboardFocus || Self.assistive.voiceOverIsOn()
     }
-
-    /// Creates the actions on first use and updates their visibility for hover and focus.
     func refreshActions(animated: Bool = false) {
       let fades = animated && !(style.environment.values?.accessibilityReduceMotion ?? false)
       guard let message, !message.row.isStreaming, revealsActions,
@@ -40,7 +33,6 @@
         x: actionsTrailing - size.width, y: top, width: size.width, height: size.height)
       view.setShown(true, animated: fades)
     }
-
     private func makeActionsView() -> TranscriptMessageActionsView {
       let view = TranscriptMessageActionsView()
       view.focusChanged = { [weak self] in self?.focusMoved() }
@@ -55,10 +47,8 @@
       actionsView = view
       return view
     }
-
     override func updateTrackingAreas() {
       super.updateTrackingAreas()
-      // One area that follows the visible rect, so scrolling rebuilds nothing.
       guard hoverArea == nil else { return }
       let area = NSTrackingArea(
         rect: .zero, options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect],
@@ -66,19 +56,14 @@
       addTrackingArea(area)
       hoverArea = area
     }
-
     override func mouseEntered(with event: NSEvent) {
       isHovered = true
       refreshActions(animated: true)
     }
-
     override func mouseExited(with event: NSEvent) {
       isHovered = false
       refreshActions(animated: true)
     }
-
-    /// The message's menu, as ``MessageContextMenu`` builds it: its actions (one that doesn't
-    /// apply disabled, with why), Share, then Copy Message ID.
     override func menu(for event: NSEvent) -> NSMenu? {
       guard let message, let values = style.environment.values else { return nil }
       let menu = NSMenu()
@@ -87,68 +72,41 @@
         for: message.row, actions: values.conversationActions,
         copy: values.copyWithConfirmation)
       for item in items {
-        let menuItem = menuItem(
-          item.menuTitle, systemImage: item.systemImage, enabled: item.unavailableReason == nil,
-          perform: item.perform)
+        let menuItem = NSMenuItem.action(
+          title: item.menuTitle, symbol: item.systemImage, perform: item.perform)
+        menuItem.isEnabled = item.unavailableReason == nil
+        menuItem.image = NSImage(
+          systemSymbolName: item.systemImage, accessibilityDescription: item.menuTitle)
         if let reason = item.unavailableReason {
           menuItem.subtitle = reason
           menuItem.toolTip = reason
         }
         menu.addItem(menuItem)
       }
-      menu.addItem(shareItem(for: message.row.text))
+      let share = NSSharingServicePicker(items: [message.row.text]).standardShareMenuItem
+      share.title = "Share"
+      share.image = NSImage(
+        systemSymbolName: "square.and.arrow.up", accessibilityDescription: "Share")
+      share.isEnabled = !message.row.text.isEmpty
+      menu.addItem(share)
       menu.addItem(.separator())
       let id = message.row.id
       let copy = values.copyWithConfirmation
-      menu.addItem(
-        menuItem("Copy Message ID", systemImage: "number", enabled: true) {
-          copy(id, confirmation: "Message ID copied")
-        })
+      let copyID = NSMenuItem.action(title: "Copy Message ID", symbol: "number") {
+        copy(id, confirmation: "Message ID copied")
+      }
+      copyID.image = NSImage(
+        systemSymbolName: "number", accessibilityDescription: "Copy Message ID")
+      menu.addItem(copyID)
       return menu
-    }
-
-    /// The system Share item is disabled for messages with no text.
-    private func shareItem(for text: String) -> NSMenuItem {
-      let picker = NSSharingServicePicker(items: [text])
-      let item = picker.standardShareMenuItem
-      item.title = "Share"
-      item.image = Self.menuImage("square.and.arrow.up", title: "Share")
-      item.isEnabled = !text.isEmpty
-      return item
-    }
-
-    private func menuItem(
-      _ title: String, systemImage: String, enabled: Bool,
-      perform: @escaping @MainActor () -> Void
-    ) -> NSMenuItem {
-      let item = NSMenuItem(title: title, action: #selector(runMenuItem(_:)), keyEquivalent: "")
-      item.target = self
-      item.isEnabled = enabled
-      item.image = Self.menuImage(systemImage, title: title)
-      item.representedObject = TranscriptMenuAction(perform)
-      return item
-    }
-
-    /// Use the menu item’s title as the symbol’s accessibility description.
-    private static func menuImage(_ name: String, title: String) -> NSImage? {
-      NSImage(systemSymbolName: name, accessibilityDescription: title)
-    }
-
-    @objc private func runMenuItem(_ item: NSMenuItem) {
-      (item.representedObject as? TranscriptMenuAction)?.perform()
     }
   }
 
-  /// A user message's bubble: a rounded fill behind the text.
-  final class TranscriptTableBubbleView: NSView {
+  final class TranscriptTableBubbleView: TranscriptFlippedView {
     var color = NSColor.clear {
-      didSet { if color != oldValue { needsDisplay = true } }
+      didSet { if color != oldValue { setNeedsRedraw() } }
     }
-
-    override var isFlipped: Bool { true }
-
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
-
     override func draw(_ dirtyRect: NSRect) {
       color.setFill()
       NSBezierPath(
@@ -157,49 +115,20 @@
     }
   }
 
-  /// What a context-menu item runs, held by the item.
-  final class TranscriptMenuAction: NSObject {
-    let perform: @MainActor () -> Void
-
-    @objc func performAction(_ sender: Any?) { perform() }
-
-    init(_ perform: @escaping @MainActor () -> Void) {
-      self.perform = perform
-    }
-  }
-
-  /// A message's action buttons (Copy, Fork from here, Copy link) and its timestamp, in AppKit,
-  /// as ``MessageActionRow`` draws them.
-  final class TranscriptMessageActionsView: NSView {
+  final class TranscriptMessageActionsView: TranscriptFlippedView {
     private(set) var buttons: [TranscriptMessageActionButton] = []
-    /// Told when one of the buttons takes or gives up the keyboard.
     var focusChanged: (() -> Void)?
     private var performs: [@MainActor () -> Void] = []
-    private let timestamp = NSTextField(labelWithString: "")
+    private let timestamp = NativeLabel("", secondary: true, lines: 1)
     var submitPending: (() -> Void)?
     private var submitButton: NSButton?
     private var awaitingLabel: NSTextField?
     private var shownAwaiting: TranscriptAwaitingPrompt?
     private var copyReset: Task<Void, Never>?
     private var copyIndex: Int?
-
-    override var isFlipped: Bool { true }
-
-    init() {
-      super.init(frame: .zero)
-      timestamp.font = .preferredFont(forTextStyle: .caption1)
-      timestamp.textColor = .secondaryLabelColor
-      addSubview(timestamp)
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) {
-      fatalError("init(coder:) is not supported")
-    }
-
-    /// The buttons' looks, so items that look the same keep their buttons.
     private var shownItems: [ShownItem] = []
     private var shownTimestamp: String?
+    private(set) var isShown = false
 
     private struct ShownItem: Equatable {
       var systemImage: String
@@ -207,11 +136,12 @@
       var identifier: String
       var unavailableReason: String?
     }
-
-    /// Whether the row is to show, which a fade out still under way may not show yet.
-    private(set) var isShown = false
-
-    /// Fades the actions when animation is enabled and motion is allowed.
+    init() {
+      super.init(frame: .zero)
+      timestamp.font = .preferredFont(forTextStyle: .caption1)
+      addSubview(timestamp)
+    }
+    required init?(coder: NSCoder) { nil }
     func setShown(_ shown: Bool, animated: Bool) {
       guard shown != isShown || (shown && (isHidden || alphaValue < 1)) else { return }
       isShown = shown
@@ -220,30 +150,22 @@
         layOutControls()
       }
       guard animated, Theme.Motion.isEnabled else {
-        alphaValue = 1
+        setOpacity(1)
         isHidden = !shown
         return
       }
       if shown, isHidden {
-        alphaValue = 0
+        setOpacity(0)
         isHidden = false
       }
-      NSAnimationContext.runAnimationGroup { context in
-        context.duration = TranscriptMessageActionButton.hoverFade
-        context.timingFunction = CAMediaTimingFunction(name: .easeOut)
-        animator().alphaValue = shown ? 1 : 0
-      } completionHandler: { [weak self] in
-        MainActor.assumeIsolated {
-          // A row shown again meanwhile stays.
-          guard let self, !self.isShown else { return }
-          self.isHidden = true
-          self.alphaValue = 1
-        }
+      fadeOpacity(
+        to: shown ? 1 : 0, duration: TranscriptMessageActionButton.hoverFade, animated: true
+      ) { [weak self] in
+        guard let self, !self.isShown else { return }
+        self.isHidden = true
+        self.setOpacity(1)
       }
     }
-
-    /// Shows `items`' buttons and the timestamp; an enabled button under the pointer takes
-    /// `hover` behind it.
     func show(
       _ items: [MessageActionItem], timestamp date: Date?, hover: NSColor? = nil,
       awaiting: TranscriptAwaitingPrompt? = nil
@@ -259,13 +181,11 @@
       let stamp = date.map { MessageTimestamp.format($0, now: Date()) }
       let captionChanged = shownAwaiting != awaiting
       shownAwaiting = awaiting
-      // A cell shown again, or hovered again, keeps its buttons: only their actions change.
       guard looks != shownItems || stamp != shownTimestamp else {
         if captionChanged { layOutControls() }
         return
       }
-      shownItems = looks
-      shownTimestamp = stamp
+      (shownItems, shownTimestamp) = (looks, stamp)
       copyReset?.cancel()
       for button in buttons { button.removeFromSuperview() }
       buttons = []
@@ -276,20 +196,18 @@
         button.focusChanged = { [weak self] in self?.focusChanged?() }
         button.hoverColor = hover
         button.isBordered = false
-        button.contentTintColor = .secondaryLabelColor
+        button.contentTintColor = .secondaryLabel
         button.tag = index
         button.isEnabled = item.unavailableReason == nil
-        button.toolTip = item.unavailableReason ?? item.title
-        button.setAccessibilityLabel(item.title)
-        button.setAccessibilityIdentifier(item.identifier)
+        button.setToolTip(item.unavailableReason ?? item.title)
+        button.configureAccessibility(id: item.identifier, label: item.title)
         addSubview(button)
         buttons.append(button)
       }
-      timestamp.stringValue = stamp ?? ""
+      timestamp.value = stamp ?? ""
       timestamp.isHidden = stamp == nil
       layOutControls()
     }
-
     private func layOutControls() {
       let target = Theme.Control.target
       var leading: CGFloat = 0
@@ -314,13 +232,11 @@
       }
       let width = max(leading, awaiting.width)
       layOutAwaiting(awaiting, width: width)
-      let controls: [NSView] = buttons + [timestamp]
-      for control in controls {
+      for control in (buttons as [NSView]) + [timestamp] {
         control.frame = control.frame.offsetBy(dx: width - leading, dy: awaiting.height - target)
       }
       setFrameSize(NSSize(width: width, height: awaiting.height))
     }
-
     private func layOutAwaiting(_ awaiting: TranscriptAwaitingPrompt, width: CGFloat) {
       let label = awaitingLabel ?? TranscriptAwaitingPrompt.makeLabel()
       if awaitingLabel == nil {
@@ -329,62 +245,48 @@
       }
       label.isHidden = false
       label.stringValue = awaiting.title
-      label.setAccessibilityIdentifier(awaiting.identifier)
+      label.identify(awaiting.identifier)
       let offset = width - awaiting.width
       label.frame = awaiting.labelFrame.offsetBy(dx: offset, dy: 0)
       if let submission = awaiting.submission, let frame = awaiting.buttonFrame {
-        let button = submitButton ?? TranscriptAwaitingPrompt.makeButton()
-        if submitButton == nil {
-          submitButton = button
-          button.target = self
-          button.action = #selector(submitNow)
-          addSubview(button)
+        let button = mount(&submitButton) {
+          let control = TranscriptAwaitingPrompt.makeButton()
+          control.setPrimaryAction(target: self, action: #selector(submitNow))
+          return control
         }
         button.title = submission.title
         button.isEnabled = submission.isEnabled
-        button.toolTip = submission.unavailableReason
-        button.setAccessibilityHelp(submission.unavailableReason)
-        button.setAccessibilityIdentifier(submission.identifier)
+        button.setToolTip(submission.unavailableReason)
+        button.identify(submission.identifier)
+        button.setAccessibilityHelpOptional(submission.unavailableReason)
         button.frame = frame.offsetBy(dx: offset, dy: 0)
         button.isHidden = false
       } else {
         submitButton?.isHidden = true
       }
     }
-
     private static var symbols: [String: NSImage] = [:]
-
-    /// The action's symbol, looked up once.
     private static func symbol(_ name: String, title: String) -> NSImage {
       if let kept = symbols[name] { return kept }
       let image = NSImage(systemSymbolName: name, accessibilityDescription: title) ?? NSImage()
       symbols[name] = image
       return image
     }
-
     @objc private func submitNow() { submitPending?() }
-
     @objc private func press(_ sender: NSButton) {
       guard performs.indices.contains(sender.tag) else { return }
       performs[sender.tag]()
       guard sender.tag == copyIndex else { return }
-      sender.image = NSImage(systemSymbolName: "checkmark", accessibilityDescription: "Copied")
-      sender.setAccessibilityLabel("Copied")
+      sender.image = NativeImage.symbol("checkmark")
+      sender.configureAccessibility(label: "Copied")
       copyReset?.cancel()
       copyReset = Task { [weak sender] in
-        do {
-          try await Task.sleep(for: Theme.Timing.pause(.seconds(1.5)))
-        } catch {
-          // A newer copy or the view going away cancelled it; that one shows its own state.
-          return
-        }
-        sender?.image = NSImage(systemSymbolName: "doc.on.doc", accessibilityDescription: "Copy")
-        sender?.setAccessibilityLabel("Copy")
+        do { try await Task.sleep(for: Theme.Timing.pause(.seconds(1.5))) } catch { return }
+        sender?.image = NativeImage.symbol("doc.on.doc")
+        sender?.configureAccessibility(label: "Copy")
       }
     }
   }
-
-  // MARK: - TranscriptTableTextFlash
 
   extension TranscriptTableTextCell: TranscriptTableFlashCell {
     var flashFrame: CGRect {
@@ -393,7 +295,6 @@
   }
 
   extension TranscriptTableController {
-    /// Tint the visible message named by the window’s linked-message focus.
     func watchFlash() {
       guard !awaitsFlash, let focus = environment.values?.transcriptFocus else { return }
       awaitsFlash = true
@@ -413,62 +314,42 @@
       }
     }
   }
-
-  // MARK: - TranscriptTableTextFocus
-
-  /// What the system's assistive settings say, read as a text cell shows its actions; a test
-  /// gives its own.
   @MainActor
   struct TranscriptTableAssistive {
-    /// Full Keyboard Access allows the message itself to take focus.
     var keyboardNavigates: @MainActor () -> Bool = {
       NSApplication.shared.isFullKeyboardAccessEnabled
     }
-    /// VoiceOver keeps message actions visible.
     var voiceOverIsOn: @MainActor () -> Bool = { NSWorkspace.shared.isVoiceOverEnabled }
   }
 
-  /// Keyboard focus rings the message and reveals its actions. Keep them visible as focus
-  /// moves from the message to one of its controls.
   extension TranscriptTableTextCell {
     static var assistive = TranscriptTableAssistive()
-
     override var acceptsFirstResponder: Bool {
       message != nil && Self.assistive.keyboardNavigates()
     }
-
     override var canBecomeKeyView: Bool { acceptsFirstResponder }
-
     override func becomeFirstResponder() -> Bool {
       let became = super.becomeFirstResponder()
       if became { refreshActions(animated: true) }
       return became
     }
-
     override func resignFirstResponder() -> Bool {
       let resigned = super.resignFirstResponder()
-      // After the change settles, so the actions see whether focus went to one of them.
       if resigned { focusMoved() }
       return resigned
     }
-
-    /// The actions show again or hide once focus has moved, here or within them.
     func focusMoved() {
       MainRunLoop.perform { [weak self] in
         MainActor.assumeIsolated { self?.refreshActions(animated: true) }
       }
     }
-
-    /// Whether the message or one of its actions has the keyboard.
     var hasKeyboardFocus: Bool {
       guard let responder = unsafe window?.firstResponder as? NSView else { return false }
       if responder === self { return true }
       guard let actionsView else { return false }
       return responder.isDescendant(of: actionsView)
     }
-
     override var focusRingMaskBounds: NSRect { contentFrame }
-
     override func drawFocusRingMask() {
       NSBezierPath(
         roundedRect: contentFrame, xRadius: Theme.Radius.small, yRadius: Theme.Radius.small
@@ -476,12 +357,7 @@
     }
   }
 
-  // MARK: - TranscriptTableTextLinks
-
-  /// A message’s workspace citations become links once the session checks their folders.
   extension TranscriptTableTextCell {
-    /// Returns link destinations in citation order. An empty result lets the row reuse its
-    /// prebuilt text. Changes to the observed listings refresh the row.
     func linkedPaths(of message: TranscriptTableTextMessage, links: WorkspaceFileLinks?)
       -> [URL?]
     {
@@ -499,41 +375,30 @@
       }
       return linked.contains { $0 != nil } ? linked : []
     }
-
-    /// A listing the shown row read changed: the row shows again with what it found.
     private func linksChanged(_ watch: Int, recheck: Bool) {
       guard watch == linkWatch else { return }
       if recheck { restartLinkCheck() }
       showAgain()
     }
-
-    /// Lists the cited paths' folders for the row just shown, while the cell is in a window.
     func restartLinkCheck() {
       stopLinkCheck()
       startLinkCheck()
     }
-
     func stopLinkCheck() {
       linkCheck?.cancel()
       linkCheck = nil
     }
-
-    /// Check cited folders while this message is visible, reusing pending and cached listings.
     private func startLinkCheck() {
-      guard linkCheck == nil, unsafe window != nil, let message, !message.row.isStreaming,
+      guard linkCheck == nil, isAttachedToWindow, let message, !message.row.isStreaming,
         !message.split.cited.isEmpty,
         let links = style.environment.values?.workspaceFileLinks
       else { return }
       let cited = message.split.cited
       linkCheck = Task { await links.check(cited) }
     }
-
-    override func viewDidMoveToWindow() {
-      super.viewDidMoveToWindow()
-      if unsafe window == nil { stopLinkCheck() } else { startLinkCheck() }
+    override func attachmentChanged() {
+      if isAttachedToWindow { startLinkCheck() } else { stopLinkCheck() }
     }
-
-    /// Route workspace files through the session and other links through the transcript.
     static func openURL(in values: NativeViewContext) -> @MainActor (URL) -> Void {
       let action =
         values.workspaceFileLinks?.openURLAction(fallback: values.openURL) ?? values.openURL
@@ -541,11 +406,7 @@
     }
   }
 
-  // MARK: - TranscriptTableTextVoiceOver
-
-  /// Expose the message’s available actions to VoiceOver by title.
   extension TranscriptTableTextCell {
-    // AppKit's signature makes them optional.
     // swiftlint:disable:next discouraged_optional_collection
     override func accessibilityCustomActions() -> [NSAccessibilityCustomAction]? {
       guard let message, let values = style.environment.values else { return nil }
@@ -555,7 +416,6 @@
       return items.filter { $0.unavailableReason == nil }.map { item in
         let perform = item.perform
         return NSAccessibilityCustomAction(name: item.title) {
-          // VoiceOver performs an action on the main thread.
           MainActor.assumeIsolated { perform() }
           return true
         }
@@ -564,7 +424,6 @@
   }
 
   extension TranscriptTableController {
-    /// Shows or hides the text cells' actions as VoiceOver turns on or off.
     func watchVoiceOver() {
       guard voiceOverWatch == nil else { return }
       voiceOverWatch = NSWorkspace.shared.observe(\.isVoiceOverEnabled) { [weak self] _, _ in
@@ -573,8 +432,6 @@
         }
       }
     }
-
-    /// The text cells on screen show their actions or hide them again.
     func refreshTextCellActions() {
       tableView.enumerateAvailableRowViews { rowView, _ in
         guard rowView.numberOfColumns > 0 else { return }
@@ -583,39 +440,27 @@
     }
   }
 
-  // MARK: - TranscriptMessageActionButton
-
-  /// A hoverable action button that keeps its message controls visible while focused.
   final class TranscriptMessageActionButton: NSButton {
-    /// Told once the button has taken or given up the keyboard.
     var focusChanged: (() -> Void)?
-    /// The highlight's color; `nil` shows none.
     var hoverColor: NSColor?
     private var hoverArea: NSTrackingArea?
     private(set) var isHovered = false
-
-    /// Duration of the hover transition in seconds.
     static let hoverFade: CFTimeInterval = 0.16
-
     override func accessibilityPerformPress() -> Bool {
       isEnabled && sendAction(action, to: target)
     }
-
     override func becomeFirstResponder() -> Bool {
       let became = super.becomeFirstResponder()
       if became { focusChanged?() }
       return became
     }
-
     override func resignFirstResponder() -> Bool {
       let resigned = super.resignFirstResponder()
       if resigned { focusChanged?() }
       return resigned
     }
-
     override func updateTrackingAreas() {
       super.updateTrackingAreas()
-      // One area that follows the visible rect, so scrolling rebuilds nothing.
       guard hoverArea == nil else { return }
       let area = NSTrackingArea(
         rect: .zero, options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect],
@@ -623,18 +468,14 @@
       addTrackingArea(area)
       hoverArea = area
     }
-
     override func mouseEntered(with event: NSEvent) {
       super.mouseEntered(with: event)
       setHovered(true)
     }
-
     override func mouseExited(with event: NSEvent) {
       super.mouseExited(with: event)
       setHovered(false)
     }
-
-    /// Highlight enabled buttons on hover, respecting reduced motion.
     func setHovered(_ hovered: Bool) {
       isHovered = hovered
       wantsLayer = true

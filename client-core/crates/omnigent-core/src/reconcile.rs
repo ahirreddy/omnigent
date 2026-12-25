@@ -1,21 +1,4 @@
 //! History-vs-live reconciliation.
-//!
-//! The session stream is a live tail with no replay (wire contract §5), so every (re)connect is
-//! "subscribe, then read history, then replay what was buffered meanwhile". This module holds the
-//! pure pieces of that handoff, ported from `NativeLab`'s `LocalServerStreaming`
-//! (`finishHydration`, `rehydrateAfterMutation`, `recordConfigurationSummary`) and
-//! `ConversationState`:
-//!
-//! - [`header_from_snapshot`], [`header_from_list_item`] and [`history_snapshot`] project REST
-//!   reads into reducer state. List rows are sparse: absent fields keep what is known, explicit
-//!   nulls clear (divergence D10).
-//! - [`MetadataLedger`] stamps every metadata observation so a slow read can never roll back
-//!   newer metadata, and a configuration read that crossed a change is rejected.
-//! - [`ConversationSync`] owns the live reducer of the watched conversation: it buffers events
-//!   while history loads, merges the history into the live state (dedupe by item id, previews
-//!   kept in their slot, consumed inputs not repeated) and starts a fresh reducer on every real
-//!   reconnect so an in-flight replay cannot double a prefix.
-//! - [`ConversationState`] accepts only newer revisions of the same session.
 
 use std::collections::BTreeMap;
 
@@ -52,7 +35,6 @@ pub const PLACEHOLDER_TITLE: &str = "Conversation";
 
 const WRAPPER_LABEL: &str = "omnigent.wrapper";
 const COLLABORATION_LABEL: &str = "omnigent.codex_native.collaboration_mode";
-/// Setting events a stable configuration read supersedes.
 const SETTING_EVENTS: &[&str] = &[
     "session.goal.updated",
     "session.model",
@@ -61,7 +43,6 @@ const SETTING_EVENTS: &[&str] = &[
     "session.model_options",
     "session.agent_changed",
 ];
-/// Events that may change a session's configuration or status.
 const METADATA_EVENTS: &[&str] = &[
     "session.goal.updated",
     "session.model",
@@ -82,7 +63,6 @@ const METADATA_EVENTS: &[&str] = &[
     "session.interrupted",
 ];
 
-/// Whether `event` reports on the session's turn: a metadata event that is not a setting.
 fn reports_turn(event: &ServerStreamEvent) -> bool {
     let kind = event.event_type();
     METADATA_EVENTS.contains(&kind) && !SETTING_EVENTS.contains(&kind)
@@ -107,8 +87,7 @@ impl ConversationState {
         &self.snapshot
     }
 
-    /// Replaces the snapshot when `incoming` is the same session with a higher revision. Older and
-    /// equal revisions are rejected, so a resolved decision cannot come back.
+    /// Replaces the snapshot when `incoming` is the same session with a higher revision.
     pub fn apply(&mut self, incoming: ConversationSnapshot) -> bool {
         if incoming.id() != self.snapshot.id() || incoming.revision <= self.snapshot.revision {
             return false;
@@ -118,7 +97,6 @@ impl ConversationState {
     }
 }
 
-/// The sparse settings fields one read reported. Absent keeps, `null` clears.
 #[derive(Debug, Clone, Default)]
 struct SettingsPatch {
     agent_id: Field<String>,
@@ -162,8 +140,6 @@ fn reported(field: &Field<String>, target: &mut ReportedValue) {
 }
 
 impl SettingsPatch {
-    /// Merges onto `prior`. A different agent or harness starts from scratch, except the
-    /// execution metadata, which belongs to the session.
     fn merge(self, prior: Option<&SessionSettings>) -> SessionSettings {
         let same_agent = same_as(&self.agent_id, prior.and_then(|p| p.agent_id.as_ref()))
             && same_as(&self.harness, prior.and_then(|p| p.harness.as_ref()));
@@ -217,8 +193,39 @@ impl SettingsPatch {
         if self.model_options.is_reported() {
             settings.model_options = self.model_options.into_value().unwrap_or_default();
         }
-        if self.host_id.is_reported() {
-            let host = self.host_id.value().cloned();
+        Self::apply_host(
+            &self.host_id,
+            self.host_online,
+            self.runner_online,
+            &self.runner_id,
+            self.host_resumable,
+            self.parent_id,
+            self.routing_mode,
+            &self.side_chat_allowed,
+            &self.sandbox_profile,
+            &mut settings,
+        );
+        settings
+    }
+
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "disjoint fields from partially moved SettingsPatch"
+    )]
+    fn apply_host(
+        host_id: &Field<String>,
+        host_online: Field<bool>,
+        runner_online: Field<bool>,
+        runner_id: &Field<String>,
+        host_resumable: Field<bool>,
+        parent_id: Field<String>,
+        routing_mode: Field<String>,
+        side_chat_allowed: &Field<bool>,
+        sandbox_profile: &Field<Value>,
+        settings: &mut SessionSettings,
+    ) {
+        if host_id.is_reported() {
+            let host = host_id.value().cloned();
             if settings.host_id != host {
                 settings.host_online = None;
                 settings.runner_online = None;
@@ -227,29 +234,24 @@ impl SettingsPatch {
             }
             settings.host_id = host;
         }
-        self.host_online.apply_to(&mut settings.host_online);
-        self.runner_online.apply_to(&mut settings.runner_online);
-        if self.runner_id.is_reported() {
-            settings.runner_bound = Some(self.runner_id.value().is_some_and(|id| !id.is_empty()));
+        host_online.apply_to(&mut settings.host_online);
+        runner_online.apply_to(&mut settings.runner_online);
+        if runner_id.is_reported() {
+            settings.runner_bound = Some(runner_id.value().is_some_and(|id| !id.is_empty()));
         }
-        self.host_resumable.apply_to(&mut settings.host_resumable);
-        self.parent_id.apply_to(&mut settings.parent_id);
-        self.routing_mode.apply_to(&mut settings.routing_mode);
+        host_resumable.apply_to(&mut settings.host_resumable);
+        parent_id.apply_to(&mut settings.parent_id);
+        routing_mode.apply_to(&mut settings.routing_mode);
         // `null` means the response did not compute it, so the last answer stands.
-        if let Some(allowed) = self.side_chat_allowed.value() {
+        if let Some(allowed) = side_chat_allowed.value() {
             settings.side_chat_allowed = Some(*allowed);
         }
-        if self.sandbox_profile.is_reported() {
-            settings.sandbox_profile = self
-                .sandbox_profile
-                .value()
-                .and_then(SandboxProfileName::of);
+        if sandbox_profile.is_reported() {
+            settings.sandbox_profile = sandbox_profile.value().and_then(SandboxProfileName::of);
         }
-        settings
     }
 }
 
-/// The header fields common to list rows and snapshots.
 struct HeaderPatch<'a> {
     goal_observation: Option<&'a omnigent_protocol::goal::SessionGoalObservation>,
     id: &'a str,
@@ -344,7 +346,6 @@ impl HeaderPatch<'_> {
 /// The header of a full session read, merged onto what is known.
 ///
 /// # Errors
-///
 /// The session status is one this client does not know.
 pub fn header_from_snapshot(
     session: &SessionSnapshot,
@@ -393,11 +394,7 @@ pub fn header_from_snapshot(
 
 /// The header of a session list row (REST page or WebSocket frame), merged onto what is known.
 ///
-/// List rows never carry snapshot-only fields (model override, base model, model options,
-/// resumability, routing), so those always keep their known values.
-///
 /// # Errors
-///
 /// The session status is one this client does not know.
 pub fn header_from_list_item(
     row: &SessionListItem,
@@ -493,12 +490,7 @@ pub fn event_state_from_snapshot(session: &SessionSnapshot) -> SessionEventState
 
 /// Rows for history items in chronological order, de-duplicated by item id.
 ///
-/// A repeated id keeps its first position and its latest content. Hidden context is skipped; an
-/// interrupt marker among it marks the reply it cut off as interrupted (see
-/// [`interrupted_reply`]). A sub-agent handback shown as its answer drops its delivery result.
-///
 /// # Errors
-///
 /// An item cannot be shown (see [`project_item`]).
 pub fn history_rows(items: &[ConversationItem]) -> Result<Vec<Row>, ProjectionError> {
     project_history_rows(items.iter(), &answered_cards::tool_outputs(items.iter()))
@@ -550,7 +542,6 @@ fn project_history_rows<'a>(
 /// The authoritative conversation for a session read plus its history (chronological).
 ///
 /// # Errors
-///
 /// An item cannot be shown (see [`project_item`]).
 pub fn history_snapshot(
     session: &SessionSnapshot,
@@ -574,10 +565,6 @@ pub fn history_snapshot(
 }
 
 /// Per-session metadata epochs and the latest known headers.
-///
-/// Every observation that may change a session's configuration or status bumps its epoch. A read
-/// that started at an older epoch must not replace newer metadata: it keeps the cached header (or,
-/// for a configuration read, is rejected as changed elsewhere).
 #[derive(Debug, Clone, Default)]
 pub struct MetadataLedger {
     epochs: BTreeMap<String, u64>,
@@ -673,8 +660,7 @@ impl MetadataLedger {
         }
     }
 
-    /// Stamps a freshly read header with the next metadata revision. A configuration, status,
-    /// permission or archive change (or a first observation) bumps the session's epoch.
+    /// Stamps a freshly read header with the next metadata revision.
     pub fn record(&mut self, mut header: SessionHeader) -> SessionHeader {
         let changed = self.headers.get(&header.id).is_none_or(|known| {
             known.settings != header.settings
@@ -704,8 +690,7 @@ impl MetadataLedger {
         }
     }
 
-    /// The cached header when the session changed since `epoch` (a read that started then must
-    /// not roll it back).
+    /// The cached header when the session changed since `epoch` (a read that started then must not roll it back).
     #[must_use]
     pub fn newer_than(&self, session_id: &str, epoch: u64) -> Option<&SessionHeader> {
         (self.epoch(session_id) != epoch)
@@ -714,8 +699,7 @@ impl MetadataLedger {
     }
 }
 
-/// A history read the host must perform: `GET /v1/sessions/{id}?include_items=false` plus the
-/// newest `/items` pages, then [`ConversationSync::finish_hydration`] with this request.
+/// A history read the host must perform: `GET /v1/sessions/{id}?include_items=false` plus the newest `/items` pages, then [`ConversationSync::finish_hydration`] with this request.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HydrationRequest {
     /// The session.
@@ -794,23 +778,16 @@ pub struct SyncUpdate {
     pub revision: u64,
 }
 
-/// Whether the conversation is watched and its stream attached.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Link {
-    /// Watching stopped; every input is dropped.
     Stopped,
-    /// Watched, no stream attached.
     Watching,
-    /// Watched with a stream attached.
     Streaming,
 }
 
-/// The history read state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Hydration {
-    /// No read in flight.
     Idle,
-    /// A read is in flight; `again` asks for another once it lands.
     InFlight { ticket: u64, again: bool },
 }
 
@@ -828,12 +805,8 @@ pub struct ConversationSync {
     buffered: Vec<ServerStreamEvent>,
     ledger: MetadataLedger,
     revision: u64,
-    /// Browser actions already handed to the host, oldest first; survives reconnects.
     browser_actions: std::collections::VecDeque<String>,
-    /// History loaded above the newest page; survives rehydrations and reconnects.
     older: older::OlderHistory,
-    /// A message this client sent whose turn the server has not reported yet: the idle session
-    /// shows working meanwhile (see [`Self::expect_turn`]).
     expected_turn: Option<u64>,
 }
 
@@ -935,16 +908,13 @@ impl ConversationSync {
         }
     }
 
-    /// The live header's status as shown.
     fn shown_status(&self) -> Option<TurnStatus> {
         let mut header = self.reducer.as_ref()?.snapshot().header.clone();
         self.show_expected_turn(&mut header);
         Some(header.status)
     }
 
-    /// A message was sent: the idle conversation shows working until the server reports the
-    /// turn, [`Self::end_turn_expectation`] takes it back or [`TURN_EXPECTATION_MS`] passes. A
-    /// conversation that is not idle, or not loaded, changes nothing.
+    /// A message was sent: the idle conversation shows working until the server reports the turn, [`Self::end_turn_expectation`] takes it back or [`TURN_EXPECTATION_MS`] passes.
     pub fn expect_turn(&mut self, expectation: u64) -> SyncUpdate {
         let idle = self
             .reducer
@@ -957,8 +927,7 @@ impl ConversationSync {
         self.publish_shown_status(Some(TurnStatus::Idle))
     }
 
-    /// The send behind `expectation` was refused, or its time ran out: the conversation shows
-    /// what the server last reported. Another expectation stays.
+    /// The send behind `expectation` was refused, or its time ran out: the conversation shows what the server last reported.
     pub fn end_turn_expectation(&mut self, expectation: u64) -> SyncUpdate {
         if self.expected_turn != Some(expectation) {
             return SyncUpdate::default();
@@ -968,9 +937,6 @@ impl ConversationSync {
         self.publish_shown_status(shown)
     }
 
-    /// Whether `event` is the server's word on the turn a sent message expects: a status, or a
-    /// response that ended. A native harness's turn outlives the response that typed its prompt,
-    /// so that response's completion is not.
     fn reports_turn_outcome(&self, event: &ServerStreamEvent) -> bool {
         match event.event_type() {
             "session.status"
@@ -986,7 +952,6 @@ impl ConversationSync {
         }
     }
 
-    /// Publishes the live header when its shown status is no longer `before`.
     fn publish_shown_status(&mut self, before: Option<TurnStatus>) -> SyncUpdate {
         let changes = match &self.reducer {
             Some(reducer) if self.shown_status() != before => ChangeSet {
@@ -1004,7 +969,6 @@ impl ConversationSync {
         self.publish(changes)
     }
 
-    /// Replaces the reducer, reporting the changes against what was published.
     fn replace_reducer(&mut self, next: LiveReducer) -> ChangeSet {
         let changes = self.changes_to(&next);
         self.reducer = Some(next);
@@ -1012,7 +976,6 @@ impl ConversationSync {
         changes
     }
 
-    /// What showing `next` changes from what is published.
     fn changes_to(&self, next: &LiveReducer) -> ChangeSet {
         let next_snapshot = next.snapshot();
         let mut changes = ChangeSet {
@@ -1033,8 +996,6 @@ impl ConversationSync {
         changes
     }
 
-    /// A reducer for a live event when none exists: the committed part of what was shown, or an
-    /// empty read-only conversation until metadata loads.
     fn fresh_reducer(&self) -> LiveReducer {
         LiveReducer::new(self.displaced.as_ref().map_or_else(
             || {
@@ -1058,8 +1019,7 @@ impl ConversationSync {
         ))
     }
 
-    /// The stream (re)connected: start a fresh reducer and read history. Events that arrive before
-    /// the read finishes are shown at once and replayed onto the history when it lands.
+    /// The stream (re)connected: start a fresh reducer and read history.
     pub fn open_stream(&mut self) -> HydrationRequest {
         self.link = Link::Streaming;
         if let Some(reducer) = self.reducer.take() {
@@ -1106,7 +1066,6 @@ impl ConversationSync {
     }
 
     /// Asks for a history read (after a mutation, a reconcile effect or a sparse list change).
-    /// While one is in flight another is queued instead, and `None` is returned.
     pub fn request_hydration(&mut self) -> Option<HydrationRequest> {
         if self.link == Link::Stopped {
             return None;
@@ -1127,8 +1086,7 @@ impl ConversationSync {
             && matches!(self.hydration, Hydration::InFlight { ticket, .. } if ticket == request.ticket)
     }
 
-    /// The history read for `request` failed. Returns whether it was the current read; the host
-    /// should reconnect the stream (which starts a new read).
+    /// The history read for `request` failed.
     pub fn hydration_failed(&mut self, request: &HydrationRequest) -> bool {
         if !self.is_current(request) {
             return false;
@@ -1140,9 +1098,7 @@ impl ConversationSync {
     /// Applies one stream event payload (the SSE `data:` JSON).
     ///
     /// # Errors
-    ///
-    /// The event does not decode or apply ([`SyncError::Reducer`]), or too many events arrived
-    /// during one history read ([`SyncError::BufferOverflow`]). Nothing changes on error.
+    /// The event does not decode or apply ([`SyncError::Reducer`]), or too many events arrived during one history read ([`SyncError::BufferOverflow`]).
     pub fn handle_event(&mut self, value: Value) -> Result<SyncUpdate, SyncError> {
         if self.link == Link::Stopped {
             return Ok(SyncUpdate::default());
@@ -1203,7 +1159,6 @@ impl ConversationSync {
     /// [`Self::finish_hydration_page`] for a read that holds the whole history.
     ///
     /// # Errors
-    ///
     /// As [`Self::finish_hydration_page`].
     pub fn finish_hydration(
         &mut self,
@@ -1214,20 +1169,10 @@ impl ConversationSync {
         self.finish_hydration_page(request, session, items, None)
     }
 
-    /// The history read for `request` finished with `session`, its newest `items`
-    /// (chronological) and the cursor for older items. Older pages loaded earlier are shown above
-    /// the items while the page still reaches them.
-    ///
-    /// The read is merged into the live state: committed rows replace their previews, previews not
-    /// in history yet keep their slot, buffered events are replayed onto the history (so a
-    /// consumed input is not repeated), a newer header learned meanwhile is kept, and so is the
-    /// turn status the stream reported meanwhile. A stale request (superseded, or from a stopped
-    /// stream) changes nothing.
+    /// The history read for `request` finished with `session`, its newest `items` (chronological) and the cursor for older items.
     ///
     /// # Errors
-    ///
-    /// The read cannot be shown or a buffered event no longer applies. The sync is unchanged;
-    /// call [`ConversationSync::hydration_failed`] and reconnect.
+    /// The read cannot be shown or a buffered event no longer applies.
     pub fn finish_hydration_page(
         &mut self,
         request: &HydrationRequest,
@@ -1238,23 +1183,7 @@ impl ConversationSync {
         if !self.is_current(request) || session.id != self.session_id {
             return Ok(SyncUpdate::default());
         }
-        let read = header_from_snapshot(session, self.ledger.header(&session.id))?;
-        let header = match self.ledger.newer_than(&session.id, request.epoch) {
-            // Newer settings stand, but no earlier read knows the turn status better than this one.
-            Some(newer) => SessionHeader {
-                status: read.status,
-                workspace_file_access: newer.workspace_file_access.or_else(|| {
-                    read.workspace_file_access.map(|mut access| {
-                        if let Some(level) = newer.permission_level {
-                            access.editor = level >= 2;
-                        }
-                        access
-                    })
-                }),
-                ..newer.clone()
-            },
-            None => read,
-        };
+        let header = self.hydrated_header(request, session)?;
         // Composed on a copy so a read that cannot be shown leaves paging as it was.
         let mut older = self.older.clone();
         let items = older.compose_snapshot(session, items, older_cursor);
@@ -1321,6 +1250,30 @@ impl ConversationSync {
         Ok(update)
     }
 
+    fn hydrated_header(
+        &self,
+        request: &HydrationRequest,
+        session: &SessionSnapshot,
+    ) -> Result<SessionHeader, SyncError> {
+        let read = header_from_snapshot(session, self.ledger.header(&session.id))?;
+        Ok(match self.ledger.newer_than(&session.id, request.epoch) {
+            // Newer settings stand, but no earlier read knows the turn status better than this one.
+            Some(newer) => SessionHeader {
+                status: read.status,
+                workspace_file_access: newer.workspace_file_access.or_else(|| {
+                    read.workspace_file_access.map(|mut access| {
+                        if let Some(level) = newer.permission_level {
+                            access.editor = level >= 2;
+                        }
+                        access
+                    })
+                }),
+                ..newer.clone()
+            },
+            None => read,
+        })
+    }
+
     /// Records the result of a changed-files fetch for `environment` of the watched session.
     pub fn set_changed_files(
         &mut self,
@@ -1345,13 +1298,10 @@ impl ConversationSync {
         }
     }
 
-    /// Accepts a configuration read unless anything that could change the configuration was
-    /// observed while it was in flight. An accepted read supersedes buffered setting events.
+    /// Accepts a configuration read unless anything that could change the configuration was observed while it was in flight.
     ///
     /// # Errors
-    ///
-    /// [`ConfigurationReadError::ChangedElsewhere`] when the configuration may have changed during
-    /// the read; nothing is cached. Also a wrong session, a restarted stream, or an unknown status.
+    /// [`ConfigurationReadError::ChangedElsewhere`] when the configuration may have changed during the read; nothing is cached.
     pub fn finish_configuration_read(
         &mut self,
         read: &ConfigurationRead,
@@ -1400,53 +1350,51 @@ impl ConversationSync {
         }
     }
 
-    /// The headers of a finished list read. A row whose session changed while the read was in
-    /// flight keeps the newer known header.
+    /// The headers of a finished list read.
     ///
     /// # Errors
-    ///
     /// A row has a status this client does not know.
     pub fn finish_list_read(
         &mut self,
         read: &ListRead,
         rows: &[SessionListItem],
     ) -> Result<SyncUpdate, ProjectionError> {
+        self.apply_list_rows(rows, Some(&read.epochs), false)
+    }
+
+    /// A `snapshot` or `changed` frame from `WS /v1/sessions/updates`.
+    ///
+    /// # Errors
+    /// A row has a status this client does not know.
+    pub fn handle_list_rows(
+        &mut self,
+        rows: &[SessionListItem],
+    ) -> Result<SyncUpdate, ProjectionError> {
+        self.apply_list_rows(rows, None, true)
+    }
+
+    fn apply_list_rows(
+        &mut self,
+        rows: &[SessionListItem],
+        started_epochs: Option<&BTreeMap<String, u64>>,
+        hydrate_if_selected: bool,
+    ) -> Result<SyncUpdate, ProjectionError> {
         let mut update = SyncUpdate::default();
+        let mut hydrate_selected = false;
         for row in rows {
-            let started = read.epochs.get(&row.id).copied().unwrap_or_default();
-            let header = match self.ledger.newer_than(&row.id, started) {
-                Some(newer) => newer.clone(),
+            let newer = started_epochs.and_then(|epochs| {
+                let started = epochs.get(&row.id).copied().unwrap_or_default();
+                self.ledger.newer_than(&row.id, started).cloned()
+            });
+            let header = match newer {
+                Some(header) => header,
                 None => header_from_list_item(row, self.ledger.header(&row.id))?,
             };
             let header = self.ledger.record(header);
             let accepted = self.accept_header(header.clone());
             update.changes.extend(accepted.changes);
             update.headers.push(header);
-        }
-        update.revision = self.revision;
-        Ok(update)
-    }
-
-    /// A `snapshot` or `changed` frame from `WS /v1/sessions/updates`. Rows for the watched session
-    /// are sparse (they never carry the model override), so one re-reads its history while the
-    /// stream is attached.
-    ///
-    /// # Errors
-    ///
-    /// A row has a status this client does not know.
-    pub fn handle_list_rows(
-        &mut self,
-        rows: &[SessionListItem],
-    ) -> Result<SyncUpdate, ProjectionError> {
-        let mut update = SyncUpdate::default();
-        let mut hydrate_selected = false;
-        for row in rows {
-            let header = header_from_list_item(row, self.ledger.header(&row.id))?;
-            let header = self.ledger.record(header);
-            let accepted = self.accept_header(header.clone());
-            update.changes.extend(accepted.changes);
-            update.headers.push(header);
-            hydrate_selected |= row.id == self.session_id;
+            hydrate_selected |= hydrate_if_selected && row.id == self.session_id;
         }
         if hydrate_selected && self.link == Link::Streaming {
             update.hydrate = self.request_hydration();
@@ -1455,8 +1403,7 @@ impl ConversationSync {
         Ok(update)
     }
 
-    /// A `removed` frame: the caller lost access to these sessions. Watching stops when the watched
-    /// session is among them; returns whether it was.
+    /// A `removed` frame: the caller lost access to these sessions.
     pub fn handle_removed(&mut self, session_ids: &[String]) -> bool {
         self.ledger.remove(session_ids);
         let watched = session_ids.contains(&self.session_id);

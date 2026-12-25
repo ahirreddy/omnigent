@@ -7,19 +7,11 @@ import OmnigentPlatform
   import UIKit
 #endif
 
-/// A workflow's steps top to bottom by dependency (web `WorkflowStepsGraph`): steps that can run
-/// at once share a row, each box shows its number, name and a line of its description, and arrows
-/// join a step to those that wait for it. In a run, each box takes its state's glyph and tint, and
-/// its menu offers the task's action. A box shows the whole step in a popover.
 struct WorkflowStepsGraph {
   let graph: WorkflowGraphState
   var perform: (@MainActor (WorkflowStepState, TaskAction) -> Void)?
 
-  #if os(macOS)
-    static let nodeWidth: CGFloat = 240
-  #else
-    static let nodeWidth: CGFloat = 220
-  #endif
+  static let nodeWidth: CGFloat = platformValue(mac: 240, ios: 220)
   static let columnGap: CGFloat = 24
   static let rowGap: CGFloat = 28
   static let goalHeight: CGFloat = 70
@@ -30,11 +22,9 @@ struct WorkflowStepsGraph {
     update(view, in: context)
     return view
   }
-
   func update(_ view: NativeView, in context: NativeViewContext) {
     (view as? WorkflowGraphView)?.show(self, in: context)
   }
-
   static func stateLabel(_ state: StepState) -> String {
     switch state {
     case .waiting: "Not started"
@@ -48,44 +38,6 @@ struct WorkflowStepsGraph {
   }
 }
 
-/// Where each row and box sits: rows as tall as their tallest box.
-private struct GraphLayout {
-  let rowTops: [CGFloat]
-  let rowHeights: [CGFloat]
-  let width: CGFloat
-  let height: CGFloat
-
-  init(graph: WorkflowGraphState) {
-    var heights = Array(repeating: WorkflowStepsGraph.nameHeight, count: max(graph.rows, 1))
-    for step in graph.steps where step.goalPreview?.isEmpty == false {
-      if heights.indices.contains(step.row) { heights[step.row] = WorkflowStepsGraph.goalHeight }
-    }
-    var tops: [CGFloat] = []
-    var next: CGFloat = 0
-    for height in heights {
-      tops.append(next)
-      next += height + WorkflowStepsGraph.rowGap
-    }
-    rowTops = tops
-    rowHeights = heights
-    let columns = CGFloat(max(graph.columns, 1))
-    width =
-      columns * WorkflowStepsGraph.nodeWidth + (columns - 1) * WorkflowStepsGraph.columnGap
-    height = max(0, next - WorkflowStepsGraph.rowGap)
-  }
-
-  func x(_ step: WorkflowStepState) -> CGFloat {
-    CGFloat(step.halfColumn) * (WorkflowStepsGraph.nodeWidth + WorkflowStepsGraph.columnGap) / 2
-  }
-
-  func y(ofRow row: Int) -> CGFloat { rowTops.indices.contains(row) ? rowTops[row] : 0 }
-
-  func height(ofRow row: Int) -> CGFloat {
-    rowHeights.indices.contains(row) ? rowHeights[row] : WorkflowStepsGraph.nameHeight
-  }
-}
-
-/// The document scrolls in two directions. Edges use the same layout and origin as the buttons.
 private final class WorkflowGraphView: NativeLayoutView {
   private let scroll = NativeScrollView(frame: .zero)
   private let document = GraphCanvas(frame: .zero)
@@ -102,60 +54,59 @@ private final class WorkflowGraphView: NativeLayoutView {
     describeContent("Workflow steps")
     addSubview(scroll)
     document.addSubview(canvas)
-    #if os(macOS)
-      document.wantsLayer = true
-      scroll.drawsBackground = false
-      scroll.hasVerticalScroller = true
-      scroll.hasHorizontalScroller = true
-      scroll.autohidesScrollers = true
-      scroll.documentView = document
-      canvas.wantsLayer = true
-      wantsLayer = true
-      let surface = layer
-      let drawing = canvas.layer
-    #else
-      scroll.contentInsetAdjustmentBehavior = .never
-      scroll.addSubview(document)
-      let drawing: CALayer? = canvas.layer
-      let surface: CALayer? = layer
-    #endif
-    surface?.cornerRadius = AutomationStyle.cardRadius
-    surface?.borderWidth = 0.5
-    surface?.masksToBounds = true
+    scroll.configureTwoAxisScroll(document: document)
+    setSurface(borderWidth: 0.5, cornerRadius: AutomationStyle.cardRadius)
+    backingLayer?.masksToBounds = true
     for shape in [edges, running, heads] {
-      drawing?.addSublayer(shape)
-      shape.fillColor = nil
-      shape.lineWidth = 1.5
+      canvas.addSublayer(shape)
+      (shape.fillColor, shape.lineWidth) = (nil, 1.5)
     }
     running.lineDashPattern = [4, 3]
   }
 
   func show(_ source: WorkflowStepsGraph, in context: NativeViewContext) {
-    let layout = GraphLayout(graph: source.graph)
-    extent = CGSize(width: layout.width, height: layout.height)
+    let graph = source.graph
+    var heights = Array(repeating: WorkflowStepsGraph.nameHeight, count: max(graph.rows, 1))
+    for step in graph.steps
+    where step.goalPreview?.isEmpty == false && heights.indices.contains(step.row) {
+      heights[step.row] = WorkflowStepsGraph.goalHeight
+    }
+    var tops: [CGFloat] = []
+    var cursor: CGFloat = 0
+    for height in heights {
+      tops.append(cursor)
+      cursor += height + WorkflowStepsGraph.rowGap
+    }
+    let columns = CGFloat(max(graph.columns, 1))
+    let totalWidth =
+      columns * WorkflowStepsGraph.nodeWidth + (columns - 1) * WorkflowStepsGraph.columnGap
+    extent = CGSize(width: totalWidth, height: max(0, cursor - WorkflowStepsGraph.rowGap))
     let tint = NativeColor.secondaryText.resolved(in: context)
     setSurface(
       background: tint.withAlphaComponent(0.06), border: tint.withAlphaComponent(0.24),
       borderWidth: 0.5, cornerRadius: AutomationStyle.cardRadius)
-    running.strokeColor = context.controlAccent.cgColor
-    edges.strokeColor = tint.withAlphaComponent(0.55).cgColor
-    heads.fillColor = tint.withAlphaComponent(0.7).cgColor
+    (running.strokeColor, edges.strokeColor, heads.fillColor) = (
+      context.controlAccent.cgColor, tint.withAlphaComponent(0.55).cgColor,
+      tint.withAlphaComponent(0.7).cgColor
+    )
     let previous = nodes
     nodes.removeAll(keepingCapacity: true)
-    for step in source.graph.steps where nodes[step.id] == nil {
+    let width = WorkflowStepsGraph.nodeWidth
+    for step in graph.steps where nodes[step.id] == nil {
       let node = previous[step.id] ?? WorkflowNode(frame: .zero)
       if previous[step.id] == nil { canvas.addSubview(node) }
       nodes[step.id] = node
       node.show(step, source: source, in: context)
-      let origin = layout.x(step)
-      let width = WorkflowStepsGraph.nodeWidth
+      let origin = CGFloat(step.halfColumn) * (width + WorkflowStepsGraph.columnGap) / 2
+      let rowY = tops.indices.contains(step.row) ? tops[step.row] : 0
+      let rowH =
+        heights.indices.contains(step.row) ? heights[step.row] : WorkflowStepsGraph.nameHeight
       node.place(
-        in: CGRect(
-          x: context.isRightToLeft ? layout.width - origin - width : origin,
-          y: layout.y(ofRow: step.row), width: width, height: layout.height(ofRow: step.row)))
+        x: context.isRightToLeft ? totalWidth - origin - width : origin, y: rowY, width: width,
+        height: rowH)
     }
     for (id, node) in previous where nodes[id] == nil { node.removeFromSuperview() }
-    drawEdges(source.graph)
+    drawEdges(graph)
     invalidateMeasurement()
   }
 
@@ -181,9 +132,7 @@ private final class WorkflowGraphView: NativeLayoutView {
         arrows.closeSubpath()
       }
     }
-    edges.path = standard
-    running.path = active
-    heads.path = arrows
+    (edges.path, running.path, heads.path) = (standard, active, arrows)
   }
 
   override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
@@ -198,9 +147,7 @@ private final class WorkflowGraphView: NativeLayoutView {
     let size = CGSize(
       width: max(rect.width, extent.width + 2 * margin),
       height: max(rect.height, extent.height + 2 * margin))
-    #if os(iOS)
-      scroll.contentSize = size
-    #endif
+    scroll.setCanvasContentSize(size)
     document.place(in: CGRect(origin: .zero, size: size))
     canvas.place(
       in: CGRect(origin: CGPoint(x: (size.width - extent.width) / 2, y: margin), size: extent))
@@ -216,12 +163,7 @@ private final class WorkflowNode: NativeLayoutView {
 
   override init(frame: CGRect) {
     super.init(frame: frame)
-    #if os(macOS)
-      wantsLayer = true
-      layer?.addSublayer(border)
-    #else
-      layer.addSublayer(border)
-    #endif
+    addSublayer(border)
     setSurface(cornerRadius: 8)
     border.fillColor = nil
   }
@@ -230,24 +172,34 @@ private final class WorkflowNode: NativeLayoutView {
     let total = source.graph.steps.count
     running = step.state == .running
     let state = step.state ?? .waiting
-    style(state, in: context)
-    let text = NativeStack(spacing: Theme.Spacing.tiny)
-    text.append(contentLabel(step.name, font: context.font(.callout, weight: .medium), lines: 2))
-    if let preview = step.goalPreview, !preview.isEmpty {
-      text.append(
-        contentLabel(preview, font: context.font(.caption1), color: .secondaryText, lines: 2))
-    }
-    let row = NativeStack(
-      .horizontal, spacing: Theme.Spacing.small,
-      insets: .init(horizontal: Theme.Spacing.medium, vertical: Theme.Spacing.small),
-      alignment: .start)
-    row.append(TaskGlyph(state: state, number: step.number).makeView(in: context))
-    row.append(text, share: 1)
+    let color = TaskStyle.segment(state).resolve(in: context)
+    setSurface(
+      background: state == .waiting || state == .ready
+        ? ThemeColor.surface.resolve(in: context) : color.withAlphaComponent(0.08),
+      cornerRadius: 8)
+    border.strokeColor =
+      state == .waiting
+      ? NativeColor.secondaryText.withAlphaComponent(0.3).cgColor
+      : color.withAlphaComponent(0.7).cgColor
+    (border.lineWidth, border.lineDashPattern) = (
+      running ? 1.5 : 1, state == .stopped ? [3, 2] : nil
+    )
+    let text = NativeStack.column(
+      spacing: Theme.Spacing.tiny,
+      [
+        context.text(step.name, style: .callout, weight: .medium, lines: 2),
+        step.goalPreview.flatMap {
+          $0.isEmpty ? nil : context.text($0, style: .caption1, color: .secondaryText, lines: 2)
+        },
+      ])
+    let row = NativeStack.iconRow(
+      TaskGlyph(state: state, number: step.number).makeView(in: context), text,
+      spacing: Theme.Spacing.small,
+      insets: .init(horizontal: Theme.Spacing.medium, vertical: Theme.Spacing.small))
     let label = "Task \(step.number) of \(total): \(step.name)"
     let link = detail ?? PressableContent(row, label: label, in: context) {}
     if detail == nil { addSubview(link) }
-    detail = link
-    link.content = row
+    (detail, link.content) = (link, row)
     link.button.invoke = { [weak self] in self?.present(step, total: total, in: context) }
     link.button.isEnabled = context.isEnabled
     link.button.explain(step.name)
@@ -258,32 +210,12 @@ private final class WorkflowNode: NativeLayoutView {
     options = nil
     if let action = step.action, let perform = source.perform {
       let menu = contentMenu("Actions for \(step.name)", in: context) {
-        [
-          .action(
-            .init(title: action.title, symbol: TaskStyle.symbol(action.kind)) {
-              perform(step, action.kind)
-            })
-        ]
+        [.item(action.title, symbol: TaskStyle.symbol(action.kind)) { perform(step, action.kind) }]
       }
       options = menu
       addSubview(menu)
     }
     requestLayout()
-  }
-
-  private func style(_ state: StepState, in context: NativeViewContext) {
-    let color = TaskStyle.segment(state).resolve(in: context)
-    let fill =
-      state == .waiting || state == .ready
-      ? ThemeColor.surface.resolve(in: context)
-      : color.withAlphaComponent(0.08)
-    setSurface(background: fill, cornerRadius: 8)
-    border.strokeColor =
-      state == .waiting
-      ? NativeColor.secondaryText.withAlphaComponent(0.3).cgColor
-      : color.withAlphaComponent(0.7).cgColor
-    border.lineWidth = running ? 1.5 : 1
-    border.lineDashPattern = state == .stopped ? [3, 2] : nil
   }
 
   override func arrange(in rect: CGRect) {
@@ -298,98 +230,61 @@ private final class WorkflowNode: NativeLayoutView {
   }
 
   private func present(_ step: WorkflowStepState, total: Int, in context: NativeViewContext) {
-    let body = NativeStack(spacing: Theme.Spacing.small, insets: .init(Theme.Spacing.large))
-    body.append(
-      contentLabel(
-        "Task \(step.number) of \(total)", font: context.font(.caption1), color: .secondaryText))
-    body.append(contentLabel(step.name, font: context.font(.headline)))
-    if let state = step.state {
-      body.append(
-        contentLabel(
-          WorkflowStepsGraph.stateLabel(state),
-          font: context.font(.caption1, weight: .medium),
-          color: TaskStyle.tint(state).resolve(in: context)))
-    }
-    if let goal = step.goal, !goal.isEmpty {
-      body.append(StepDescription(text: goal).makeView(in: context))
-    }
+    let body = NativeStack.column(
+      insets: .init(Theme.Spacing.large),
+      [
+        context.formDetail("Task \(step.number) of \(total)"),
+        context.text(step.name, style: .headline),
+        step.state.map {
+          context.text(
+            WorkflowStepsGraph.stateLabel($0), style: .caption1, weight: .medium,
+            color: TaskStyle.tint($0).resolve(in: context))
+        },
+        step.goal.flatMap { $0.isEmpty ? nil : StepDescription(text: $0).makeView(in: context) },
+      ])
     let scroll = NativeScrollPane(content: body, maximumHeight: 420).named("workflow-step-detail")
     let size = CGSize(width: 340, height: scroll.preferredSize(in: .init(width: 340)).height)
-    popover.present(
-      scroll, size: size, from: self, animated: !context.accessibilityReduceMotion)
+    popover.present(scroll, size: size, from: self, animated: !context.accessibilityReduceMotion)
   }
 }
 
-/// Node frames belong to the graph layout.
-private final class GraphCanvas: NativeView {
-  #if os(macOS)
-    override var isFlipped: Bool { true }
-  #endif
-}
+private final class GraphCanvas: NativeLayoutView { override func arrange(in rect: CGRect) {} }
 
-// MARK: - WorkflowRunRowView
-
-struct WorkflowRunsSection {
-  let runs: WorkflowSectionLoad<WorkflowRunRowState>
-  let hasMore: Bool
-  let isLoadingMore: Bool
-  let actions: WorkflowDetailActions
-
-  func makeView(in context: NativeViewContext) -> NativeView {
-    let view = WorkflowRunSectionContent(frame: .zero)
-    update(view, in: context)
-    return view
-  }
-
-  func update(_ view: NativeView, in context: NativeViewContext) {
-    (view as? WorkflowRunSectionContent)?.show(self, in: context)
-  }
-}
-
-private final class WorkflowRunSectionContent: NativeSlot {
+final class WorkflowRunSectionContent: NativeSlot {
   private let rows = WorkflowRunRows(frame: .zero)
   private let list = NativeSlot(frame: .zero)
   private let more = NativeSlot(frame: .zero)
 
-  func show(_ source: WorkflowRunsSection, in context: NativeViewContext) {
-    if content == nil {
-      let heading = contentLabel("Runs", font: context.font(.headline))
-      heading.configureAccessibility(role: .header)
-      content = NativeStack(spacing: Theme.Spacing.small, views: [heading, list, more])
-    }
-    more.content = nil
-    switch source.runs {
+  func show(
+    runs: WorkflowSectionLoad<WorkflowRunRowState>, hasMore: Bool, isLoadingMore: Bool,
+    actions: WorkflowDetailActions, in context: NativeViewContext
+  ) {
+    if content == nil { content = NativeStack.column([context.formHeading("Runs"), list, more]) }
+    var moreView: NativeView?
+    switch runs {
     case .loading:
-      list.content = AutomationLoadingRow(
-        title: "Loading runs…", verticalPadding: Theme.Spacing.medium
-      )
-      .makeView(in: context)
+      list.content = context.loadingRow("Loading runs…", verticalPadding: Theme.Spacing.medium)
     case .failed:
-      list.content = contentLabel(
-        "Couldn’t load runs.", font: context.font(.body), color: .secondaryText
-      )
-      .named("workflow-runs-error")
-    case .loaded(let runs) where runs.isEmpty && !source.hasMore:
-      list.content = contentLabel("No runs yet.", font: context.font(.body), color: .secondaryText)
+      list.content = context.text("Couldn’t load runs.", color: .secondaryText)
+        .named("workflow-runs-error")
+    case .loaded(let items) where items.isEmpty && !hasMore:
+      list.content = context.text("No runs yet.", color: .secondaryText)
         .named("workflow-runs-empty")
-    case .loaded(let runs):
-      rows.show(runs, actions: source.actions, nested: false, in: context)
+    case .loaded(let items):
+      rows.show(items, actions: actions, nested: false, in: context)
       list.content = rows.named("workflow-runs")
-      if source.hasMore, let load = source.actions.loadMoreRuns {
-        let button = ContentAction(
-          source.isLoadingMore ? "Loading…" : "Load more", in: context, action: load)
-        button.isEnabled = context.isEnabled && !source.isLoadingMore
-        more.content = button.named("workflow-runs-more")
+      if hasMore, let load = actions.loadMoreRuns {
+        moreView = context.loadMoreButton(
+          "Load more", loading: isLoadingMore, id: "workflow-runs-more", action: load)
       }
     }
-    more.isHidden = more.content == nil
+    more.display(moreView)
     invalidateMeasurement()
   }
 }
 
-/// Reuse visible controls by run id on a live status update or paged append.
 private final class WorkflowRunRows: NativeSlot {
-  private let list = NativeStack(spacing: Theme.Spacing.extraSmall)
+  private let list = NativeStack.column(spacing: Theme.Spacing.extraSmall)
   private var order: [String] = []
   private var rows: [String: WorkflowRunContent] = [:]
 
@@ -410,8 +305,7 @@ private final class WorkflowRunRows: NativeSlot {
       row.show(run, actions: actions, nested: nested, in: context)
       if index >= order.count { list.append(row) }
     }
-    order = ids
-    content = list
+    (order, content) = (ids, list)
   }
 }
 
@@ -433,33 +327,25 @@ private final class WorkflowRunContent: NativeSlot {
 
   override init(frame: CGRect) {
     super.init(frame: frame)
-    let summary = NativeStack(.horizontal, spacing: Theme.Spacing.small)
-    summary.append(stamp)
-    summary.append(state, share: 1)
-    summary.append(archived)
-    let column = NativeStack(
-      spacing: Theme.Spacing.tiny, views: [link, summary, starter, strip, nestedRuns])
-    let line = NativeStack(
-      .horizontal, spacing: Theme.Spacing.medium,
-      insets: .init(Theme.Spacing.small), alignment: .start)
-    line.append(icon)
-    line.append(column, share: 1)
-    line.append(controls)
-    content = line
+    let summary = NativeStack.iconRow(
+      stamp, state, trailing: [archived], spacing: Theme.Spacing.small, alignment: .center)
+    let body = NativeStack.column(
+      spacing: Theme.Spacing.tiny, [link, summary, starter, strip, nestedRuns])
+    content = NativeStack.iconRow(
+      icon, body, trailing: [controls], insets: .init(Theme.Spacing.small))
     NotificationCenter.default.addObserver(
       self, selector: #selector(updateStamp), name: .NSCalendarDayChanged, object: nil)
     setSurface(cornerRadius: Theme.Radius.medium)
     hoverTracker = onHover { [weak self] over in
       guard let self else { return }
-      self.setSurface(background: over ? self.hoverColor : nil, cornerRadius: Theme.Radius.medium)
+      setSurface(background: over ? hoverColor : nil, cornerRadius: Theme.Radius.medium)
     }
   }
 
   @objc private func updateStamp() {
-    if let since {
-      stamp.setContent(TaskTimes.stamp(since, now: .now))
-      invalidateMeasurement()
-    }
+    guard let since else { return }
+    stamp.setContent(TaskTimes.stamp(since, now: .now))
+    invalidateMeasurement()
   }
 
   func show(
@@ -483,36 +369,27 @@ private final class WorkflowRunContent: NativeSlot {
     state.textColor = run.isWaiting ? Theme.brandAccent.resolve(in: context) : .secondaryText
     state.identify("workflow-run-state-\(run.id)")
     archived.isHidden = !run.isArchived
-    starter.isHidden = run.startedBy == nil
-    if let person = run.startedBy {
-      let label = "Started by \(person.title)"
-      let row = contentCaption(label, symbol: "arrow.turn.left.up", in: context)
-      let action = PressableContent(row, label: label, in: context) {
-        actions.openSession?(person.sessionID)
-      }
-      action.button.explain("Open the session that started this run")
-      action.button.identify("workflow-run-started-by-\(run.id)")
-      starter.content = action
-    }
+    starter.display(
+      run.startedBy.map { person in
+        let label = "Started by \(person.title)"
+        return context.pressable(
+          contentCaption(label, symbol: "arrow.turn.left.up", in: context), label: label,
+          id: "workflow-run-started-by-\(run.id)", help: "Open the session that started this run"
+        ) { actions.openSession?(person.sessionID) }
+      })
     strip.isHidden = run.steps.isEmpty
     if !run.steps.isEmpty {
       let progress = WorkflowRunStrip(run: run, actions: actions)
-      if let view = strip.content {
-        progress.update(view, in: context)
-      } else {
-        strip.content = progress.makeView(in: context)
-      }
+      strip.mountOrUpdate(
+        make: { progress.makeView(in: context) }, update: { progress.update($0, in: context) })
     }
     nestedRuns.isHidden = nested || run.descendants == nil
     if !nested, let descendants = run.descendants {
       let children = WorkflowDescendantsList(run: run, descendants: descendants, actions: actions)
-      if let view = nestedRuns.content {
-        children.update(view, in: context)
-      } else {
-        nestedRuns.content = children.makeView(in: context)
-      }
+      nestedRuns.mountOrUpdate(
+        make: { children.makeView(in: context) }, update: { children.update($0, in: context) })
     }
-    controls.content = WorkflowRunControls(run: run, actions: actions).makeView(in: context)
+    controls.content = workflowRunControls(run: run, actions: actions, in: context)
   }
 }
 
@@ -520,13 +397,11 @@ struct WorkflowDescendantsList {
   let run: WorkflowRunRowState
   let descendants: WorkflowDescendantsState
   let actions: WorkflowDetailActions
-
   func makeView(in context: NativeViewContext) -> NativeView {
     let view = WorkflowChildren(frame: .zero)
     update(view, in: context)
     return view
   }
-
   func update(_ view: NativeView, in context: NativeViewContext) {
     (view as? WorkflowChildren)?.show(self, in: context)
   }
@@ -537,13 +412,14 @@ private final class WorkflowChildren: NativeSlot {
   private let rows = WorkflowRunRows(frame: .zero)
   private let more = NativeSlot(frame: .zero)
   private let toggle = NativeButton("", role: .link)
-  private let group = NativeStack(.horizontal, spacing: Theme.Spacing.medium, alignment: .fill)
+  private let group: NativeStack
 
   override init(frame: CGRect) {
+    group = NativeStack.iconRow(
+      NativeRule(.vertical, thickness: 2), fixed: 2,
+      NativeStack.column(spacing: Theme.Spacing.extraSmall, [rows, more]), alignment: .fill)
     super.init(frame: frame)
-    group.append(NativeRule(.vertical, thickness: 2), fixed: 2)
-    group.append(NativeStack(spacing: Theme.Spacing.extraSmall, views: [rows, more]), share: 1)
-    content = NativeStack(spacing: Theme.Spacing.extraSmall, views: [toggle, group])
+    content = NativeStack.column(spacing: Theme.Spacing.extraSmall, [toggle, group])
   }
 
   func show(_ source: WorkflowDescendantsList, in context: NativeViewContext) {
@@ -555,15 +431,7 @@ private final class WorkflowChildren: NativeSlot {
       id: "workflow-run-descendants-\(source.run.id)", label: runs.label,
       value: shown ? "Expanded" : "Collapsed")
     toggle.isEnabled = context.isEnabled
-    #if os(macOS)
-      toggle.alignment = context.isRightToLeft ? .right : .left
-      toggle.font = context.font(.caption1)
-      toggle.contentTintColor = .secondaryLabel
-    #else
-      toggle.contentHorizontalAlignment = .leading
-      toggle.configuration?.baseForegroundColor = .secondaryLabel
-      toggle.tintColor = .secondaryLabel
-    #endif
+    toggle.styleDisclosureLink(font: context.font(.caption1), rtl: context.isRightToLeft)
     toggle.onPress = { [weak self] in
       self?.choice = shown ? .closed : .open
       self?.show(source, in: context)
@@ -571,143 +439,109 @@ private final class WorkflowChildren: NativeSlot {
     group.isHidden = !shown
     if shown {
       rows.show(runs.rows, actions: source.actions, nested: true, in: context)
-      if runs.hasMore, let load = source.actions.loadMoreDescendants {
-        let button = ContentAction("Show more", in: context) { load(source.run.id) }
-        button.isEnabled = context.isEnabled && !runs.isLoadingMore
-        let line = NativeStack(.horizontal, spacing: Theme.Spacing.small)
-        if runs.isLoadingMore { line.append(NativeSpinner(size: .mini)) }
-        line.append(button.named("workflow-run-descendants-more-\(source.run.id)"))
-        more.content = line
-      } else {
-        more.content = nil
-      }
-      more.isHidden = more.content == nil
+      more.display(
+        runs.hasMore
+          ? source.actions.loadMoreDescendants.map { load in
+            context.loadMoreButton(
+              "Show more", loading: runs.isLoadingMore,
+              id: "workflow-run-descendants-more-\(source.run.id)", spinner: true
+            ) { load(source.run.id) }
+          } : nil)
     }
     invalidateMeasurement()
   }
 }
 
-/// Whether a list the user can fold is open: as the data says until the user chooses.
 enum DisclosureChoice: Hashable, Sendable {
-  /// It follows its default.
   case automatic
-  /// The user opened it.
   case open
-  /// The user closed it.
   case closed
-
-  /// Whether it shows, given what it would do by itself.
-  func isOpen(byDefault: Bool) -> Bool {
-    switch self {
-    case .automatic: byDefault
-    case .open: true
-    case .closed: false
-    }
-  }
+  func isOpen(byDefault: Bool) -> Bool { self == .automatic ? byDefault : self == .open }
 }
-
-// MARK: - WorkflowRunControls
 
 struct WorkflowRunStrip {
   let run: WorkflowRunRowState
   let actions: WorkflowDetailActions
-
   private var strip: TaskProgressStrip {
-    TaskProgressStrip(
+    var perform: (@MainActor (String, TaskMenuAction) -> Void)?
+    if let taskAction = actions.taskAction {
+      let runID = run.id
+      perform = { taskAction(runID, $0, $1) }
+    }
+    return TaskProgressStrip(
       segments: run.steps.map(TaskProgressSegment.init), prefix: "workflow-run-segment-\(run.id)",
-      open: { actions.openTask?(run.sessionID, $0) },
-      perform: actions.taskAction.map { perform in { id, kind in perform(run.id, id, kind) } })
+      open: { actions.openTask?(run.sessionID, $0) }, perform: perform)
   }
-
   func makeView(in context: NativeViewContext = .init()) -> NativeView {
     strip.makeView(in: context)
   }
-
   func update(_ view: NativeView, in context: NativeViewContext) {
     strip.update(view, in: context)
   }
 }
 
-struct WorkflowRunControls {
-  let run: WorkflowRunRowState
-  let actions: WorkflowDetailActions
-
-  func makeView(in context: NativeViewContext) -> NativeView {
-    let line = NativeStack(.horizontal, spacing: Theme.Spacing.extraSmall)
-    if let control = run.control { line.append(runControl(control, in: context)) }
-    if let workflowID = run.workflowLinkID, let open = actions.openWorkflow {
-      let link = ContentAction(
-        "Open the workflow", symbol: "flowchart", iconOnly: true,
-        in: context
-      ) { open(workflowID) }
-      line.append(link.named("workflow-run-workflow-\(run.id)"))
+func workflowRunControls(
+  run: WorkflowRunRowState, actions: WorkflowDetailActions, in context: NativeViewContext
+) -> NativeView {
+  let controlBtn: NativeView? = run.control.map { control in
+    if control == .stopping {
+      return NativeStack.row(
+        spacing: Theme.Spacing.tiny, [NativeSpinner(size: .mini), context.formDetail("Stopping…")]
+      ).named("workflow-run-stopping-\(run.id)")
     }
-    if let graph = run.graph, !graph.steps.isEmpty {
-      let zoom = ContentAction(
+    let stop = control == .stop
+    return context.button(
+      stop ? "Stop" : "Continue the plan", symbol: stop ? "stop.fill" : "play.fill",
+      iconOnly: true, id: "workflow-run-\(stop ? "stop" : "continue")-\(run.id)",
+      enabled: !run.isActing
+    ) { actions.runControl?(run.id, control) }
+  }
+  let workflowBtn = run.workflowLinkID.flatMap { workflowID in
+    actions.openWorkflow.map { open in
+      context.button(
+        "Open the workflow", symbol: "flowchart", iconOnly: true,
+        id: "workflow-run-workflow-\(run.id)"
+      ) { open(workflowID) }
+    }
+  }
+  let line = NativeStack.row(spacing: Theme.Spacing.extraSmall, [controlBtn, workflowBtn])
+  if let graph = run.graph, !graph.steps.isEmpty {
+    line.append(
+      context.button(
         "View this run on the graph", symbol: "arrow.up.left.and.arrow.down.right",
-        iconOnly: true, in: context
+        iconOnly: true, id: "workflow-run-graph-\(run.id)"
       ) { [weak line] in
         var anchor = context
         anchor.presentationAnchor = line
-        anchor.presentSheet(
-          run.title, size: CGSize(width: 720, height: 580), showsDone: false
-        ) { sheet in
-          graphSheet(graph, in: sheet)
+        anchor.presentSheet(run.title, size: CGSize(width: 720, height: 580), showsDone: false) {
+          sheet in
+          let summary =
+            ([TaskTimes.stamp(run.startedAt, now: .now)] + [run.stateLabel].filter { !$0.isEmpty })
+            .joined(separator: " · ")
+          let done = NativeButton("Done", role: .cancel, pressed: sheet.dismiss)
+          done.isEnabled = sheet.isEnabled
+          let header = NativeStack.spread(
+            NativeStack.column(
+              spacing: Theme.Spacing.tiny,
+              [sheet.text(run.title, style: .headline), sheet.formDetail(summary)]),
+            [
+              actions.openSession.map { open in
+                sheet.button("Open Session", id: "workflow-run-graph-open-session") {
+                  sheet.dismiss()
+                  open(run.sessionID)
+                }
+              },
+              done,
+            ])
+          let stack = NativeStack.column(
+            spacing: Theme.Spacing.medium, insets: .init(Theme.Spacing.large), [header])
+          let steps = WorkflowStepsGraph(graph: graph) { step, action in
+            actions.taskAction?(run.id, step.id, action)
+          }
+          stack.append(steps.makeView(in: sheet), share: 1)
+          return stack.named("workflow-run-graph-sheet")
         }
-      }
-      line.append(zoom.named("workflow-run-graph-\(run.id)"))
-    }
-    return line
+      })
   }
-
-  private func runControl(_ control: WorkflowRunControl, in context: NativeViewContext)
-    -> NativeView
-  {
-    if control == .stopping {
-      return NativeStack(
-        .horizontal, spacing: Theme.Spacing.tiny,
-        views: [
-          NativeSpinner(size: .mini),
-          contentLabel("Stopping…", font: context.font(.caption1), color: .secondaryText),
-        ]
-      )
-      .named("workflow-run-stopping-\(run.id)")
-    }
-    let stop = control == .stop
-    let button = ContentAction(
-      stop ? "Stop" : "Continue the plan", symbol: stop ? "stop.fill" : "play.fill",
-      iconOnly: true, in: context
-    ) { actions.runControl?(run.id, control) }
-    button.isEnabled = !run.isActing && context.isEnabled
-    return button.named("workflow-run-\(stop ? "stop" : "continue")-\(run.id)")
-  }
-
-  private func graphSheet(_ graph: WorkflowGraphState, in context: NativeViewContext) -> NativeView
-  {
-    let stack = NativeStack(spacing: Theme.Spacing.medium, insets: .init(Theme.Spacing.large))
-    let header = NativeStack(.horizontal, spacing: Theme.Spacing.small)
-    let title = NativeStack(spacing: Theme.Spacing.tiny)
-    title.append(contentLabel(run.title, font: context.font(.headline)))
-    let summary =
-      ([TaskTimes.stamp(run.startedAt, now: .now)] + [run.stateLabel].filter { !$0.isEmpty })
-      .joined(separator: " · ")
-    title.append(contentLabel(summary, font: context.font(.caption1), color: .secondaryText))
-    header.append(title, share: 1)
-    if let open = actions.openSession {
-      let link = ContentAction("Open Session", in: context) {
-        context.dismiss()
-        open(run.sessionID)
-      }
-      header.append(link.named("workflow-run-graph-open-session"))
-    }
-    let done = NativeButton("Done", role: .cancel, pressed: context.dismiss)
-    done.isEnabled = context.isEnabled
-    header.append(done)
-    stack.append(header)
-    let steps = WorkflowStepsGraph(graph: graph) { step, action in
-      actions.taskAction?(run.id, step.id, action)
-    }
-    stack.append(steps.makeView(in: context), share: 1)
-    return stack.named("workflow-run-graph-sheet")
-  }
+  return line
 }

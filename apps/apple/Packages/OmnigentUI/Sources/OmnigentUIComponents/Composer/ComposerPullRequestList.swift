@@ -229,6 +229,7 @@ final class ComposerPullRequestFace: NativeLayoutView {
 
   override init(frame: CGRect) {
     super.init(frame: frame)
+    hitTestBehavior = .ignoreAll
     icon.scaleDown()
     for child in [icon, repository, status, title] as [NativeView] {
       child.configureAccessibility(isElement: false)
@@ -236,10 +237,6 @@ final class ComposerPullRequestFace: NativeLayoutView {
     }
     hideFromAccessibilityTree()
   }
-
-  #if os(macOS)
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
-  #endif
 
   static func spoken(_ request: PullRequestSummary) -> String {
     "\(request.repo) \(request.numberLabel), \(request.status.title), \(request.title)"
@@ -433,17 +430,13 @@ final class ComposerPullRequestListView: NativeLayoutView {
   }
 }
 
-final class ComposerPullRequestRowView: NativeLayoutView {
+final class ComposerPullRequestRowView: ComposerInteractiveRow {
   let face = ComposerPullRequestFace(frame: .zero)
-  #if os(macOS)
-    let button = MacPressButton()
-  #endif
-  fileprivate var activate: (() -> Bool)?
 
   override init(frame: CGRect) {
     super.init(frame: frame)
     addSubview(face)
-    configurePlatformRow()
+    installRowButton()
   }
 
   func show(
@@ -451,59 +444,22 @@ final class ComposerPullRequestRowView: NativeLayoutView {
     locale: Locale, activate: @escaping () -> Bool
   ) {
     face.show(request, style: style, enabled: enabled)
-    self.activate = activate
-    applyPlatformRow(
-      id: "composer-pr-\(request.id)", spoken: ComposerPullRequestFace.spoken(request),
+    onRowActivate = activate
+    applyRowAccessibility(
+      id: "composer-pr-\(request.id)", label: ComposerPullRequestFace.spoken(request),
       help: String(localized: "Shows this pull request in the Pull Requests tab", locale: locale),
       enabled: enabled)
   }
 
-  override func arrange(in rect: CGRect) { arrangePlatformRow(in: rect) }
-
-  #if os(iOS)
-    override func accessibilityActivate() -> Bool { activate?() ?? false }
-  #endif
+  override func arrange(in rect: CGRect) {
+    let insetX = min(Theme.Spacing.medium, rect.width / 2)
+    let frame = CGRect(
+      x: insetX, y: 0, width: max(0, rect.width - 2 * insetX),
+      height: max(0, rect.height - ComposerPlatform.prRowBottomGap))
+    face.place(in: frame)
+    placeRowButton(in: frame)
+  }
 }
-
-#if os(macOS)
-  extension ComposerPullRequestRowView {
-    fileprivate func configurePlatformRow() {
-      button.isBordered = false
-      button.title = ""
-      button.target = self
-      button.action = #selector(pressButton)
-      addSubview(button)
-    }
-
-    fileprivate func applyPlatformRow(id: String, spoken: String, help: String, enabled: Bool) {
-      button.isEnabled = enabled
-      button.configureAccessibility(id: id, label: spoken, help: help)
-    }
-
-    fileprivate func arrangePlatformRow(in rect: CGRect) {
-      let frame = CGRect(
-        x: Theme.Spacing.medium, y: 0, width: max(0, rect.width - 2 * Theme.Spacing.medium),
-        height: max(0, rect.height - Theme.Spacing.small))
-      face.place(in: frame)
-      button.place(in: frame)
-    }
-
-    @objc private func pressButton() { _ = activate?() }
-  }
-#else
-  extension ComposerPullRequestRowView {
-    fileprivate func configurePlatformRow() { isAccessibilityElement = true }
-
-    fileprivate func applyPlatformRow(id: String, spoken: String, help: String, enabled: Bool) {
-      configureAccessibility(id: id, label: spoken, help: help)
-      accessibilityTraits = enabled ? .button : [.button, .notEnabled]
-    }
-
-    fileprivate func arrangePlatformRow(in rect: CGRect) {
-      face.place(in: rect.insetBy(dx: min(Theme.Spacing.medium, rect.width / 2), dy: 0))
-    }
-  }
-#endif
 
 /// A local review comment attached to the draft.
 nonisolated public struct ComposerReviewComment: Hashable, Sendable, Identifiable {
@@ -537,38 +493,33 @@ nonisolated public struct ComposerReviewComment: Hashable, Sendable, Identifiabl
   }
 }
 
-/// The attached local review comments: each opens its comment in the pull request's Changes
-/// tab, shows the comment on hover, and deletes it with its ×.
 struct ComposerReviewChips {
   let comments: [ComposerReviewComment]
   let open: (@MainActor (String) -> Void)?
   let delete: (@MainActor (String) -> Void)?
 
   func makeView(in context: NativeViewContext) -> NativeView {
-    let list = NativeStack(
-      .horizontal, spacing: Theme.Spacing.small, insets: .init(Theme.Spacing.tiny))
-    for comment in comments {
-      let chip = NativeStack(
-        .horizontal, spacing: Theme.Spacing.extraSmall,
-        insets: .init(horizontal: Theme.Spacing.small, vertical: Theme.Spacing.extraSmall))
-      chip.backdrop = ThemeBackdrop(.card(), in: context, radius: Theme.Radius.medium)
+    composerChipStrip(comments, in: context) { comment in
       let button = ContentAction(comment.label, symbol: "text.bubble", in: context) {
         open?(comment.id)
       }
       button.explain("\(comment.detail)\n\(comment.body)")
       button.describeContent("Open local review comment \(comment.label)")
-      chip.append(button, fixed: min(214, button.contentSizeThatFits().width))
+      var remove: NativeView?
       if let delete {
-        let remove = ContentAction(
+        let action = ContentAction(
           "Delete local review comment \(comment.label)", symbol: "xmark.circle.fill",
           iconOnly: true, in: context
         ) { delete(comment.id) }
-        remove.explain("Delete comment")
-        chip.append(remove)
+        action.explain("Delete comment")
+        remove = action
       }
-      list.append(chip.named("composer-review-comment-\(comment.id)"))
+      return (
+        id: "composer-review-comment-\(comment.id)",
+        body: [(button, min(214, button.contentSizeThatFits().width))],
+        remove: remove
+      )
     }
-    return NativeScrollPane(content: list, axis: .horizontal)
   }
 }
 

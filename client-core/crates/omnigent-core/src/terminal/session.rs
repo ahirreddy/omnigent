@@ -1,31 +1,17 @@
 //! The session's own (harness) terminal: discovery and attach permissions.
-//!
-//! Native-harness sessions (Claude Code, Codex, Pi, ... launched through `omnigent claude` and
-//! friends) and SDK sessions with the embedded Omnigent REPL run their real TUI in a tmux pane
-//! on the host. That pane is an ordinary terminal resource with a well-known id
-//! ([`super::AGENT_TERMINAL_IDS`], for example `terminal_claude_main`), attached through the same
-//! `/resources/terminals/{id}/attach` socket as user shells. The web client derives the
-//! Chat/Terminal switcher from exactly these facts (`web/src/shell/AppShell.tsx`):
-//!
-//! - the session is *terminal-first* when its labels carry `omnigent.ui = terminal`;
-//! - the Terminal view targets the first agent terminal in the session's terminal list;
-//! - while there is none yet, the view is *starting* if the runner reported
-//!   `terminal_pending` (snapshot field, or the `session.terminal_pending` event);
-//! - an interactive attach needs owner access (`permission_level` 4, or no permission store);
-//!   anyone else attaches read-only.
 
 use std::collections::BTreeMap;
 
 use super::inventory::TerminalInventory;
 use super::resource::TerminalResource;
 use super::rest::AttachOptions;
+use crate::macros::pub_enums;
 
 /// The session label that marks a terminal-first session.
 pub const TERMINAL_UI_LABEL: &str = "omnigent.ui";
 /// Its value.
 pub const TERMINAL_UI_VALUE: &str = "terminal";
-/// The permission level that may type into a shared PTY (`LEVEL_OWNER` in
-/// `omnigent/server/auth.py`).
+/// The permission level that may type into a shared PTY (`LEVEL_OWNER` in `omnigent/server/auth.py`).
 pub const OWNER_LEVEL: i64 = 4;
 
 /// Whether a session with `labels` shows its harness TUI (a Chat/Terminal switcher).
@@ -34,8 +20,7 @@ pub fn is_terminal_first(labels: &BTreeMap<String, String>) -> bool {
     labels.get(TERMINAL_UI_LABEL).map(String::as_str) == Some(TERMINAL_UI_VALUE)
 }
 
-/// Whether the caller may attach interactively. `None` means permissions are disabled
-/// (single-user), where the caller is the owner.
+/// Whether the caller may attach interactively.
 #[must_use]
 #[cfg_attr(feature = "uniffi", uniffi::export(name = "terminal_can_type"))]
 pub const fn can_type(permission_level: Option<i64>) -> bool {
@@ -54,21 +39,15 @@ pub fn attach_options(permission_level: Option<i64>, host_id: Option<&str>) -> A
     }
 }
 
-/// What the session's Terminal view can show.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum HarnessTerminal {
-    /// Not a terminal-first session: there is no Terminal view.
-    NotTerminalFirst,
-    /// Terminal-first, and the runner is creating the pane.
-    StartingUp,
-    /// Terminal-first, and the pane is not there (the runner is stopped or the pane exited).
-    /// Show the stopped state with a Resume action.
-    Unavailable,
-    /// The pane to attach to.
-    Ready {
-        /// The agent terminal resource.
-        terminal: TerminalResource,
-    },
+pub_enums! {
+    /// What the session's Terminal view can show.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub enum HarnessTerminal {
+        NotTerminalFirst => "Not a terminal-first session: there is no Terminal view.",
+        StartingUp => "Terminal-first, and the runner is creating the pane.",
+        Unavailable => "Terminal-first, and the pane is not there (the runner is stopped or the pane exited).",
+        Ready { terminal: TerminalResource => "The agent terminal resource." } => "The pane to attach to.",
+    }
 }
 
 impl TerminalInventory {
@@ -80,8 +59,7 @@ impl TerminalInventory {
             .find(|terminal| terminal.is_agent_terminal())
     }
 
-    /// What a session with `labels` and the runner's `terminal_pending` flag can show in its
-    /// Terminal view.
+    /// What a session with `labels` and the runner's `terminal_pending` flag can show in its Terminal view.
     #[must_use]
     pub fn harness_terminal(
         &self,

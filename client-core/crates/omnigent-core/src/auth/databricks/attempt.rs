@@ -1,8 +1,4 @@
-//! One authorization-code + PKCE attempt. Port of
-//! `web/ios/Omnigent/DatabricksOAuthAttempt.swift`.
-//!
-//! The attempt's `state` and verifier are transient: never persisted, logged, or handed to page
-//! JavaScript. `Debug` redacts both.
+//! One authorization-code + PKCE attempt.
 
 use std::fmt;
 
@@ -59,12 +55,8 @@ impl fmt::Debug for OAuthAttempt {
 
 impl OAuthAttempt {
     /// A fresh attempt for `workspace_url` with a new `state` and verifier from `entropy`.
-    ///
     /// # Errors
-    ///
-    /// [`DatabricksError::InvalidWorkspace`] for a URL that is not an https Databricks workspace
-    /// (see [`CredentialScope::new`]); [`DatabricksError::RandomGenerationFailed`] when the host
-    /// RNG fails.
+    /// [`DatabricksError::InvalidWorkspace`] for a URL that is not an https Databricks workspace (see [`CredentialScope::new`]); [`DatabricksError::RandomGenerationFailed`] when the host RNG fails.
     pub fn new(
         workspace_url: &Url,
         configuration: &OAuthConfiguration,
@@ -110,8 +102,7 @@ impl OAuthAttempt {
         &self.verifier
     }
 
-    /// `<workspace>/oidc/v1/authorize` with the public-client PKCE (S256) parameters and the
-    /// selected `o=`. Values are percent-encoded so a literal `+` never reads as a space.
+    /// `<workspace>/oidc/v1/authorize` with the public-client PKCE (S256) parameters and the selected `o=`.
     #[must_use]
     pub fn authorization_url(&self) -> String {
         let challenge = pkce::code_challenge_s256(self.verifier.expose());
@@ -134,14 +125,9 @@ impl OAuthAttempt {
         )
     }
 
-    /// Validates the browser callback: the configured redirect, exactly one matching `state`,
-    /// then either one non-empty `error` (mapped to a fixed error, description discarded) or one
-    /// non-empty `code`, and at most one `iss`.
-    ///
+    /// Validates the browser callback: the configured redirect, exactly one matching `state`, then either one non-empty `error` (mapped to a fixed error, description discarded) or one non-empty `code`, and at most one `iss`.
     /// # Errors
-    ///
-    /// [`DatabricksError::InvalidCallback`], [`DatabricksError::AuthorizationDenied`],
-    /// [`DatabricksError::AuthorizationFailed`] or [`DatabricksError::InvalidIssuer`].
+    /// [`DatabricksError::InvalidCallback`], [`DatabricksError::AuthorizationDenied`], [`DatabricksError::AuthorizationFailed`] or [`DatabricksError::InvalidIssuer`].
     pub fn authorization_response(
         &self,
         callback: &Url,
@@ -197,8 +183,7 @@ impl OAuthAttempt {
     }
 }
 
-/// A token-endpoint `POST`: `<issuer>/v1/token`, or the legacy `<workspace>/oidc/v1/token` when
-/// there is no issuer. The body is `client_id` followed by `fields`.
+/// A token-endpoint `POST`: `<issuer>/v1/token`, or the legacy `<workspace>/oidc/v1/token` when there is no issuer.
 #[must_use]
 pub fn token_request(
     scope: &CredentialScope,

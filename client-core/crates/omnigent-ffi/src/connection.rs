@@ -13,24 +13,15 @@ use url::Url;
 use crate::errors::{CoreError, core_error};
 use crate::events::SignInMethod;
 use crate::host::Clock;
-use crate::macros::{export_fns, ffi_records};
+use crate::macros::{export_fns, ffi_enums, ffi_records};
 use crate::runtime::CoreTransport;
 
-/// Which server URLs a build accepts.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
-#[allow(missing_docs, reason = "build URL policy variants")]
-pub enum UrlPolicy {
-    Development,
-    Release,
-}
-
-/// How this app receives the native OIDC callback.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
-#[allow(missing_docs, reason = "OIDC redirect strategy variants")]
-pub enum OidcRedirect {
-    PrivateScheme { redirect_uri: String },
-    Loopback { path: String },
-    None,
+ffi_enums! {
+    /// Which server URLs a build accepts.
+    [Clone, Copy, PartialEq, Eq]
+    pub enum UrlPolicy { Development, Release }
+    /// How this app receives the native OIDC callback.
+    pub enum OidcRedirect { PrivateScheme { redirect_uri: String }, Loopback { path: String }, None }
 }
 
 ffi_records! {

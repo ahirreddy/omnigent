@@ -149,7 +149,6 @@ enum ConversationAdapter {
   }
 }
 
-// MARK: - Rows Projection
 final class ConversationRowsProjection {
   typealias ViewRow = OmnigentUIComponents.Row
   private let project: (OmnigentCoreFFI.Row) -> ViewRow
@@ -213,7 +212,6 @@ final class ConversationRowsProjection {
   }
 }
 
-// MARK: - Decision Adapters
 nonisolated extension FormProblem {
   static func fromCore(
     cards: [OmnigentCoreFFI.DecisionCard], cardID: String, values: [String: ElicitationValue]
@@ -225,7 +223,6 @@ nonisolated extension FormProblem {
   }
 }
 
-// MARK: - Markdown Links
 enum MarkdownLinksAdapter {
   static let maxListingPages = 20
   static func links(
@@ -320,7 +317,6 @@ final class MessageMediaEnvironment {
   }
 }
 
-// MARK: - Advisor Mapping
 enum AdvisorMapping {
   static func state(_ store: AdvisorStore?, info: ServerSettingsInfo?) -> AdvisorViewState? {
     guard let store, let info, info.advisor else { return nil }
@@ -355,7 +351,6 @@ enum AdvisorMapping {
   }
 }
 
-// MARK: - Liveness
 enum LivenessAdapter {
   static func notice(_ store: ConversationStore, serverURL: String?) -> SessionLivenessNotice? {
     guard let header = store.header, !header.readOnly, !header.archived, !store.isClosed else {
@@ -398,7 +393,6 @@ enum LivenessAdapter {
   }
 }
 
-// MARK: - Design Request & Nested Agent Gate
 enum DesignRequestAdapter {
   static func rows(_ outbox: DesignRequestOutbox?, in sessionID: String) -> [DesignRequestRow] {
     guard let outbox else { return [] }

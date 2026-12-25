@@ -8,11 +8,9 @@ import OmnigentPlatform
 #endif
 
 extension ProjectBoardLane {
-  /// The lane's color, after the sidebar's marks: the theme's warning, running, unread and
-  /// success colors, and the secondary text color for drafts.
   var tint: ThemeColor {
     switch self {
-    case .draft: ThemeColor.secondary
+    case .draft: .secondary
     case .needsAttention: Theme.warning
     case .working: Theme.running
     case .unread: Theme.unread
@@ -21,14 +19,10 @@ extension ProjectBoardLane {
   }
 }
 
-/// A card dragged across the board: its payload, so a lane knows which card it is.
 nonisolated enum ProjectBoardDrag {
   static let prefix = "omnigent-board-card:"
-
-  /// The text a drag of the card carries.
   static func payload(_ cardID: String) -> String { prefix + cardID }
 
-  /// The card a payload names; `nil` for other text.
   static func cardID(_ payload: String) -> String? {
     guard payload.hasPrefix(prefix) else { return nil }
     let id = String(payload.dropFirst(prefix.count))
@@ -36,8 +30,6 @@ nonisolated enum ProjectBoardDrag {
   }
 }
 
-/// A lane as a drop target: it takes a card the core lets move there (Unread and Done, both
-/// ways), and refuses the rest, which snap back.
 struct ProjectBoardLaneDrop {
   let lane: ProjectBoardLane
   let state: ProjectBoardViewState
@@ -45,7 +37,6 @@ struct ProjectBoardLaneDrop {
   @NativeValue var dragging: String?
   @NativeValue var targeted: ProjectBoardLane?
 
-  /// The card `cardID` names when this lane takes it.
   func card(_ cardID: String?) -> ProjectBoardCard? {
     guard let cardID, let card = state.card(cardID), card.lane != lane, actions.drop != nil,
       actions.accepts(card.lane, lane)
@@ -53,7 +44,6 @@ struct ProjectBoardLaneDrop {
     return card
   }
 
-  /// Drops `cardID` here: the board marks it read or unread. Returns whether the lane took it.
   @discardableResult
   func drop(_ cardID: String?) -> Bool {
     defer {
@@ -64,16 +54,15 @@ struct ProjectBoardLaneDrop {
     drop(card, lane)
     return true
   }
-
 }
 
-/// Where arrow keys move the focus among the cards: up and down within a lane, left and right
-/// to the nearest card at the same height in the next lane that has cards.
 nonisolated enum ProjectBoardFocus {
   enum Direction {
-    case above, below, left, right
+    case above
+    case below
+    case left
+    case right
 
-    /// The direction an arrow key moves; `nil` for other keys.
     init?(_ key: ShortcutKey) {
       switch key {
       case .upArrow: self = .above
@@ -85,13 +74,11 @@ nonisolated enum ProjectBoardFocus {
     }
   }
 
-  /// The card after `current` in `direction`; the first card when nothing is focused.
   static func next(
     from current: String?, _ direction: Direction, in columns: [ProjectBoardColumn]
   ) -> String? {
     let lanes = columns.map { $0.cards.map(\.id) }
-    guard let current,
-      let laneIndex = lanes.firstIndex(where: { $0.contains(current) }),
+    guard let current, let laneIndex = lanes.firstIndex(where: { $0.contains(current) }),
       let row = lanes[laneIndex].firstIndex(of: current)
     else { return lanes.first { !$0.isEmpty }?.first }
     let lane = lanes[laneIndex]
@@ -110,14 +97,10 @@ nonisolated enum ProjectBoardFocus {
   }
 }
 
-/// The lanes' measures beside one another.
 enum ProjectBoardLayout {
   static var laneSpacing: CGFloat { Theme.Spacing.medium }
-
-  /// Room the floating composer covers at the foot of each lane.
   static var composerClearance: CGFloat { 180 }
 
-  /// Each lane's width: the room shared five ways, from 220 up to the web's 456 points.
   static func laneWidth(for available: CGFloat) -> CGFloat {
     let count = CGFloat(ProjectBoardLane.allCases.count)
     let room = available - 2 * Theme.Spacing.large - (count - 1) * laneSpacing
@@ -125,7 +108,6 @@ enum ProjectBoardLayout {
   }
 }
 
-/// A horizontal scroll surface on wide displays and a snapping pager on compact devices.
 final class ProjectBoardLanes: NativeLayoutView {
   private let strip = ProjectBoardStrip()
   private lazy var viewport = NativeScrollPane(content: strip, axis: .horizontal)
@@ -134,28 +116,12 @@ final class ProjectBoardLanes: NativeLayoutView {
   private var paged = false
   private var page: ProjectBoardLane?
   private var lastSize: CGSize?
-  #if os(iOS)
-    private let buttons = NativeStack(
-      .horizontal, spacing: Theme.Spacing.small,
-      insets: .init(horizontal: Theme.Spacing.large, vertical: Theme.Spacing.small))
-    private lazy var tabs = NativeScrollPane(content: buttons, axis: .horizontal)
-    private var chips: [ProjectBoardLane: ContentAction] = [:]
-  #endif
 
   override init(frame frameRect: CGRect) {
     super.init(frame: frameRect)
     addSubview(viewport)
-    #if os(iOS)
-      addSubview(tabs)
-      tabs.scrollView.showsHorizontalScrollIndicator = false
-      viewport.scrollView.delegate = self
-    #else
-      viewport.scrolled = { [weak self] _ in self?.scrolled() }
-    #endif
+    installPlatformLanes()
   }
-
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
 
   func reset() {
     for lane in lanes { lane.removeFromSuperview() }
@@ -174,18 +140,8 @@ final class ProjectBoardLanes: NativeLayoutView {
     }
     if paged != board.isPaged { lastSize = nil }
     paged = board.isPaged
-    for (lane, column) in zip(lanes, columns) {
-      lane.show(column, board: board)
-    }
-    #if os(iOS)
-      tabs.isHidden = !paged
-      viewport.scrollView.isPagingEnabled = paged
-      viewport.scrollView.showsHorizontalScrollIndicator = !paged
-      if paged {
-        if page == nil { page = board.state.openingLane }
-        updateChips(board)
-      }
-    #endif
+    for (lane, column) in zip(lanes, columns) { lane.show(column, board: board) }
+    syncPlatformPaging(board)
     requestLayout()
   }
 
@@ -201,46 +157,79 @@ final class ProjectBoardLanes: NativeLayoutView {
     guard let board, let kind = board.state.card(id)?.lane,
       let lane = lanes.first(where: { $0.lane == kind })
     else { return }
-    #if os(iOS)
-      if paged { select(kind, animated: false) } else { viewport.reveal(lane.frame) }
-    #else
-      viewport.reveal(lane.frame)
-    #endif
+    revealLane(lane)
     for item in lanes { item.focus(id) }
   }
 
   override func arrange(in rect: CGRect) {
-    var area = rect
-    #if os(iOS)
-      if paged {
-        let size = tabs.contentSizeThatFits(width: rect.width)
-        let (bar, rest) = rect.divided(atDistance: size.height, from: .minYEdge)
-        tabs.place(in: bar)
-        area = rest
-      }
-    #endif
+    let area = layoutPageTabs(in: rect)
     let inset = paged ? 0 : Theme.Spacing.large
     let gap = paged ? 0 : ProjectBoardLayout.laneSpacing
     let width = paged ? area.width : ProjectBoardLayout.laneWidth(for: area.width)
-    let length = 2 * inset + CGFloat(lanes.count) * (width + gap) - gap
-    strip.width = max(area.width, length)
+    strip.width = max(area.width, 2 * inset + CGFloat(lanes.count) * (width + gap) - gap)
     viewport.place(in: area)
     viewport.arrange(in: viewport.bounds)
     let height = max(0, strip.bounds.height - inset)
     let rtl = board?.context.isRightToLeft == true
     for (index, lane) in lanes.enumerated() {
       let leading = inset + CGFloat(index) * (width + gap)
-      let left = rtl ? strip.bounds.width - leading - width : leading
-      lane.place(in: CGRect(x: left, y: 0, width: width, height: height))
+      lane.place(
+        x: rtl ? strip.bounds.width - leading - width : leading, y: 0, width: width, height: height)
     }
     if lastSize != area.size {
       lastSize = area.size
-      #if os(iOS)
-        if paged, let page { select(page, animated: false) }
-      #endif
+      restoreActivePage()
     }
     scrolled()
   }
+
+  #if os(macOS)
+    private func installPlatformLanes() {
+      viewport.scrolled = { [weak self] _ in self?.scrolled() }
+    }
+    private func syncPlatformPaging(_ board: ProjectBoardPane) {}
+    private func layoutPageTabs(in rect: CGRect) -> CGRect { rect }
+    private func revealLane(_ lane: ProjectBoardLaneView) { viewport.reveal(lane.frame) }
+    private func restoreActivePage() {}
+  #else
+    private let buttons = NativeStack(
+      .horizontal, spacing: Theme.Spacing.small,
+      insets: .init(horizontal: Theme.Spacing.large, vertical: Theme.Spacing.small))
+    private lazy var tabs = NativeScrollPane(content: buttons, axis: .horizontal)
+    private var chips: [ProjectBoardLane: ContentAction] = [:]
+
+    private func installPlatformLanes() {
+      addSubview(tabs)
+      tabs.scrollView.showsHorizontalScrollIndicator = false
+      viewport.scrollView.delegate = self
+    }
+
+    private func syncPlatformPaging(_ board: ProjectBoardPane) {
+      tabs.isHidden = !paged
+      viewport.scrollView.isPagingEnabled = paged
+      viewport.scrollView.showsHorizontalScrollIndicator = !paged
+      if paged {
+        if page == nil { page = board.state.openingLane }
+        updateChips(board)
+      }
+    }
+
+    private func layoutPageTabs(in rect: CGRect) -> CGRect {
+      guard paged else { return rect }
+      let (bar, rest) = rect.divided(
+        atDistance: tabs.contentSizeThatFits(width: rect.width).height, from: .minYEdge)
+      tabs.place(in: bar)
+      return rest
+    }
+
+    private func revealLane(_ lane: ProjectBoardLaneView) {
+      if paged { select(lane.lane, animated: false) } else { viewport.reveal(lane.frame) }
+    }
+
+    private func restoreActivePage() {
+      if paged, let page { select(page, animated: false) }
+    }
+  #endif
 }
 
 private final class ProjectBoardStrip: NativeLayoutView {
@@ -248,8 +237,6 @@ private final class ProjectBoardStrip: NativeLayoutView {
   override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
     CGSize(width: width, height: limit.height ?? 0)
   }
-
-  override func arrange(in rect: CGRect) {}
 }
 
 #if os(iOS)
@@ -268,8 +255,9 @@ private final class ProjectBoardStrip: NativeLayoutView {
     }
 
     private func revealChip(_ lane: ProjectBoardLane) {
-      guard let chip = chips[lane] else { return }
-      tabs.scrollView.scrollRectToVisible(chip.frame.insetBy(dx: -12, dy: 0), animated: false)
+      if let chip = chips[lane] {
+        tabs.scrollView.scrollRectToVisible(chip.frame.insetBy(dx: -12, dy: 0), animated: false)
+      }
     }
 
     private func select(_ lane: ProjectBoardLane, animated: Bool) {
@@ -319,10 +307,6 @@ private final class ProjectBoardStrip: NativeLayoutView {
   }
 #endif
 
-// MARK: - ProjectBoardLaneView
-
-/// Each lane has an independent vertical scroll position. Only visible sessions mount cards
-/// and ask for reply previews.
 final class ProjectBoardLaneView: NativeLayoutView {
   let lane: ProjectBoardLane
   private weak var board: ProjectBoardPane?
@@ -354,15 +338,9 @@ final class ProjectBoardLaneView: NativeLayoutView {
     outline.fillColor = nil
     outline.lineWidth = 1.5
     outline.zPosition = 1
+    addSublayer(outline)
     viewport.scrolled = { [weak self] _ in self?.mountCards() }
-    #if os(macOS)
-      wantsLayer = true
-      layer?.addSublayer(outline)
-      registerForDraggedTypes([.string])
-    #else
-      layer.addSublayer(outline)
-      addInteraction(UIDropInteraction(delegate: self))
-    #endif
+    installDropTarget()
     attachmentDidChange = { [weak self] _ in self?.mountCards() }
   }
 
@@ -376,10 +354,9 @@ final class ProjectBoardLaneView: NativeLayoutView {
     title.font = context.font(.callout, weight: .semibold)
     count.font = context.font(.callout)
     count.setContent(String(column.cards.count))
-    let label = column.cards.count == 1 ? "1 session" : "\(column.cards.count) sessions"
-    count.configureAccessibility(label: label)
-    let tint = lane.tint.resolve(in: context)
-    icon.content = contentIcon(lane.systemImage, color: tint)
+    count.configureAccessibility(
+      label: column.cards.count == 1 ? "1 session" : "\(column.cards.count) sessions")
+    icon.content = contentIcon(lane.systemImage, color: lane.tint.resolve(in: context))
     cards.show(column, board: board)
     highlight()
     requestLayout()
@@ -391,14 +368,13 @@ final class ProjectBoardLaneView: NativeLayoutView {
       board.dragging.value != nil && board.target(lane).card(board.dragging.value) != nil
     let targeted = accepts && board.targeted.value == lane
     let tint = lane.tint.resolve(in: board.context)
-    let color =
-      targeted ? tint.applyingOpacity(0.12) : NativeColor.primaryText.applyingOpacity(0.045)
-    let border = targeted ? tint : NativeColor.secondaryText.applyingOpacity(0.5)
     outline.isHidden = !accepts
-    outline.strokeColor = border.cgColor
+    outline.strokeColor = (targeted ? tint : NativeColor.secondaryText.applyingOpacity(0.5)).cgColor
     outline.lineDashPattern = targeted ? nil : [5, 4]
-    let radius = board.isPaged ? 0 : Theme.Radius.large
-    setSurface(background: color, cornerRadius: radius)
+    setSurface(
+      background: targeted
+        ? tint.applyingOpacity(0.12) : NativeColor.primaryText.applyingOpacity(0.045),
+      cornerRadius: board.isPaged ? 0 : Theme.Radius.large)
     cards.refreshHighlights()
   }
 
@@ -410,20 +386,14 @@ final class ProjectBoardLaneView: NativeLayoutView {
     viewport.arrange(in: viewport.bounds)
     let radius = Theme.Radius.large
     outline.path = unsafe CGPath(
-      roundedRect: rect.insetBy(dx: 1, dy: 1), cornerWidth: radius,
-      cornerHeight: radius, transform: nil)
+      roundedRect: rect.insetBy(dx: 1, dy: 1), cornerWidth: radius, cornerHeight: radius,
+      transform: nil)
     mountCards()
   }
 
   @objc func mountCards() {
-    guard let board, contentIsAttached else { return }
-    #if os(macOS)
-      let visible = cards.visibleRect
-    #else
-      let shown = convert(bounds, to: board.lanes).intersects(board.lanes.bounds)
-      let visible = shown ? viewport.scrollView.bounds : .zero
-    #endif
-    cards.mount(visible, board: board)
+    guard let board, isAttachedToWindow else { return }
+    cards.mount(visibleCardsRect(in: board), board: board)
   }
 
   func focus(_ id: String) {
@@ -452,6 +422,9 @@ final class ProjectBoardLaneView: NativeLayoutView {
   }
 
   #if os(macOS)
+    private func installDropTarget() { registerForDraggedTypes([.string]) }
+    private func visibleCardsRect(in board: ProjectBoardPane) -> CGRect { cards.visibleRect }
+
     private func draggedID(_ sender: any NSDraggingInfo) -> String? {
       guard sender.draggingSource is ProjectBoardCardView else { return nil }
       return sender.draggingPasteboard.string(forType: .string).flatMap(ProjectBoardDrag.cardID)
@@ -464,9 +437,15 @@ final class ProjectBoardLaneView: NativeLayoutView {
     }
 
     override func draggingExited(_ sender: (any NSDraggingInfo)?) { clearTarget() }
-
     override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
       drop(draggedID(sender))
+    }
+  #else
+    private func installDropTarget() { addInteraction(UIDropInteraction(delegate: self)) }
+
+    private func visibleCardsRect(in board: ProjectBoardPane) -> CGRect {
+      convert(bounds, to: board.lanes).intersects(board.lanes.bounds)
+        ? viewport.scrollView.bounds : .zero
     }
   #endif
 }
@@ -474,8 +453,7 @@ final class ProjectBoardLaneView: NativeLayoutView {
 #if os(iOS)
   extension ProjectBoardLaneView: UIDropInteractionDelegate {
     private func localID(_ session: any UIDropSession) -> String? {
-      guard let payload = session.items.first?.localObject as? String else { return nil }
-      return ProjectBoardDrag.cardID(payload)
+      (session.items.first?.localObject as? String).flatMap(ProjectBoardDrag.cardID)
     }
 
     func dropInteraction(

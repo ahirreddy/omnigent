@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::fmt;
 use std::future::Future;
 use std::sync::Arc;
@@ -9,7 +10,9 @@ use omnigent_core as core;
 use omnigent_core::demo::DemoTransport;
 use omnigent_core::realtime::SocketMessage;
 
-use crate::host::{Clock, CoreTask, ForeignHttp, Scheduler, WebSocketHandle};
+use crate::host::{
+    Clock, CoreTask, ForeignHttp, MessageSink, Scheduler, SocketEvent, WebSocketHandle,
+};
 use crate::macros::debug_name;
 
 #[derive(Clone)]
@@ -41,12 +44,45 @@ impl Host {
         handle
     }
 
+    pub(crate) fn post_after<M: Send + 'static>(
+        &self,
+        delay_ms: u64,
+        tx: &UnboundedSender<M>,
+        msg: M,
+    ) -> AbortHandle {
+        let tx = tx.clone();
+        self.after(delay_ms, move || post(&tx, msg))
+    }
+
     pub(crate) fn now_ms(&self) -> u64 {
         self.clock.monotonic_ms()
     }
 
     pub(crate) fn unix_ms(&self) -> u64 {
         self.clock.unix_time_ms()
+    }
+
+    pub(crate) fn open_socket<M: Send + 'static>(
+        &self,
+        tx: &UnboundedSender<M>,
+        on_event: impl Fn(SocketEvent) -> M + Send + Sync + 'static,
+        open: impl FnOnce(
+            Arc<MessageSink>,
+        ) -> Result<Arc<dyn WebSocketHandle>, core::http::TransportError>,
+        on_send_err: impl FnOnce(core::http::TransportError) -> M + Send + 'static,
+    ) -> Result<
+        (Arc<dyn WebSocketHandle>, UnboundedSender<SocketMessage>),
+        core::http::TransportError,
+    > {
+        let sink_tx = tx.clone();
+        let handle = open(MessageSink::new(move |event| {
+            post(&sink_tx, on_event(event));
+        }))?;
+        let err_tx = tx.clone();
+        let outbox = self.spawn_socket_writer(Arc::clone(&handle), move |error| {
+            post(&err_tx, on_send_err(error));
+        });
+        Ok((handle, outbox))
     }
 
     pub(crate) fn spawn_socket_writer(
@@ -69,6 +105,19 @@ impl Host {
         });
         outbox
     }
+}
+
+pub(crate) fn abort_opt(slot: &mut Option<AbortHandle>) {
+    if let Some(timer) = slot.take() {
+        timer.abort();
+    }
+}
+
+pub(crate) fn abort_map<K>(map: &mut HashMap<K, AbortHandle>) {
+    for timer in map.values() {
+        timer.abort();
+    }
+    map.clear();
 }
 
 pub(crate) fn post<T>(sender: &UnboundedSender<T>, message: T) {

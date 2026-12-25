@@ -1,7 +1,7 @@
-//! Where a workflow's runs stand, for their rows (`web/src/lib/workflowRuns.ts` and
-//! `web/src/shell/PlanRunButton.tsx`).
+//! Where a workflow's runs stand, for their rows (`web/src/lib/workflowRuns.ts` and `web/src/shell/PlanRunButton.tsx`).
 
 use super::{RunProgress, RunSessionStatus, RunStarter, WorkflowRun};
+use crate::macros::pub_enums;
 use crate::session_journal::tasks::{
     StepProgress, StepState, is_plan_complete, paused_label_at, step_progress,
 };
@@ -34,8 +34,7 @@ pub fn run_step_progress(run: &WorkflowRun, session_working: bool) -> Vec<StepPr
     )
 }
 
-/// Each of a run's steps with the action its menu offers (`useRunTaskMenus`): only the owner's
-/// current, unarchived run takes actions, and a run already stopping offers no Stop.
+/// Each of a run's steps with the action its menu offers (`useRunTaskMenus`): only the owner's current, unarchived run takes actions, and a run already stopping offers no Stop.
 #[must_use]
 pub fn run_step_actions(
     run: &WorkflowRun,
@@ -59,20 +58,17 @@ pub fn run_step_actions(
         .collect()
 }
 
-/// How a run's row looks.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-pub enum RunStateKind {
-    /// A step waits for the user.
-    Waiting,
-    /// Every step finished.
-    Done,
-    /// The session works on it.
-    Running,
-    /// A step or the session failed.
-    Failed,
-    /// It stopped partway.
-    Stopped,
+pub_enums! {
+    /// How a run's row looks.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+    #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+    pub enum RunStateKind {
+        Waiting => "A step waits for the user.",
+        Done => "Every step finished.",
+        Running => "The session works on it.",
+        Failed => "A step or the session failed.",
+        Stopped => "It stopped partway.",
+    }
 }
 
 /// A run's state and its one line ("2 of 5 done").
@@ -86,9 +82,6 @@ pub struct RunState {
 }
 
 /// Where a run stands, for its row (`describeWorkflowRun`).
-///
-/// A finished run first, then a question for the user; a working session shows its progress;
-/// otherwise a failed step or session says so, and a run that stopped partway shows its count.
 #[must_use]
 #[cfg_attr(feature = "uniffi", uniffi::export(name = "describe_workflow_run"))]
 pub fn describe_run(run: &WorkflowRun, session_working: bool) -> RunState {
@@ -132,23 +125,18 @@ pub fn describe_run(run: &WorkflowRun, session_working: bool) -> RunState {
     state(RunStateKind::Stopped, counted)
 }
 
-/// What a plan's run button shows: stop, continue, or "Stopping…" from Stop until the run
-/// stops.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-pub enum PlanRunControl {
-    /// Continue the plan: the agent stopped with tasks it could run and none waiting.
-    Play,
-    /// Stop the plan while its session works.
-    Stop,
-    /// Stop was asked; the run is winding down.
-    Stopping,
+pub_enums! {
+    /// What a plan's run button shows: stop, continue, or "Stopping…" from Stop until the run stops.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+    #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+    pub enum PlanRunControl {
+        Play => "Continue the plan: the agent stopped with tasks it could run and none waiting.",
+        Stop => "Stop the plan while its session works.",
+        Stopping => "Stop was asked; the run is winding down.",
+    }
 }
 
 /// The control a plan shows (`planRunControl` and `planRunButtonState`).
-///
-/// Stop while its session works, play once the agent stopped with tasks left, none once it is
-/// complete.
 #[must_use]
 pub fn plan_run_control(
     progress: &[StepProgress],
@@ -176,8 +164,7 @@ pub fn plan_run_control(
         .map(|_| PlanRunControl::Play)
 }
 
-/// The run button a run's row shows, when the caller owns its workflow and the run is its
-/// session's current one, not archived.
+/// The run button a run's row shows, when the caller owns its workflow and the run is its session's current one, not archived.
 #[must_use]
 #[cfg_attr(feature = "uniffi", uniffi::export(name = "workflow_run_control"))]
 pub fn run_control(
@@ -198,8 +185,7 @@ pub fn run_control(
     )
 }
 
-/// The session a run names under "Started by": none for a run listed below the session that
-/// started it.
+/// The session a run names under "Started by": none for a run listed below the session that started it.
 #[must_use]
 pub fn run_starter_shown(run: &WorkflowRun, parent_session_id: Option<&str>) -> Option<RunStarter> {
     run.started_by
@@ -208,8 +194,7 @@ pub fn run_starter_shown(run: &WorkflowRun, parent_session_id: Option<&str>) -> 
         .cloned()
 }
 
-/// A run's descendants from its first page and `more` pages, each run once; a later copy of
-/// a run wins in its first place.
+/// A run's descendants from its first page and `more` pages, each run once; a later copy of a run wins in its first place.
 #[must_use]
 #[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn merge_descendant_runs(run: &WorkflowRun, more: &[WorkflowRun]) -> Vec<WorkflowRun> {

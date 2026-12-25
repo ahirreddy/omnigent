@@ -17,10 +17,13 @@ use omnigent_protocol::ServerStreamEvent;
 use crate::client::ClientCore;
 use crate::engine::{Engine, Msg};
 use crate::errors::{CoreError, error_kind_map};
-use crate::events::{CoreEvent, ErrorScope};
-use crate::host::{MessageSink, SocketEvent, WebSocketHandle, WebSocketTransport};
-use crate::macros::{debug_name, export_fns, ffi_records, map_vec, session_methods, struct_from};
-use crate::runtime::{Host, Sessions, post};
+use crate::events::CoreEvent;
+use crate::host::{SocketEvent, WebSocketHandle, WebSocketTransport};
+use crate::macros::{
+    debug_name, export_fns, export_impl, ffi_enums, ffi_records, map_vec, session_methods,
+    struct_from,
+};
+use crate::runtime::{Host, Sessions, abort_map, abort_opt, post};
 
 const TERMINAL_EVENTS: [&str; 4] = [
     "session.resource.created",
@@ -60,51 +63,29 @@ ffi_records! {
     pub struct TerminalRow { terminal: TerminalResource, status: TerminalStatus }
 }
 
-/// What the session's Terminal view can show.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Enum)]
-#[allow(missing_docs, reason = "variants mirror core HarnessTerminal")]
-pub enum HarnessTerminal {
-    NotTerminalFirst,
-    StartingUp,
-    Unavailable,
-    Ready { terminal: TerminalResource },
-}
-
-/// Fatal failure stopping a terminal attach until restarted.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
-#[allow(missing_docs, reason = "variants mirror core AttachFailure")]
-pub enum TerminalAttachFailure {
-    AuthenticationRequired { detail: String },
-    AccessDenied { detail: String, read_only: bool },
-    ServerError { reason: String },
-    WrongReplica,
-    ReconnectBudgetExhausted { last: CoreError, attempts: u32 },
-    Unrecoverable { error: CoreError },
-}
-
-/// User-visible terminal attach state.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
-#[allow(missing_docs, reason = "variants mirror core AttachState")]
-pub enum TerminalAttachState {
-    Idle,
-    Connecting,
-    Attached {
-        read_only: bool,
-    },
-    Reconnecting {
-        reason: CoreError,
-        failures: u32,
-        delay_ms: u64,
-    },
-    Closed {
-        reason: TerminalClosedReason,
-    },
-    Stopped,
-    Failed {
-        failure: TerminalAttachFailure,
-        message: String,
-        requires_sign_in: bool,
-    },
+ffi_enums! {
+    /// What the session's Terminal view can show.
+    [Clone, PartialEq, Eq, Hash]
+    pub enum HarnessTerminal {
+        NotTerminalFirst, StartingUp, Unavailable, Ready { terminal: TerminalResource },
+    }
+    /// Fatal failure stopping a terminal attach until restarted.
+    pub enum TerminalAttachFailure {
+        AuthenticationRequired { detail: String },
+        AccessDenied { detail: String, read_only: bool },
+        ServerError { reason: String },
+        WrongReplica,
+        ReconnectBudgetExhausted { last: CoreError, attempts: u32 },
+        Unrecoverable { error: CoreError },
+    }
+    /// User-visible terminal attach state.
+    pub enum TerminalAttachState {
+        Idle, Connecting, Attached { read_only: bool },
+        Reconnecting { reason: CoreError, failures: u32, delay_ms: u64 },
+        Closed { reason: TerminalClosedReason },
+        Stopped,
+        Failed { failure: TerminalAttachFailure, message: String, requires_sign_in: bool },
+    }
 }
 
 struct_from!(core::TerminalResource => TerminalResource {
@@ -257,9 +238,7 @@ impl AttachLoop {
                 AttachMsg::Input(input) => self.handle(input),
                 AttachMsg::Shutdown => {
                     self.handle(core::AttachInput::Stop);
-                    for timer in self.timers.values() {
-                        timer.abort();
-                    }
+                    abort_map(&mut self.timers);
                     return;
                 }
             }
@@ -300,13 +279,11 @@ impl AttachLoop {
                 }
             }
             O::ScheduleTimer { token, delay_ms } => {
-                let tx = self.tx.clone();
-                let timer = self.host.after(delay_ms, move || {
-                    post(
-                        &tx,
-                        AttachMsg::Input(core::AttachInput::TimerFired { token }),
-                    );
-                });
+                let timer = self.host.post_after(
+                    delay_ms,
+                    &self.tx,
+                    AttachMsg::Input(core::AttachInput::TimerFired { token }),
+                );
                 self.timers.insert(token.id, timer);
             }
             O::CancelTimer { token } => {
@@ -360,33 +337,27 @@ impl AttachLoop {
                 return;
             }
         };
-        let tx = self.tx.clone();
-        let sink = MessageSink::new(move |event| {
-            let input = match event {
-                SocketEvent::Opened => core::AttachInput::Opened { attempt },
-                SocketEvent::Message(message) => core::AttachInput::Message { attempt, message },
-                SocketEvent::Ended(end) => core::AttachInput::Ended { attempt, end },
-            };
-            post(&tx, AttachMsg::Input(input));
-        });
-        let handle = match transport.open_socket(request, sink) {
-            Ok(handle) => handle,
-            Err(error) => {
-                self.handle(core::AttachInput::ConnectFailed { attempt, error });
-                return;
+        let opened = self.host.open_socket(
+            &self.tx,
+            move |event| {
+                AttachMsg::Input(match event {
+                    SocketEvent::Opened => core::AttachInput::Opened { attempt },
+                    SocketEvent::Message(message) => {
+                        core::AttachInput::Message { attempt, message }
+                    }
+                    SocketEvent::Ended(end) => core::AttachInput::Ended { attempt, end },
+                })
+            },
+            |sink| transport.open_socket(request, sink),
+            move |error| AttachMsg::Input(core::AttachInput::SendFailed { attempt, error }),
+        );
+        match opened {
+            Ok((handle, outbox)) => {
+                self.sockets
+                    .insert(attempt, AttachSocket { handle, outbox });
             }
-        };
-        let tx = self.tx.clone();
-        let outbox = self
-            .host
-            .spawn_socket_writer(Arc::clone(&handle), move |error| {
-                post(
-                    &tx,
-                    AttachMsg::Input(core::AttachInput::SendFailed { attempt, error }),
-                );
-            });
-        self.sockets
-            .insert(attempt, AttachSocket { handle, outbox });
+            Err(error) => self.handle(core::AttachInput::ConnectFailed { attempt, error }),
+        }
     }
 }
 
@@ -404,47 +375,25 @@ impl Drop for TerminalAttachDriver {
     }
 }
 
-#[uniffi::export]
-impl TerminalAttachDriver {
+export_impl!(TerminalAttachDriver {
     /// Starts or restarts attaching with a fresh reconnect budget.
-    pub fn start(&self) {
-        post(&self.tx, AttachMsg::Input(core::AttachInput::Start));
-    }
-
+    fn start() -> () => |this| post(&this.tx, AttachMsg::Input(core::AttachInput::Start));
     /// Detaches and closes the socket.
-    pub fn stop(&self) {
-        post(&self.tx, AttachMsg::Input(core::AttachInput::Stop));
-    }
-
+    fn stop() -> () => |this| post(&this.tx, AttachMsg::Input(core::AttachInput::Stop));
     /// Signals foreground visibility to redial immediately or reset reconnect budget.
-    pub fn foreground(&self) {
-        post(&self.tx, AttachMsg::Input(core::AttachInput::Foreground));
-    }
-
+    fn foreground() -> () => |this| post(&this.tx, AttachMsg::Input(core::AttachInput::Foreground));
     /// Sends encoded terminal input bytes.
-    pub fn send_input(&self, bytes: Vec<u8>) {
-        post(
-            &self.tx,
-            AttachMsg::Input(core::AttachInput::Input { bytes }),
-        );
-    }
-
+    fn send_input(bytes: Vec<u8>) -> () => |this|
+        post(&this.tx, AttachMsg::Input(core::AttachInput::Input { bytes }));
     /// Updates the terminal grid dimensions.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`CoreError::InvalidState`] for zero or oversized dimensions.
-    pub fn resize(&self, cols: u16, rows: u16) -> Result<(), CoreError> {
+    fn resize(cols: u16, rows: u16) -> Result<(), CoreError> => |this| {
         let size = core::GridSize::new(cols, rows).ok_or_else(|| {
             CoreError::invalid_state(format!("{cols}x{rows} is not a usable terminal size"))
         })?;
-        post(
-            &self.tx,
-            AttachMsg::Input(core::AttachInput::Resize { size }),
-        );
+        post(&this.tx, AttachMsg::Input(core::AttachInput::Resize { size }));
         Ok(())
-    }
-}
+    };
+});
 
 session_methods! {
     /// Lists declared terminal names for `session_id`'s agent.
@@ -454,103 +403,48 @@ session_methods! {
         => err(terminal_error);
     /// Refreshes `session_id`'s terminals in the background.
     post refresh_terminals(session_id: String) => Msg::RefreshTerminals { session_id };
-}
-
-#[uniffi::export]
-impl ClientCore {
     /// Lists every terminal of `session_id` and updates an open session's inventory.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`CoreError::Terminal`].
-    pub async fn list_terminals(
-        &self,
-        session_id: String,
-    ) -> Result<Vec<TerminalResource>, CoreError> {
-        let terminals = self
-            .sessions()
-            .list_terminals(&session_id)
-            .await
-            .map_err(terminal_error)?;
-        self.post(Msg::TerminalsLoaded {
-            session_id,
-            terminals: terminals.clone(),
-        });
+    async fn list_terminals(session_id: String) -> Vec<TerminalResource> => raw |this| {
+        let terminals = this.sessions().list_terminals(&session_id).await.map_err(terminal_error)?;
+        this.post(Msg::TerminalsLoaded { session_id, terminals: terminals.clone() });
         Ok(map_vec(terminals))
-    }
-
+    };
     /// Launches a declared terminal with a fresh session key.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`CoreError::Terminal`] or [`CoreError::Entropy`].
-    pub async fn create_terminal(
-        &self,
-        session_id: String,
-        terminal_name: String,
-    ) -> Result<TerminalResource, CoreError> {
-        let entropy = self.inner.entropy()?;
-        let bytes = omnigent_core::auth::EntropySource::random_bytes(entropy, 8)
-            .map_err(CoreError::from)?;
+    async fn create_terminal(session_id: String, terminal_name: String) -> TerminalResource => raw |this| {
         let mut seed = [0_u8; 8];
-        for (slot, byte) in seed.iter_mut().zip(bytes) {
+        for (slot, byte) in seed.iter_mut().zip(this.inner.random_bytes(8)?) {
             *slot = byte;
         }
         let create = core::CreateTerminal::new_shell(terminal_name, u64::from_le_bytes(seed));
-        let resource = self
-            .sessions()
-            .create_terminal(&session_id, &create)
-            .await
-            .map_err(terminal_error)?;
-        self.post(Msg::TerminalUpserted {
-            session_id,
-            terminal: resource.clone(),
-        });
+        let resource = this.sessions().create_terminal(&session_id, &create).await.map_err(terminal_error)?;
+        this.post(Msg::TerminalUpserted { session_id, terminal: resource.clone() });
         Ok(resource.into())
-    }
-
+    };
     /// Closes a terminal; returns `false` if already gone.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`CoreError::Terminal`].
-    pub async fn delete_terminal(
-        &self,
-        session_id: String,
-        terminal_id: String,
-    ) -> Result<bool, CoreError> {
-        let outcome = self
-            .sessions()
-            .delete_terminal(&session_id, &terminal_id)
-            .await
-            .map_err(terminal_error)?;
-        self.post(Msg::TerminalRemoved {
-            session_id,
-            terminal_id,
-        });
+    async fn delete_terminal(session_id: String, terminal_id: String) -> bool => raw |this| {
+        let outcome = this.sessions().delete_terminal(&session_id, &terminal_id).await.map_err(terminal_error)?;
+        this.post(Msg::TerminalRemoved { session_id, terminal_id });
         Ok(outcome == core::DeleteOutcome::Deleted)
-    }
-
+    };
     /// Creates a terminal attach driver for `terminal_id` of `session_id`.
-    pub fn terminal_attach(
-        &self,
+    fn terminal_attach(
         session_id: String,
         terminal_id: String,
         permission_level: Option<i64>,
         host_id: Option<String>,
         listener: Arc<dyn TerminalAttachListener>,
-    ) -> Arc<TerminalAttachDriver> {
+    ) -> Arc<TerminalAttachDriver> => raw |this| {
         let (tx, rx) = mpsc::unbounded();
-        let host = self.inner.host.clone();
+        let host = this.inner.host.clone();
         let attach = AttachLoop {
             machine: core::TerminalAttach::new(
                 core::AttachConfig::default(),
                 core::attach_options(permission_level, host_id.as_deref()),
-                SplitMix64::new(self.unix_ms()),
+                SplitMix64::new(this.unix_ms()),
             ),
-            sessions: Arc::clone(&self.inner.sessions),
+            sessions: Arc::clone(&this.inner.sessions),
             host: host.clone(),
-            transport: self.inner.sockets.clone(),
+            transport: this.inner.sockets.clone(),
             listener,
             session_id,
             terminal_id,
@@ -560,7 +454,7 @@ impl ClientCore {
         };
         host.spawn(attach.run(rx));
         Arc::new(TerminalAttachDriver { tx })
-    }
+    };
 }
 
 impl Engine {
@@ -575,10 +469,8 @@ impl Engine {
         match driver.terminals.apply_event(event, now) {
             Ok(_) => self.publish_terminals(session_id),
             Err(error) => {
-                self.error(
-                    ErrorScope::Session {
-                        session_id: session_id.to_owned(),
-                    },
+                self.session_error(
+                    session_id,
                     CoreError::Sync {
                         message: error.to_string(),
                     },
@@ -601,17 +493,21 @@ impl Engine {
         let harness = harness_of(
             &driver.terminals,
             terminal_first,
-            driver.sync.terminal_pending_raw(),
+            driver.sync.with(|s| {
+                s.published()
+                    .and_then(|p| p.event_state.terminal_pending)
+                    .unwrap_or(false)
+            }),
         );
-        if let Some(tick) = driver.terminal_tick.take() {
-            tick.abort();
-        }
+        abort_opt(&mut driver.terminal_tick);
         if let Some(expiry) = driver.terminals.next_activity_expiry(now) {
-            let tx = self.tx.clone();
-            let id = session_id.to_owned();
-            driver.terminal_tick = Some(self.host.after(expiry.saturating_sub(now), move || {
-                post(&tx, Msg::TerminalTick { session_id: id });
-            }));
+            driver.terminal_tick = Some(self.host.post_after(
+                expiry.saturating_sub(now),
+                &self.tx,
+                Msg::TerminalTick {
+                    session_id: session_id.to_owned(),
+                },
+            ));
         }
         let view = (rows, harness);
         if driver.terminal_view.as_ref() == Some(&view) {
@@ -651,12 +547,7 @@ impl Engine {
     ) {
         match result {
             Ok(terminals) => self.terminals_loaded(session_id, terminals),
-            Err(error) => self.error(
-                ErrorScope::Session {
-                    session_id: session_id.to_owned(),
-                },
-                terminal_error(error),
-            ),
+            Err(error) => self.session_error(session_id, terminal_error(error)),
         }
     }
 

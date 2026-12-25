@@ -8,7 +8,6 @@ import OmnigentPlatform
   import UIKit
 #endif
 
-/// One native accessibility element per changed path, sized by the enclosing request card.
 struct DecisionFileRows: NativeControlConfiguration {
   let files: [DecisionFileChange]
   let code: MessageCodeFont
@@ -21,9 +20,7 @@ struct DecisionFileRows: NativeControlConfiguration {
   }
   func measure(_ proposal: ControlSizeLimit, control view: DecisionFilesView, context: Context)
     -> CGSize?
-  {
-    view.size(at: proposal.width)
-  }
+  { view.size(at: proposal.width) }
 }
 
 struct DecisionFileStyle: Equatable {
@@ -42,11 +39,10 @@ struct DecisionFileStyle: Equatable {
     #if os(macOS)
       name = code.font(size: 12, weight: code.isHeavier ? .medium : .regular)
     #else
-      if environment.layoutWidth == .compact {
-        name = .monospaced(size: environment.font(.footnote).pointSize)
-      } else {
-        name = code.font(size: 12, weight: code.isHeavier ? .medium : .regular)
-      }
+      name =
+        environment.layoutWidth == .compact
+        ? .monospaced(size: environment.font(.footnote).pointSize)
+        : code.font(size: 12, weight: code.isHeavier ? .medium : .regular)
     #endif
     separator = .separator
     caption = .monospacedDigit(size: base.pointSize)
@@ -89,20 +85,14 @@ final class DecisionFilesView: NativeLayoutView {
         addSubview(row)
         return row
       }
-      for unused in available.values {
-        for (_, row) in unused { row.removeFromSuperview() }
-      }
+      for unused in available.values { for (_, row) in unused { row.removeFromSuperview() } }
     }
     self.files = files
     self.style = style
     for (index, row) in rows.enumerated() {
       row.update(files[index], style: style, divides: index > 0)
     }
-    #if os(macOS)
-      setAccessibilityChildren(rows)
-    #else
-      accessibilityElements = rows
-    #endif
+    setAccessibleElements(rows)
     invalidateMeasurement()
   }
 
@@ -124,7 +114,6 @@ final class DecisionFilesView: NativeLayoutView {
   }
 }
 
-/// A changed path and its line counts, drawn together and read as a single file.
 final class DecisionFileRow: NativeLayoutView {
   private struct Content {
     let file: DecisionFileChange
@@ -150,9 +139,10 @@ final class DecisionFileRow: NativeLayoutView {
         style.text($0, font: style.caption, color: style.secondary, truncation: .byTruncatingHead)
       }
       let kind = FileChangeList.kindLabel(file.kind)
-      let added = file.shownAdded.map { "+\($0)" }
-      let removed = file.shownRemoved.map { "−\($0)" }
-      let details = [(kind, style.secondary), (added, style.added), (removed, style.removed)]
+      let details = [
+        (kind, style.secondary), (file.shownAdded.map { "+\($0)" }, style.added),
+        (file.shownRemoved.map { "−\($0)" }, style.removed),
+      ]
       suffix = details.compactMap { text, color in
         text.map {
           style.text($0, font: style.caption, color: color, truncation: .byTruncatingTail)
@@ -172,8 +162,7 @@ final class DecisionFileRow: NativeLayoutView {
       label = [
         file.path, kind, file.shownAdded.map { "\($0) lines added" },
         file.shownRemoved.map { "\($0) removed" },
-      ]
-      .compactMap(\.self).joined(separator: ", ")
+      ].compactMap(\.self).joined(separator: ", ")
     }
   }
 
@@ -193,8 +182,9 @@ final class DecisionFileRow: NativeLayoutView {
       let trailing = max(inset, width - inset)
       let leading = min(trailing, inset + content.symbolSize + gap)
       func frame(_ offset: CGFloat, _ top: CGFloat, _ size: CGSize) -> CGRect {
-        let position = content.style.rtl ? width - offset - size.width : offset
-        return CGRect(origin: CGPoint(x: position, y: top), size: size)
+        CGRect(
+          origin: CGPoint(x: content.style.rtl ? width - offset - size.width : offset, y: top),
+          size: size)
       }
       let required = content.suffixSizes.reduce(0) { $0 + $1.width + gap }
       let below = required > 0 && trailing - leading - required < content.style.name.pointSize * 6
@@ -237,10 +227,7 @@ final class DecisionFileRow: NativeLayoutView {
     if changed { content = Content(file, style: style) }
     self.divides = divides
     metrics = nil
-    #if os(iOS)
-      isOpaque = false
-      contentMode = .redraw
-    #endif
+    setTransparentForRedraw()
     configureAccessibility(label: content?.label, role: .staticText, isElement: true)
     setToolTip(file.path)
     setNeedsRedraw()
@@ -255,7 +242,6 @@ final class DecisionFileRow: NativeLayoutView {
   }
 
   var idealWidth: CGFloat { content?.idealWidth ?? 0 }
-
   func height(at width: CGFloat) -> CGFloat { layout(at: width)?.height ?? 0 }
 
   #if os(macOS)
@@ -263,21 +249,15 @@ final class DecisionFileRow: NativeLayoutView {
       guard let content else { return "" }
       return
         ([content.name.string, content.directory?.string].compactMap(\.self)
-        + content.suffix.map(\.string))
-        .joined(separator: "\n")
+        + content.suffix.map(\.string)).joined(separator: "\n")
     }
   #endif
 
   override func draw(_ rect: CGRect) {
     guard let content, let layout = layout(at: bounds.width) else { return }
-    #if os(macOS)
-      let context = NSGraphicsContext.current?.cgContext
-    #else
-      let context = UIGraphicsGetCurrentContext()
-    #endif
-    if divides {
-      context?.setFillColor(content.style.separator.cgColor)
-      context?.fill(CGRect(x: 0, y: 0, width: bounds.width, height: content.style.pixel))
+    if divides, let context = currentGraphicsContext {
+      context.setFillColor(content.style.separator.cgColor)
+      context.fill(CGRect(x: 0, y: 0, width: bounds.width, height: content.style.pixel))
     }
     content.symbol?.draw(in: layout.symbol)
     content.name.draw(in: layout.name)
@@ -287,17 +267,12 @@ final class DecisionFileRow: NativeLayoutView {
 }
 
 extension DecisionFileChange {
-  /// Lines added, when known and not zero.
   var shownAdded: Int? { added.flatMap { $0 == 0 ? nil : $0 } }
-  /// Lines removed, when known and not zero.
   var shownRemoved: Int? { removed.flatMap { $0 == 0 ? nil : $0 } }
 }
 
-/// A file path read basename first: "SessionRow.swift" in "Omni/iOS".
 nonisolated struct DecisionPath: Hashable, Sendable {
-  /// The last component.
   let name: String
-  /// Everything before it, or `nil` for a bare name.
   let directory: String?
 
   init(_ path: String) {
@@ -313,20 +288,18 @@ nonisolated struct DecisionPath: Hashable, Sendable {
   }
 }
 
-/// Reads the core's tool-input preview (`name({...})`, pretty JSON with escaped strings): the
-/// edits it carries as one unified diff, or the JSON with its strings unescaped.
 nonisolated enum ToolInputPreview {
-  /// The diff the input carries: `apply_patch` changes and patches, unified diffs in any string
-  /// value, and `Edit`/`MultiEdit` `old_string`/`new_string` pairs. `nil` when there is none.
+  private static let pathKeys = ["path", "file_path", "filePath", "file", "filename"]
+  private static let oldKeys = ["old_string", "oldText", "oldString"]
+  private static let newKeys = ["new_string", "newText", "newString"]
+  private static let contextLines = 2
+
   static func diff(in preview: String) -> DiffSummary? {
     guard let object = json(in: preview) else { return DiffSummary.parse(preview) }
     let texts = diffTexts(in: object, path: nil)
-    guard !texts.isEmpty else { return nil }
-    return DiffSummary.parse(texts.joined(separator: "\n"))
+    return texts.isEmpty ? nil : DiffSummary.parse(texts.joined(separator: "\n"))
   }
 
-  /// The preview with JSON string escapes (`\n`, `\t`, `\"`, `\\`, `\uXXXX`) turned into the
-  /// characters they stand for. Structure, order and indentation are kept.
   static func unescaped(_ preview: String) -> String {
     var output = ""
     var inString = false
@@ -369,7 +342,6 @@ nonisolated enum ToolInputPreview {
     }
   }
 
-  /// The JSON value of a `{...}` or `name({...})` preview, or `nil` when it is not JSON.
   private static func json(in preview: String) -> Any? {
     var body = Substring(preview.trimmingCharacters(in: .whitespacesAndNewlines))
     if let open = body.firstIndex(of: "("), body.first != "{", body.first != "[" {
@@ -378,21 +350,11 @@ nonisolated enum ToolInputPreview {
     }
     guard body.first == "{" || body.first == "[", let data = String(body).data(using: .utf8)
     else { return nil }
-    do {
-      return try JSONSerialization.jsonObject(with: data)
-    } catch {
-      // A truncated or non-JSON preview: shown as text, unescaped.
-      return nil
-    }
+    return try? JSONSerialization.jsonObject(with: data)
   }
 
-  private static let pathKeys = ["path", "file_path", "filePath", "file", "filename"]
-
-  /// Unified diff texts found in `value`, each with file headers when the path is known.
   private static func diffTexts(in value: Any, path: String?) -> [String] {
-    if let array = value as? [Any] {
-      return array.flatMap { diffTexts(in: $0, path: path) }
-    }
+    if let array = value as? [Any] { return array.flatMap { diffTexts(in: $0, path: path) } }
     guard let dictionary = value as? [String: Any] else {
       guard let text = value as? String, let diff = DiffSummary.parse(text) else { return [] }
       return [diff.files.isEmpty ? headed(text, path: path) : text]
@@ -401,7 +363,6 @@ nonisolated enum ToolInputPreview {
     if let old = string(dictionary, oldKeys), let new = string(dictionary, newKeys) {
       guard old != new else { return [] }
       let body = pairLines(old: old, new: new).joined(separator: "\n")
-      // Without a path, a hunk marker still marks the text as a diff.
       return [path == nil ? "@@ edit @@\n" + body : headed(body, path: path)]
     }
     return dictionary.keys.sorted().flatMap { key in
@@ -409,18 +370,10 @@ nonisolated enum ToolInputPreview {
     }
   }
 
-  /// Each harness's key for an edit's old and new text (Claude, Pi, OpenCode).
-  private static let oldKeys = ["old_string", "oldText", "oldString"]
-  private static let newKeys = ["new_string", "newText", "newString"]
-  /// Unchanged lines kept around a change, as the web's edit diff.
-  private static let contextLines = 2
-
   private static func string(_ dictionary: [String: Any], _ keys: [String]) -> String? {
     keys.lazy.compactMap { dictionary[$0] as? String }.first
   }
 
-  /// One replacement as diff lines: lines both sides share at the start and end are context
-  /// (the nearest few kept), the rest removed then added.
   static func pairLines(old: String, new: String) -> [String] {
     let before = old.isEmpty ? [] : old.components(separatedBy: "\n")
     let after = new.isEmpty ? [] : new.components(separatedBy: "\n")
@@ -429,9 +382,7 @@ nonisolated enum ToolInputPreview {
     var suffix = 0
     while suffix < min(before.count, after.count) - prefix,
       before[before.count - 1 - suffix] == after[after.count - 1 - suffix]
-    {
-      suffix += 1
-    }
+    { suffix += 1 }
     let leading = before[max(0, prefix - contextLines)..<prefix].map { " " + $0 }
     let removed = before[prefix..<(before.count - suffix)].map { "-" + $0 }
     let added = after[prefix..<(after.count - suffix)].map { "+" + $0 }
@@ -441,14 +392,10 @@ nonisolated enum ToolInputPreview {
   }
 
   private static func headed(_ text: String, path: String?) -> String {
-    guard let path else { return text }
-    return "--- a/\(path)\n+++ b/\(path)\n" + text
+    path.map { "--- a/\($0)\n+++ b/\($0)\n" + text } ?? text
   }
 }
 
-/// A gated tool's input on an approval card: its edits as a tinted diff, or its JSON with
-/// strings unescaped. Long input starts folded to a few lines, with Show all. On a phone the
-/// code is 13 pt and wraps; the full-screen review unfolds it and can scroll lines instead.
 struct PreviewBlock {
   let text: String
 
@@ -468,27 +415,21 @@ struct PreviewBlock {
           guard let host, let panel = host.content as? BoundControl<DiffView> else { return }
           panel.apply(expanded, in: context)
           host.invalidateMeasurement()
-        },
-        codeFont: code, wrapsLines: wraps
+        }, codeFont: code, wrapsLines: wraps
       ).makeView(in: context)
       return host
     }
     let plain = ToolInputPreview.unescaped(text)
     let lines = plain.components(separatedBy: "\n")
-    let folded = !layout.isFullScreen && lines.count > foldedLines
     func block(_ text: String) -> NativeView {
       let inner = NativeStack(
         insets: .init(Theme.Spacing.medium),
-        views: [
-          contentLabel(text, font: code, selectable: true)
-        ])
+        views: [contentLabel(text, font: code, selectable: true)])
       inner.backdrop = ThemeBackdrop(.card(), in: context, radius: Theme.Radius.medium)
-      if layout.isFullScreen && !wraps {
-        return NativeScrollPane(content: inner, axis: .horizontal)
-      }
-      return inner
+      return layout.isFullScreen && !wraps
+        ? NativeScrollPane(content: inner, axis: .horizontal) : inner
     }
-    if folded {
+    if !layout.isFullScreen && lines.count > foldedLines {
       let button = ShowAllButton(hidden: lines.count - foldedLines) { [weak host] in
         host?.content = NativeScrollPane(content: block(plain), maximumHeight: 480)
       }
@@ -503,15 +444,10 @@ struct PreviewBlock {
 }
 
 enum DecisionCodeLayout: Hashable {
-  /// Inline: wrap on a phone, scroll elsewhere.
   case automatic
-  /// The full-screen review, wrapping or not.
   case fullScreen(wraps: Bool)
 
-  var isFullScreen: Bool {
-    if case .fullScreen = self { return true }
-    return false
-  }
+  var isFullScreen: Bool { if case .fullScreen = self { true } else { false } }
 
   func wraps(_ width: LayoutWidth) -> Bool {
     switch self {
@@ -532,7 +468,6 @@ extension NativeViewContext {
   }
 }
 
-/// "Show all" under a folded preview, naming how many lines are hidden.
 struct ShowAllButton {
   let hidden: Int
   let action: @MainActor () -> Void
@@ -547,7 +482,7 @@ struct ShowAllButton {
 }
 
 extension DecisionResponse {
-  /// The card's local receipt until its confirmed transcript row arrives.
+  /// Local receipt phase displayed until the confirmed transcript row arrives.
   public var answeredPhase: DecisionPhase {
     switch self {
     case .form(let values), .formWithNotes(let values, _):
@@ -601,7 +536,6 @@ struct SubmittedQuestionReceipt {
   }
 }
 
-/// An answer's surrounding text stays literal. Only the tagged session opens on click.
 struct SubmittedAnswerText {
   let values: [String]
 

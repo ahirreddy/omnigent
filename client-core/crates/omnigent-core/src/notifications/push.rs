@@ -1,12 +1,4 @@
 //! Push device registration: `/v1/notifications/{capabilities,devices}`.
-//!
-//! These routes came from `NativeLab`'s own server patch and are not on the current server
-//! (wire-contract divergence D7). A 404 therefore means [`PushSupport::Unsupported`], a typed
-//! result the app must handle (the app works without push), not an error to retry or swallow.
-//!
-//! Requests are built on a [`ServerEndpoint`], so they carry the Databricks org header and never
-//! the `?o=` query, and a bearer when given. Identity comes from authentication: the body never
-//! carries a user id. Redirects are never followed.
 
 use std::collections::BTreeSet;
 
@@ -17,6 +9,7 @@ use crate::auth::SecretString;
 use crate::auth::endpoint::ServerEndpoint;
 use crate::auth::errors::HostedAuthError;
 use crate::http::{HttpHeader, HttpRequest, HttpResponse, TransportError};
+use crate::macros::{pub_enums, pub_structs};
 
 /// Whether the server has the push routes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -27,79 +20,42 @@ pub enum PushSupport<T> {
     Unsupported,
 }
 
-/// Why a push registration call failed.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum PushError {
-    /// The request could not be built (bad path, bad bearer, or a bearer for a local server).
-    #[error("{0}")]
-    Endpoint(HostedAuthError),
-    /// An installation or session id that is not a plain identifier. Nothing was sent.
-    #[error("invalid push identifier {value:?}")]
-    InvalidIdentifier {
-        /// The value.
-        value: String,
-    },
-    /// An empty device token, environment or topic. Nothing was sent.
-    #[error("the push registration has an empty {field}")]
-    EmptyField {
-        /// The field.
-        field: &'static str,
-    },
-    /// The host got no response.
-    #[error("{0}")]
-    Transport(TransportError),
-    /// A redirect, which is never followed.
-    #[error("the server redirected the push request (HTTP {status})")]
-    Redirect {
-        /// The 3xx status.
-        status: u16,
-    },
-    /// HTTP 401: the caller must drop the connection and ask for sign-in again.
-    #[error("not signed in")]
-    Unauthorized,
-    /// HTTP 403.
-    #[error("not allowed to manage push notifications")]
-    Forbidden,
-    /// Any other non-2xx status.
-    #[error("push request failed with HTTP {status}: {body}")]
-    HttpStatus {
-        /// The status.
-        status: u16,
-        /// Response body, decoded lossily.
-        body: String,
-    },
-    /// A capabilities body that does not decode.
-    #[error("malformed push capabilities: {message}")]
-    Decode {
-        /// What was wrong.
-        message: String,
-    },
+pub_enums! {
+    /// Why a push registration call failed.
+    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+    pub enum PushError {
+        #[error("{0}")] Endpoint(HostedAuthError) => "The request could not be built (bad path, bad bearer, or a bearer for a local server).",
+        #[error("invalid push identifier {value:?}")] InvalidIdentifier { value: String => "The value." } => "An installation or session id that is not a plain identifier. Nothing was sent.",
+        #[error("the push registration has an empty {field}")] EmptyField { field: &'static str => "The field." } => "An empty device token, environment or topic. Nothing was sent.",
+        #[error("{0}")] Transport(TransportError) => "The host got no response.",
+        #[error("the server redirected the push request (HTTP {status})")] Redirect { status: u16 => "The 3xx status." } => "A redirect, which is never followed.",
+        #[error("not signed in")] Unauthorized => "HTTP 401: the caller must drop the connection and ask for sign-in again.",
+        #[error("not allowed to manage push notifications")] Forbidden => "HTTP 403.",
+        #[error("push request failed with HTTP {status}: {body}")] HttpStatus {
+            status: u16 => "The status.",
+            body: String => "Response body, decoded lossily.",
+        } => "Any other non-2xx status.",
+        #[error("malformed push capabilities: {message}")] Decode { message: String => "What was wrong." } => "A capabilities body that does not decode.",
+    }
 }
 
-/// `GET /v1/notifications/capabilities`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PushCapabilities {
-    /// Push is configured.
-    pub available: bool,
-    /// What the server lacks when it is not.
-    pub missing_configuration: Vec<String>,
-    /// The server's own idea of its URL.
-    pub server_url: Option<String>,
-    /// APNs environment (`sandbox` or `production`).
-    pub environment: Option<String>,
-    /// APNs topic.
-    pub topic: Option<String>,
-    /// Workspace notifications are scoped to.
-    pub workspace_id: String,
-    /// The server says it is a local development server.
-    pub local_development: Option<bool>,
+pub_structs! {
+    /// `GET /v1/notifications/capabilities`.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct PushCapabilities {
+        pub available: bool => "Push is configured.",
+        pub missing_configuration: Vec<String> => "What the server lacks when it is not.",
+        pub server_url: Option<String> => "The server's own idea of its URL.",
+        pub environment: Option<String> => "APNs environment (`sandbox` or `production`).",
+        pub topic: Option<String> => "APNs topic.",
+        pub workspace_id: String => "Workspace notifications are scoped to.",
+        pub local_development: Option<bool> => "The server says it is a local development server.",
+    }
 }
 
 impl PushCapabilities {
     /// Decodes the capabilities body.
-    ///
     /// # Errors
-    ///
     /// [`PushError::Decode`] for a missing `available` or `workspace_id`, or wrongly typed fields.
     pub fn from_json(value: &Value) -> Result<Self, PushError> {
         let object = value
@@ -163,11 +119,8 @@ pub struct PushRegistration {
 
 impl PushRegistration {
     /// A registration for the watched `session_ids`, kept sorted and unique.
-    ///
     /// # Errors
-    ///
-    /// [`PushError::InvalidIdentifier`] for a bad installation or session id and
-    /// [`PushError::EmptyField`] for an empty token, environment or topic.
+    /// [`PushError::InvalidIdentifier`] for a bad installation or session id and [`PushError::EmptyField`] for an empty token, environment or topic.
     pub fn new(
         installation_id: &str,
         device_token: &str,
@@ -250,9 +203,7 @@ fn request(
 }
 
 /// `GET /v1/notifications/capabilities`.
-///
 /// # Errors
-///
 /// [`PushError::Endpoint`].
 pub fn capabilities_request(
     endpoint: &ServerEndpoint,
@@ -268,9 +219,7 @@ pub fn capabilities_request(
 }
 
 /// `PUT /v1/notifications/devices`.
-///
 /// # Errors
-///
 /// [`PushError::Endpoint`].
 pub fn register_request(
     endpoint: &ServerEndpoint,
@@ -287,9 +236,7 @@ pub fn register_request(
 }
 
 /// `DELETE /v1/notifications/devices/{installation_id}`.
-///
 /// # Errors
-///
 /// [`PushError::InvalidIdentifier`] or [`PushError::Endpoint`].
 pub fn unregister_request(
     endpoint: &ServerEndpoint,
@@ -310,7 +257,6 @@ pub fn unregister_request(
     )
 }
 
-/// The 2xx response, `Unsupported` for 404, or the error for anything else.
 fn supported(
     result: Result<HttpResponse, TransportError>,
 ) -> Result<PushSupport<HttpResponse>, PushError> {
@@ -329,9 +275,7 @@ fn supported(
 }
 
 /// Maps the result of [`capabilities_request`].
-///
 /// # Errors
-///
 /// See [`PushError`].
 pub fn capabilities_response(
     result: Result<HttpResponse, TransportError>,
@@ -349,10 +293,8 @@ pub fn capabilities_response(
 }
 
 /// Maps the result of [`register_request`] or [`unregister_request`].
-///
 /// # Errors
-///
-/// See [`PushError`]. A 401 is [`PushError::Unauthorized`]: drop the connection.
+/// See [`PushError`].
 pub fn mutation_response(
     result: Result<HttpResponse, TransportError>,
 ) -> Result<PushSupport<()>, PushError> {

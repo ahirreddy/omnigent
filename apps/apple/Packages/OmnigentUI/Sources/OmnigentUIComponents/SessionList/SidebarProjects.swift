@@ -7,7 +7,6 @@ import OmnigentPlatform
   import AppKit
 #endif
 
-/// The visible entries and shared actions for a project in either native sidebar.
 struct ProjectFolder {
   let project: SessionProject
   let sessions: [SessionSummary]
@@ -21,7 +20,6 @@ struct ProjectFolder {
   let layout: SidebarFamilyLayout
   private var listed: [SessionSummary] { layout.visible }
   var isComposing = false
-
   var boardsEnabled = false
 
   var entries: [ProjectFolderEntry] {
@@ -37,9 +35,7 @@ struct ProjectFolder {
     session.id == listed.last?.id && !showsMore ? .bottom : .middle
   }
 
-  func toggle() {
-    expansion.wrappedValue.toggle()
-  }
+  func toggle() { expansion.wrappedValue.toggle() }
 
   var folderMenu: ProjectMenu {
     var menu = menu
@@ -47,17 +43,26 @@ struct ProjectFolder {
     return menu
   }
 
-  /// Show more follows the listed rows: some are left to show, here or on the server.
   private var showsMore: Bool {
     pages.visibleCount < sessions.count || (pages.hasMore && !sessions.isEmpty)
   }
-
   var isWaitingForMore: Bool { pages.isLoading && pages.visibleCount >= sessions.count }
   var moreTitle: String { isWaitingForMore ? "Loading\u{2026}" : "Show more" }
+
+  var nativeHeader: SidebarProjectSource {
+    SidebarProjectSource(
+      project: project, expanded: isExpanded, composing: isComposing, opensBoard: boardsEnabled,
+      memberCount: sessions.count, pages: pages, marker: folderMarker, menu: folderMenu,
+      toggle: toggle, drop: drop)
+  }
+
+  var nativeMore: SidebarProjectMore {
+    SidebarProjectMore(
+      projectID: project.id, title: moreTitle, isWaiting: isWaitingForMore,
+      marker: moreMarker, more: pages.showMore)
+  }
 }
 
-/// The Projects header's "…" menu: Sort projects by, Expand all, Collapse all and Select
-/// sessions, each shown only when it would do something.
 struct ProjectsHeaderMenu {
   let state: SidebarViewState
   let actions: SidebarActions
@@ -69,7 +74,7 @@ struct ProjectsHeaderMenu {
     actions.setProjectSort.map { setSort in
       NativeValue(
         get: { state.projectSort ?? .alphabetical },
-        set: { sort in if sort != state.projectSort { setSort(sort) } })
+        set: { if $0 != state.projectSort { setSort($0) } })
     }
   }
 
@@ -89,17 +94,14 @@ struct ProjectsHeaderMenu {
         })
     }
     if state.projects.contains(where: { !$0.sessionIds.isEmpty }) {
+      let runSelect = selectSessions
       commands.append(
-        .init("select-sessions", "Select sessions", symbol: "checklist") { selectSessions() })
+        .init("select-sessions", "Select sessions", symbol: "checklist") { runSelect() })
     }
     return commands
   }
-
 }
 
-// MARK: - SidebarProjectSource
-
-/// Only visible or expanded folders need to resolve their members.
 struct ListedProject {
   let folder: ProjectFolder?
   let entries: [ProjectFolderEntry]
@@ -135,7 +137,6 @@ struct SidebarProjectSource {
   let menu: ProjectMenu
   let toggle: () -> Void
   let drop: (SidebarDragItem) -> Bool
-
   var box: SidebarBoxPart { expanded || composing ? .top : .single }
 
   enum PageRequest: Equatable {
@@ -143,12 +144,10 @@ struct SidebarProjectSource {
     case remaining(String, Int)
   }
 
-  /// A visible header schedules one load, even if it is rebound or reopened before the next turn.
   final class Pager {
     private var request: PageRequest?
     private var load: (() -> Void)?
     private var task: Task<Void, Never>?
-
     deinit { task?.cancel() }
 
     func update(_ source: SidebarProjectSource?) {
@@ -163,10 +162,7 @@ struct SidebarProjectSource {
       task?.cancel()
       request = next
       guard next != nil else { return }
-      task = Task { @MainActor [weak self] in
-        guard !Task.isCancelled else { return }
-        self?.load?()
-      }
+      task = Task { @MainActor [weak self] in if !Task.isCancelled { self?.load?() } }
     }
   }
 
@@ -178,54 +174,30 @@ struct SidebarProjectSource {
   }
 }
 
-extension ProjectFolder {
-  var nativeHeader: SidebarProjectSource {
-    SidebarProjectSource(
-      project: project, expanded: isExpanded, composing: isComposing, opensBoard: boardsEnabled,
-      memberCount: sessions.count, pages: pages, marker: folderMarker, menu: folderMenu,
-      toggle: toggle, drop: drop)
-  }
-}
-
-// MARK: - SidebarProjectBox
-
-/// Position of a row within its project folder's grouping box.
 enum SidebarBoxPart: Hashable {
-  case top
-  case middle
-  case bottom
-  case single
-
+  case top, middle, bottom, single
   var opens: Bool { self == .top || self == .single }
   var closes: Bool { self == .bottom || self == .single }
 }
 
-/// Visual metrics for a project folder's grouping box.
 enum SidebarBoxMetrics {
   static let padding = Theme.Spacing.extraSmall
   static let gap = Theme.Spacing.tiny
   static let rowInset = Theme.Spacing.medium
   static let inset = rowInset - padding
   static let contentInset = rowInset + padding
+  #if os(macOS)
+    static let radius = Theme.Radius.small + padding
+  #else
+    static let radius = Theme.Radius.large
+  #endif
 }
 
-// MARK: - ProjectFolderEntry
-
-/// Stable row identity for each visible line inside a project folder.
 enum ProjectFolderEntry: Identifiable {
-  case folder
-  case composing
-  case notice
+  case folder, composing, notice
   case session(SessionSummary)
   case more
-
-  nonisolated enum ID: Hashable, Sendable {
-    case folder
-    case composing
-    case notice
-    case session(String)
-    case more
-  }
+  nonisolated enum ID: Hashable, Sendable { case folder, composing, notice, session(String), more }
 
   static func collapsed(isComposing: Bool) -> [Self] {
     isComposing ? [.folder, .composing] : [.folder]
@@ -243,10 +215,6 @@ enum ProjectFolderEntry: Identifiable {
 }
 
 #if os(macOS)
-  extension SidebarBoxMetrics {
-    static let radius = Theme.Radius.small + padding
-  }
-
   extension SidebarBoxPart {
     func draw(in bounds: CGRect, context: CGContext) {
       let inset = SidebarBoxMetrics.inset
@@ -258,7 +226,6 @@ enum ProjectFolderEntry: Identifiable {
       context.saveGState()
       defer { context.restoreGState() }
       context.clip(to: fill)
-      // Extend open ends beyond the clip so adjacent cells share straight edges.
       let radius = SidebarBoxMetrics.radius
       let start: CGFloat = opens ? 0 : radius
       let end: CGFloat = closes ? 0 : radius
@@ -273,8 +240,7 @@ enum ProjectFolderEntry: Identifiable {
       context.setLineWidth(1)
       context.addPath(
         NSBezierPath(
-          roundedRect: box.insetBy(dx: 0.5, dy: 0.5),
-          xRadius: radius - 0.5, yRadius: radius - 0.5
+          roundedRect: box.insetBy(dx: 0.5, dy: 0.5), xRadius: radius - 0.5, yRadius: radius - 0.5
         ).cgPath)
       context.strokePath()
     }
@@ -282,37 +248,22 @@ enum ProjectFolderEntry: Identifiable {
 
   extension ProjectFolderEntry {
     func tableRow(
-      project: SessionProject, opensBoard: Bool,
-      destination: (SessionSummary) -> SidebarDestination
-    ) -> MacSidebarTable.Row {
-      let tag: SidebarDestination?
-      let title: String?
-      switch self {
-      case .folder:
-        tag = opensBoard ? .project(project.id) : nil
-        title = project.name
-      case .composing:
-        tag = .newSession
-        title = "New session"
-      case .session(let session):
-        tag = destination(session)
-        title = session.title
-      case .notice, .more:
-        tag = nil
-        title = nil
-      }
+      project: SessionProject, opensBoard: Bool, destination: (SessionSummary) -> SidebarDestination
+    )
+      -> MacSidebarTable.Row
+    {
+      let (tag, title): (SidebarDestination?, String?) =
+        switch self {
+        case .folder: (opensBoard ? .project(project.id) : nil, project.name)
+        case .composing: (.newSession, "New session")
+        case .session(let session): (destination(session), session.title)
+        case .notice, .more: (nil, nil)
+        }
       return .init(id: .projectEntry(project.id, id), destination: tag, title: title)
     }
   }
-#else
-  extension SidebarBoxMetrics {
-    static let radius = Theme.Radius.large
-  }
 #endif
 
-// MARK: - ProjectFolderPages
-
-/// Server-backed paging state for one project folder.
 struct ProjectFolderPages {
   let visibleCount: Int
   let hasMore: Bool
@@ -324,38 +275,35 @@ struct ProjectFolderPages {
   var isBoardShown = false
   var showsAll = false
   var setShowsAll: (Bool) -> Void = { _ in }
-}
 
-extension ProjectFolderPages {
   @MainActor init(
     project: SessionProject, sessions: [SessionSummary], paging: SidebarPaging, shown: Int?,
     selection: SidebarDestination?, account: String? = nil,
     load: (@MainActor (SessionProject) -> Void)?, setShown: @escaping (Int) -> Void
   ) {
-    let selectedID = selection?.sessionID
     let shown = shown ?? ProjectShowAll.shown(project.id, account: account)
-    let selectedIndex = selectedID.flatMap { id in sessions.firstIndex { $0.id == id } }
+    let selectedIndex = selection?.sessionID.flatMap { id in sessions.firstIndex { $0.id == id } }
     let visible = ProjectFolderPaging.visibleCount(
       count: sessions.count, shown: shown, selectedIndex: selectedIndex)
-    // A placeholder holds loaded rows only; the server has no project to page.
-    let loadPage = project.isPlaceholder ? nil : load.map { load in { load(project) } }
-    self.init(
-      visibleCount: visible, hasMore: paging.projectsWithMore.contains(project.id),
-      isLoading: paging.loadingProjects.contains(project.id),
-      isLoaded: project.isPlaceholder || paging.loadedProjects.contains(project.id),
-      showMore: {
-        let next = visible + ProjectFolderPaging.pageSize
-        setShown(next)
-        if next > sessions.count { loadPage?() }
-      },
-      load: loadPage,
-      isBoardShown: selection == .project(project.id),
-      showsAll: shown == ProjectFolderPaging.all,
-      setShowsAll: { isOn in
-        ProjectShowAll.set(project.id, isOn, account: account)
-        setShown(isOn ? ProjectFolderPaging.all : 0)
-        if isOn, paging.projectsWithMore.contains(project.id) { loadPage?() }
-      })
+    var loadPage: (() -> Void)?
+    if !project.isPlaceholder, let load { loadPage = { load(project) } }
+    visibleCount = visible
+    hasMore = paging.projectsWithMore.contains(project.id)
+    isLoading = paging.loadingProjects.contains(project.id)
+    isLoaded = project.isPlaceholder || paging.loadedProjects.contains(project.id)
+    showMore = {
+      let next = visible + ProjectFolderPaging.pageSize
+      setShown(next)
+      if next > sessions.count { loadPage?() }
+    }
+    self.load = loadPage
+    isBoardShown = selection == .project(project.id)
+    showsAll = shown == ProjectFolderPaging.all
+    setShowsAll = { isOn in
+      ProjectShowAll.set(project.id, isOn, account: account)
+      setShown(isOn ? ProjectFolderPaging.all : 0)
+      if isOn, paging.projectsWithMore.contains(project.id) { loadPage?() }
+    }
   }
 }
 
@@ -367,17 +315,6 @@ struct SidebarProjectMore {
   let more: () -> Void
 }
 
-extension ProjectFolder {
-  var nativeMore: SidebarProjectMore {
-    SidebarProjectMore(
-      projectID: project.id, title: moreTitle, isWaiting: isWaitingForMore,
-      marker: moreMarker, more: pages.showMore)
-  }
-}
-
-// MARK: - ProjectMenu
-
-/// Actions shared by the project board and its sidebar folder.
 struct ProjectMenu {
   let project: SessionProject
   let projects: [SessionProject]
@@ -401,9 +338,7 @@ struct ProjectMenu {
     }
     if let settings = actions.openProjectSettings {
       commands.append(
-        .init("settings", "Project settings…", symbol: "slider.horizontal.3") {
-          settings(project)
-        })
+        .init("settings", "Project settings…", symbol: "slider.horizontal.3") { settings(project) })
     }
     return commands
   }
@@ -420,13 +355,11 @@ struct ProjectMenu {
   }
 
   var deleteCommand: PagePaletteAction? {
-    guard actions.deleteProject != nil else { return nil }
-    return .init("delete", "Delete project…", symbol: "trash") { confirmDelete() }
+    actions.deleteProject == nil
+      ? nil : .init("delete", "Delete project…", symbol: "trash") { confirmDelete() }
   }
-
 }
 
-/// The viewer's mute control, shared by the sidebar and the project board.
 struct ProjectMuteButton {
   let project: SessionProject
   let actions: SidebarActions
@@ -441,12 +374,9 @@ struct ProjectMuteButton {
       }
     }
   }
-
 }
 
-// MARK: - SidebarSavedViews
-
-/// The filters applied together to the sidebar’s owner and display choices.
+/// Filters applied to the sidebar session list.
 nonisolated public struct SidebarSessionFilters: Codable, Hashable, Sendable {
   /// Filter by linked pull request state.
   public enum PullRequest: String, Codable, CaseIterable, Sendable {
@@ -458,7 +388,7 @@ nonisolated public struct SidebarSessionFilters: Codable, Hashable, Sendable {
     case draft
     /// Closed or merged.
     case closed
-    /// The server has synced the session and found no pull request.
+    /// Synced sessions with no pull request.
     case none
 
     var label: String {
@@ -492,17 +422,17 @@ nonisolated public struct SidebarSessionFilters: Codable, Hashable, Sendable {
   /// Folder identifier, empty for unfiled sessions and absent for all.
   public var project: String?
 
-  /// Unfiltered.
+  /// Creates an unfiltered filter set.
   public init() {}
 
-  /// The sessions these filters keep, including the currently open session.
+  /// Returns sessions matching these filters, always keeping `selected`.
   public func matching(_ state: SidebarViewState, keeping selected: String? = nil)
     -> [SessionSummary]
   {
     guard self != Self() else { return state.list.sessions }
     let filed = projectIDs(in: state)
-    return state.list.sessions.filter { row in
-      row.id == selected || matches(row, in: state, projectID: filed[row.id])
+    return state.list.sessions.filter {
+      $0.id == selected || matches($0, in: state, projectID: filed[$0.id])
     }
   }
 
@@ -522,18 +452,18 @@ nonisolated public struct SidebarSessionFilters: Codable, Hashable, Sendable {
   }
 }
 
-/// A named set of sidebar settings stored for a server account on this device.
+/// Named set of sidebar display and filter settings stored per account.
 nonisolated public struct SidebarSavedView: Identifiable, Codable, Hashable, Sendable {
   /// Stable identifier.
   public var id: String
-  /// Viewer’s name.
+  /// Viewer-chosen name.
   public var name: String
-  /// Grouping, sort order, ownership scope and row detail fields.
+  /// Grouping, sort order, ownership scope, and row detail fields.
   public var display: SessionDisplayOptions
   /// Filters saved alongside the display options.
   public var filters: SidebarSessionFilters
 
-  /// Creates a saved view from the current settings.
+  /// Creates a saved view from display and filter settings.
   public init(
     id: String = UUID().uuidString, name: String, display: SessionDisplayOptions,
     filters: SidebarSessionFilters
@@ -556,7 +486,7 @@ public struct SidebarSavedViewActions {
   /// Removes a saved view, offering undo.
   public var delete: (String) -> Void
 
-  /// Creates the actions for the current account.
+  /// Creates saved-view actions for the current account.
   public init(
     choose: @escaping (SidebarSessionFilters) -> Void, save: @escaping () -> Void,
     apply: @escaping (String) -> Void, delete: @escaping (String) -> Void
@@ -566,10 +496,8 @@ public struct SidebarSavedViewActions {
     self.apply = apply
     self.delete = delete
   }
-}
 
-extension SidebarSavedViewActions {
-  /// Runs a palette command against the same actions as the sidebar menu.
+  /// Runs a palette command against these saved-view actions.
   public func perform(_ command: SidebarViewCommand) {
     switch command {
     case .save: save()
@@ -584,32 +512,29 @@ nonisolated struct SidebarSavedMenuState: Hashable {
     let id: String
     let name: String
   }
-  let savedFilters: SidebarSessionFilters
-  let savedViews: [SidebarSavedView]
-  let display: SessionDisplayOptions
-  let harnesses: [String]
-  let projects: [Project]
-
   struct FilterChoice: Identifiable {
     let id: String?
     let title: String
-
     func label(locale: Locale) -> String {
       if let id, !id.isEmpty { return title }
       return String(localized: String.LocalizationValue(title), locale: locale)
     }
   }
 
+  let savedFilters: SidebarSessionFilters
+  let savedViews: [SidebarSavedView]
+  let display: SessionDisplayOptions
+  let harnesses: [String]
+  let projects: [Project]
+
   var statusChoices: [FilterChoice] {
     [.init(id: nil, title: "Any status")]
       + SidebarSections.statusTitles.map { .init(id: $0, title: $0) }
   }
-
   var harnessChoices: [FilterChoice] {
     [.init(id: nil, title: "Any harness"), .init(id: "", title: "No harness")]
       + harnesses.map { .init(id: $0, title: HarnessAppearance(harness: $0).label) }
   }
-
   var projectChoices: [FilterChoice] {
     [.init(id: nil, title: "Any project"), .init(id: "", title: "No project")]
       + projects.map { .init(id: $0.id, title: $0.name) }
@@ -632,20 +557,18 @@ struct SidebarSavedViewMenu {
   let state: SidebarSavedMenuState
   let actions: SidebarSavedViewActions
 
-  func binding<Value>(_ key: WritableKeyPath<SidebarSessionFilters, Value>) -> NativeValue<
-    Value
-  > {
+  func binding<Value>(_ key: WritableKeyPath<SidebarSessionFilters, Value>) -> NativeValue<Value> {
     NativeValue(
       get: { state.savedFilters[keyPath: key] },
-      set: { value in
+      set: {
         var changed = state.savedFilters
-        changed[keyPath: key] = value
+        changed[keyPath: key] = $0
         actions.choose(changed)
       })
   }
 }
 
-/// The web's sidebar "Show" choice.
+/// Sidebar ownership/archive filter scope.
 nonisolated public enum SessionShowScope: String, Hashable, Sendable, CaseIterable, Codable {
   /// All sessions.
   case all
@@ -656,7 +579,7 @@ nonisolated public enum SessionShowScope: String, Hashable, Sendable, CaseIterab
   /// Archived sessions.
   case archived
 
-  /// The menu title.
+  /// Menu title for this scope.
   public var title: String {
     switch self {
     case .all: "All sessions"

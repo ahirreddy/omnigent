@@ -8,13 +8,13 @@ use serde_json::Value;
 
 use super::project_settings::ProjectSortMode;
 use super::projects::{ProjectSummary, project_from};
-use super::requests::page_query;
+use super::requests::{malformed, page_query};
 use super::sessions::{ListedSessions, SessionPage};
 use super::{ClientCore, SessionError, lock};
 use crate::auth::endpoint::ServerIdentityScope;
 use crate::http::HttpTransport;
 
-/// A single initial read may include this many open folders. Others use normal folder paging.
+/// A single initial read may include this many open folders.
 pub const MAX_SIDEBAR_FOLDERS: usize = 16;
 
 /// The initial pages, plus the owner's project index and ordering.
@@ -45,9 +45,7 @@ impl<T: HttpTransport> ClientCore<T> {
     /// Reads and projects the requested first pages for the account that scheduled the read.
     ///
     /// # Errors
-    ///
     /// Returns the HTTP or decoding error, or `NotConnected` if the account changed.
-    #[allow(clippy::future_not_send, reason = "WASM transports are !Send")]
     pub async fn sidebar_snapshot(
         &self,
         scope: &ServerIdentityScope,
@@ -82,17 +80,15 @@ impl<T: HttpTransport> ClientCore<T> {
         let result = self.read(prepared).await;
         self.dispatch();
         let response = result?;
-        let malformed = |detail: String| SessionError::MalformedResponse {
-            detail: format!("/v1/sidebar: {detail}"),
-        };
+        let bad = malformed("/v1/sidebar");
         let wire: WireSidebar =
-            serde_json::from_slice(&response.body).map_err(|error| malformed(error.to_string()))?;
+            serde_json::from_slice(&response.body).map_err(|error| bad(error.to_string()))?;
         let projects = wire
             .projects
             .iter()
             .map(project_from)
             .collect::<Result<_, _>>()
-            .map_err(malformed)?;
+            .map_err(bad)?;
         let mut state = lock(&self.state);
         if state.epoch != epoch || !state.is_connected() {
             return Err(SessionError::NotConnected);

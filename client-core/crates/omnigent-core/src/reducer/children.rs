@@ -1,16 +1,4 @@
 //! Sub-agent (child session) sections for the parent's composer tally and Agents tab.
-//!
-//! The parent stream reports each child through `session.created` and
-//! `session.child_session.updated`, whose `child` is the server's `ChildSessionSummary`
-//! (`title`, `task_summary`, `tool`, `busy`, `current_task_status`, `last_task_error`,
-//! `last_message_preview`, `pending_elicitations_count`, `created_at`, ...). The merged fields
-//! are classified by [`ChildSessionRow::status`], the web's `childStatus`, so the stream and the
-//! Agents tab agree on whether a child is launching, working, waiting on the user, done, failed,
-//! disconnected or idle.
-//!
-//! Each child becomes a `child-<id>` section: the status label is its summary and the details
-//! carry stable ids (`state`, `goal`, `activity`, `agent`, `error`, `pending`, `started`, `id`,
-//! and `kind` for a side chat).
 
 use serde_json::{Map, Value};
 
@@ -19,11 +7,8 @@ use super::state::DetailSection;
 use crate::agent_tree::{AgentStatus, ChildSessionRow, WRAPPER_LABEL, child_display_name};
 use crate::session_tools::is_side_chat;
 
-/// The `kind` detail of a child that is a side chat, not a sub-agent.
 const SIDE_CHAT_KIND: &str = "side_chat";
 
-/// Where the child stands, from the fields the stream merged for it. A child the stream only
-/// announced (`session.created`) has no summary yet and reads idle, as the web's list does.
 #[must_use]
 fn child_status(id: &str, fields: &Map<String, Value>) -> AgentStatus {
     ChildSessionRow {
@@ -37,7 +22,6 @@ fn child_status(id: &str, fields: &Map<String, Value>) -> AgentStatus {
     .status()
 }
 
-/// One `child-<id>` section.
 #[must_use]
 pub(super) fn child_section(id: &str, fields: &Map<String, Value>) -> EventSection {
     let status = child_status(id, fields);
@@ -96,7 +80,6 @@ pub(super) fn child_section(id: &str, fields: &Map<String, Value>) -> EventSecti
     section
 }
 
-/// Children in the order they started (then by id), so the list never reshuffles.
 pub(super) fn ordered<'a>(
     children: impl IntoIterator<Item = (&'a String, &'a Map<String, Value>)>,
 ) -> Vec<(&'a String, &'a Map<String, Value>)> {
@@ -117,7 +100,6 @@ fn string<'a>(fields: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
     fields.get(key).and_then(Value::as_str)
 }
 
-/// One of the child's labels, as its summary reports them.
 fn label<'a>(fields: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
     fields
         .get("labels")
@@ -144,7 +126,6 @@ fn error_message(fields: &Map<String, Value>) -> Option<&str> {
     }
 }
 
-/// The latest failure as `(code, message)`; a bare text error has no code.
 fn task_error(fields: &Map<String, Value>) -> Option<(String, String)> {
     let message = error_message(fields)?;
     let code = match fields.get("last_task_error") {

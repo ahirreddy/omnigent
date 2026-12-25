@@ -145,7 +145,6 @@ enum AutomationsMapping {
     }
   }
 
-  // MARK: Projects, Rules & Worktrees
   static let defaultProjectName = "Omnigent Automation"
   static let ruleConversion = ScheduleModel.defaultRuleConversion
   static func withDefaultProject(_ draft: AutomationDraftState, offered: ServerPages?)
@@ -194,7 +193,7 @@ enum AutomationsMapping {
   }
   @MainActor
   static func worktreeQuery(_ draft: AutomationDraftState, pages: PagesStore) -> WorktreeQuery? {
-    let path = draft.workspace.trimmingCharacters(in: .whitespaces)
+    let path = draft.workspace.trimmedText
     guard !draft.runsInSandbox, !draft.hostID.isEmpty, path.hasPrefix("/") else { return nil }
     let host = pages.automationCatalog.value?.hosts.first { $0.hostId == draft.hostID }
     return WorktreeQuery(hostID: draft.hostID, path: path, isOnline: host?.status == "online")
@@ -223,7 +222,6 @@ enum AutomationsMapping {
   }
 }
 
-// MARK: - Model Catalog
 struct AutomationModelCatalog: Equatable {
   var listed: [ModelChoice] = []
   var takesModel: Bool
@@ -315,7 +313,6 @@ struct AutomationModelSource: Hashable {
   }
 }
 
-// MARK: - Trigger Mapping
 enum AutomationTriggerMapping {
   private static let scheduleType = "schedule"
   static var types: [AutomationOption] {
@@ -331,8 +328,7 @@ enum AutomationTriggerMapping {
     let target = id ?? scheduleType
     guard current != target else { return draft }
     kept[current] = draft
-    let typedName =
-      !draft.name.trimmingCharacters(in: .whitespaces).isEmpty && draft.name != defaultName(current)
+    let typedName = !draft.name.trimmedText.isEmpty && draft.name != defaultName(current)
     let instructions = draft.trigger?.instructions ?? draft.prompt
     var next = draft
     if let saved = kept[target] {

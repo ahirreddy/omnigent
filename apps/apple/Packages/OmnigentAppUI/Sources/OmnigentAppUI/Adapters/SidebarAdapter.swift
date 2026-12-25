@@ -40,16 +40,11 @@ enum SidebarAdapter {
     let shown = layout.sessions.keyed(by: \.id)
     var state = SidebarViewState(
       list: listState,
-      rowInfo: Dictionary(
-        layout.sessions.map {
-          (
-            $0.id,
-            rowInfo(
-              $0, isOwned: list.isOwned($0), environments: list.hostEnvironments,
-              hasDraft: contents.draftSessionIDs.contains($0.id), lookup: { shown[$0] })
-          )
-        },
-        uniquingKeysWith: { first, _ in first }),
+      rowInfo: layout.sessions.keyed(by: \.id) {
+        rowInfo(
+          $0, isOwned: list.isOwned($0), environments: list.hostEnvironments,
+          hasDraft: contents.draftSessionIDs.contains($0.id), lookup: { shown[$0] })
+      },
       projects: layout.projects, inboxCount: badges.inbox, showsCanvas: false,
       display: display, quickFilter: filter == .all || filter == .archived ? nil : filter,
       servers: choices, currentServerID: current?.id)
@@ -220,12 +215,7 @@ enum SidebarAdapter {
   static func environmentLabel(_ environment: SessionEnvironment?) -> String {
     switch environment ?? .localMachine {
     case .localMachine: "Local machine"
-    case .thisMachine:
-      #if os(macOS)
-        "This Mac"
-      #else
-        "This device"
-      #endif
+    case .thisMachine: AppPlatform.isMac ? "This Mac" : "This device"
     case .remote: "Remote"
     case .sandbox(let label): label
     }
@@ -245,11 +235,13 @@ enum SidebarAdapter {
         id: $0.navigation.id, label: $0.navigation.label, icon: $0.navigation.icon,
         extensionID: $0.extensionId, route: $0.page.route)
     }
-    state.showsAutomations = offered?.automations == true
-    state.showsWorkflows = offered?.workflows == true
+    (state.showsAutomations, state.showsWorkflows) = (
+      offered?.automations == true, offered?.workflows == true
+    )
     (state.showsUsage, state.showsCanvas) = (offered?.usage == true, offered?.canvas == true)
-    state.projectBoards = offered?.projectKanban == true
-    state.showsSharedScope = offered?.sharing ?? true
+    (state.projectBoards, state.showsSharedScope) = (
+      offered?.projectKanban == true, offered?.sharing ?? true
+    )
   }
   static func pagesFailure(_ connection: ConnectionStore) -> String? {
     connection.isSignedIn ? connection.pages?.offeredReadFailure?.message : nil
@@ -314,7 +306,6 @@ extension ProjectSummary {
   }
 }
 
-// MARK: - Nested Draft Rows
 enum SidebarNestedDraftRows {
   static func applied(
     to state: SidebarViewState, creation: CreationStore?, list: SessionListStore
@@ -377,7 +368,6 @@ struct NestedDraftRetirement {
   }
 }
 
-// MARK: - State Memo
 @MainActor
 @Observable
 final class SidebarStateMemo: SessionListFollower {
@@ -428,10 +418,8 @@ final class SidebarStateMemo: SessionListFollower {
         list: list, display: display, sorts: sorts, server: server, servers: servers,
         hasProjectDirectory: hasProjectDirectory)
     }
-    inputs = current
-    cached = state
+    (inputs, cached, isStale) = (current, state, false)
     draftRows = SidebarDraftRows(state, filters: savedFilters)
-    isStale = false
     builds += 1
     if SidebarLoadSignposts.isEnabled { Self.markDrawn(Self.signpostDetail(state)) }
     return state

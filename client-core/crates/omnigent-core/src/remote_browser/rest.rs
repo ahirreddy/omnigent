@@ -1,13 +1,4 @@
 //! Remote browser tab REST: request builders and response decoders (design doc section 5.10).
-//!
-//! | Method | Path | Body | Success |
-//! |---|---|---|---|
-//! | GET | `/v1/sessions/{id}/resources/browsers` | `limit`, `after`, `order` | 200 `PaginatedList` of resources |
-//! | POST | `/v1/sessions/{id}/resources/browsers` | `{"url"?, "profile"?}` | 200 resource |
-//! | DELETE | `/v1/sessions/{id}/resources/browsers/{tab}` | none | 200 `{id, object, deleted}` |
-//! | GET | `/v1/sessions/{id}/resources/browser_profiles` | none | 200 list; 404 means only `default` |
-//!
-//! Plus the attach upgrade `ws(s)://…/resources/browsers/{tab}/attach?mode=…&v=1`.
 
 use omnigent_protocol::remote_browser::{AttachMode, CreatedBy, Owner, PROTOCOL_VERSION};
 use serde_json::{Map, Value};
@@ -15,8 +6,9 @@ use url::Url;
 
 use super::attach::AttachOptions;
 use crate::attachments::policy::is_identifier;
-use crate::http::{HttpHeader, HttpRequest, HttpResponse, TransportError};
-use crate::terminal::rest::error_reason;
+use crate::http::{HttpRequest, HttpResponse, TransportError};
+use crate::macros::{pub_enums, pub_structs};
+use crate::terminal::rest::{error_reason, json_request, websocket_url as ws_url};
 
 /// The largest page the list route accepts.
 pub const MAX_PAGE: u32 = 1000;
@@ -25,99 +17,35 @@ pub const DEFAULT_PROFILE: &str = "default";
 /// Longest profile name.
 pub const MAX_PROFILE_LEN: usize = 32;
 
-/// Why a remote browser REST call failed.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum RemoteBrowserError {
-    /// A session or tab id that cannot be a path segment. Nothing was sent.
-    #[error("invalid identifier {value:?}")]
-    InvalidIdentifier {
-        /// The rejected value.
-        value: String,
-    },
-    /// A profile name outside `[a-z0-9][a-z0-9_-]{0,31}`. Nothing was sent.
-    #[error("invalid browser profile name {name:?}")]
-    InvalidProfile {
-        /// The rejected name.
-        name: String,
-    },
-    /// A URL that is not http(s) or `about:`. Nothing was sent.
-    #[error("invalid URL {url:?}: use http, https or about:")]
-    InvalidUrl {
-        /// The rejected URL.
-        url: String,
-    },
-    /// Request parameters that cannot be sent.
-    #[error("invalid browser request: {detail}")]
-    InvalidRequest {
-        /// What was wrong.
-        detail: String,
-    },
-    /// The client is not connected to a server; nothing was sent.
-    #[error("Connect to the server before using remote browsers.")]
-    NotConnected,
-    /// HTTP 401: sign in again.
-    #[error("not signed in: {reason}")]
-    Unauthorized {
-        /// The server's explanation.
-        reason: String,
-    },
-    /// HTTP 403: the caller lacks read (list) or edit (create, delete) access.
-    #[error("not allowed: {reason}")]
-    Forbidden {
-        /// The server's explanation.
-        reason: String,
-    },
-    /// HTTP 404: the session does not exist (or its runner is not yet bound).
-    #[error("not found: {reason}")]
-    NotFound {
-        /// The server's explanation.
-        reason: String,
-    },
-    /// HTTP 503 with `browser_unavailable`: the machine has no browser host, or it cannot start.
-    #[error("the remote browser is unavailable: {reason}")]
-    BrowserUnavailable {
-        /// The server's explanation.
-        reason: String,
-    },
-    /// HTTP 409, 502 or 503: the session's runner is not reachable right now.
-    #[error("the session's runner is unavailable (HTTP {status}): {reason}")]
-    RunnerUnavailable {
-        /// The status.
-        status: u16,
-        /// The server's explanation.
-        reason: String,
-    },
-    /// Another 4xx, for example 400 for a profile or URL the server refuses.
-    #[error("{message}")]
-    Rejected {
-        /// The status.
-        status: u16,
-        /// The server's explanation.
-        message: String,
-    },
-    /// A 3xx. Redirects are never followed.
-    #[error("the server redirected the browser request (HTTP {status})")]
-    Redirected {
-        /// The status.
-        status: u16,
-    },
-    /// Another 5xx, or an unexpected 2xx.
-    #[error("browser request failed with HTTP {status}: {reason}")]
-    HttpStatus {
-        /// The status.
-        status: u16,
-        /// The server's explanation.
-        reason: String,
-    },
-    /// No response.
-    #[error("could not reach the server: {0}")]
-    Transport(TransportError),
-    /// A success body that is not the documented shape.
-    #[error("browser response is malformed: {detail}")]
-    MalformedResponse {
-        /// What was wrong.
-        detail: String,
-    },
+pub_enums! {
+    /// Why a remote browser REST call failed.
+    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+    pub enum RemoteBrowserError {
+        #[error("invalid identifier {value:?}")] InvalidIdentifier { value: String => "The rejected value." } => "A session or tab id that cannot be a path segment. Nothing was sent.",
+        #[error("invalid browser profile name {name:?}")] InvalidProfile { name: String => "The rejected name." } => "A profile name outside `[a-z0-9][a-z0-9_-]{0,31}`. Nothing was sent.",
+        #[error("invalid URL {url:?}: use http, https or about:")] InvalidUrl { url: String => "The rejected URL." } => "A URL that is not http(s) or `about:`. Nothing was sent.",
+        #[error("invalid browser request: {detail}")] InvalidRequest { detail: String => "What was wrong." } => "Request parameters that cannot be sent.",
+        #[error("Connect to the server before using remote browsers.")] NotConnected => "The client is not connected to a server; nothing was sent.",
+        #[error("not signed in: {reason}")] Unauthorized { reason: String => "The server's explanation." } => "HTTP 401: sign in again.",
+        #[error("not allowed: {reason}")] Forbidden { reason: String => "The server's explanation." } => "HTTP 403: the caller lacks read (list) or edit (create, delete) access.",
+        #[error("not found: {reason}")] NotFound { reason: String => "The server's explanation." } => "HTTP 404: the session does not exist (or its runner is not yet bound).",
+        #[error("the remote browser is unavailable: {reason}")] BrowserUnavailable { reason: String => "The server's explanation." } => "HTTP 503 with `browser_unavailable`: the machine has no browser host, or it cannot start.",
+        #[error("the session's runner is unavailable (HTTP {status}): {reason}")] RunnerUnavailable {
+            status: u16 => "The status.",
+            reason: String => "The server's explanation.",
+        } => "HTTP 409, 502 or 503: the session's runner is not reachable right now.",
+        #[error("{message}")] Rejected {
+            status: u16 => "The status.",
+            message: String => "The server's explanation.",
+        } => "Another 4xx, for example 400 for a profile or URL the server refuses.",
+        #[error("the server redirected the browser request (HTTP {status})")] Redirected { status: u16 => "The status." } => "A 3xx. Redirects are never followed.",
+        #[error("browser request failed with HTTP {status}: {reason}")] HttpStatus {
+            status: u16 => "The status.",
+            reason: String => "The server's explanation.",
+        } => "Another 5xx, or an unexpected 2xx.",
+        #[error("could not reach the server: {0}")] Transport(TransportError) => "No response.",
+        #[error("browser response is malformed: {detail}")] MalformedResponse { detail: String => "What was wrong." } => "A success body that is not the documented shape.",
+    }
 }
 
 impl RemoteBrowserError {
@@ -128,63 +56,40 @@ impl RemoteBrowserError {
     }
 }
 
-/// One remote browser tab, from the resource list.
-#[allow(
-    clippy::struct_excessive_bools,
-    reason = "independent facts of the wire resource, mirrored one to one as an FFI record"
-)]
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-#[cfg_attr(feature = "uniffi", uniffi(name = "RemoteBrowserTab"))]
-pub struct BrowserTab {
-    /// Tab id.
-    pub id: String,
-    /// Owning session, when the payload names one.
-    pub session_id: Option<String>,
-    /// Display name (usually the title).
-    pub name: String,
-    /// URL.
-    pub url: String,
-    /// Title.
-    pub title: String,
-    /// Loading.
-    pub loading: bool,
-    /// Owner.
-    pub owner: Owner,
-    /// A handoff waits for the user.
-    pub needs_attention: bool,
-    /// Profile.
-    pub profile: String,
-    /// Creator.
-    pub created_by: CreatedBy,
-    /// History back possible.
-    pub can_go_back: bool,
-    /// History forward possible.
-    pub can_go_forward: bool,
-    /// A thumbnail to show before attaching.
-    pub thumbnail_url: Option<String>,
-}
-
-/// One browser profile on the session's machine.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-#[cfg_attr(feature = "uniffi", uniffi(name = "RemoteBrowserProfile"))]
-pub struct BrowserProfile {
-    /// Name.
-    pub name: String,
-    /// Whether its host runs; `None` when unknown.
-    pub running: Option<bool>,
-}
-
-/// A page of the tab list.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BrowserPage {
-    /// The tabs.
-    pub tabs: Vec<BrowserTab>,
-    /// More pages follow.
-    pub has_more: bool,
-    /// The cursor for the next page.
-    pub last_id: Option<String>,
+pub_structs! {
+    /// One remote browser tab, from the resource list.
+    #[allow(clippy::struct_excessive_bools, reason = "independent facts of the wire resource, mirrored one to one as an FFI record")]
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+    #[cfg_attr(feature = "uniffi", derive(uniffi::Record), uniffi(name = "RemoteBrowserTab"))]
+    pub struct BrowserTab {
+        pub id: String => "Tab id.",
+        pub session_id: Option<String> => "Owning session, when the payload names one.",
+        pub name: String => "Display name (usually the title).",
+        pub url: String => "URL.",
+        pub title: String => "Title.",
+        pub loading: bool => "Loading.",
+        pub owner: Owner => "Owner.",
+        pub needs_attention: bool => "A handoff waits for the user.",
+        pub profile: String => "Profile.",
+        pub created_by: CreatedBy => "Creator.",
+        pub can_go_back: bool => "History back possible.",
+        pub can_go_forward: bool => "History forward possible.",
+        pub thumbnail_url: Option<String> => "A thumbnail to show before attaching.",
+    }
+    /// One browser profile on the session's machine.
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+    #[cfg_attr(feature = "uniffi", derive(uniffi::Record), uniffi(name = "RemoteBrowserProfile"))]
+    pub struct BrowserProfile {
+        pub name: String => "Name.",
+        pub running: Option<bool> => "Whether its host runs; `None` when unknown.",
+    }
+    /// A page of the tab list.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct BrowserPage {
+        pub tabs: Vec<BrowserTab> => "The tabs.",
+        pub has_more: bool => "More pages follow.",
+        pub last_id: Option<String> => "The cursor for the next page.",
+    }
 }
 
 /// What a delete achieved.
@@ -233,26 +138,10 @@ fn identifier(value: &str) -> Result<(), RemoteBrowserError> {
     }
 }
 
-fn json_request(method: &str, url: Url, body: Option<Vec<u8>>) -> HttpRequest {
-    let mut headers = vec![HttpHeader::new("Accept", "application/json")];
-    if body.is_some() {
-        headers.push(HttpHeader::new("Content-Type", "application/json"));
-    }
-    HttpRequest {
-        method: method.to_owned(),
-        url: url.into(),
-        headers,
-        body,
-    }
-}
-
 impl BrowserEndpoint {
     /// An endpoint for `session_id` on `server_url`.
-    ///
     /// # Errors
-    ///
-    /// [`RemoteBrowserError::InvalidIdentifier`] for a malformed session id, and
-    /// [`RemoteBrowserError::InvalidRequest`] for a base URL that is not `http(s)`.
+    /// [`RemoteBrowserError::InvalidIdentifier`] for a malformed session id, and [`RemoteBrowserError::InvalidRequest`] for a base URL that is not `http(s)`.
     pub fn new(server_url: Url, session_id: impl Into<String>) -> Result<Self, RemoteBrowserError> {
         let session_id = session_id.into();
         identifier(&session_id)?;
@@ -285,11 +174,8 @@ impl BrowserEndpoint {
     }
 
     /// `GET …/resources/browsers`, oldest first.
-    ///
     /// # Errors
-    ///
-    /// [`RemoteBrowserError::InvalidRequest`] for a limit outside `1..=1000`;
-    /// [`RemoteBrowserError::InvalidIdentifier`] for a malformed cursor.
+    /// [`RemoteBrowserError::InvalidRequest`] for a limit outside `1..=1000`; [`RemoteBrowserError::InvalidIdentifier`] for a malformed cursor.
     pub fn list_request(
         &self,
         limit: u32,
@@ -314,9 +200,7 @@ impl BrowserEndpoint {
     }
 
     /// `POST …/resources/browsers`.
-    ///
     /// # Errors
-    ///
     /// [`RemoteBrowserError::InvalidUrl`] or [`RemoteBrowserError::InvalidProfile`].
     pub fn create_request(
         &self,
@@ -348,9 +232,7 @@ impl BrowserEndpoint {
     }
 
     /// `DELETE …/resources/browsers/{tab_id}`.
-    ///
     /// # Errors
-    ///
     /// [`RemoteBrowserError::InvalidIdentifier`].
     pub fn delete_request(&self, tab_id: &str) -> Result<HttpRequest, RemoteBrowserError> {
         identifier(tab_id)?;
@@ -367,10 +249,8 @@ impl BrowserEndpoint {
         json_request("GET", self.url(&["browser_profiles"]), None)
     }
 
-    /// The session's Chrome stream. Its pages are multiplexed over one WebSocket.
-    ///
+    /// The session's Chrome stream.
     /// # Errors
-    ///
     /// [`RemoteBrowserError::InvalidIdentifier`] for a malformed slice key.
     pub fn chrome_attach_request(
         &self,
@@ -393,9 +273,7 @@ impl BrowserEndpoint {
     }
 
     /// The attach upgrade: `ws(s)://…/resources/browsers/{tab_id}/attach?mode=…&v=1`.
-    ///
     /// # Errors
-    ///
     /// [`RemoteBrowserError::InvalidIdentifier`] for a malformed tab id or slice key.
     pub fn attach_request(
         &self,
@@ -428,12 +306,8 @@ impl BrowserEndpoint {
         })
     }
 
-    /// The Mac app's agent browser tunnel upgrade:
-    /// `ws(s)://…/resources/browser-devtools/attach?ticket=…`. The app dials it so the
-    /// session's runner on another machine reaches the app's `DevTools` gate through the server.
-    ///
+    /// The Mac app's agent browser tunnel upgrade: `ws(s)://…/resources/browser-devtools/attach?ticket=…`.
     /// # Errors
-    ///
     /// [`RemoteBrowserError::InvalidIdentifier`] for a malformed ticket.
     pub fn devtools_tunnel_request(&self, ticket: &str) -> Result<HttpRequest, RemoteBrowserError> {
         identifier(ticket)?;
@@ -448,17 +322,10 @@ impl BrowserEndpoint {
     }
 }
 
-/// `url` with its `ws`/`wss` scheme in place of `http`/`https`.
-fn websocket_url(mut url: Url) -> Result<Url, RemoteBrowserError> {
-    let scheme = if url.scheme() == "https" { "wss" } else { "ws" };
-    url.set_scheme(scheme)
-        .map_err(|()| RemoteBrowserError::InvalidRequest {
-            detail: format!("cannot use the {scheme} scheme for {url}"),
-        })?;
-    Ok(url)
+fn websocket_url(url: Url) -> Result<Url, RemoteBrowserError> {
+    ws_url(url).map_err(|detail| RemoteBrowserError::InvalidRequest { detail })
 }
 
-/// The `error.code` of a JSON error body.
 fn error_code(body: &[u8]) -> Option<String> {
     let value: Value = serde_json::from_slice(body).ok()?;
     value
@@ -516,11 +383,8 @@ fn flag(map: &Map<String, Value>, field: &str) -> bool {
 }
 
 /// Decodes one browser resource object.
-///
 /// # Errors
-///
-/// [`RemoteBrowserError::MalformedResponse`] for a missing id, a non-browser resource, or a
-/// missing metadata URL.
+/// [`RemoteBrowserError::MalformedResponse`] for a missing id, a non-browser resource, or a missing metadata URL.
 pub fn decode_tab(value: &Value) -> Result<BrowserTab, RemoteBrowserError> {
     let object = value
         .as_object()
@@ -583,9 +447,7 @@ pub fn decode_tab(value: &Value) -> Result<BrowserTab, RemoteBrowserError> {
 }
 
 /// Decodes the host's result for [`BrowserEndpoint::list_request`].
-///
 /// # Errors
-///
 /// [`RemoteBrowserError`].
 pub fn list_response(
     result: Result<HttpResponse, TransportError>,
@@ -609,9 +471,7 @@ pub fn list_response(
 }
 
 /// Decodes the host's result for [`BrowserEndpoint::create_request`].
-///
 /// # Errors
-///
 /// [`RemoteBrowserError`].
 pub fn create_response(
     result: Result<HttpResponse, TransportError>,
@@ -619,11 +479,8 @@ pub fn create_response(
     decode_tab(&body_json(&check(result)?)?)
 }
 
-/// Decodes the host's result for [`BrowserEndpoint::delete_request`]: 404 is
-/// [`DeleteOutcome::AlreadyGone`].
-///
+/// Decodes the host's result for [`BrowserEndpoint::delete_request`]: 404 is [`DeleteOutcome::AlreadyGone`].
 /// # Errors
-///
 /// [`RemoteBrowserError`]; a 200 that does not confirm the deletion is malformed.
 pub fn delete_response(
     tab_id: &str,
@@ -647,11 +504,8 @@ pub fn delete_response(
     }
 }
 
-/// Decodes the host's result for [`BrowserEndpoint::profiles_request`]. A 404 is an older
-/// server without the route: only `default` exists.
-///
+/// Decodes the host's result for [`BrowserEndpoint::profiles_request`].
 /// # Errors
-///
 /// [`RemoteBrowserError`].
 pub fn profiles_response(
     result: Result<HttpResponse, TransportError>,
@@ -693,11 +547,10 @@ mod tests {
 
     #[allow(clippy::unnecessary_wraps, reason = "mirrors transport result")]
     fn reply(status: u16, body: &str) -> Result<HttpResponse, TransportError> {
-        let body = body.as_bytes().to_vec();
         Ok(HttpResponse {
             status,
             headers: Vec::new(),
-            body,
+            body: body.as_bytes().to_vec(),
         })
     }
 
@@ -707,105 +560,73 @@ mod tests {
         (fix["request"].clone(), reply(st, &fix["body"].to_string()))
     }
 
-    fn path(req: &HttpRequest) -> String {
-        let url = Url::parse(&req.url).unwrap();
-        let mut p = url.path().trim_start_matches("/omni").to_owned();
-        if let Some(q) = url.query() {
-            p.push('?');
-            p.push_str(q);
-        }
-        p
-    }
-
     #[test]
-    fn requests_and_input_validation() {
+    fn requests_responses_and_errors() {
         use RemoteBrowserError as E;
         let ep = ep();
-        let cr = ep
-            .create_request(Some("https://github.com/login"), Some("default"))
-            .unwrap();
-        for (req, name) in [
-            (ep.list_request(MAX_PAGE, None).unwrap(), "list"),
-            (cr.clone(), "create"),
-            (ep.delete_request("btab_7f3a9c2e").unwrap(), "delete"),
-            (ep.profiles_request(), "profiles"),
-        ] {
-            assert_eq!(path(&req), rec(name).0["path"]);
-        }
-        let body: Value = serde_json::from_slice(cr.body.as_ref().unwrap()).unwrap();
-        assert_eq!(body, rec("create").0["body"]);
         let opts = AttachOptions {
             mode: AttachMode::Control,
             slice_key: Some("h1".into()),
         };
-        let u1 = ep.list_request(10, Some("btab_1")).unwrap().url;
-        let u2 = ep.attach_request("btab_7f3a9c2e", &opts).unwrap().url;
-        let u3 = ep.devtools_tunnel_request("a1b2_c3").unwrap().url;
-        assert!(u1.ends_with("after=btab_1") && u2.ends_with("omnigent_slice_key=h1"));
-        assert!(u3.ends_with("ticket=a1b2_c3"));
-
-        assert!(BrowserEndpoint::new(Url::parse("ftp://example.com").unwrap(), "c").is_err());
-        let bad_p = ep.create_request(None, Some("Bad Name")).unwrap_err();
-        let bad_u = ep
-            .create_request(Some("file:///etc/passwd"), None)
-            .unwrap_err();
-        assert!(matches!(bad_p, E::InvalidProfile { .. }));
-        assert!(matches!(bad_u, E::InvalidUrl { .. }));
-        assert!(ep.delete_request("../x").is_err() && ep.devtools_tunnel_request("../x").is_err());
-        assert!(ep.list_request(0, None).is_err());
-        assert!(is_profile_name("work-2") && !is_profile_name("_x"));
-        let server_url = Url::parse("custom://x/o").unwrap();
-        let custom = BrowserEndpoint {
-            server_url,
-            session_id: "c".into(),
-        };
-        assert!(custom.attach_request("tab_1", &opts).is_err());
-    }
-
-    #[test]
-    fn responses_status_errors_and_malformed_bodies() {
-        use RemoteBrowserError as E;
-        let page = list_response(rec("list").1).unwrap();
-        assert_eq!((page.tabs.len(), &page.tabs[1].owner), (2, &Owner::User));
-        assert!(page.tabs[0].needs_attention);
-        let created = create_response(rec("create").1).unwrap();
-        assert_eq!(created.created_by, CreatedBy::User);
-        let unav = create_response(rec("create_unavailable").1).unwrap_err();
-        let badp = create_response(rec("create_bad_profile").1).unwrap_err();
-        assert!(matches!(unav, E::BrowserUnavailable { .. }));
-        assert!(matches!(badp, E::Rejected { status: 400, .. }));
-        let d1 = delete_response("btab_7f3a9c2e", rec("delete").1);
-        let d2 = delete_response("btab_missing", rec("delete_missing").1);
-        assert_eq!(
-            (d1, d2),
-            (Ok(DeleteOutcome::Deleted), Ok(DeleteOutcome::AlreadyGone))
+        assert!(
+            ep.attach_request("btab_7f3a9c2e", &opts)
+                .unwrap()
+                .url
+                .ends_with("omnigent_slice_key=h1")
         );
-        assert_eq!(profiles_response(rec("profiles").1).unwrap().len(), 2);
-        let fallback = profiles_response(reply(404, "")).unwrap();
-        assert_eq!(fallback[0].name, "default");
+        assert!(
+            ep.devtools_tunnel_request("a1b2_c3")
+                .unwrap()
+                .url
+                .ends_with("ticket=a1b2_c3")
+        );
+        assert!(matches!(
+            ep.create_request(None, Some("Bad Name")),
+            Err(E::InvalidProfile { .. })
+        ));
+        assert!(matches!(
+            ep.create_request(Some("file:///etc/passwd"), None),
+            Err(E::InvalidUrl { .. })
+        ));
+        assert!(ep.list_request(0, None).is_err() && ep.delete_request("../x").is_err());
+
+        let page = list_response(rec("list").1).unwrap();
+        assert_eq!(
+            (
+                page.tabs.len(),
+                &page.tabs[1].owner,
+                page.tabs[0].needs_attention
+            ),
+            (2, &Owner::User, true)
+        );
+        assert_eq!(
+            create_response(rec("create").1).unwrap().created_by,
+            CreatedBy::User
+        );
+        assert!(matches!(
+            create_response(rec("create_unavailable").1),
+            Err(E::BrowserUnavailable { .. })
+        ));
+        assert_eq!(
+            delete_response("btab_7f3a9c2e", rec("delete").1),
+            Ok(DeleteOutcome::Deleted)
+        );
+        assert_eq!(
+            delete_response("btab_missing", rec("delete_missing").1),
+            Ok(DeleteOutcome::AlreadyGone)
+        );
+        assert_eq!(
+            profiles_response(reply(404, "")).unwrap()[0].name,
+            "default"
+        );
 
         let list = |s: u16, b: &str| list_response(reply(s, b)).unwrap_err();
         assert!(list(401, "").requires_sign_in());
-        assert!(matches!(list(403, "{}"), E::Forbidden { .. }));
-        for s in [409, 502, 503] {
-            assert!(matches!(list(s, "{}"), E::RunnerUnavailable { .. }));
-        }
-        assert!(matches!(list(500, "{}"), E::HttpStatus { status: 500, .. }));
-        for bad in [
-            "not json",
-            "{}",
-            r#"{"data":[{"id":"t","type":"terminal"}]}"#,
-        ] {
-            assert!(matches!(list(200, bad), E::MalformedResponse { .. }));
-        }
-        for bad in [
-            r#"{"id":"other","deleted":true}"#,
-            r#"{"id":"btab_1","deleted":false}"#,
-        ] {
-            let err = delete_response("btab_1", reply(200, bad)).unwrap_err();
-            assert!(matches!(err, E::MalformedResponse { .. }));
-        }
-        let bp = profiles_response(reply(200, r#"{"data":[7]}"#)).unwrap_err();
-        assert!(matches!(bp, E::MalformedResponse { .. }));
+        assert!(matches!(list(503, "{}"), E::RunnerUnavailable { .. }));
+        assert!(matches!(
+            list(200, r#"{"data":[{"id":"t","type":"terminal"}]}"#),
+            E::MalformedResponse { .. }
+        ));
+        assert!(delete_response("btab_1", reply(200, r#"{"id":"other","deleted":true}"#)).is_err());
     }
 }

@@ -1,6 +1,4 @@
-//! Bridge messages: what an extension may send (checked as the web's `rpc/validation.ts`
-//! checks it), what the host sends back, and which host methods a manifest's permissions grant
-//! (`services/registry.ts`).
+//! Bridge messages: what an extension may send (checked as the web's `rpc/validation.ts` checks it), what the host sends back, and which host methods a manifest's permissions grant (`services/registry.ts`).
 
 #![allow(
     clippy::redundant_pub_crate,
@@ -14,17 +12,15 @@ use serde_json::{Map, Value, json};
 use super::{
     EXTENSION_RPC_SOURCE, ExtensionIdentity, MAX_ERROR_CHARS, MAX_EXTENSION_MESSAGE_BYTES, bounded,
 };
+use crate::macros::pub_enums;
 
 const MAX_MESSAGE_NODES: usize = 5_000;
-/// A session page goes one way, from the host, so it may be larger than any request.
 const MAX_SESSION_PAGE_BYTES: usize = 512 * 1024;
 const MAX_SESSION_PAGE_NODES: usize = 25_000;
 const MAX_DEPTH: usize = 20;
 const MAX_OBJECT_ENTRIES: usize = 256;
-/// What a number, boolean or null costs in a budget.
 const SCALAR_BYTES: usize = 8;
 
-/// Every host method, with the permission that grants it (`None`: every extension).
 const HOST_METHODS: [(&str, Option<&str>); 14] = [
     ("navigation.openPage", Some("navigation")),
     ("navigation.openSession", Some("navigation")),
@@ -42,8 +38,7 @@ const HOST_METHODS: [(&str, Option<&str>); 14] = [
     ("projects.create", Some("projects.write")),
 ];
 
-/// The permission a host method needs: `Some(None)` for one every extension may call, `None`
-/// for a method the host does not have.
+/// The permission a host method needs: `Some(None)` for one every extension may call, `None` for a method the host does not have.
 #[must_use]
 pub fn host_method_permission(method: &str) -> Option<Option<&'static str>> {
     HOST_METHODS
@@ -67,39 +62,23 @@ pub fn granted_host_methods(permissions: &[String]) -> Vec<String> {
     granted
 }
 
-/// A message from an extension's page.
-#[derive(Debug, Clone, PartialEq)]
-pub enum ExtensionInbound {
-    /// The page activated.
-    Ready,
-    /// The page's SDK speaks another bridge version.
-    Incompatible {
-        /// The SDK's version.
-        sdk_api_version: f64,
-    },
-    /// The page failed to activate.
-    Failed {
-        /// Why.
-        message: String,
-    },
-    /// A host method call.
-    Request {
-        /// Unique among the page's requests in flight.
-        request_id: String,
-        /// The method.
-        method: String,
-        /// Its parameters, as sent.
-        params: Option<Value>,
-    },
-    /// The page gave up on a request.
-    Cancel {
-        /// The request.
-        request_id: String,
-    },
+pub_enums! {
+    /// A message from an extension's page.
+    #[derive(Debug, Clone, PartialEq)]
+    pub enum ExtensionInbound {
+        Ready => "The page activated.",
+        Incompatible { sdk_api_version: f64 => "The SDK's version." } => "The page's SDK speaks another bridge version.",
+        Failed { message: String => "Why." } => "The page failed to activate.",
+        Request {
+            request_id: String => "Unique among the page's requests in flight.",
+            method: String => "The method.",
+            params: Option<Value> => "Its parameters, as sent.",
+        } => "A host method call.",
+        Cancel { request_id: String => "The request." } => "The page gave up on a request.",
+    }
 }
 
-/// The message in `text` (JSON) when it is a well-formed message for `identity` within the
-/// budget; anything else is ignored, as the web ignores it.
+/// The message in `text` (JSON) when it is a well-formed message for `identity` within the budget; anything else is ignored, as the web ignores it.
 #[must_use]
 pub fn parse_inbound(text: &str, identity: &ExtensionIdentity) -> Option<ExtensionInbound> {
     let value: Value = serde_json::from_str(text).ok()?;
@@ -139,9 +118,6 @@ fn matches_identity(message: &Map<String, Value>, identity: &ExtensionIdentity) 
             == Some(f64::from(identity.api_version))
 }
 
-/// Whether `value` fits a message's budget, counted as the web counts it: strings at two bytes
-/// a UTF-16 unit, other scalars at eight, at most 20 levels deep and 256 keys an object. A
-/// session page (`session_page`) has a larger budget than any other message.
 pub(crate) fn within_budget(value: &Value, session_page: bool) -> bool {
     let (bytes, nodes) = if session_page {
         (MAX_SESSION_PAGE_BYTES, MAX_SESSION_PAGE_NODES)
@@ -222,8 +198,7 @@ pub fn init_message(identity: &ExtensionIdentity, capabilities: &[String]) -> St
     Value::Object(message).to_string()
 }
 
-/// The answer to `request_id`: `result`, or `ResponseTooLarge` when it is over the budget (a
-/// session page's for `sessions.listPage` and `sessions.getCached`).
+/// The answer to `request_id`: `result`, or `ResponseTooLarge` when it is over the budget (a session page's for `sessions.listPage` and `sessions.getCached`).
 #[must_use]
 pub fn response_message(
     identity: &ExtensionIdentity,

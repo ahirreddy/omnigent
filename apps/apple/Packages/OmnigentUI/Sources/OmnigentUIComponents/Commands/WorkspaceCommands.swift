@@ -39,8 +39,7 @@ extension NativeViewContext {
   }
 }
 
-/// Opens the window's command palette (the sidebar's Search). It holds no closure, so it stays
-/// equal across updates.
+/// Opens the window's command palette while keeping value equality across updates.
 public struct OpenCommandPaletteAction: Equatable {
   let presenter: PalettePresenter
 
@@ -48,15 +47,12 @@ public struct OpenCommandPaletteAction: Equatable {
   @MainActor public func callAsFunction() { presenter.open?("") }
 
   /// Opens session search with a query from the sidebar.
-  @MainActor public func searchSessions(_ query: String) {
-    presenter.open?(query)
-  }
+  @MainActor public func searchSessions(_ query: String) { presenter.open?(query) }
 
   /// Equal for the same window's presenter.
   public static func == (lhs: Self, rhs: Self) -> Bool { lhs.presenter === rhs.presenter }
 }
 
-/// Presents a window's palette; the window refreshes ``open`` on each update.
 @MainActor
 final class PalettePresenter {
   var open: (@MainActor (String) -> Void)?
@@ -214,59 +210,57 @@ public final class PalettePresentation {
   }
 }
 
-/// What the key window's conversation can do from the menu bar. A `nil` action disables its item.
+/// Menu bar actions for the key window's active conversation.
 public struct SessionCommandActions {
-  /// Send the draft (Return, or Command-Return).
+  /// Send the draft.
   public var send: (@MainActor () -> Void)?
-  /// Stop the running turn (Esc, or Command-Period).
+  /// Stop the running turn.
   public var interrupt: (@MainActor () -> Void)?
-  /// Scroll to the newest message (Command-Down Arrow).
+  /// Scroll to the newest message.
   public var jumpToLatest: (@MainActor () -> Void)?
-  /// Focus the composer (Control-Shift-L).
+  /// Focus the composer.
   public var focusComposer: (@MainActor () -> Void)?
-  /// Show or hide the right panel (Option-Command-I).
+  /// Show or hide the right panel.
   public var toggleInspector: (@MainActor () -> Void)?
-  /// Select the previous session (Command-[).
+  /// Select the previous session.
   public var previousSession: (@MainActor () -> Void)?
-  /// Select the next session (Command-]).
+  /// Select the next session.
   public var nextSession: (@MainActor () -> Void)?
-  /// Switch between chat and the harness terminal (Option-Command-\\).
+  /// Switch between chat and harness terminal.
   public var toggleViewMode: (@MainActor () -> Void)?
-  /// The session's Terminal view splits (`splittable_terminal_view_ui`), so the menu lists its
-  /// split items.
+  /// Whether the session's Terminal view offers split items.
   public var offersTerminalSplit = false
-  /// Split the focused terminal pane right with the default shell (Option-Shift-Command-\\).
+  /// Split the focused terminal pane right.
   public var splitTerminalRight: (@MainActor () -> Void)?
-  /// Split the focused terminal pane down with the default shell (Option-Command-Minus).
+  /// Split the focused terminal pane down.
   public var splitTerminalDown: (@MainActor () -> Void)?
   /// Close the focused shell pane.
   public var closeTerminalPane: (@MainActor () -> Void)?
-  /// Focus the next terminal pane (Option-Shift-Command-]).
+  /// Focus the next terminal pane.
   public var nextTerminalPane: (@MainActor () -> Void)?
-  /// Focus the previous terminal pane (Option-Shift-Command-[).
+  /// Focus the previous terminal pane.
   public var previousTerminalPane: (@MainActor () -> Void)?
-
   /// Open the Changes tab in the right panel.
   public var openChanges: (@MainActor () -> Void)?
-  /// Rename the session (Option-Command-R).
+  /// Rename the session.
   public var rename: (@MainActor () -> Void)?
-  /// Mark the session unread, or read again (Option-Command-U).
+  /// Mark the session unread or read.
   public var toggleUnread: (@MainActor () -> Void)?
-  /// Pin or unpin the session (Option-Command-P).
+  /// Pin or unpin the session.
   public var togglePin: (@MainActor () -> Void)?
-  /// Archive the session (Shift-Command-A).
+  /// Archive the session.
   public var archive: (@MainActor () -> Void)?
-  /// Fork the session (Option-Command-F).
+  /// Fork the session.
   public var fork: (@MainActor () -> Void)?
-  /// Open the Add nested agent composer beside the session (Option-Command-A).
+  /// Open the Add nested agent composer.
   public var addNestedAgent: (@MainActor () -> Void)?
-  /// Open the model picker (Control-Shift-M).
+  /// Open the model picker.
   public var chooseModel: (@MainActor () -> Void)?
-  /// Switch to the next model (Control-Option-M).
+  /// Switch to the next model.
   public var cycleModel: (@MainActor () -> Void)?
-  /// Switch to the next reasoning effort (Control-Option-E).
+  /// Switch to the next reasoning effort.
   public var cycleEffort: (@MainActor () -> Void)?
-  /// A pending request's Approve owns Command-Return, so Send Message shows no shortcut.
+  /// Whether a pending request's Approve owns Command-Return.
   public var approveOwnsCommandReturn = false
 
   /// Creates conversation command actions.
@@ -362,10 +356,7 @@ extension OmnigentCommands {
   }
 }
 
-/// The session list's display options and each group's sort as the menu bar shows and sets
-/// them. The sidebar supplies the actions to its window.
 struct SessionListCommandActions {
-  /// What the menu shows: a new value is published only when this changes.
   nonisolated struct MenuSignature: Hashable {
     let options: SessionDisplayOptions
     let showsShared: Bool
@@ -373,17 +364,12 @@ struct SessionListCommandActions {
     let saved: SidebarSavedMenuState?
   }
 
-  /// The options in effect.
   var options: SessionDisplayOptions
-  /// Whether the server shares sessions, which offers the Shared scope.
   var showsShared: Bool
-  /// Pinned and each project with its sort; empty where the sidebar cannot sort them.
   var groups: [GroupSortChoice] = []
   var saved: SidebarSavedMenuState?
   var savedActions: SidebarSavedViewActions?
-  /// Writes new options.
   var set: @MainActor (SessionDisplayOptions) -> Void
-  /// Chooses a group's sort; `nil` where the sidebar cannot sort them.
   var setGroupSort: (@MainActor (SessionGroup, SessionGroupSort) -> Void)?
 }
 
@@ -408,7 +394,6 @@ extension SessionListCommandActions: FocusedActions {
 }
 
 extension NativeViewContext {
-  /// The key window's session list display options.
   var sessionListCommands: SessionListCommandActions? {
     get { self[SessionListCommandsOption.self] }
     set { self[SessionListCommandsOption.self] = newValue }

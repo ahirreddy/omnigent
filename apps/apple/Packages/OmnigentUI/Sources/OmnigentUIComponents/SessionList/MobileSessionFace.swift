@@ -2,7 +2,6 @@
   import OmnigentPlatform
   import UIKit
 
-  /// Single-line title with optional goal, project, and status; enclosing row handles input.
   final class MobileSessionFaceView: UIView {
     private struct Display: Equatable {
       let labels: SessionRowLabels
@@ -49,7 +48,6 @@
     private let shared = NativeIcon()
     let indicator = SidebarActivityView()
     private var sizes = Sizes()
-
     private var accessibilityDescription: SessionRowAccessibilityText?
     private var fixedDate: Date?
     private var liveAge: Date?
@@ -60,8 +58,7 @@
     override init(frame: CGRect) {
       super.init(frame: frame)
       isUserInteractionEnabled = false
-      isAccessibilityElement = true
-      accessibilityTraits = .staticText
+      configureAccessibility(role: .staticText, isElement: true)
       title.lineBreakMode = .byTruncatingTail
       harness.contentMode = .scaleAspectFit
       addSubview(title)
@@ -73,16 +70,9 @@
     func show(
       _ row: SessionRow, labels: SessionRowLabels, now: Date, environment: NativeViewContext
     ) {
-      let icon = row.harnessIcon.resolved(
-        isActive: SessionRow.isActive(row.session, info: row.info))
       let next = Display(
         labels: labels, indicator: SessionActivityContent(row, now: now, in: environment),
-        shared: row.info.isShared,
-        harness: icon == .hidden
-          ? nil
-          : AgentHarnessImageKey(
-            identifier: row.info.harness, style: icon,
-            scheme: environment.colorScheme, scale: environment.displayScale),
+        shared: row.info.isShared, harness: row.harnessImageKey(in: environment),
         size: environment.dynamicTypeSize, bold: environment.legibilityWeight == .bold,
         phoneSidebar: environment.hingePosture != .unavailable,
         trailingHarness: environment.isPhoneRecentSession,
@@ -96,9 +86,9 @@
       display = next
       let bodyStyle: UIFont.TextStyle = next.phoneSidebar ? .body : .callout
       let caption = environment.font(.caption1)
-      let small = environment.font(.caption2)
       title.font =
-        next.labels.unread ? environment.font(bodyStyle, weight: .semibold) : environment.font(bodyStyle)
+        next.labels.unread
+        ? environment.font(bodyStyle, weight: .semibold) : environment.font(bodyStyle)
       title.text = labels.title
       title.textColor =
         labels.muted ? .secondaryLabel : (next.phoneSidebar ? PhoneSidebarStyle.ink : .label)
@@ -107,7 +97,8 @@
       applyDirection(environment)
       harness.image = next.harness?.image()
       display(harness, when: harness.image != nil)
-      shared.show(symbol: next.shared ? "person.2" : nil, pointSize: small.pointSize)
+      shared.show(
+        symbol: next.shared ? "person.2" : nil, pointSize: environment.font(.caption2).pointSize)
       display(shared, when: next.shared)
       indicator.show(next.indicator, marker: row.activityMarker)
       indicator.isHidden = next.indicator.isEmpty
@@ -126,15 +117,11 @@
       if tracksAge { refreshAge(at: Date()) }
     }
 
-    private func configureAge(
-      for row: SessionRow, indicator: SessionActivityContent, active: Bool
-    ) {
+    private func configureAge(for row: SessionRow, indicator: SessionActivityContent, active: Bool)
+    {
       fixedDate = row.now
-      if case .age = indicator, fixedDate == nil, active {
-        liveAge = row.session.updatedDate
-      } else {
-        liveAge = nil
-      }
+      liveAge =
+        if case .age = indicator, fixedDate == nil, active { row.session.updatedDate } else { nil }
       updateClockRegistration()
     }
 
@@ -176,8 +163,7 @@
         title: title.intrinsicContentSize,
         goal: goal?.systemLayoutSizeFitting(compressed) ?? .zero,
         metadata: metadata?.systemLayoutSizeFitting(compressed) ?? .zero,
-        harness: harness.image?.size ?? .zero,
-        shared: shared.image?.size ?? .zero,
+        harness: harness.image?.size ?? .zero, shared: shared.image?.size ?? .zero,
         indicator: indicator.idealSize)
       var size = sizes.content
       if let branch {
@@ -210,8 +196,9 @@
       func place(_ view: UIView?, at offset: CGFloat, top: CGFloat, size: CGSize) {
         guard let view else { return }
         let width = min(size.width, max(0, bounds.width - offset))
-        let originX = rtl ? bounds.maxX - offset - width : bounds.minX + offset
-        view.frame = CGRect(x: originX, y: top, width: width, height: size.height)
+        view.frame = CGRect(
+          x: rtl ? bounds.maxX - offset - width : bounds.minX + offset, y: top, width: width,
+          height: size.height)
       }
       func center(_ view: UIView, at offset: CGFloat, size: CGSize) {
         place(view, at: offset, top: bounds.midY - size.height / 2, size: size)
@@ -247,9 +234,7 @@
         cornerRadius: SessionFamilyMetrics.connectorRadius
       ).path(in: rect, transform: transform)
     }
-  }
 
-  extension MobileSessionFaceView {
     func installTitleEditor(delegate: any UITextFieldDelegate) -> UITextField {
       let editor = UITextField()
       editor.delegate = delegate
@@ -261,25 +246,22 @@
       return editor
     }
 
-    fileprivate struct Sizes {
+    private struct Sizes {
       var title = CGSize.zero
       var goal = CGSize.zero
       var metadata = CGSize.zero
       var harness = CGSize.zero
       var shared = CGSize.zero
       var indicator = CGSize.zero
-
       var labelsHeight: CGFloat {
         title.height + (goal.height > 0 ? goal.height + 1 : 0)
           + (metadata.height > 0 ? metadata.height + 1 : 0)
       }
-
       var leadingWidth: CGFloat { harness.width > 0 ? harness.width + Theme.Spacing.small : 0 }
       var trailingWidth: CGFloat {
         shared.width + indicator.width
           + (shared.width > 0 && indicator.width > 0 ? Theme.Spacing.extraSmall : 0)
       }
-
       var content: CGSize {
         CGSize(
           width: leadingWidth + max(title.width, goal.width, metadata.width)
@@ -289,7 +271,6 @@
     }
   }
 
-  /// Attached session rows share one minute timer while their scene is active.
   final class MobileSessionAgeClock: NSObject {
     static let shared = MobileSessionAgeClock()
     private let rows = NSHashTable<MobileSessionFaceView>.weakObjects()
@@ -350,8 +331,6 @@
     }
   }
 
-  // MARK: - MobileSessionFamilyDisclosure
-
   struct MobileSessionFamilyDisclosure {
     let sessionID: String
     let isExpanded: Bool
@@ -361,15 +340,13 @@
       button.isEnabled = environment.isEnabled
       button.contentHorizontalAlignment = .leading
       button.isPointerInteractionEnabled = true
-      let label = isExpanded ? "Collapse session family" : "Expand session family"
-      button.configureAccessibility(
-        id: "session-family-toggle-\(sessionID)", label: label,
-        value: isExpanded ? "Expanded" : "Collapsed")
-      button.setToolTip(label)
+      SessionRow.configureFamilyDisclosure(button, sessionID: sessionID, expanded: isExpanded)
       button.tintColor = Theme.mutedText.resolve(in: environment)
       button.applyDirection(environment)
-      let symbol = isExpanded ? "chevron.down" : "chevron.forward"
-      button.setImage(NativeImage.symbol(symbol, pointSize: 9, weight: .semibold), for: .normal)
+      button.setImage(
+        NativeImage.symbol(
+          isExpanded ? "chevron.down" : "chevron.forward", pointSize: 9, weight: .semibold),
+        for: .normal)
     }
   }
 #endif

@@ -8,7 +8,6 @@ import OmnigentWorkspaceUI
   import UIKit
 #endif
 
-/// Observe sidebar-level inputs only. Live status and draft changes are read by their cells.
 private struct SidebarInputs: Equatable {
   let selection: SidebarDestination?
   let search: String
@@ -53,9 +52,7 @@ final class SidebarPane: NativeLayoutView {
   private let undo = NativeSlot(frame: .zero)
   private let notice = NativeSlot(frame: .zero)
   private let footer = NativeSlot(frame: .zero)
-  var titlebarInset: CGFloat = 0 {
-    didSet { if titlebarInset != oldValue { requestLayout() } }
-  }
+  var titlebarInset: CGFloat = 0 { didSet { if titlebarInset != oldValue { requestLayout() } } }
   private let backdrop = ThemeBackdrop(.sidebar, in: .init())
   private let forms = ProjectFormPresenter()
   private let relay = SearchTextRelay(.constant(""))
@@ -77,9 +74,7 @@ final class SidebarPane: NativeLayoutView {
     for slot in [selection, undo, notice, footer] { stack.append(slot) }
   }
 
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { nil }
-
+  @available(*, unavailable) required init?(coder: NSCoder) { nil }
   isolated deinit { load?.cancel() }
 
   func apply(_ source: SidebarView, in environment: NativeViewContext) {
@@ -106,8 +101,7 @@ final class SidebarPane: NativeLayoutView {
     next.openGadgets = environment.openGadgets
     current = next
     next.memory.dialogs.present = { [weak self] in
-      guard let self else { return }
-      self.current?.presentDialogs(in: self.context, presenter: self.forms)
+      if let self { self.current?.presentDialogs(in: self.context, presenter: self.forms) }
     }
     context.pagePaletteActions(on: self) { [weak self] in
       self?.current?.paletteControls.sidebarCommands ?? []
@@ -117,8 +111,8 @@ final class SidebarPane: NativeLayoutView {
     updateChrome(next)
     observation.bind {
       SidebarInputs(next)
-    } update: { [weak self] inputs in
-      self?.refresh(next, inputs: inputs)
+    } update: { [weak self] in
+      self?.refresh(next, inputs: $0)
     }
   }
 
@@ -163,8 +157,9 @@ final class SidebarPane: NativeLayoutView {
       lastExpansion = inputs.projects
       sidebar.actions.setOpenProjects?(sidebar.expandedProjects)
     }
-    let standard = SidebarHeader(state: sidebar.state, actions: sidebar.actions)
-    refreshPlatformContent(sidebar, inputs: inputs, standard: standard)
+    refreshPlatformContent(
+      sidebar, inputs: inputs,
+      standard: SidebarHeader(state: sidebar.state, actions: sidebar.actions))
     selection.show(sidebar.bottomBars.selection?.bar, in: context)
     context.pagePaletteActions(on: selection) { [weak self] in
       self?.current?.bottomBars.selection?.paletteActions ?? []
@@ -179,15 +174,15 @@ final class SidebarPane: NativeLayoutView {
     }
 
     private func configurePlatformSearch() {
-      let searchArea = NativeStack(
-        insets: .init(
-          leading: Theme.Spacing.medium, bottom: Theme.Spacing.small,
-          trailing: Theme.Spacing.medium), views: [search])
-      stack.append(searchArea)
+      stack.append(
+        NativeStack(
+          insets: .init(
+            leading: Theme.Spacing.medium, bottom: Theme.Spacing.small,
+            trailing: Theme.Spacing.medium),
+          views: [search]))
       addTrackingArea(
         NSTrackingArea(
-          rect: .zero,
-          options: [.activeInKeyWindow, .inVisibleRect, .mouseEnteredAndExited],
+          rect: .zero, options: [.activeInKeyWindow, .inVisibleRect, .mouseEnteredAndExited],
           owner: self, userInfo: nil))
     }
 
@@ -200,7 +195,6 @@ final class SidebarPane: NativeLayoutView {
       list.mount(sidebar.table, in: context)
     }
 
-    // Carry the sidebar material through the window controls without covering the header.
     override func arrange(in rect: CGRect) {
       backdrop.place(in: rect)
       stack.place(in: ContentInsets(top: titlebarInset).inset(rect, rtl: isLayoutRightToLeft))
@@ -210,8 +204,9 @@ final class SidebarPane: NativeLayoutView {
     override func mouseExited(with event: NSEvent) { pointer(inside: false) }
 
     private func pointer(inside: Bool) {
-      guard let current else { return }
-      current.memory.behavior.pointer(inside: inside, sessions: current.state.list.sessions)
+      if let current {
+        current.memory.behavior.pointer(inside: inside, sessions: current.state.list.sessions)
+      }
     }
   #else
     fileprivate struct PlatformInputs: Equatable {
@@ -219,9 +214,7 @@ final class SidebarPane: NativeLayoutView {
       init(_ sidebar: SidebarView) { section = sidebar.phoneSection?.value }
     }
 
-    private func configurePlatformSearch() {
-      stack.append(search)
-    }
+    private func configurePlatformSearch() { stack.append(search) }
 
     override func arrange(in rect: CGRect) {
       backdrop.place(in: rect)
@@ -253,10 +246,8 @@ final class SidebarPane: NativeLayoutView {
         if let section = sidebar.phoneSection {
           list.mount(MobileSidebarHome(sidebar: sidebar, section: section), in: context)
         }
-      case .projects:
-        list.mount(MobileProjectDirectory(sidebar: sidebar), in: context)
-      case .allSessions, nil:
-        list.mount(sidebar.mobileSessionList, in: context)
+      case .projects: list.mount(MobileProjectDirectory(sidebar: sidebar), in: context)
+      case .allSessions, nil: list.mount(sidebar.mobileSessionList, in: context)
       }
     }
   #endif

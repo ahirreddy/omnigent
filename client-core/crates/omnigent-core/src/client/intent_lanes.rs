@@ -1,18 +1,10 @@
-//! Sends list-row edits through the [`IntentLedger`](crate::intents::IntentLedger): the row
-//! shows an edit when it is made, the write leaves on its session's lane, and the row goes back
-//! when the server refuses.
-//!
-//! A [`Lane`] is one caller's place on its session's lane. Dropping it before its write settled
-//! takes the edit back, so an early return or a cancelled call cannot leave a row showing
-//! something the server never got.
-
 use std::future::poll_fn;
 use std::task::Poll;
 
 use futures::future::join_all;
 
 use super::families::{BatchRoute, batch_routes, family_changed_by, nested_member_refusal};
-use super::requests::{FailedWrite, acknowledgement, refused_write};
+use super::requests::{FailedWrite, acknowledgement, refused_write, uncertain_ack};
 use super::sessions::{EditRequest, SessionChange, decode_snapshot_value, edit_request};
 use super::{ClientCore, ClientEvent, SessionError, State, lock};
 use crate::http::{HttpResponse, HttpTransport};
@@ -22,44 +14,30 @@ use crate::intents::{
 use crate::realtime::ConnectionState;
 use crate::sessions::SessionSummary;
 
-/// One caller's place on a session's lane.
 pub(super) struct Lane<'core, T: HttpTransport> {
     core: &'core ClientCore<T>,
     scope: String,
     session_id: String,
     intent: IntentId,
     policy: WritePolicy,
-    /// How long it masks its field once the server accepts it.
     hold: IntentTimerKind,
-    /// The intent no longer needs taking back: it was accepted, replaced, or left the ledger.
     settled: bool,
 }
 
-/// How a lane's write ended without an error.
 pub(super) enum Sent<R> {
-    /// The server answered.
     Answered(R),
-    /// A later edit of the same field replaced this one before it left; the row as that one
-    /// left it. Nothing was sent.
     Superseded(Box<SessionSummary>),
 }
 
-/// What recording an intent came to.
 pub(super) enum Step<'core, T: HttpTransport> {
-    /// Send its write on the lane.
     Send(Lane<'core, T>),
-    /// It only undid an edit that had not left yet: nothing to send. The row as it now shows.
     Unneeded(Box<SessionSummary>),
 }
 
-/// A validated edit with its intent recorded.
 pub(super) struct PlannedEdit<'core, T: HttpTransport> {
     request: EditRequest,
     step: Step<'core, T>,
-    /// The session family whose other members the write changes, read again once it is done.
     family: Option<String>,
-    /// The same change shown on those members while the write is out (a representative's
-    /// move); the server makes it with the write.
     carried: Vec<Lane<'core, T>>,
 }
 
@@ -82,13 +60,6 @@ impl<T: HttpTransport> Drop for Lane<'_, T> {
 }
 
 impl<T: HttpTransport> Lane<'_, T> {
-    /// Waits for this intent's turn, then runs `write`; `write` is told whether this is the
-    /// second attempt. A [`WritePolicy::Replayable`] write lost with the link runs once more
-    /// when the link returns.
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     pub(super) async fn send<R, Write>(
         &mut self,
         write: impl Fn(bool) -> Write,
@@ -144,10 +115,6 @@ impl<T: HttpTransport> Lane<'_, T> {
         }
     }
 
-    /// The write was lost with the link: whether it goes again. It does not when the host
-    /// never reported its link, since nothing would say the link is back. Unless the link has
-    /// returned since the write began, the intent waits for it, as long as the host's timer
-    /// allows.
     fn awaits_link(&self, link_returns_before: u64) -> bool {
         {
             let mut state = lock(&self.core.state);
@@ -171,9 +138,6 @@ impl<T: HttpTransport> Lane<'_, T> {
         true
     }
 
-    /// Settles a change carried by another session's accepted write: confirmed with the
-    /// member's row read again, else with the row as it shows (the server made the change with
-    /// that write). A carried intent never takes a turn, so a departure is cleared here.
     fn settle_carried(&mut self, state: &mut State, read: Option<&SessionSummary>) {
         let shown = read.cloned().or_else(|| {
             state
@@ -190,9 +154,6 @@ impl<T: HttpTransport> Lane<'_, T> {
             .abandon(&self.scope, &self.session_id, self.intent);
     }
 
-    /// The server accepted the write and answered with `answered`. When that says what was
-    /// asked, the intent masks its field until a later server row agrees or the host's timer
-    /// ends the hold.
     fn confirm(&mut self, state: &mut State, answered: &SessionSummary) {
         self.settled = true;
         if state
@@ -210,8 +171,6 @@ impl<T: HttpTransport> Lane<'_, T> {
 }
 
 impl State {
-    /// What the list shows for the server rows `rows`: each with its session's pending edits
-    /// applied, without the rows a pending delete or leave hides.
     pub(super) fn shown_rows(&self, rows: Vec<SessionSummary>) -> Vec<SessionSummary> {
         if self.intents.is_empty() {
             return rows;
@@ -224,8 +183,6 @@ impl State {
             .collect()
     }
 
-    /// Queues the list change that shows `session_id`'s row as it stands now, when `scope` is
-    /// still the connected one and the row is cached.
     pub(super) fn republish(&mut self, scope: &str, session_id: &str) {
         if self.scope_id().as_deref() != Some(scope) {
             return;
@@ -237,8 +194,6 @@ impl State {
         }
     }
 
-    /// A server row from a list read or the updates stream: accepted edits it agrees with stop
-    /// masking their field.
     pub(super) fn settle_intents(&mut self, row: &SessionSummary) {
         if self.intents.is_empty() {
             return;
@@ -248,7 +203,6 @@ impl State {
         }
     }
 
-    /// The session left the server: its pending edits go with it.
     pub(super) fn drop_intents(&mut self, session_id: &str) {
         if self.intents.is_empty() {
             return;
@@ -258,8 +212,6 @@ impl State {
         }
     }
 
-    /// The delivery scope a list-row edit is recorded under, refusing the edit while the host
-    /// reports its live link down: nothing is sent or kept for later.
     fn edit_scope(&self) -> Result<String, SessionError> {
         let scope = self.scope()?;
         if self.link_down {
@@ -270,10 +222,7 @@ impl State {
 }
 
 impl<T: HttpTransport> ClientCore<T> {
-    /// The host's live link to the server (the session updates socket) changed state. A link
-    /// that dropped before it proved healthy, failed to reconnect, or cannot reconnect refuses
-    /// list-row edits until it is live again; a live link sends the edits whose writes were
-    /// lost with it once more.
+    /// The host's live link to the server (the session updates socket) changed state.
     pub fn updates_link_changed(&self, link: &ConnectionState) {
         {
             let mut state = lock(&self.state);
@@ -298,9 +247,7 @@ impl<T: HttpTransport> ClientCore<T> {
         self.dispatch();
     }
 
-    /// A timer asked for with [`ClientEvent::IntentTimerRequested`] fired: the hold on an
-    /// accepted edit ends, or an edit still waiting for the link gives up and its row goes
-    /// back. A timer whose intent has moved on does nothing.
+    /// A timer asked for with [`ClientEvent::IntentTimerRequested`] fired: the hold on an accepted edit ends, or an edit still waiting for the link gives up and its row goes back.
     pub fn intent_timer_elapsed(&self, timer: IntentTimer) {
         {
             let mut state = lock(&self.state);
@@ -321,8 +268,6 @@ impl<T: HttpTransport> ClientCore<T> {
         self.dispatch();
     }
 
-    /// Runs `plan` on the locked state, then publishes the server rows it collected as one
-    /// list change: the rows show with their new intents applied before any write leaves.
     fn plan<R>(&self, plan: impl FnOnce(&mut State, &mut Vec<SessionSummary>) -> R) -> R {
         let planned;
         {
@@ -339,7 +284,6 @@ impl<T: HttpTransport> ClientCore<T> {
         planned
     }
 
-    /// Records the intent to apply `patch` to `session_id`.
     fn begin(
         &self,
         state: &mut State,
@@ -351,7 +295,6 @@ impl<T: HttpTransport> ClientCore<T> {
         Ok(self.begin_in(state, scope, session_id, patch, policy))
     }
 
-    /// [`Self::begin`] in a delivery scope already checked.
     fn begin_in(
         &self,
         state: &mut State,
@@ -416,8 +359,6 @@ impl<T: HttpTransport> ClientCore<T> {
         })
     }
 
-    /// Validates and records each edit, showing them all in one list change. No request is
-    /// made; [`Self::run_edit`] sends one.
     pub(super) fn plan_edits(
         &self,
         edits: Vec<(String, SessionChange)>,
@@ -430,11 +371,6 @@ impl<T: HttpTransport> ClientCore<T> {
         })
     }
 
-    /// Validates, records and shows one edit, then sends it.
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     pub(super) async fn edit(
         &self,
         session_id: &str,
@@ -444,12 +380,6 @@ impl<T: HttpTransport> ClientCore<T> {
         self.run_edit(planned).await
     }
 
-    /// Sends a planned edit's `PATCH /v1/sessions/{id}` when its session's lane is free and
-    /// records the answer. Returns the row as the list shows it.
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     pub(super) async fn run_edit(
         &self,
         planned: PlannedEdit<'_, T>,
@@ -481,12 +411,8 @@ impl<T: HttpTransport> ClientCore<T> {
             Sent::Answered(answer) => answer,
             Sent::Superseded(row) => return Ok(*row),
         };
-        let decoded =
-            decode_snapshot_value(acknowledgement(&path, &response)?).map_err(|detail| {
-                SessionError::DeliveryUncertain {
-                    detail: format!("unreadable {path} acknowledgement: {detail}"),
-                }
-            })?;
+        let decoded = decode_snapshot_value(acknowledgement(&path, &response)?)
+            .map_err(uncertain_ack(&path))?;
         let shown = {
             let mut state = lock(&self.state);
             let updated = state.accept_projection(&decoded.projection, epoch)?;
@@ -508,15 +434,7 @@ impl<T: HttpTransport> ClientCore<T> {
         Ok(shown)
     }
 
-    /// Edits several sessions at once: the rows all change in one list change, then each
-    /// session's `PATCH` runs beside the others. One result per edit, in the order given; a
-    /// refused edit puts its own row back and leaves the others alone. A nested family member's
-    /// move rides on its representative's move in the same batch; when one is moved without its
-    /// representative, every move of the batch is refused before any request.
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
+    /// Edits several sessions at once: the rows all change in one list change, then each session's `PATCH` runs beside the others.
     pub async fn edit_sessions(
         &self,
         edits: Vec<(String, SessionChange)>,
@@ -564,7 +482,6 @@ impl<T: HttpTransport> ClientCore<T> {
             .collect()
     }
 
-    /// The row of `session_id` as the list shows it, pending edits applied.
     fn shown_row(&self, session_id: &str) -> Result<SessionSummary, SessionError> {
         let state = lock(&self.state);
         state
@@ -577,8 +494,6 @@ impl<T: HttpTransport> ClientCore<T> {
             })
     }
 
-    /// Hides `session_id`'s row at once, ahead of the `DELETE` that removes it for the caller.
-    /// Dropping the result brings the row back.
     pub(super) fn hide_row(&self, session_id: &str) -> Result<Step<'_, T>, SessionError> {
         self.plan(|state, _| {
             let step = self.begin(
@@ -596,13 +511,6 @@ impl<T: HttpTransport> ClientCore<T> {
         })
     }
 
-    /// Sends the `DELETE` for a row hidden by [`Self::hide_row`] when its session's lane is
-    /// free, and forgets the session once the server has. A `404` to the second attempt means
-    /// the first one did it. The row comes back when the server refuses.
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     pub(super) async fn remove_hidden(
         &self,
         hidden: Step<'_, T>,

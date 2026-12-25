@@ -182,8 +182,6 @@ public struct AutomationDetailActions {
   /// Creates empty actions.
   public init() {}
 }
-
-// MARK: - AutomationEditorState
 /// Editable fields for the automation editor; empty ids represent none.
 nonisolated public struct AutomationDraftState: Hashable, Sendable {
   /// Automation name.
@@ -388,9 +386,8 @@ public struct AutomationEditorContext {
     describe: @escaping @MainActor (ScheduleChoice) -> String = { $0.summary },
     isEditing: Bool = false, isSaving: Bool = false, error: String? = nil
   ) {
-    (self.agents, self.supportsSessionModes) = (agents, supportsSessionModes)
+    (self.agents, self.supportsSessionModes, self.error) = (agents, supportsSessionModes, error)
     (self.describe, self.isEditing, self.isSaving) = (describe, isEditing, isSaving)
-    self.error = error
   }
 }
 /// Git repository verification state for the pinned workspace directory.

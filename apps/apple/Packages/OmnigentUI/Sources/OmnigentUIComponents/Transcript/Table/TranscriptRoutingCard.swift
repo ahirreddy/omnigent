@@ -17,10 +17,6 @@ import OmnigentPlatform
   private typealias SideQuestionOpenButton = TouchPrimaryActionButton
 #endif
 
-typealias RoutingCaption = NativeLabel
-typealias RoutingFont = NativeFont
-
-/// Smart-routing decision card shared across standalone rows and tool groups.
 final class TranscriptRoutingCard: TranscriptNativeCellView, TranscriptGroupCard, TranscriptFlashRow
 {
   let style: TranscriptNativeTextStyle
@@ -47,27 +43,20 @@ final class TranscriptRoutingCard: TranscriptNativeCellView, TranscriptGroupCard
     let output: String?
     let judging: Bool
   }
-
   init(
     style: TranscriptNativeTextStyle, disclosures: TranscriptDisclosures, grouped: Bool = false
   ) {
-    self.style = style
-    self.disclosures = disclosures
-    self.grouped = grouped
+    (self.style, self.disclosures, self.grouped) = (style, disclosures, grouped)
     super.init(frame: .zero)
     addSubview(face)
     face.toggleRaw = { [weak self] in self?.toggle() }
   }
-
-  @available(*, unavailable)
   required init?(coder: NSCoder) { nil }
-
   func show(_ row: TranscriptTableRow, version: Int, width: CGFloat) {
     if let member = row.toolMember {
       show(member, as: .init(id: row.id, version: version, width: width))
     }
   }
-
   func show(_ member: TranscriptToolMember, as next: TranscriptTableShown) {
     guard case .routing(let entry, let call) = member else { return }
     let choice = disclosures.madeChoice(member.disclosureKey) ?? false
@@ -77,13 +66,10 @@ final class TranscriptRoutingCard: TranscriptNativeCellView, TranscriptGroupCard
     let rebind = shown?.id != next.id
     let update = rebind || nextContent != content || style.serial != styleSerial
     if rebind, shown != nil {
-      raw?.removeFromSuperview()
-      raw = nil
+      detachView(&raw)
       face.clearSelection()
     }
-    shown = next
-    key = member.disclosureKey
-    styleSerial = style.serial
+    (shown, key, styleSerial) = (next, member.disclosureKey, style.serial)
     content = nextContent
     memberExpanded = choice
     if update {
@@ -94,7 +80,6 @@ final class TranscriptRoutingCard: TranscriptNativeCellView, TranscriptGroupCard
     render(updateRaw: update)
     if !grouped { showFlash(style.environment.values?.transcriptFocus?.flashedRowID) }
   }
-
   private func toggle() {
     guard content?.output != nil else { return }
     memberExpanded.toggle()
@@ -102,7 +87,6 @@ final class TranscriptRoutingCard: TranscriptNativeCellView, TranscriptGroupCard
     render(updateRaw: false)
     notifySize()
   }
-
   private func render(updateRaw: Bool) {
     face.showDisclosure(memberExpanded)
     if memberExpanded, let output = content?.output {
@@ -120,7 +104,6 @@ final class TranscriptRoutingCard: TranscriptNativeCellView, TranscriptGroupCard
     }
     place()
   }
-
   private func observeWrap() {
     guard !observingWrap else { return }
     observingWrap = true
@@ -137,16 +120,13 @@ final class TranscriptRoutingCard: TranscriptNativeCellView, TranscriptGroupCard
       if self.idealHeight != previous { self.notifySize() }
     }
   }
-
   override func attachmentChanged() {
     if !memberExpanded, !isAttachedToWindow { raw = nil }
   }
-
   override func didLeaveScreen() {
     if !memberExpanded { raw = nil }
     super.didLeaveScreen()
   }
-
   private func place() {
     guard let shown else { return }
     let metrics = style.toolCardMetrics(width: shown.width, grouped: grouped)
@@ -162,16 +142,12 @@ final class TranscriptRoutingCard: TranscriptNativeCellView, TranscriptGroupCard
     face.frame = CGRect(x: metrics.columnX, y: 0, width: width, height: ceil(bottom))
     idealHeight = face.frame.height + (grouped ? 0 : Theme.Spacing.row)
   }
-
   private func notifySize() {
     memberSizeChanged?()
     notifyRowSizeChanged()
   }
 }
 
-// MARK: - TranscriptRoutingFace
-
-/// Native controls shared by standalone routing cards and reopened tool groups.
 final class TranscriptRoutingFace: TranscriptFlippedView {
   private let heading = NativeLabel("", lines: 0)
   private let icon = NativeIcon(symbol: "brain", tintColor: .secondaryLabel)
@@ -185,7 +161,6 @@ final class TranscriptRoutingFace: TranscriptFlippedView {
   private var judging = false
   private var disclosureSymbol = ""
   var toggleRaw: (() -> Void)?
-
   override init(frame: CGRect) {
     super.init(frame: frame)
     configureAccessibility(id: "smart-routing-card", role: .group)
@@ -193,10 +168,7 @@ final class TranscriptRoutingFace: TranscriptFlippedView {
     toggle.onPress = { [weak self] in self?.toggleRaw?() }
     for child in [icon, heading, progress, toggle] as [NativeView] { addSubview(child) }
   }
-
-  @available(*, unavailable)
   required init?(coder: NSCoder) { nil }
-
   func clearSelection() {
     for task in tasks { task.removeFromSuperview() }
     tasks.removeAll()
@@ -204,13 +176,11 @@ final class TranscriptRoutingFace: TranscriptFlippedView {
     unavailable?.removeFromSuperview()
     unavailable = nil
   }
-
   func show(
     _ plan: SmartRoutingPlan, judging: Bool, output: String?, style: TranscriptNativeTextStyle
   ) {
     let restyled = styleSerial != style.serial || self.judging != judging
-    self.judging = judging
-    styleSerial = style.serial
+    (self.judging, styleSerial) = (judging, style.serial)
     let values = style.environment.values ?? NativeViewContext()
     rtl = values.layoutDirection == .rightToLeft
     let font = RoutingText.font(style)
@@ -223,12 +193,7 @@ final class TranscriptRoutingFace: TranscriptFlippedView {
     progress.isHidden = !judging
     progress.isSpinning = judging
     toggle.isHidden = output == nil
-    setSurface(
-      background: ThemeColor.surface.resolve(in: values),
-      border: ThemeColor.border.resolve(in: values),
-      borderWidth: values.colorSchemeContrast == .increased ? 1.5 : 0.5,
-      cornerRadius: Theme.Radius.small)
-
+    applyCardSurface(in: values, radius: Theme.Radius.small)
     let displaysTasks = judging || plan.isSized
     let rows = displaysTasks ? plan.tasks : []
     while tasks.count > rows.count { tasks.removeLast().removeFromSuperview() }
@@ -243,27 +208,20 @@ final class TranscriptRoutingFace: TranscriptFlippedView {
     }
     lastTasks = rows
     if displaysTasks {
-      unavailable?.removeFromSuperview()
-      unavailable = nil
+      detachView(&unavailable)
     } else {
-      let text = unavailable ?? RoutingText.paragraph()
-      if unavailable == nil {
-        unavailable = text
-        addSubview(text)
-      }
+      let text = mount(&unavailable) { RoutingText.paragraph() }
       RoutingText.set(text, text: output ?? SmartRoutingPlan.missingDecision, font: font)
     }
   }
-
   func showDisclosure(_ expanded: Bool) {
-    let symbol = expanded ? "chevron.down" : (rtl ? "chevron.left" : "chevron.right")
+    let symbol = TranscriptChevron.symbol(expanded: expanded, rtl: rtl)
     guard symbol != disclosureSymbol else { return }
     disclosureSymbol = symbol
     toggle.setSymbol(symbol)
     toggle.configureAccessibility(
       value: expanded ? String(localized: "Expanded") : String(localized: "Collapsed"))
   }
-
   func fit(width: CGFloat) -> CGFloat {
     let inset = min(width / 2, Theme.Spacing.small)
     let room = max(0, width - 2 * inset)
@@ -277,8 +235,8 @@ final class TranscriptRoutingFace: TranscriptFlippedView {
     let height = text > 0 && text < natural.width ? max(line, heading.height(for: text)) : line
     var leading = inset
     func place(_ view: NativeView, _ length: CGFloat) {
-      view.frame = CGRect(
-        x: rtl ? width - leading - length : leading, y: inset, width: length, height: height)
+      view.frame = CGRect.rtl(
+        leading: leading, top: inset, width: length, height: height, in: width, rtl: rtl)
       leading += length + gap
     }
     place(icon, symbol)
@@ -303,23 +261,18 @@ final class TranscriptRoutingFace: TranscriptFlippedView {
   }
 }
 
-// MARK: - RoutingText & TranscriptRoutingTask
-
 enum RoutingText {
   static func label() -> NativeLabel { NativeLabel("", lines: 1) }
-
   static func set(_ label: NativeLabel, _ text: NSAttributedString, spoken: String? = nil) {
     label.attributedText = text
     label.setAccessibilityLabelOptional(spoken)
   }
-
   static func fragment(_ text: String, font: NativeFont, secondary: Bool = false)
     -> NSAttributedString
   {
     let color: NativeColor = secondary ? .secondaryLabel : .primaryLabel
     return NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: color])
   }
-
   static func font(_ style: TranscriptNativeTextStyle) -> NativeFont {
     (style.environment.values ?? NativeViewContext()).font(.callout)
   }
@@ -331,12 +284,10 @@ enum RoutingText {
       view.isSelectable = true
       return view
     }
-
     static func set(_ view: RoutingParagraph, text: String, font: NativeFont) {
       view.font = font
       if view.stringValue != text { view.stringValue = text }
     }
-
     static func height(_ view: RoutingParagraph, width: CGFloat) -> CGFloat {
       let size = CGSize(width: max(1, width), height: .greatestFiniteMagnitude)
       return ceil(view.cell?.cellSize(forBounds: CGRect(origin: .zero, size: size)).height ?? 0)
@@ -353,12 +304,10 @@ enum RoutingText {
       view.isSelectable = true
       return view
     }
-
     static func set(_ view: RoutingParagraph, text: String, font: NativeFont) {
       view.font = font
       if view.text != text { view.text = text }
     }
-
     static func height(_ view: RoutingParagraph, width: CGFloat) -> CGFloat {
       ceil(view.sizeThatFits(CGSize(width: max(1, width), height: .greatestFiniteMagnitude)).height)
     }
@@ -371,19 +320,16 @@ final class TranscriptRoutingTask: TranscriptFlippedView {
   private let model = RoutingText.label()
   private(set) var rationale: RoutingParagraph?
   private var badge = false
-
   override init(frame: CGRect) {
     super.init(frame: frame)
     for child in [title, agent, model] { addSubview(child) }
     model.align(.center)
     model.clipsToBounds = true
   }
-
-  @available(*, unavailable)
   required init?(coder: NSCoder) { nil }
-
   func show(_ task: SmartRoutingPlan.Task, judging: Bool, font: NativeFont) {
-    RoutingText.set(title, RoutingText.fragment(task.title, font: .monospaced(size: font.pointSize)))
+    RoutingText.set(
+      title, RoutingText.fragment(task.title, font: .monospaced(size: font.pointSize)))
     agent.isHidden = task.agent.isEmpty
     if !agent.isHidden {
       RoutingText.set(agent, RoutingText.fragment("→ \(task.agent)", font: font, secondary: true))
@@ -399,18 +345,12 @@ final class TranscriptRoutingTask: TranscriptFlippedView {
       background: badge ? .transcriptQuaternaryLabel : nil, cornerRadius: model.bounds.height / 2,
       continuous: false)
     if task.rationale.isEmpty {
-      rationale?.removeFromSuperview()
-      rationale = nil
+      detachView(&rationale)
     } else {
-      let text = rationale ?? RoutingText.paragraph()
-      if rationale == nil {
-        rationale = text
-        addSubview(text)
-      }
+      let text = mount(&rationale) { RoutingText.paragraph() }
       RoutingText.set(text, text: task.rationale, font: font)
     }
   }
-
   func fit(width: CGFloat, rtl: Bool) -> CGFloat {
     let height = ceil(
       max(title.intrinsicContentSize.height, model.intrinsicContentSize.height + (badge ? 4 : 0)))
@@ -420,10 +360,10 @@ final class TranscriptRoutingTask: TranscriptFlippedView {
     let agentWidth =
       agent.isHidden ? 0 : min(ceil(agent.intrinsicContentSize.width), max(0, (room - gap) / 2))
     let titleWidth = min(ceil(title.intrinsicContentSize.width), max(0, room - gap - agentWidth))
-    title.frame = CGRect(x: rtl ? width - titleWidth : 0, y: 0, width: titleWidth, height: height)
-    let leading = titleWidth + gap
-    agent.frame = CGRect(
-      x: rtl ? width - leading - agentWidth : leading, y: 0, width: agentWidth, height: height)
+    title.frame = CGRect.rtl(
+      leading: 0, top: 0, width: titleWidth, height: height, in: width, rtl: rtl)
+    agent.frame = CGRect.rtl(
+      leading: titleWidth + gap, top: 0, width: agentWidth, height: height, in: width, rtl: rtl)
     model.frame = CGRect(x: rtl ? 0 : width - badgeWidth, y: 0, width: badgeWidth, height: height)
     model.setSurface(
       background: badge ? .transcriptQuaternaryLabel : nil, cornerRadius: height / 2,
@@ -435,9 +375,6 @@ final class TranscriptRoutingTask: TranscriptFlippedView {
   }
 }
 
-// MARK: - TranscriptSystemNoticeCell
-
-/// Centered runtime notice keeping its header mounted while selectable details open or close.
 final class TranscriptSystemNoticeCell: TranscriptNativeCellView, TranscriptFlashRow {
   let style: TranscriptNativeTextStyle
   private let isExpandedState: (String) -> Bool
@@ -455,29 +392,23 @@ final class TranscriptSystemNoticeCell: TranscriptNativeCellView, TranscriptFlas
   var flashingRowID: String?
   var flashFading: Task<Void, Never>?
   private(set) var flashFrame = CGRect.zero
-
   init(
     style: TranscriptNativeTextStyle,
     isExpanded: @escaping (String) -> Bool,
     setExpanded: @escaping (String, Bool) -> Void
   ) {
-    self.style = style
-    isExpandedState = isExpanded
-    setExpandedState = setExpanded
+    (self.style, isExpandedState, setExpandedState) = (style, isExpanded, setExpanded)
     super.init(frame: .zero)
     for view in [icon, title, chevron] as [NativeView] {
       view.configureAccessibility(isElement: false)
-      view.setUserInteractionEnabled(false)
+      view.setInteractionEnabled(false)
       addSubview(view)
     }
     toggle.configureAccessibility(role: .button, isElement: true)
     toggle.setPrimaryAction(target: self, action: #selector(disclose))
     addSubview(toggle)
   }
-
-  @available(*, unavailable)
   required init?(coder: NSCoder) { nil }
-
   func show(_ row: TranscriptTableRow, version: Int, width: CGFloat) {
     let next = TranscriptTableShown(id: row.id, version: version, width: width)
     let open = isExpandedState(TranscriptMarker.noticeKey(row.id))
@@ -499,7 +430,6 @@ final class TranscriptSystemNoticeCell: TranscriptNativeCellView, TranscriptFlas
     place(values)
     showFlash(values.transcriptFocus?.flashedRowID)
   }
-
   private func configure(_ notice: Activity, id: String, values: NativeViewContext) {
     let rtl = values.layoutDirection == .rightToLeft
     applyLayoutDirection(rtl)
@@ -527,7 +457,6 @@ final class TranscriptSystemNoticeCell: TranscriptNativeCellView, TranscriptFlas
     toggle.setAccessibilityHelpOptional(
       body == nil ? nil : String(localized: "Shows details", locale: values.locale))
   }
-
   @objc private func disclose() {
     guard let shown, toggle.isEnabled, body != nil, let values = noticeValues else { return }
     expanded.toggle()
@@ -536,7 +465,6 @@ final class TranscriptSystemNoticeCell: TranscriptNativeCellView, TranscriptFlas
     place(values)
     notifyRowSizeChanged()
   }
-
   private func updateDisclosure(_ values: NativeViewContext) {
     let rtl = values.layoutDirection == .rightToLeft
     if body != nil {
@@ -545,13 +473,12 @@ final class TranscriptSystemNoticeCell: TranscriptNativeCellView, TranscriptFlas
       toggle.setAccessibilityValueOptional(String(localized: state))
       toggle.setAccessibilityExpandedState(expanded)
       chevron.showSymbol(
-        expanded ? "chevron.down" : (rtl ? "chevron.left" : "chevron.right"),
+        TranscriptChevron.symbol(expanded: expanded, rtl: rtl),
         pointSize: values.font(.caption1).pointSize, weight: .semibold)
     } else {
       toggle.setAccessibilityValueOptional(nil)
     }
   }
-
   private func place(_ values: NativeViewContext) {
     guard let shown else { return }
     let column = style.metrics(width: shown.width)
@@ -568,7 +495,6 @@ final class TranscriptSystemNoticeCell: TranscriptNativeCellView, TranscriptFlas
     flashView?.frame = flashFrame
     setNeedsRedraw()
   }
-
   private func placeHeader(_ column: TranscriptTableTextMetrics, rtl: Bool) {
     let width = column.columnWidth
     let gap = min(Theme.Spacing.small, width / 8)
@@ -598,8 +524,6 @@ final class TranscriptSystemNoticeCell: TranscriptNativeCellView, TranscriptFlas
   }
 }
 
-// MARK: - TranscriptSideQuestionCard
-
 extension TranscriptTableRow {
   var sideQuestion: Row? {
     guard case .segment(let entry) = content, case .item(.activity(let row)) = entry.segment,
@@ -609,7 +533,6 @@ extension TranscriptTableRow {
   }
 }
 
-/// Side question card shared across macOS disclosure cells and iOS collection rows.
 final class TranscriptSideQuestionCard: TranscriptFlippedView {
   fileprivate let style: TranscriptNativeTextStyle
   private let stripe = NativeView(frame: .zero)
@@ -649,7 +572,7 @@ final class TranscriptSideQuestionCard: TranscriptFlippedView {
       }
     #endif
     super.init(frame: .zero)
-    setSemanticContainer()
+    configureSemanticGroup()
     clipsToBounds = true
     stripe.configureAccessibility(isElement: false)
     openTab.setPrimaryAction(target: self, action: #selector(open))
@@ -657,13 +580,9 @@ final class TranscriptSideQuestionCard: TranscriptFlippedView {
       addSubview(view)
     }
   }
-
-  @available(*, unavailable)
   required init?(coder: NSCoder) { nil }
-
   fileprivate var inset: CGFloat { min(Theme.Spacing.medium, cardWidth / 5) }
   fileprivate var inner: CGFloat { cardWidth - 2 * inset }
-
   func show(_ row: Row, width: CGFloat) {
     prepareEnvironment()
     guard let activity = row.activity, let values = sideQuestionValues else { return }
@@ -690,7 +609,6 @@ final class TranscriptSideQuestionCard: TranscriptFlippedView {
     updateAnswer(source)
     place()
   }
-
   fileprivate func configureAppearance(_ row: Row, values: NativeViewContext, canOpen: Bool) {
     let caption = values.font(.caption1, weight: .semibold)
     title.font = caption
@@ -715,30 +633,21 @@ final class TranscriptSideQuestionCard: TranscriptFlippedView {
       id: "sidechat-open-tab-\(row.id)",
       label: String(localized: "Open in Tab", locale: values.locale), help: tip)
     let border = ThemeColor.border.resolve(in: values)
-    setSurface(
-      background: ThemeColor.surface.resolve(in: values), border: border,
-      borderWidth: values.colorSchemeContrast == .increased ? 1.5 : 0.5,
-      cornerRadius: Theme.Radius.medium)
+    applyCardSurface(in: values, border: border)
     stripe.setSurface(background: border)
   }
-
   @objc private func open() {
     guard openTab.isEnabled, let row, let values = sideQuestionValues, values.isEnabled else {
       return
     }
     values.conversationActions.openSideChat?(row)
   }
-
-  override func attachmentChanged() {
-    handleAttachmentChanged()
-  }
-
+  override func attachmentChanged() { handleAttachmentChanged() }
   fileprivate func resized() {
     let previous = height
     place()
     if height != previous { changed?() }
   }
-
   fileprivate func place() {
     let rtl = style.layoutDirection == .rightToLeft
     let gap = min(Theme.Spacing.small, inner / 8)
@@ -769,8 +678,6 @@ final class TranscriptSideQuestionCard: TranscriptFlippedView {
   }
 }
 
-// MARK: - Platform Implementations
-
 #if os(macOS)
   extension TranscriptSystemNoticeCell {
     convenience init(style: TranscriptTableTextStyle, folds: TranscriptTableFolds) {
@@ -779,12 +686,10 @@ final class TranscriptSideQuestionCard: TranscriptFlippedView {
         isExpanded: { folds.isExpanded($0, isLive: false) },
         setExpanded: { folds.setExpanded($1, for: $0) })
     }
-
     var kind: TranscriptTableCellKind? { .systemNotice }
     fileprivate var noticeValues: NativeViewContext? { style.environment.values }
     fileprivate static func minimumHeaderHeight(hasBody _: Bool) -> CGFloat { 0 }
     fileprivate static func isNoticeContainerElement(hasBody _: Bool) -> Bool { true }
-
     fileprivate func placeDetail(
       _ body: String, column: TranscriptTableTextMetrics, top: CGFloat, rtl: Bool,
       values: NativeViewContext
@@ -803,7 +708,6 @@ final class TranscriptSideQuestionCard: TranscriptFlippedView {
       field.frame = CGRect(x: column.columnX + inset, y: y, width: width, height: height)
       return field.frame.maxY + Theme.Spacing.small
     }
-
     private func makeDetail() -> NSTextField {
       let field = RoutingText.paragraph()
       field.maximumNumberOfLines = TranscriptMarker.noticeLineLimit
@@ -811,13 +715,10 @@ final class TranscriptSideQuestionCard: TranscriptFlippedView {
       addSubview(field)
       return field
     }
-
     fileprivate func removeDetail() {
       detail?.abortEditing()
-      detail?.removeFromSuperview()
-      detail = nil
+      detachView(&detail)
     }
-
     override func draw(_ dirtyRect: NSRect) {
       guard let detail else { return }
       let frame = CGRect(
@@ -834,23 +735,18 @@ final class TranscriptSideQuestionCard: TranscriptFlippedView {
       let button = MacPressButton(frame: .zero)
       button.cell = MacPressButton.AccessibleCell()
       button.isBordered = false
-      button.image = NSImage(
-        systemSymbolName: "rectangle.portrait.and.arrow.right", accessibilityDescription: nil)
+      button.image = NativeImage.symbol("rectangle.portrait.and.arrow.right")
       button.imagePosition = .imageOnly
-      button.contentTintColor = .controlAccentColor
+      button.contentTintColor = .controlAccent
       return button
     }
-
     fileprivate var sideQuestionValues: NativeViewContext? { style.environment.values }
     fileprivate func prepareEnvironment() {}
-
     fileprivate func resetForRowReuse() {
       question.textField.abortEditing()
       openTab.cancelPress()
     }
-
     fileprivate func handleAttachmentChanged() { observeHost() }
-
     private func observeHost() {
       guard !observing, isAttachedToWindow else { return }
       observing = true
@@ -869,7 +765,6 @@ final class TranscriptSideQuestionCard: TranscriptFlippedView {
         if height != previous { changed?() }
       }
     }
-
     fileprivate func updateAnswer(_ source: String?) {
       guard let source else {
         clearAnswer()
@@ -900,28 +795,23 @@ final class TranscriptSideQuestionCard: TranscriptFlippedView {
         }
       }
     }
-
     fileprivate func placeAnswer(at origin: CGPoint, width: CGFloat) -> CGFloat? {
       guard let view: NSView = answer ?? (rich as NSView?) else { return nil }
       let size = answer?.fit(width: width) ?? rich?.idealHeight ?? 0
       view.frame = CGRect(origin: origin, size: CGSize(width: width, height: size))
       return size
     }
-
     fileprivate func clearAnswer() {
       answer?.close()
-      answer?.removeFromSuperview()
-      answer = nil
+      detachView(&answer)
       rich?.sizeChanged = nil
-      rich?.removeFromSuperview()
-      rich = nil
+      detachView(&rich)
     }
 
     fileprivate struct RichAnswer: TranscriptTablePieceContent {
       let source: String
       let width: CGFloat
       let environment: TranscriptTableEnvironment
-
       func makeView(reusing previous: NativeView?) -> NativeView {
         let context = environment.values ?? NativeViewContext()
         return MarkdownView(source).reusing(previous, in: context)
@@ -939,14 +829,12 @@ final class TranscriptSideQuestionCard: TranscriptFlippedView {
           disclosures.changed()
         })
     }
-
     var kind: TranscriptTableCellKind? { .native(.activity) }
     fileprivate var noticeValues: NativeViewContext? { style.environment.unobservedValues }
     fileprivate static func minimumHeaderHeight(hasBody: Bool) -> CGFloat {
       hasBody ? Theme.Control.target : 0
     }
     fileprivate static func isNoticeContainerElement(hasBody: Bool) -> Bool { !hasBody }
-
     fileprivate func placeDetail(
       _ body: String, column: TranscriptTableTextMetrics, top: CGFloat, rtl _: Bool,
       values: NativeViewContext
@@ -963,7 +851,6 @@ final class TranscriptSideQuestionCard: TranscriptFlippedView {
         height: height)
       return view.frame.maxY
     }
-
     private func makeDetail() -> UITextView {
       let view = UITextView(usingTextLayoutManager: false)
       view.isEditable = false
@@ -975,37 +862,28 @@ final class TranscriptSideQuestionCard: TranscriptFlippedView {
       view.textContainerInset = UIEdgeInsets(
         top: Theme.Spacing.small, left: Theme.Spacing.medium, bottom: Theme.Spacing.small,
         right: Theme.Spacing.medium)
-      view.layer.cornerRadius = Theme.Radius.medium
-      view.layer.cornerCurve = .continuous
-      view.backgroundColor = .quaternarySystemFill
+      view.setSurface(background: .quaternarySystemFill, cornerRadius: Theme.Radius.medium)
       view.textColor = .secondaryLabel
       addSubview(view)
       detail = view
       return view
     }
-
-    fileprivate func removeDetail() {
-      detail?.removeFromSuperview()
-      detail = nil
-    }
+    fileprivate func removeDetail() { detachView(&detail) }
   }
 
   extension TranscriptSideQuestionCard {
     fileprivate static func makeOpenTabButton() -> TouchPrimaryActionButton {
       let button = TouchPrimaryActionButton(type: .system)
-      button.setImage(UIImage(systemName: "rectangle.portrait.and.arrow.right"), for: .normal)
+      button.setImage(NativeImage.symbol("rectangle.portrait.and.arrow.right"), for: .normal)
       button.isPointerInteractionEnabled = true
       return button
     }
-
     fileprivate var sideQuestionValues: NativeViewContext? { style.environment.unobservedValues }
     fileprivate func prepareEnvironment() { environment.prepare() }
-
     fileprivate func resetForRowReuse() {
       openTab.cancelTracking(with: nil)
       question.textView.selectedRange = NSRange(location: 0, length: 0)
     }
-
     fileprivate func handleAttachmentChanged() {
       environment.setMounted(isAttachedToWindow)
       watch?.cancel()
@@ -1022,11 +900,9 @@ final class TranscriptSideQuestionCard: TranscriptFlippedView {
         }
       }
     }
-
     fileprivate func updateAnswer(_ source: String?) {
       if source == nil { clearAnswer() }
     }
-
     fileprivate func placeAnswer(at origin: CGPoint, width: CGFloat) -> CGFloat? {
       guard let source = row?.activity?.detail("answer") else {
         clearAnswer()
@@ -1037,20 +913,17 @@ final class TranscriptSideQuestionCard: TranscriptFlippedView {
         return measured
       }
       if richSource != source || richWidth != width {
-        richSource = source
-        richWidth = width
+        (richSource, richWidth) = (source, width)
         let answer = RichAnswer(source: source, width: width, environment: environment)
         rich.show(answer, in: self) { [weak self] in self?.resized() }
       }
       rich.place(at: origin, width: width)
       return rich.height
     }
-
     fileprivate func clearAnswer() {
       prose.close()
       closeRichAnswer()
     }
-
     private func closeRichAnswer() {
       guard richSource != nil else { return }
       rich.close()
@@ -1061,7 +934,6 @@ final class TranscriptSideQuestionCard: TranscriptFlippedView {
       let source: String
       let width: CGFloat
       let environment: TranscriptCollectionRowEnvironment
-
       func makeView(reusing previous: NativeView?) -> NativeView {
         let context = environment.values ?? NativeViewContext()
         return MarkdownView(source).reusing(previous, in: context)
@@ -1069,7 +941,6 @@ final class TranscriptSideQuestionCard: TranscriptFlippedView {
     }
   }
 
-  /// Side question collection row hosting `TranscriptSideQuestionCard` with flash support.
   final class TranscriptCollectionSideQuestion: TranscriptNativeCellView, TranscriptFlashRow {
     let style: TranscriptCollectionTextStyle
     private let card: TranscriptSideQuestionCard
@@ -1081,43 +952,35 @@ final class TranscriptSideQuestionCard: TranscriptFlippedView {
     var flashFrame: CGRect {
       card.frame.insetBy(dx: -Theme.Spacing.small, dy: -Theme.Spacing.small)
     }
-
     init(style: TranscriptCollectionTextStyle) {
       self.style = style
       card = TranscriptSideQuestionCard(style: style)
       super.init(frame: .zero)
-      accessibilityContainerType = .semanticGroup
+      configureSemanticGroup()
       addSubview(card)
       card.changed = { [weak self] in self?.cardResized() }
     }
-
-    @available(*, unavailable)
     required init?(coder: NSCoder) { nil }
-
     func show(_ item: TranscriptTableRow, version: Int, width: CGFloat) {
       guard let row = item.sideQuestion else { return }
-      let next = TranscriptTableShown(id: item.id, version: version, width: width)
+      shown = TranscriptTableShown(id: item.id, version: version, width: width)
+      identify("sidechat-\(row.id)")
+      card.show(row, width: style.metrics(width: width).columnWidth)
+      placeCard(width: width)
+      showFlash(style.environment.unobservedValues?.transcriptFocus?.flashedRowID)
+    }
+    private func cardResized() {
+      guard let shown else { return }
+      let previous = idealHeight
+      placeCard(width: shown.width)
+      if idealHeight != previous { notifyRowSizeChanged() }
+    }
+    private func placeCard(width: CGFloat) {
       let metrics = style.metrics(width: width)
-      shown = next
-      accessibilityIdentifier = "sidechat-\(row.id)"
-      card.show(row, width: metrics.columnWidth)
       card.frame = CGRect(
         x: metrics.columnX, y: 0, width: metrics.columnWidth, height: card.height)
       idealHeight = ceil(card.height + Theme.Spacing.row)
       flashView?.frame = flashFrame
-      showFlash(style.environment.unobservedValues?.transcriptFocus?.flashedRowID)
-    }
-
-    private func cardResized() {
-      guard let shown else { return }
-      let metrics = style.metrics(width: shown.width)
-      card.frame = CGRect(
-        x: metrics.columnX, y: 0, width: metrics.columnWidth, height: card.height)
-      let nextHeight = ceil(card.height + Theme.Spacing.row)
-      guard nextHeight != idealHeight else { return }
-      idealHeight = nextHeight
-      flashView?.frame = flashFrame
-      notifyRowSizeChanged()
     }
   }
 #endif

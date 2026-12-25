@@ -1,9 +1,4 @@
-//! The caller's projects (sidebar folders): `GET /v1/sessions/projects` lists them, and
-//! `/v1/projects` creates, renames and deletes first-class ones.
-//!
-//! Membership is dual-read, as on the web (`sessionBelongsToProject`): a session is in a project
-//! when it carries the project's `project_id`, or the legacy `omni_project` label of its name,
-//! and the caller owns it. Label-only projects have no id until a rename promotes them.
+//! The caller's projects (sidebar folders): `GET /v1/sessions/projects` lists them, and `/v1/projects` creates, renames and deletes first-class ones.
 
 use std::collections::{BTreeSet, HashMap};
 
@@ -11,7 +6,10 @@ use omnigent_protocol::FromWire;
 use omnigent_protocol::sessions::{SessionList, SessionListItem, SessionStatus};
 use serde_json::{Value, json};
 
-use super::requests::{page_query, validate_identifier};
+use super::requests::{
+    invalid_input, malformed, page_query, session_path, uncertain, uncertain_ack,
+    validate_identifier,
+};
 use super::sessions::{
     EXPAND_FAMILIES, PROJECT_LABEL, SessionPage, SessionSummary, decode_snapshot_value,
 };
@@ -21,21 +19,14 @@ use crate::http::HttpTransport;
 /// The longest project name the server accepts.
 pub const MAX_PROJECT_NAME_CHARS: usize = 120;
 
-/// Why a nested member of a deleted project is left in place: its representative is not filed
-/// there, or could not leave it.
+/// Why a nested member of a deleted project is left in place: its representative is not filed there, or could not leave it.
 pub const REPRESENTATIVE_UNAVAILABLE: &str = "Family representative is unavailable";
 
-/// A session filed under a project, as its member sweep reads it.
 struct ProjectMember {
     id: String,
-    /// Its session family's id.
     family: Option<String>,
-    /// Its family's representative.
     representative: Option<String>,
-    /// Nested under another representative, which moves it.
     nested: bool,
-    /// Its agent is working: running, waiting on an approval, or with background work (the
-    /// web's `isSessionWorking`).
     working: bool,
 }
 
@@ -168,18 +159,10 @@ fn validate_name(name: &str) -> Result<String, SessionError> {
 }
 
 impl<T: HttpTransport> ClientCore<T> {
-    /// One page of the caller's unarchived sessions filed under `name`, most recently updated
-    /// first (the web folder's `?project=` read, which matches ids and legacy labels). The rows
-    /// are published as a `SessionsChanged`, so the list holds them too.
+    /// One page of the caller's unarchived sessions filed under `name`, most recently updated first (the web folder's `?project=` read, which matches ids and legacy labels).
     ///
     /// # Errors
-    ///
-    /// [`SessionError::InvalidPageLimit`] and [`SessionError::InvalidPagination`] before any
-    /// request; the read errors; [`SessionError::MalformedResponse`].
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
+    /// [`SessionError::InvalidPageLimit`] and [`SessionError::InvalidPagination`] before any request; the read errors; [`SessionError::MalformedResponse`].
     pub async fn project_session_page(
         &self,
         name: &str,
@@ -209,78 +192,48 @@ impl<T: HttpTransport> ClientCore<T> {
         })
     }
 
-    /// The caller's projects in their display order (`GET /v1/sessions/projects`). A server
-    /// without projects (404) has none.
+    /// The caller's projects in their display order (`GET /v1/sessions/projects`).
     ///
     /// # Errors
-    ///
-    /// The read errors; [`SessionError::MalformedResponse`] for a body that is not a list of
-    /// projects.
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
+    /// The read errors; [`SessionError::MalformedResponse`] for a body that is not a list of projects.
     pub async fn projects(&self) -> Result<Vec<ProjectSummary>, SessionError> {
         let result = self.get_json("/v1/sessions/projects", &[]).await;
         self.dispatch();
         if matches!(result, Err(SessionError::HttpStatus { status: 404 })) {
             return Ok(Vec::new());
         }
-        let malformed = |detail: String| SessionError::MalformedResponse {
-            detail: format!("/v1/sessions/projects: {detail}"),
-        };
+        let bad = malformed("/v1/sessions/projects");
         result?
             .as_array()
-            .ok_or_else(|| malformed("not a list".into()))?
+            .ok_or_else(|| bad("not a list".into()))?
             .iter()
             .map(project_from)
             .collect::<Result<_, _>>()
-            .map_err(malformed)
+            .map_err(bad)
     }
 
     /// Creates an empty first-class project (`POST /v1/projects`).
     ///
     /// # Errors
-    ///
-    /// [`SessionError::InvalidTitle`] for an empty or over-long name, before any request;
-    /// `Rejected` (409) for a name already in use; the write errors.
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
+    /// [`SessionError::InvalidTitle`] for an empty or over-long name, before any request; `Rejected` (409) for a name already in use; the write errors.
     pub async fn create_project(&self, name: &str) -> Result<ProjectSummary, SessionError> {
         let result = self.create_project_row(name).await;
         self.dispatch();
         result
     }
 
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     async fn create_project_row(&self, name: &str) -> Result<ProjectSummary, SessionError> {
         let name = validate_name(name)?;
         let created = self
             .write_json("POST", "/v1/projects", &json!({"name": name}))
             .await?;
-        project_from(&created).map_err(|detail| SessionError::DeliveryUncertain {
-            detail: format!("unreadable /v1/projects acknowledgement: {detail}"),
-        })
+        project_from(&created).map_err(uncertain_ack("/v1/projects"))
     }
 
-    /// Renames a project. A first-class one is renamed in place; a label-only one is promoted
-    /// to a first-class project under the new name. Either way every member is re-filed onto
-    /// the project id with its legacy label cleared, as the web's `useRenameProject`: a session
-    /// family through its representative, which moves the family.
+    /// Renames a project.
     ///
     /// # Errors
-    ///
-    /// [`SessionError::InvalidTitle`] before any request; the read and write errors. Members
-    /// re-filed before a failure stay re-filed.
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
+    /// [`SessionError::InvalidTitle`] before any request; the read and write errors.
     pub async fn rename_project(
         &self,
         project: &ProjectSummary,
@@ -291,10 +244,6 @@ impl<T: HttpTransport> ClientCore<T> {
         result
     }
 
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     pub(super) async fn rename_project_rows(
         &self,
         project: &ProjectSummary,
@@ -304,19 +253,15 @@ impl<T: HttpTransport> ClientCore<T> {
         let renamed = if let Some(id) = &project.id {
             validate_identifier(id)?;
             let path = format!("/v1/projects/{id}");
-            let acknowledgement = self
+            let ack = self
                 .write_json("PATCH", &path, &json!({"name": name}))
                 .await?;
-            project_from(&acknowledgement).map_err(|detail| SessionError::DeliveryUncertain {
-                detail: format!("unreadable {path} acknowledgement: {detail}"),
-            })?
+            project_from(&ack).map_err(uncertain_ack(&path))?
         } else {
             self.create_project_row(&name).await?
         };
         let Some(id) = renamed.id.clone() else {
-            return Err(SessionError::DeliveryUncertain {
-                detail: "the renamed project has no id".into(),
-            });
+            return Err(uncertain("the renamed project has no id"));
         };
         let refile = json!({"project_id": id, "labels": {PROJECT_LABEL: ""}});
         for member in self.project_members(&project.name).await? {
@@ -331,85 +276,58 @@ impl<T: HttpTransport> ClientCore<T> {
         Ok(renamed)
     }
 
-    /// Deletes a project: every member is archived and removed from it (sessions are never
-    /// deleted), then the first-class project itself, as the web's `useDeleteProject`. Each
-    /// session family leaves through its representative first; its nested members are then
-    /// archived, once their representative has left.
+    /// Deletes a project: every member is archived and removed from it (sessions are never deleted), then the first-class project itself, as the web's `useDeleteProject`.
     ///
     /// # Errors
-    ///
-    /// The read and write errors. When a member cannot be changed (for example a shared session
-    /// the caller does not own, or a nested member whose representative is not filed here or
-    /// could not leave), the others are still changed, the project is kept, and the first
-    /// failure is returned.
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
+    /// The read and write errors.
     pub async fn delete_project(&self, project: &ProjectSummary) -> Result<(), SessionError> {
-        let result = self.delete_project_rows(project).await;
-        self.dispatch();
-        result
-    }
-
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
-    async fn delete_project_rows(&self, project: &ProjectSummary) -> Result<(), SessionError> {
-        let unfile = json!({"archived": true, "project_id": "", "labels": {PROJECT_LABEL: ""}});
-        let archive = json!({"archived": true});
-        let members = self.project_members(&project.name).await?;
-        let mut first_failure = None;
-        let mut left = BTreeSet::new();
-        for member in members.iter().filter(|member| !member.nested) {
-            match self.patch_member(&member.id, &unfile).await {
-                Ok(()) => {
-                    left.insert(member.id.as_str());
+        dispatched!(self, {
+            let unfile = json!({"archived": true, "project_id": "", "labels": {PROJECT_LABEL: ""}});
+            let archive = json!({"archived": true});
+            let members = self.project_members(&project.name).await?;
+            let mut first_failure = None;
+            let mut left = BTreeSet::new();
+            for member in members.iter().filter(|member| !member.nested) {
+                match self.patch_member(&member.id, &unfile).await {
+                    Ok(()) => {
+                        left.insert(member.id.as_str());
+                    }
+                    Err(error) => {
+                        first_failure.get_or_insert(error);
+                    }
                 }
-                Err(error) => {
+            }
+            for member in members.iter().filter(|member| member.nested) {
+                let result = if member
+                    .representative
+                    .as_deref()
+                    .is_some_and(|representative| left.contains(representative))
+                {
+                    self.patch_member(&member.id, &archive).await
+                } else {
+                    Err(invalid_input(REPRESENTATIVE_UNAVAILABLE))
+                };
+                if let Err(error) = result {
                     first_failure.get_or_insert(error);
                 }
             }
-        }
-        for member in members.iter().filter(|member| member.nested) {
-            let result = if member
-                .representative
-                .as_deref()
-                .is_some_and(|representative| left.contains(representative))
-            {
-                self.patch_member(&member.id, &archive).await
-            } else {
-                Err(SessionError::InvalidInput {
-                    reason: REPRESENTATIVE_UNAVAILABLE.to_owned(),
-                })
-            };
-            if let Err(error) = result {
-                first_failure.get_or_insert(error);
+            if let Some(error) = first_failure {
+                return Err(error);
             }
-        }
-        if let Some(error) = first_failure {
-            return Err(error);
-        }
-        if let Some(id) = &project.id {
-            validate_identifier(id)?;
-            let path = format!("/v1/projects/{id}");
-            self.write(self.prepare("DELETE", &path, &[], None)?)
-                .await?;
-        }
-        Ok(())
+            if let Some(id) = &project.id {
+                validate_identifier(id)?;
+                let path = format!("/v1/projects/{id}");
+                self.write(self.prepare("DELETE", &path, &[], None)?)
+                    .await?;
+            }
+            Ok(())
+        })
     }
 
-    /// How many of `project`'s sessions, archived included, have an agent still working, which
-    /// deleting the project stops: the web asks before it deletes them.
+    /// How many of `project`'s sessions, archived included, have an agent still working, which deleting the project stops: the web asks before it deletes them.
     ///
     /// # Errors
-    ///
     /// The read errors; [`SessionError::MalformedResponse`]; `InvalidPagination`.
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     pub async fn project_working_sessions(
         &self,
         project: &ProjectSummary,
@@ -420,61 +338,37 @@ impl<T: HttpTransport> ClientCore<T> {
         Ok(u32::try_from(working).unwrap_or(u32::MAX))
     }
 
-    /// Saves `projects` as the caller's manual order (`PUT /v1/projects/order`), as the web's
-    /// `useSaveProjectOrder`: label-only projects are promoted first so every entry has an id.
-    /// Returns the projects with their ids.
+    /// Saves `projects` as the caller's manual order (`PUT /v1/projects/order`), as the web's `useSaveProjectOrder`: label-only projects are promoted first so every entry has an id.
     ///
     /// # Errors
-    ///
     /// The promotion's errors (see [`Self::rename_project`]); the write errors.
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     pub async fn save_project_order(
         &self,
         projects: &[ProjectSummary],
     ) -> Result<Vec<ProjectSummary>, SessionError> {
-        let result = self.save_project_order_rows(projects).await;
-        self.dispatch();
-        result
-    }
-
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
-    async fn save_project_order_rows(
-        &self,
-        projects: &[ProjectSummary],
-    ) -> Result<Vec<ProjectSummary>, SessionError> {
-        let mut ordered = Vec::with_capacity(projects.len());
-        for project in projects {
-            if project.id.is_some() {
-                ordered.push(project.clone());
-            } else {
-                ordered.push(self.rename_project_rows(project, &project.name).await?);
+        dispatched!(self, {
+            let mut ordered = Vec::with_capacity(projects.len());
+            for project in projects {
+                if project.id.is_some() {
+                    ordered.push(project.clone());
+                } else {
+                    ordered.push(self.rename_project_rows(project, &project.name).await?);
+                }
             }
-        }
-        let ids: Vec<&str> = ordered
-            .iter()
-            .filter_map(|project| project.id.as_deref())
-            .collect();
-        self.write_json(
-            "PUT",
-            "/v1/projects/order",
-            &json!({"ordered_project_ids": ids}),
-        )
-        .await?;
-        Ok(ordered)
+            let ids: Vec<&str> = ordered
+                .iter()
+                .filter_map(|project| project.id.as_deref())
+                .collect();
+            self.write_json(
+                "PUT",
+                "/v1/projects/order",
+                &json!({"ordered_project_ids": ids}),
+            )
+            .await?;
+            Ok(ordered)
+        })
     }
 
-    /// Every session filed under `name` (dual-read `?project=`), archived included, with its
-    /// session family.
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     async fn project_members(&self, name: &str) -> Result<Vec<ProjectMember>, SessionError> {
         let mut members = Vec::new();
         let mut cursors = BTreeSet::new();
@@ -508,21 +402,11 @@ impl<T: HttpTransport> ClientCore<T> {
         }
     }
 
-    /// `PATCH /v1/sessions/{id}` with `body`, publishing the acknowledged summary.
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send-ness follows the host transport; WASM transports are !Send by design"
-    )]
     async fn patch_member(&self, session_id: &str, body: &Value) -> Result<(), SessionError> {
-        validate_identifier(session_id)?;
-        let path = format!("/v1/sessions/{session_id}");
+        let path = session_path(session_id, "")?;
         let epoch = lock(&self.state).metadata_epoch(session_id);
         let acknowledgement = self.write_json("PATCH", &path, body).await?;
-        let decoded = decode_snapshot_value(acknowledgement).map_err(|detail| {
-            SessionError::DeliveryUncertain {
-                detail: format!("unreadable {path} acknowledgement: {detail}"),
-            }
-        })?;
+        let decoded = decode_snapshot_value(acknowledgement).map_err(uncertain_ack(&path))?;
         let mut state = lock(&self.state);
         let updated = state.accept_projection(&decoded.projection, epoch)?;
         state.events.push(ClientEvent::SessionsChanged {

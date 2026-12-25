@@ -6,16 +6,11 @@ import OmnigentPlatform
   import UIKit
 #endif
 
-struct DataTableView: WorkspaceScreen {
+struct DataTableView: SurfaceScreen {
   let table: DataTablePreview
   var query = DataTableQuery()
   var find = DataTableFind()
-
-  func makeView() -> NativeView { makeBoundView(DataTablePane(frame: .zero)) }
-
-  func update(_ view: NativeView, context: NativeViewContext?) {
-    updateBoundView(view, as: DataTablePane.self, context: context) { $0.show(self) }
-  }
+  func render(in surface: DataTablePane) { surface.show(self) }
 }
 
 struct DataTableRows {
@@ -26,7 +21,6 @@ struct DataTableRows {
   let compact: Bool
 
   func header(_ column: DataTableColumn) -> String { "\(column.name)  \(column.type.rawValue)" }
-
   func highlight(_ row: Int, _ column: Int) -> DataTableFindHighlight {
     DataTableFindHighlight(find, row: row, column: column)
   }
@@ -36,9 +30,7 @@ struct DataTableRows {
     if let column {
       let value = table.cell(row, column)
       items.append(
-        WorkspaceCommand(title: "Copy Cell", symbol: "doc.on.doc") {
-          Pasteboard.copy(value)
-        })
+        WorkspaceCommand(title: "Copy Cell", symbol: "doc.on.doc") { Pasteboard.copy(value) })
     }
     items.append(
       WorkspaceCommand(title: "Copy Row", symbol: "doc.on.doc") {
@@ -60,12 +52,25 @@ final class DataTablePane: WorkspaceSurface {
   private var find = DataTableFind()
   private var shown: [Int] = []
 
+  override var acceptsTouchFocus: Bool { true }
+  override var workspaceKeyBindings: [WorkspaceKeyBinding] {
+    [
+      WorkspaceKeyBinding("f") { [weak self] in self?.openFind() },
+      WorkspaceKeyBinding("g") { [weak self] in self?.step(true) },
+      WorkspaceKeyBinding("g", shift: true) { [weak self] in self?.step(false) },
+    ]
+  }
+  var findActions: DataTableFindActions {
+    DataTableFindActions(
+      show: { [weak self] in self?.openFind() }, next: { [weak self] in self?.step(true) },
+      previous: { [weak self] in self?.step(false) })
+  }
+
   override init(frame: CGRect) {
     super.init(frame: frame)
     identify("workspace.table")
     note.identify("workspace.table.note")
-    addSubview(header)
-    addSubview(grid)
+    addSubviews([header, grid])
     grid.sort = { [weak self] column in
       self?.query.cycleSort(column)
       self?.applyQuery()
@@ -84,23 +89,20 @@ final class DataTablePane: WorkspaceSurface {
       self?.find.text = text
       self?.search()
     }
-    findBar.step = { [weak self] forward in self?.step(forward) }
-    configurePlatformFind()
+    findBar.step = { [weak self] in self?.step($0) }
+    if platformValue(mac: true, touch: false) {
+      findBar.close = { [weak self] in
+        guard let self else { return }
+        grid.focusTable()
+        find.close()
+        present()
+      }
+    }
   }
-
-  var findActions: DataTableFindActions {
-    DataTableFindActions(
-      show: { [weak self] in self?.openFind() },
-      next: { [weak self] in self?.step(true) },
-      previous: { [weak self] in self?.step(false) })
-  }
-
-  private var compact: Bool { isCompactSizeClass }
 
   func show(_ model: DataTableView) {
     if table?.columns.map(\.name) != model.table.columns.map(\.name) {
-      query = model.query
-      find = model.find
+      (query, find) = (model.query, model.find)
       if platformValue(mac: false, touch: true) { find.isShown = true }
     }
     let changed = table != model.table
@@ -113,13 +115,10 @@ final class DataTablePane: WorkspaceSurface {
   private func applyQuery(recalculate: Bool = true) {
     guard let table else { return }
     if recalculate { shown = query.rows(of: table) }
-    header.show(table, query: query, count: shown.count, compact: compact, context: context)
+    header.show(
+      table, query: query, count: shown.count, compact: isCompactSizeClass, context: context)
     updateFilters(table)
-    if recalculate && find.isShown {
-      search()
-    } else {
-      present()
-    }
+    if recalculate && find.isShown { search() } else { present() }
   }
 
   private func updateFilters(_ table: DataTablePreview) {
@@ -157,7 +156,8 @@ final class DataTablePane: WorkspaceSurface {
       findBar.show(find.status, hasMatches: !find.matches.isEmpty, context: context)
     }
     grid.show(
-      DataTableRows(table: table, shown: shown, sort: query.sort, find: find, compact: compact),
+      DataTableRows(
+        table: table, shown: shown, sort: query.sort, find: find, compact: isCompactSizeClass),
       context: context)
     requestLayout()
   }
@@ -168,7 +168,7 @@ final class DataTablePane: WorkspaceSurface {
     present()
   }
 
-  @objc private func openFind() {
+  private func openFind() {
     find.isShown = true
     search()
     findBar.field.focus()
@@ -178,30 +178,6 @@ final class DataTablePane: WorkspaceSurface {
     if find.isShown { find.step(forward: forward) } else { openFind() }
     present()
   }
-
-  #if os(macOS)
-    private func configurePlatformFind() {
-      findBar.close = { [weak self] in
-        guard let self else { return }
-        unsafe self.window?.makeFirstResponder(self.grid.table)
-        find.close()
-        present()
-      }
-    }
-  #else
-    private func configurePlatformFind() {}
-    override var canBecomeFirstResponder: Bool { true }
-    override var keyCommands: [UIKeyCommand] {
-      [
-        UIKeyCommand(input: "f", modifierFlags: .command, action: #selector(openFind)),
-        UIKeyCommand(input: "g", modifierFlags: .command, action: #selector(advance)),
-        UIKeyCommand(input: "g", modifierFlags: [.command, .shift], action: #selector(goBack)),
-      ]
-    }
-
-    @objc private func advance() { step(true) }
-    @objc private func goBack() { step(false) }
-  #endif
 
   override func placeContents() {
     let width = bounds.width
@@ -218,9 +194,7 @@ final class DataTablePane: WorkspaceSurface {
       note.place(x: 10, y: top, width: width - 20, height: height)
       top += height + 6
     }
-    for filter in query.filters {
-      if let row = filters[filter.column] { placeRow(row) }
-    }
+    for filter in query.filters { if let row = filters[filter.column] { placeRow(row) } }
     grid.place(x: 0, y: top, width: width, height: bounds.height - top)
   }
 }
@@ -235,7 +209,7 @@ extension DataColumnType {
   }
 }
 
-private final class DataTableBar: WorkspaceSurface {
+private final class DataTableBar: WorkspaceMeasuredSurface {
   private let summary = WorkspaceLabel(style: .small, secondary: true)
   private let matching = WorkspaceLabel(style: .small)
   private let menus = WorkspaceControlRow(frame: .zero)
@@ -255,8 +229,7 @@ private final class DataTableBar: WorkspaceSurface {
     filter.commands = { [weak self] in self?.filterCommands() ?? [] }
     sorting.commands = { [weak self] in self?.sortCommands() ?? [] }
     sorting.show("Sort", symbol: "arrow.up.arrow.down", iconOnly: true)
-    addSubview(summary)
-    addSubview(menus)
+    addSubviews([summary, menus])
   }
 
   func show(
@@ -264,8 +237,7 @@ private final class DataTableBar: WorkspaceSurface {
     context: NativeViewContext
   ) {
     use(context)
-    self.query = query
-    columns = table.columns
+    (self.query, columns) = (query, table.columns)
     summary.value = table.summary
     matching.value = count == table.rows.count ? "" : "\(count.formatted()) matching"
     matching.textColor = .controlAccent
@@ -273,8 +245,7 @@ private final class DataTableBar: WorkspaceSurface {
     filter.show(
       "Filter", symbol: "line.3.horizontal.decrease.circle", iconOnly: compact,
       help: "Show only rows whose cell in a column contains some text")
-    filter.isEnabled = context.isEnabled
-    sorting.isEnabled = context.isEnabled
+    (filter.isEnabled, sorting.isEnabled) = (context.isEnabled, context.isEnabled)
     menus.use(context)
     menus.show(compact ? [sorting, filter] : [filter])
   }
@@ -284,7 +255,7 @@ private final class DataTableBar: WorkspaceSurface {
       let columnID = column.id
       return WorkspaceCommand(
         title: column.name.isEmpty ? "column \(columnID + 1)" : column.name,
-        symbol: column.type.symbol, enabled: !query.filters.contains { $0.column == columnID }
+        symbol: column.type.symbol, isEnabled: !query.filters.contains { $0.column == columnID }
       ) { [weak self] in self?.add?(columnID) }
     }
   }
@@ -292,17 +263,15 @@ private final class DataTableBar: WorkspaceSurface {
   private func sortCommands() -> [WorkspaceCommand] {
     let current = query.sort
     var commands = [
-      WorkspaceCommand(
-        title: "File Order", selected: current == nil, group: "Sort By"
-      ) { [weak self] in
-        self?.sort?(nil)
+      WorkspaceCommand(title: "File Order", isSelected: current == nil, group: "Sort By") {
+        [weak self] in self?.sort?(nil)
       }
     ]
     for column in columns {
       let columnID = column.id
       commands.append(
         WorkspaceCommand(
-          title: column.name, selected: current?.column == columnID, group: "Sort By"
+          title: column.name, isSelected: current?.column == columnID, group: "Sort By"
         ) { [weak self] in
           self?.sort?(.init(column: columnID, ascending: current?.ascending ?? true))
         })
@@ -312,21 +281,15 @@ private final class DataTableBar: WorkspaceSurface {
         commands.append(
           WorkspaceCommand(
             title: ascending ? "Ascending" : "Descending",
-            symbol: ascending ? "arrow.up" : "arrow.down", selected: current.ascending == ascending,
-            group: "Order"
+            symbol: ascending ? "arrow.up" : "arrow.down",
+            isSelected: current.ascending == ascending, group: "Order"
           ) { [weak self] in self?.sort?(.init(column: current.column, ascending: ascending)) })
       }
     }
     return commands
   }
 
-  override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
-    measure(limit.width ?? bounds.width, place: false)
-  }
-
-  override func placeContents() { _ = measure(bounds.width, place: true) }
-
-  private func measure(_ width: CGFloat, place: Bool) -> CGSize {
+  override func measure(_ width: CGFloat, place: Bool) -> CGSize {
     let remaining = max(1, width - 20)
     let menuWidth = min(remaining, menus.preferredWidth)
     let menuHeight = menus.height(for: menuWidth)
@@ -335,16 +298,15 @@ private final class DataTableBar: WorkspaceSurface {
     let second =
       matching.value.isEmpty ? 0 : min(textWidth, ceil(matching.intrinsicContentSize.width))
     let wraps = second > 0 && first + second + 10 > textWidth
-    let firstHeight = summary.height(for: first)
-    let secondHeight = matching.height(for: second)
+    let (firstHeight, secondHeight) = (summary.height(for: first), matching.height(for: second))
     let total = wraps ? firstHeight + secondHeight : max(firstHeight, secondHeight)
     let height = max(total, menuHeight)
     if place {
       let top = 6 + floor((height - total) / 2)
       position(summary, leading: 10, top: top, width: first, height: firstHeight)
       position(
-        matching, leading: wraps ? 10 : 20 + first,
-        top: wraps ? top + firstHeight : top, width: second, height: secondHeight)
+        matching, leading: wraps ? 10 : 20 + first, top: wraps ? top + firstHeight : top,
+        width: second, height: secondHeight)
       position(
         menus, leading: width - 10 - menuWidth, top: 6 + floor((height - menuHeight) / 2),
         width: menuWidth, height: menuHeight)
@@ -365,17 +327,14 @@ private final class DataTableFilterRow: WorkspaceSurface {
     field = WorkspaceInput("Text", id: "workspace.table.filter-\(column)")
     super.init(frame: .zero)
     button.invoke = { [weak self] in self?.remove?() }
-    for child in [label, contains, field, button] as [NativeView] { addSubview(child) }
+    addSubviews([label, contains, field, button])
   }
-
   @available(*, unavailable) required init?(coder: NSCoder) { nil }
 
   func show(_ name: String, text: String, context: NativeViewContext) {
     use(context)
-    label.value = name
-    field.value = text
-    field.isEnabled = context.isEnabled
-    button.isEnabled = context.isEnabled
+    (label.value, field.value) = (name, text)
+    (field.isEnabled, button.isEnabled) = (context.isEnabled, context.isEnabled)
     button.rename("Remove the filter on \(name)")
     field.configureAccessibility(label: "Filter \(name)")
     button.setToolTip("Remove this filter")
@@ -392,8 +351,7 @@ private final class DataTableFilterRow: WorkspaceSurface {
     let buttonWidth = max(24, button.intrinsicContentSize.width)
     let word = min(contains.intrinsicContentSize.width, bounds.width / 4)
     let title = min(label.intrinsicContentSize.width, bounds.width / 4)
-    let remaining = bounds.width - title - word - buttonWidth - 38
-    let input = min(280, max(0, remaining))
+    let input = min(280, max(0, bounds.width - title - word - buttonWidth - 38))
     position(label, leading: 10, top: 0, width: title, height: height)
     position(contains, leading: 16 + title, top: 0, width: word, height: height)
     position(field, leading: 22 + title + word, top: 0, width: input, height: height)
@@ -430,7 +388,9 @@ public struct DataTableFindActions {
 }
 
 enum DataTableFindHighlight {
-  case none, match, current
+  case none
+  case match
+  case current
 
   init(_ find: DataTableFind, row: Int, column: Int) {
     if find.currentMatch == .init(row: row, column: column) {
@@ -449,7 +409,7 @@ enum DataTableFindHighlight {
   }
 }
 
-final class WorkspaceFindBar: WorkspaceSurface {
+final class WorkspaceFindBar: WorkspaceMeasuredSurface {
   let field: WorkspaceInput
   private let status = WorkspaceLabel(style: .caption, secondary: true, lines: 1)
   private let controls = WorkspaceControlRow(frame: .zero)
@@ -470,9 +430,7 @@ final class WorkspaceFindBar: WorkspaceSurface {
       "Next Match", symbol: "chevron.down", id: "\(prefix)-next", iconOnly: true)
     done = WorkspaceButton("Done", id: "\(prefix)-done")
     super.init(frame: .zero)
-    addSubview(field)
-    addSubview(controls)
-    if showsIcon { addSubview(search) }
+    addSubviews(showsIcon ? [field, controls, search] : [field, controls])
     status.identify("\(prefix)-status")
     previous.invoke = { [weak self] in self?.step?(false) }
     following.invoke = { [weak self] in self?.step?(true) }
@@ -481,7 +439,6 @@ final class WorkspaceFindBar: WorkspaceSurface {
     field.submitted = { [weak self] in self?.step?(true) }
     field.shiftSubmitted = { [weak self] in self?.step?(false) }
   }
-
   @available(*, unavailable) required init?(coder: NSCoder) { nil }
 
   func configureShortcuts() {
@@ -493,11 +450,12 @@ final class WorkspaceFindBar: WorkspaceSurface {
   func show(_ summary: String?, hasMatches: Bool, context: NativeViewContext) {
     use(context)
     status.value = summary ?? ""
-    field.isEnabled = context.isEnabled
-    previous.isEnabled = hasMatches && context.isEnabled
-    following.isEnabled = previous.isEnabled
-    done.isEnabled = context.isEnabled
-    search.isEnabled = context.isEnabled
+    (field.isEnabled, done.isEnabled, search.isEnabled) = (
+      context.isEnabled, context.isEnabled, context.isEnabled
+    )
+    (previous.isEnabled, following.isEnabled) = (
+      hasMatches && context.isEnabled, hasMatches && context.isEnabled
+    )
     field.escaped = close
     controls.use(context)
     var items: [NativeView] = [previous, following]
@@ -507,13 +465,7 @@ final class WorkspaceFindBar: WorkspaceSurface {
     invalidateMeasurement()
   }
 
-  override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
-    measure(limit.width ?? bounds.width, place: false)
-  }
-
-  override func placeContents() { _ = measure(bounds.width, place: true) }
-
-  private func measure(_ width: CGFloat, place: Bool) -> CGSize {
+  override func measure(_ width: CGFloat, place: Bool) -> CGSize {
     let inner = max(0, width - 20)
     let wraps = inner < controls.preferredWidth + 100
     let trailing = min(inner, controls.preferredWidth)
@@ -528,27 +480,19 @@ final class WorkspaceFindBar: WorkspaceSurface {
       position(field, leading: 10 + icon, top: top, width: available - icon, height: height)
       position(
         controls, leading: width - 10 - trailing,
-        top: wraps ? height + 4 : floor((full - rowHeight) / 2),
-        width: trailing, height: rowHeight)
+        top: wraps ? height + 4 : floor((full - rowHeight) / 2), width: trailing, height: rowHeight)
     }
     return CGSize(width: width, height: full + 6)
   }
 }
 
-struct SpreadsheetView: WorkspaceScreen {
+struct SpreadsheetView: SurfaceScreen {
   let preview: SpreadsheetPreview
   let download: (() -> Void)?
-
-  func makeView() -> NativeView { makeBoundView(SpreadsheetPane(frame: .zero)) }
-
-  func update(_ view: NativeView, context: NativeViewContext?) {
-    updateBoundView(view, as: SpreadsheetPane.self, context: context) {
-      $0.show(preview, download: download)
-    }
-  }
+  func render(in surface: SpreadsheetPane) { surface.show(preview, download: download) }
 }
 
-private final class SpreadsheetPane: WorkspaceSurface {
+final class SpreadsheetPane: WorkspaceSurface {
   private let segments = WorkspaceSegments(label: "Sheet", id: "workspace.spreadsheet.sheets")
   private let picker = WorkspaceMenuButton()
   private let status = WorkspaceStatus(frame: .zero)
@@ -565,7 +509,7 @@ private final class SpreadsheetPane: WorkspaceSurface {
     picker.commands = { [weak self] in
       guard let self else { return [] }
       return sheets.enumerated().map { index, sheet in
-        WorkspaceCommand(title: sheet.name, selected: index == selection) { [weak self] in
+        WorkspaceCommand(title: sheet.name, isSelected: index == selection) { [weak self] in
           self?.select(index)
         }
       }
@@ -590,22 +534,17 @@ private final class SpreadsheetPane: WorkspaceSurface {
 
   private func select(_ index: Int) {
     guard sheets.indices.contains(index) else { return }
-    if index != selection {
-      grid?.removeFromSuperview()
-      grid = nil
-    }
+    if index != selection { installChild(&grid, nil) }
     selection = index
     let sheet = sheets[index]
     if sheets.count > 1 {
       if sheets.count <= 6 { segments.show(sheets.map(\.name), selected: selection) }
       picker.show(sheet.name, symbol: "tablecells", help: "Sheet")
-      picker.isEnabled = context.isEnabled
-      segments.isEnabled = context.isEnabled
+      (picker.isEnabled, segments.isEnabled) = (context.isEnabled, context.isEnabled)
     }
     if let table = sheet.table {
       let pane = grid ?? DataTablePane(frame: .zero)
-      grid = pane
-      display(pane, when: true)
+      installChild(&grid, pane)
       status.removeFromSuperview()
       DataTableView(table: table).update(pane, context: context)
     } else if let message = sheet.message {
@@ -619,8 +558,7 @@ private final class SpreadsheetPane: WorkspaceSurface {
   private func unavailable(
     _ title: String, _ detail: String, symbol: String = "tablecells.badge.ellipsis"
   ) {
-    grid?.removeFromSuperview()
-    grid = nil
+    installChild(&grid, nil)
     display(status, when: true)
     status.use(context)
     status.show(
@@ -642,7 +580,6 @@ private final class SpreadsheetPane: WorkspaceSurface {
       position(selector, leading: 10, top: 6, width: min(available, size.width), height: height)
       top = height + 12
     }
-    let content: NativeView = grid ?? status
-    content.place(x: 0, y: top, width: bounds.width, height: bounds.height - top)
+    (grid ?? status).place(x: 0, y: top, width: bounds.width, height: bounds.height - top)
   }
 }

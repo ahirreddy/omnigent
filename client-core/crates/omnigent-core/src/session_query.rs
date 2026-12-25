@@ -1,28 +1,22 @@
 //! Session list search, filters and ordering.
-//!
-//! Port of `NativeLab`'s `SessionQuery.swift`. Pinned sessions come first, in pin order (the web's
-//! `orderByPinnedTimestamp`), then the most recently updated; equal timestamps order by id so the list never reshuffles. A session that needs a
-//! response stays in the attention filter even when archived.
 
 use std::cmp::Ordering;
 
 use crate::client::pin_order;
 use crate::client::sessions::SessionSummary;
+use crate::macros::pub_enums;
 use crate::session_attention::{AttentionState, SessionAttention};
 
-/// Which sessions a list shows.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-pub enum SessionFilter {
-    /// Every session that is not archived.
-    #[default]
-    All,
-    /// Working ([`AttentionState::Working`]), not archived.
-    Running,
-    /// Needs you ([`AttentionState::NeedsYou`]), archived or not.
-    NeedsResponse,
-    /// Archived.
-    Archived,
+pub_enums! {
+    /// Which sessions a list shows.
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+    #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+    pub enum SessionFilter {
+        #[default] All => "Every session that is not archived.",
+        Running => "Working ([`AttentionState::Working`]), not archived.",
+        NeedsResponse => "Needs you ([`AttentionState::NeedsYou`]), archived or not.",
+        Archived => "Archived.",
+    }
 }
 
 impl SessionFilter {
@@ -69,8 +63,6 @@ impl SessionFilter {
     }
 }
 
-/// Folds case and diacritics the way Foundation's `localizedStandardContains` does for the
-/// Latin text session titles use: lower case, and accented Latin letters reduced to their base.
 pub(crate) fn fold(text: &str) -> String {
     text.chars()
         .flat_map(char::to_lowercase)
@@ -105,9 +97,7 @@ pub(crate) fn order(left: &SessionSummary, right: &SessionSummary) -> Ordering {
         .then_with(|| left.id.cmp(&right.id))
 }
 
-/// The sessions matching `text` (title, preview, workspace or agent; case- and
-/// diacritic-insensitive; trimmed) and `filter`, pinned first in pin order, then most recent, then
-/// by id.
+/// The sessions matching `text` (title, preview, workspace or agent; case- and diacritic-insensitive; trimmed) and `filter`, pinned first in pin order, then most recent, then by id.
 #[must_use]
 pub fn matching(
     sessions: &[SessionSummary],
@@ -124,8 +114,6 @@ pub fn matching(
     result
 }
 
-/// Whether `session` passes `filter` and its title, preview, workspace or agent contains `query`,
-/// which is already trimmed and folded.
 pub(crate) fn matches(session: &SessionSummary, query: &str, filter: SessionFilter) -> bool {
     filter.includes(session)
         && (query.is_empty()

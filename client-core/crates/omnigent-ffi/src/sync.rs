@@ -11,7 +11,7 @@ use serde_json::Value;
 use crate::decisions::DecisionCard;
 use crate::engine::lock;
 use crate::errors::{CoreError, core_error};
-use crate::macros::{debug_name, ffi_records, map_struct, map_vec};
+use crate::macros::{debug_name, export_impl, ffi_records, map_struct, map_vec};
 use crate::remote_browser::BrowserActionRequest;
 use crate::transcript::{EventSection, Row, SessionHeader, TranscriptChange};
 
@@ -35,13 +35,10 @@ impl fmt::Debug for HydrationRequest {
     }
 }
 
-#[uniffi::export]
-impl HydrationRequest {
+export_impl!(HydrationRequest {
     /// The session to read.
-    pub fn session_id(&self) -> String {
-        self.inner.session_id.clone()
-    }
-}
+    fn session_id() -> String => |this| this.inner.session_id.clone();
+});
 
 /// A configuration read token in flight.
 #[derive(uniffi::Object)]
@@ -173,322 +170,99 @@ impl ConversationSync {
         })
     }
 
-    pub(crate) fn open_stream_raw(&self) -> core::HydrationRequest {
-        lock(&self.inner).open_stream()
+    pub(crate) fn with<R>(&self, f: impl FnOnce(&mut core::ConversationSync) -> R) -> R {
+        f(&mut lock(&self.inner))
     }
 
-    pub(crate) fn request_hydration_raw(&self) -> Option<core::HydrationRequest> {
-        lock(&self.inner).request_hydration()
+    pub(crate) fn applied(&self, update: core::SyncUpdate) -> Applied {
+        Applied::new(update, &self.session_id)
     }
 
-    pub(crate) fn hydration_failed_raw(&self, request: &core::HydrationRequest) -> bool {
-        lock(&self.inner).hydration_failed(request)
-    }
-
-    pub(crate) fn handle_event_raw(&self, value: Value) -> Result<Applied, core::SyncError> {
-        Ok(Applied::new(
-            lock(&self.inner).handle_event(value)?,
-            &self.session_id,
-        ))
-    }
-
-    pub(crate) fn close_stream_raw(&self) {
-        lock(&self.inner).close_stream();
-    }
-
-    pub(crate) fn expect_turn_raw(&self, expectation: u64) -> Applied {
-        Applied::new(lock(&self.inner).expect_turn(expectation), &self.session_id)
-    }
-
-    pub(crate) fn end_turn_expectation_raw(&self, expectation: u64) -> Applied {
-        Applied::new(
-            lock(&self.inner).end_turn_expectation(expectation),
-            &self.session_id,
-        )
-    }
-
-    pub(crate) fn stop_raw(&self) {
-        lock(&self.inner).stop();
-    }
-
-    pub(crate) fn handle_removed_raw(&self, ids: &[String]) -> bool {
-        lock(&self.inner).handle_removed(ids)
-    }
-
-    pub(crate) fn finish_hydration_raw(
+    pub(crate) fn apply(
         &self,
-        request: &core::HydrationRequest,
-        session: &SessionSnapshot,
-        items: &[ConversationItem],
-        older_cursor: Option<&str>,
-    ) -> Result<Applied, CoreError> {
-        let update = lock(&self.inner)
-            .finish_hydration_page(request, session, items, older_cursor)
-            .map_err(core_error)?;
-        Ok(Applied::new(update, &self.session_id))
-    }
-
-    pub(crate) fn history_paging_raw(&self) -> core::HistoryPaging {
-        lock(&self.inner).history_paging()
-    }
-
-    pub(crate) fn has_published_raw(&self) -> bool {
-        lock(&self.inner).published().is_some()
-    }
-
-    pub(crate) fn saved_conversation_raw(
-        &self,
-        now: u64,
-        session: SessionSnapshot,
-        streamed: &[ConversationItem],
-    ) -> omnigent_core::message_cache::SavedConversation {
-        lock(&self.inner).saved_conversation(now, session, streamed)
-    }
-
-    pub(crate) fn restore_saved_raw(
-        &self,
-        saved: &omnigent_core::message_cache::SavedConversation,
-    ) -> Result<Applied, CoreError> {
-        let update = lock(&self.inner).restore_saved(saved).map_err(core_error)?;
-        Ok(Applied::new(update, &self.session_id))
-    }
-
-    pub(crate) fn transcript_row_count_raw(&self) -> usize {
-        lock(&self.inner)
-            .published()
-            .map_or(0, |snapshot| snapshot.transcript_rows().count())
-    }
-
-    pub(crate) fn next_older_history_raw(&self) -> Option<core::OlderHistoryRequest> {
-        lock(&self.inner).next_older_history()
-    }
-
-    pub(crate) fn begin_older_history_raw(&self) -> Option<core::OlderHistoryRequest> {
-        lock(&self.inner).begin_older_history()
-    }
-
-    pub(crate) fn older_history_failed_raw(&self, request: &core::OlderHistoryRequest) -> bool {
-        lock(&self.inner).older_history_failed(request)
-    }
-
-    pub(crate) fn finish_older_history_raw(
-        &self,
-        request: &core::OlderHistoryRequest,
-        items: &[ConversationItem],
-        next_cursor: Option<&str>,
-    ) -> Result<Applied, CoreError> {
-        let update = lock(&self.inner)
-            .finish_older_history(request, items, next_cursor)
-            .map_err(core_error)?;
-        Ok(Applied::new(update, &self.session_id))
-    }
-
-    pub(crate) fn handle_list_rows_raw(
-        &self,
-        rows: &[SessionListItem],
-    ) -> Result<Applied, CoreError> {
-        let update = lock(&self.inner)
-            .handle_list_rows(rows)
-            .map_err(|error| core_error(core::SyncError::from(error)))?;
-        Ok(Applied::new(update, &self.session_id))
-    }
-
-    pub(crate) fn terminal_pending_raw(&self) -> bool {
-        lock(&self.inner)
-            .published()
-            .and_then(|snapshot| snapshot.event_state.terminal_pending)
-            .unwrap_or(false)
-    }
-
-    pub(crate) fn set_changed_files_raw(
-        &self,
-        environment: &str,
-        files: reducer::ChangedFiles,
+        f: impl FnOnce(&mut core::ConversationSync) -> core::SyncUpdate,
     ) -> Applied {
-        Applied::new(
-            lock(&self.inner).set_changed_files(environment, files),
-            &self.session_id,
-        )
+        self.applied(self.with(f))
+    }
+
+    pub(crate) fn try_apply<E: Into<core::SyncError>>(
+        &self,
+        f: impl FnOnce(&mut core::ConversationSync) -> Result<core::SyncUpdate, E>,
+    ) -> Result<Applied, CoreError> {
+        let update = self.with(f).map_err(|e| core_error(e.into()))?;
+        Ok(self.applied(update))
     }
 }
 
-#[uniffi::export]
-impl ConversationSync {
+export_impl!(ConversationSync {
     /// Starts watching `session_id`.
-    #[uniffi::constructor]
-    pub fn new(session_id: String) -> Arc<Self> {
-        Self::create(&session_id)
-    }
-
+    new fn new(session_id: String) -> Arc<Self> => Self::create(&session_id);
     /// Returns the watched session id.
-    pub fn session_id(&self) -> String {
-        self.session_id.clone()
-    }
-
+    fn session_id() -> String => |this| this.session_id.clone();
     /// Opens a fresh reducer and returns a hydration request token.
-    pub fn open_stream(&self) -> Arc<HydrationRequest> {
-        Arc::new(HydrationRequest {
-            inner: self.open_stream_raw(),
-        })
-    }
-
+    fn open_stream() -> Arc<HydrationRequest> => |this|
+        Arc::new(HydrationRequest { inner: this.with(core::ConversationSync::open_stream) });
     /// Ends the stream and abandons any in-flight hydration.
-    pub fn close_stream(&self) {
-        lock(&self.inner).close_stream();
-    }
-
+    fn close_stream() -> () => |this| this.with(core::ConversationSync::close_stream);
     /// Stops watching this conversation.
-    pub fn stop(&self) {
-        lock(&self.inner).stop();
-    }
-
+    fn stop() -> () => |this| this.with(core::ConversationSync::stop);
     /// Requests a history read if none is currently in flight.
-    pub fn request_hydration(&self) -> Option<Arc<HydrationRequest>> {
-        self.request_hydration_raw()
-            .map(|inner| Arc::new(HydrationRequest { inner }))
-    }
-
+    fn request_hydration() -> Option<Arc<HydrationRequest>> => |this|
+        this.with(core::ConversationSync::request_hydration).map(|inner| Arc::new(HydrationRequest { inner }));
     /// Marks `request` failed and returns whether it was current.
-    pub fn hydration_failed(&self, request: Arc<HydrationRequest>) -> bool {
-        self.hydration_failed_raw(&request.inner)
-    }
-
+    fn hydration_failed(request: Arc<HydrationRequest>) -> bool => |this|
+        this.with(|s| s.hydration_failed(&request.inner));
     /// Applies one SSE event payload JSON string.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`CoreError::Decode`] or [`CoreError::Sync`].
-    pub fn handle_event(&self, json: String) -> Result<SyncUpdate, CoreError> {
-        let value: Value =
-            serde_json::from_str(&json).map_err(|error| decode_error("event", &error))?;
-        let update = lock(&self.inner).handle_event(value).map_err(core_error)?;
-        Ok(SyncUpdate::new(update, &self.session_id))
-    }
-
+    fn handle_event(json: String) -> Result<SyncUpdate, CoreError> => |this| {
+        let value: Value = serde_json::from_str(&json).map_err(|e| decode_error("event", &e))?;
+        let update = this.with(|s| s.handle_event(value)).map_err(core_error)?;
+        Ok(SyncUpdate::new(update, &this.session_id))
+    };
     /// Completes `request` with the session snapshot and oldest-first items JSON.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`CoreError::Decode`] or [`CoreError::Sync`].
-    pub fn finish_hydration(
-        &self,
-        request: Arc<HydrationRequest>,
-        session_json: String,
-        items_json: String,
-    ) -> Result<SyncUpdate, CoreError> {
-        let session = SessionSnapshot::from_json(session_json.as_bytes())
-            .map_err(|error| decode_error("session", &error))?;
+    fn finish_hydration(request: Arc<HydrationRequest>, session_json: String, items_json: String) -> Result<SyncUpdate, CoreError> => |this| {
+        let session = SessionSnapshot::from_json(session_json.as_bytes()).map_err(|e| decode_error("session", &e))?;
         let items: Vec<ConversationItem> = decode_array(&items_json, "items", "item")?;
-        let update = lock(&self.inner)
-            .finish_hydration(&request.inner, &session, &items)
-            .map_err(core_error)?;
-        Ok(SyncUpdate::new(update, &self.session_id))
-    }
-
+        let update = this.with(|s| s.finish_hydration(&request.inner, &session, &items)).map_err(core_error)?;
+        Ok(SyncUpdate::new(update, &this.session_id))
+    };
     /// Starts a configuration read for `session_id`.
-    pub fn begin_configuration_read(&self, session_id: String) -> Arc<ConfigurationRead> {
-        Arc::new(ConfigurationRead {
-            inner: lock(&self.inner).begin_configuration_read(&session_id),
-        })
-    }
-
+    fn begin_configuration_read(session_id: String) -> Arc<ConfigurationRead> => |this|
+        Arc::new(ConfigurationRead { inner: this.with(|s| s.begin_configuration_read(&session_id)) });
     /// Finishes `read` with a session snapshot JSON string.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`CoreError::ConfigurationRead`] or [`CoreError::Decode`].
-    pub fn finish_configuration_read(
-        &self,
-        read: Arc<ConfigurationRead>,
-        session_json: String,
-    ) -> Result<SyncUpdate, CoreError> {
-        let session = SessionSnapshot::from_json(session_json.as_bytes())
-            .map_err(|error| decode_error("session", &error))?;
-        let (_, update) = lock(&self.inner)
-            .finish_configuration_read(&read.inner, &session)
-            .map_err(core_error)?;
-        Ok(SyncUpdate::new(update, &self.session_id))
-    }
-
+    fn finish_configuration_read(read: Arc<ConfigurationRead>, session_json: String) -> Result<SyncUpdate, CoreError> => |this| {
+        let session = SessionSnapshot::from_json(session_json.as_bytes()).map_err(|e| decode_error("session", &e))?;
+        let (_, update) = this.with(|s| s.finish_configuration_read(&read.inner, &session)).map_err(core_error)?;
+        Ok(SyncUpdate::new(update, &this.session_id))
+    };
     /// Starts a session-list read.
-    pub fn begin_list_read(&self) -> Arc<ListRead> {
-        Arc::new(ListRead {
-            inner: lock(&self.inner).begin_list_read(),
-        })
-    }
-
+    fn begin_list_read() -> Arc<ListRead> => |this|
+        Arc::new(ListRead { inner: this.with(|s| s.begin_list_read()) });
     /// Applies list rows from a finished list read.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`CoreError::Decode`] or [`CoreError::Sync`].
-    pub fn finish_list_read(
-        &self,
-        read: Arc<ListRead>,
-        rows_json: String,
-    ) -> Result<SyncUpdate, CoreError> {
+    fn finish_list_read(read: Arc<ListRead>, rows_json: String) -> Result<SyncUpdate, CoreError> => |this| {
         let rows: Vec<SessionListItem> = decode_array(&rows_json, "session rows", "session row")?;
-        let update = lock(&self.inner)
-            .finish_list_read(&read.inner, &rows)
-            .map_err(|error| core_error(core::SyncError::from(error)))?;
-        Ok(SyncUpdate::new(update, &self.session_id))
-    }
-
+        let update = this.with(|s| s.finish_list_read(&read.inner, &rows)).map_err(|e| core_error(core::SyncError::from(e)))?;
+        Ok(SyncUpdate::new(update, &this.session_id))
+    };
     /// Applies a `snapshot` or `changed` frame's rows JSON array.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`CoreError::Decode`] or [`CoreError::Sync`].
-    pub fn handle_list_rows(&self, rows_json: String) -> Result<SyncUpdate, CoreError> {
+    fn handle_list_rows(rows_json: String) -> Result<SyncUpdate, CoreError> => |this| {
         let rows: Vec<SessionListItem> = decode_array(&rows_json, "session rows", "session row")?;
-        let update = lock(&self.inner)
-            .handle_list_rows(&rows)
-            .map_err(|error| core_error(core::SyncError::from(error)))?;
-        Ok(SyncUpdate::new(update, &self.session_id))
-    }
-
+        let update = this.with(|s| s.handle_list_rows(&rows)).map_err(|e| core_error(core::SyncError::from(e)))?;
+        Ok(SyncUpdate::new(update, &this.session_id))
+    };
     /// Handles a `removed` frame and returns whether the watched session was removed.
-    pub fn handle_removed(&self, ids: Vec<String>) -> bool {
-        lock(&self.inner).handle_removed(&ids)
-    }
-
+    fn handle_removed(ids: Vec<String>) -> bool => |this| this.with(|s| s.handle_removed(&ids));
     /// Returns whether a history read is in flight.
-    pub fn is_hydrating(&self) -> bool {
-        lock(&self.inner).is_hydrating()
-    }
-
+    fn is_hydrating() -> bool => |this| this.with(|s| s.is_hydrating());
     /// Returns the published transcript rows.
-    pub fn rows(&self) -> Vec<Row> {
-        lock(&self.inner)
-            .published()
-            .map(|snapshot| map_vec(snapshot.rows.clone()))
-            .unwrap_or_default()
-    }
-
+    fn rows() -> Vec<Row> => |this|
+        this.with(|s| s.published().map(|p| map_vec(p.rows.clone()))).unwrap_or_default();
     /// Returns the published session header.
-    pub fn header(&self) -> Option<SessionHeader> {
-        lock(&self.inner).shown_header().map(Into::into)
-    }
-
+    fn header() -> Option<SessionHeader> => |this| this.with(|s| s.shown_header()).map(Into::into);
     /// Returns the published decision cards.
-    pub fn decisions(&self) -> Vec<DecisionCard> {
-        lock(&self.inner)
-            .published()
-            .map(|snapshot| {
-                snapshot
-                    .decisions
-                    .iter()
-                    .map(|decision| DecisionCard::from_reducer(decision, &self.session_id))
-                    .collect()
-            })
-            .unwrap_or_default()
-    }
-
+    fn decisions() -> Vec<DecisionCard> => |this| this
+        .with(|s| s.published().map(|p| p.decisions.iter().map(|d| DecisionCard::from_reducer(d, &this.session_id)).collect()))
+        .unwrap_or_default();
     /// Returns the published event sections.
-    pub fn sections(&self) -> Vec<EventSection> {
-        lock(&self.inner)
-            .reducer()
-            .map(|live| live.sections().to_vec())
-            .unwrap_or_default()
-    }
-}
+    fn sections() -> Vec<EventSection> => |this|
+        this.with(|s| s.reducer().map(|live| live.sections().to_vec())).unwrap_or_default();
+});

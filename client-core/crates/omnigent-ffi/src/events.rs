@@ -7,7 +7,7 @@ pub use omnigent_core::notifications::route::NotificationKind;
 
 use crate::decisions::DecisionCard;
 use crate::errors::CoreError;
-use crate::macros::ffi_records;
+use crate::macros::{ffi_enums, ffi_records, struct_from};
 use crate::project_driver::ProjectFolderPaging;
 use crate::sessions::{ProjectSortMode, ProjectSummary, SessionListChange};
 use crate::terminal::{HarnessTerminal, TerminalRow};
@@ -18,48 +18,6 @@ use crate::transcript::{EventSection, JournalEntry, Row, SessionHeader, Transcri
 pub trait CoreListener: Send + Sync {
     /// Handles one event.
     fn on_event(&self, event: CoreEvent);
-}
-
-/// The state of one realtime connection.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
-#[allow(missing_docs, reason = "variants mirror realtime connection states")]
-pub enum LinkState {
-    Idle,
-    Connecting,
-    Live,
-    Reconnecting {
-        reason: CoreError,
-        failures: u32,
-        delay_ms: u64,
-    },
-    Closed,
-    Stopped,
-    Failed {
-        error: CoreError,
-    },
-}
-
-/// How the app may sign in to a server.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
-#[allow(
-    missing_docs,
-    reason = "variants describe sign-in options and their parameters"
-)]
-pub enum SignInMethod {
-    Password,
-    Browser {
-        redirect_uri: String,
-    },
-    LoopbackBrowser {
-        path: String,
-    },
-    BrowserTicket,
-    DatabricksWorkspace {
-        workspace_host: String,
-        loopback: bool,
-        callback_host: String,
-        callback_path: String,
-    },
 }
 
 ffi_records! {
@@ -91,183 +49,78 @@ ffi_records! {
     }
 }
 
-/// Where the connection to a server stands.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
-#[allow(
-    missing_docs,
-    reason = "variants represent connection lifecycle phases"
-)]
-pub enum ConnectionPhase {
-    Disconnected,
-    Discovering {
-        server_url: String,
-    },
-    SignInRequired {
-        base_url: String,
-        server_name: Option<String>,
-        mode: AuthenticationMode,
-        methods: Vec<SignInMethod>,
-        reason: Option<CoreError>,
-    },
-    SigningIn {
-        base_url: String,
-    },
-    AwaitingBrowserLogin {
-        base_url: String,
-        login: BrowserLoginInfo,
-    },
-    Connecting {
-        base_url: String,
-    },
-    Connected {
-        server: ConnectedServer,
-    },
-    Failed {
-        server_url: String,
-        error: CoreError,
-    },
-}
-
-/// Where an error came from.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
-#[allow(missing_docs, reason = "variants name the failing subsystem")]
-pub enum ErrorScope {
-    Connection,
-    SessionList,
-    Session { session_id: String },
-    Notifications,
-}
-
-/// A change the app should apply, delivered in order.
-#[derive(Debug, Clone, PartialEq, uniffi::Enum)]
-#[allow(
-    missing_docs,
-    reason = "event variants and payloads mirror the core event stream"
-)]
-pub enum CoreEvent {
-    ConnectionChanged {
-        phase: ConnectionPhase,
-    },
-    UpdatesLinkChanged {
-        state: LinkState,
-    },
-    SessionListChanged {
-        change: SessionListChange,
-    },
-    SessionListLoaded,
-    SessionListPagingChanged {
-        has_more: bool,
-        is_loading: bool,
-    },
-    SessionLinkChanged {
-        session_id: String,
-        state: LinkState,
-    },
-    SessionHydrated {
-        session_id: String,
-    },
-    HistoryPagingChanged {
-        session_id: String,
-        has_older: bool,
-        is_loading: bool,
-    },
-    TranscriptReset {
-        session_id: String,
-        revision: u64,
-        rows: Vec<Row>,
-        header: Option<SessionHeader>,
-        sections: Vec<EventSection>,
-        decisions: Vec<DecisionCard>,
-    },
-    TranscriptChanged {
-        session_id: String,
-        revision: u64,
-        change: TranscriptChange,
-    },
-    DecisionsChanged {
-        session_id: String,
-        decisions: Vec<DecisionCard>,
-    },
-    SessionFailure {
-        session_id: String,
-        message: String,
-    },
-    SessionClosed {
-        session_id: String,
-    },
-    SessionSuperseded {
-        session_id: String,
-        target_session_id: String,
-    },
-    Notification {
-        notification: AttentionNotification,
-    },
-    BadgeChanged {
-        session_ids: Vec<String>,
-    },
-    UnreadChanged {
-        session_ids: Vec<String>,
-    },
-    MutedUnseenChanged {
-        session_ids: Vec<String>,
-    },
-    ChangedFiles {
-        session_id: String,
-        environment_id: String,
-        update: ChangedFilesUpdate,
-    },
-    SessionJournalAppended {
-        session_id: String,
-        entry: Option<JournalEntry>,
-    },
-    CredentialRotated {
-        expires_at_ms: Option<u64>,
-    },
-    TerminalsChanged {
-        session_id: String,
-        terminals: Vec<TerminalRow>,
-        harness: HarnessTerminal,
-    },
-    BrowserActionRequested {
-        session_id: String,
-        action_id: String,
-        action: String,
-        args_json: String,
-    },
-    HostsChanged,
-    ProjectsChanged,
-    ProjectsLoaded {
-        projects: Vec<ProjectSummary>,
-        sort_mode: ProjectSortMode,
-    },
-    ProjectsFailed {
-        error: CoreError,
-    },
-    ProjectFoldersChanged {
-        folders: Vec<ProjectFolderPaging>,
-    },
-    ProjectFolderFailed {
-        folder_id: String,
-        error: CoreError,
-    },
-    OfflineChanged {
-        server_url: Option<String>,
-    },
-    SavedListShown {
-        server_url: Option<String>,
-        viewer_id: Option<String>,
-    },
-    SessionOfflineChanged {
-        session_id: String,
-        offline: bool,
-    },
-    UnknownUpdate {
-        frame_type: String,
-    },
-    Error {
-        scope: ErrorScope,
-        error: CoreError,
-    },
+ffi_enums! {
+    /// The state of one realtime connection.
+    pub enum LinkState {
+        Idle, Connecting, Live,
+        Reconnecting { reason: CoreError, failures: u32, delay_ms: u64 },
+        Closed, Stopped, Failed { error: CoreError },
+    }
+    /// How the app may sign in to a server.
+    pub enum SignInMethod {
+        Password, Browser { redirect_uri: String }, LoopbackBrowser { path: String }, BrowserTicket,
+        DatabricksWorkspace {
+            workspace_host: String, loopback: bool, callback_host: String, callback_path: String,
+        },
+    }
+    /// Where the connection to a server stands.
+    pub enum ConnectionPhase {
+        Disconnected, Discovering { server_url: String },
+        SignInRequired {
+            base_url: String, server_name: Option<String>, mode: AuthenticationMode,
+            methods: Vec<SignInMethod>, reason: Option<CoreError>,
+        },
+        SigningIn { base_url: String },
+        AwaitingBrowserLogin { base_url: String, login: BrowserLoginInfo },
+        Connecting { base_url: String }, Connected { server: ConnectedServer },
+        Failed { server_url: String, error: CoreError },
+    }
+    /// Where an error came from.
+    pub enum ErrorScope { Connection, SessionList, Session { session_id: String }, Notifications }
+    /// A change the app should apply, delivered in order.
+    [Clone, PartialEq]
+    pub enum CoreEvent {
+        ConnectionChanged { phase: ConnectionPhase },
+        UpdatesLinkChanged { state: LinkState },
+        SessionListChanged { change: SessionListChange },
+        SessionListLoaded,
+        SessionListPagingChanged { has_more: bool, is_loading: bool },
+        SessionLinkChanged { session_id: String, state: LinkState },
+        SessionHydrated { session_id: String },
+        HistoryPagingChanged { session_id: String, has_older: bool, is_loading: bool },
+        TranscriptReset {
+            session_id: String, revision: u64, rows: Vec<Row>, header: Option<SessionHeader>,
+            sections: Vec<EventSection>, decisions: Vec<DecisionCard>,
+        },
+        TranscriptChanged { session_id: String, revision: u64, change: TranscriptChange },
+        DecisionsChanged { session_id: String, decisions: Vec<DecisionCard> },
+        SessionFailure { session_id: String, message: String },
+        SessionClosed { session_id: String },
+        SessionSuperseded { session_id: String, target_session_id: String },
+        Notification { notification: AttentionNotification },
+        BadgeChanged { session_ids: Vec<String> },
+        UnreadChanged { session_ids: Vec<String> },
+        MutedUnseenChanged { session_ids: Vec<String> },
+        ChangedFiles { session_id: String, environment_id: String, update: ChangedFilesUpdate },
+        SessionJournalAppended { session_id: String, entry: Option<JournalEntry> },
+        CredentialRotated { expires_at_ms: Option<u64> },
+        TerminalsChanged {
+            session_id: String, terminals: Vec<TerminalRow>, harness: HarnessTerminal,
+        },
+        BrowserActionRequested {
+            session_id: String, action_id: String, action: String, args_json: String,
+        },
+        HostsChanged, ProjectsChanged,
+        ProjectsLoaded { projects: Vec<ProjectSummary>, sort_mode: ProjectSortMode },
+        ProjectsFailed { error: CoreError },
+        ProjectFoldersChanged { folders: Vec<ProjectFolderPaging> },
+        ProjectFolderFailed { folder_id: String, error: CoreError },
+        OfflineChanged { server_url: Option<String> },
+        SavedListShown { server_url: Option<String>, viewer_id: Option<String> },
+        SessionOfflineChanged { session_id: String, offline: bool },
+        UnknownUpdate { frame_type: String },
+        Error { scope: ErrorScope, error: CoreError },
+    }
 }
 
 impl From<core::realtime::ConnectionState> for LinkState {
@@ -295,13 +148,7 @@ impl From<core::realtime::ConnectionState> for LinkState {
     }
 }
 
-impl From<core::notifications::attention::AttentionNotification> for AttentionNotification {
-    fn from(notification: core::notifications::attention::AttentionNotification) -> Self {
-        Self {
-            body: notification.default_body().to_owned(),
-            session_id: notification.session_id,
-            kind: notification.kind,
-            title: notification.title,
-        }
-    }
-}
+struct_from!(core::notifications::attention::AttentionNotification => AttentionNotification {
+    same: [session_id, kind, title],
+    pre(n): { body: n.default_body().to_owned() },
+});

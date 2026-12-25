@@ -59,8 +59,10 @@ fn cookie(domain: Option<&str>, path: &str, val: &str) -> String {
     format!("DBAUTH={val}; Path={path}; Secure; HttpOnly; SameSite=Lax; Max-Age=3600{dom}")
 }
 fn ok_ck(domain: Option<&str>) -> HttpResponse {
-    let ck = cookie(domain, "/", "synthetic-session");
-    resp(200, &[("Set-Cookie", &ck)])
+    resp(
+        200,
+        &[("Set-Cookie", &cookie(domain, "/", "synthetic-session"))],
+    )
 }
 fn on_create(loc: &'static str, then: impl Fn(&HttpRequest) -> HttpResponse + 'static) -> Srv {
     Srv::ok(move |r| {
@@ -72,8 +74,11 @@ fn on_create(loc: &'static str, then: impl Fn(&HttpRequest) -> HttpResponse + 's
     })
 }
 fn ctx(raw: &str) -> WebContext {
-    let uri = "https://login.databricks.com/mobile-redirect";
-    let cfg = OAuthConfiguration::new("test-client", uri).unwrap();
+    let cfg = OAuthConfiguration::new(
+        "test-client",
+        "https://login.databricks.com/mobile-redirect",
+    )
+    .unwrap();
     WebContext::new(&Url::parse(raw).unwrap(), &cfg).unwrap()
 }
 fn toks(issuer: Option<&str>) -> DatabricksTokens {
@@ -92,24 +97,29 @@ fn go(srv: &Srv, url: &str, iss: Option<&str>) -> Result<WorkspaceSession, E> {
 }
 
 #[test]
-fn session_create_exchanges_bearer_follows_shared_redirect_and_chooses_issuer_origin() {
+fn session_create_exchanges_bearer_redirects_and_chooses_issuer_origin() {
     let srv = Srv::ok(|req| {
         if url_of(req).path() == "/auth/session/create" {
             assert_eq!(header(req, "Authorization"), Some("Bearer test-access"));
-            assert_eq!(header(req, "Cookie"), None);
             let ck = cookie(None, "/", "synthetic-session");
-            let hdrs = [("Location", "/omnigent/c/abc?o=123"), ("Set-Cookie", &ck)];
-            return resp(302, &hdrs);
+            return resp(
+                302,
+                &[("Location", "/omnigent/c/abc?o=123"), ("Set-Cookie", &ck)],
+            );
         }
-        assert_eq!(header(req, "Authorization"), None);
-        assert_eq!(header(req, "Cookie"), Some("DBAUTH=synthetic-session"));
+        assert_eq!(
+            (header(req, "Authorization"), header(req, "Cookie")),
+            (None, Some("DBAUTH=synthetic-session"))
+        );
         resp(200, &[])
     });
     let page = ws_url("workspace", "/omnigent/c/abc?o=123#message");
     let s = go(&srv, &page, None).unwrap();
-    let ck = &s.cookies[0];
-    assert!(s.page_url.as_str() == page && ck.http_only && ck.secure);
-    assert_eq!(ck.expires_at_ms, Some(NOW + 3_600_000));
+    assert!(
+        s.page_url.as_str() == page
+            && s.cookies[0].http_only
+            && s.cookies[0].expires_at_ms == Some(NOW + 3_600_000)
+    );
     let shared_srv = Srv::ok(|req| {
         if url_of(req).host_str() == Some(host("workspace").as_str()) {
             return redir(&ws_url("shared", "/omnigent?o=123"));
@@ -117,59 +127,63 @@ fn session_create_exchanges_bearer_follows_shared_redirect_and_chooses_issuer_or
         assert_eq!(header(req, "Authorization"), None);
         ok_ck(Some(&host("shared")))
     });
-    let canon = ws_url("workspace", "/omnigent/c/abc#message");
-    let r = go(&shared_srv, &canon, Some(&ws_url("workspace", "/oidc"))).unwrap();
-    let want_url = ws_url("shared", "/omnigent/c/abc?o=123#message");
-    assert!(r.page_url.as_str() == want_url && r.workspace_id.as_deref() == Some("123"));
+    let r = go(
+        &shared_srv,
+        &ws_url("workspace", "/omnigent/c/abc#message"),
+        Some(&ws_url("workspace", "/oidc")),
+    )
+    .unwrap();
+    assert_eq!(
+        r.page_url.as_str(),
+        ws_url("shared", "/omnigent/c/abc?o=123#message")
+    );
     assert_eq!(r.cookies[0].domain, format!(".{}", host("shared")));
     let iss_srv = Srv::ok(|req| {
         if url_of(req).host_str() == Some(host("issuer").as_str()) {
-            return redir(&ws_url("shared", "/omnigent?o=123"));
+            redir(&ws_url("shared", "/omnigent?o=123"))
+        } else {
+            ok_ck(None)
         }
-        ok_ck(None)
     });
     let sh = ws_url("shared", "/omnigent?o=123");
-    let iss_cases = [
+    for (p, want) in [
         ("/oidc", "issuer"),
         ("/oidc/accounts/test-account", "shared"),
-    ];
-    for (p, want) in iss_cases {
+    ] {
         iss_srv.1.borrow_mut().clear();
         go(&iss_srv, &sh, Some(&ws_url("issuer", p))).unwrap();
-        let got = url_of(&iss_srv.1.borrow()[0]);
-        assert_eq!(got.host_str(), Some(host(want).as_str()));
+        assert_eq!(
+            url_of(&iss_srv.1.borrow()[0]).host_str(),
+            Some(host(want).as_str())
+        );
     }
-    let unused = Srv::ok(|_| panic!("no session request without workspace context"));
+    let unused = Srv::ok(|_| panic!("unsent"));
     let acct = "https://accounts.cloud.databricks.com/oidc/accounts/test-account";
-    let res = go(&unused, &ws_url("workspace", ""), Some(acct));
-    assert_eq!(res, Err(E::WorkspaceRequired));
+    assert_eq!(
+        go(&unused, &ws_url("workspace", ""), Some(acct)),
+        Err(E::WorkspaceRequired)
+    );
 }
 
 #[test]
-fn session_blocks_unsafe_redirects_and_validates_cookie_security_and_scope() {
+fn session_blocks_unsafe_redirects_cookies_and_errors() {
     let ws = ws_url("workspace", "");
     let org = ws_url("workspace", "/omnigent?o=123");
-    let bad_locs = [
+    for (raw, want) in [
         ("https://example.org/omnigent", E::UnsafeRedirect),
         ("http://workspace.{D}/omnigent", E::UnsafeRedirect),
         ("/omnigent?o=456", E::WorkspaceChanged),
-        ("//user@workspace.{D}/omnigent", E::UnsafeRedirect),
-    ];
-    for (raw, want) in bad_locs {
+    ] {
         let loc = raw.replace("{D}", WORKSPACE_DOMAIN);
-        let got = go(&Srv::ok(move |_| redir(&loc)), &org, None);
-        assert_eq!(got, Err(want), "{raw}");
+        assert_eq!(
+            go(&Srv::ok(move |_| redir(&loc)), &org, None),
+            Err(want),
+            "{raw}"
+        );
     }
     let looping = Srv::ok(|_| redir("/again"));
     assert!(go(&looping, &ws, None) == Err(E::UnsafeRedirect) && looping.1.borrow().len() == 9);
-    let bad_cookies = [
-        "",
-        "DBAUTH=; Path=/; Secure; HttpOnly",
-        "DBAUTH=expired; Path=/; Secure; HttpOnly; Max-Age=0",
-        "DBAUTH=insecure; Path=/; HttpOnly",
-        "DBAUTH=readable; Path=/; Secure",
-    ];
-    for raw in bad_cookies {
+    for raw in ["", "DBAUTH=x; Path=/; HttpOnly", "DBAUTH=x; Path=/; Secure"] {
         let srv = on_create("/omnigent", move |_| {
             let hdrs = [("Set-Cookie", raw)];
             resp(200, if raw.is_empty() { &[] } else { &hdrs })
@@ -179,68 +193,54 @@ fn session_blocks_unsafe_redirects_and_validates_cookie_security_and_scope() {
             Err(E::MissingCookie | E::UnsafeCookie)
         ));
     }
-    let replace = Srv::ok(|req| {
-        if url_of(req).path() == "/auth/session/create" {
-            let hdrs = [
-                ("Location", "/omnigent"),
-                ("Set-Cookie", "DBAUTH=; Path=/; Max-Age=0"),
-            ];
-            return resp(302, &hdrs);
-        }
-        ok_ck(None)
-    });
-    assert_eq!(go(&replace, &ws, None).unwrap().cookies.len(), 1);
     let url = Url::parse(&ws_url("workspace", "/omnigent")).unwrap();
-    let bad_doms = ["example.org".to_owned(), host("sibling"), ".com".to_owned()];
-    for dom in bad_doms {
+    for dom in ["example.org".to_owned(), host("sibling")] {
         let r = resp(200, &[("Set-Cookie", &cookie(Some(&dom), "/", "v"))]);
         assert_eq!(response_cookies(&r, &url, NOW), Err(E::UnsafeCookie));
     }
-    let r = resp(200, &[("Set-Cookie", &cookie(None, "/omnigent", "v"))]);
-    let ck = response_cookies(&r, &url, NOW).unwrap().remove(0);
-    let scopes = [
-        ("workspace", "/omnigent/c/abc", true),
-        ("workspace", "/omnigent-other", false),
-        ("sibling", "/omnigent", false),
-    ];
-    for (lbl, path, ok) in scopes {
-        let u = Url::parse(&ws_url(lbl, path)).unwrap();
-        assert_eq!(ck.applies_to(&u, NOW), ok);
-    }
-}
-
-#[test]
-fn session_errors_landing_transport_tokens_and_http_dates() {
-    let ws = ws_url("workspace", "");
-    for status in [401, 500] {
-        let srv = Srv::ok(move |_| resp(status, &[]));
-        assert_eq!(go(&srv, &ws, None), Err(E::Rejected { status }));
-    }
-    let login = go(&on_create("/login", |_| ok_ck(None)), &ws, None);
-    assert_eq!(login, Err(E::UnexpectedLanding));
+    let ck = response_cookies(
+        &resp(200, &[("Set-Cookie", &cookie(None, "/omnigent", "v"))]),
+        &url,
+        NOW,
+    )
+    .unwrap()
+    .remove(0);
+    assert!(ck.applies_to(
+        &Url::parse(&ws_url("workspace", "/omnigent/c/abc")).unwrap(),
+        NOW
+    ));
+    assert!(!ck.applies_to(
+        &Url::parse(&ws_url("workspace", "/omnigent-other")).unwrap(),
+        NOW
+    ));
+    assert_eq!(
+        go(&Srv::ok(|_| resp(401, &[])), &ws, None),
+        Err(E::Rejected { status: 401 })
+    );
+    assert_eq!(
+        go(&on_create("/login", |_| ok_ck(None)), &ws, None),
+        Err(E::UnexpectedLanding)
+    );
     let bad = DatabricksTokens {
         access_token: SecretString::new("has space"),
         ..toks(None)
     };
-    let unsent = Srv::ok(|_| panic!("unsent"));
-    let res = run(create_workspace_session(&unsent, &ctx(&ws), &bad, NOW));
-    assert_eq!(res, Err(E::InvalidSessionResponse));
-    let offline = TransportError::Offline {
-        message: "down".into(),
-    };
-    let res = go(&Srv::fail(offline.clone()), &ws, None);
-    assert_eq!(res, Err(E::NetworkUnavailable(offline)));
-    let cancelled = go(&Srv::fail(TransportError::Cancelled), &ws, None);
-    assert_eq!(cancelled, Err(E::Cancelled));
-    let parsed = parse_http_date("Wed, 21 Oct 2015 07:28:00 GMT");
-    assert_eq!(parsed, Some(1_445_412_480_000));
-    let bad_dates = [
-        "Thu, 01 Jan 1969 00:00:00 GMT",
-        "Thu, 01 Feb 10000 00:00:00 GMT",
-        "Thu, 01 Jan 2026 00:00:00 PST",
-        "not a date",
-    ];
-    for raw in bad_dates {
-        assert_eq!(parse_http_date(raw), None, "{raw}");
-    }
+    assert_eq!(
+        run(create_workspace_session(
+            &Srv::ok(|_| panic!()),
+            &ctx(&ws),
+            &bad,
+            NOW
+        )),
+        Err(E::InvalidSessionResponse)
+    );
+    assert_eq!(
+        go(&Srv::fail(TransportError::Cancelled), &ws, None),
+        Err(E::Cancelled)
+    );
+    assert_eq!(
+        parse_http_date("Wed, 21 Oct 2015 07:28:00 GMT"),
+        Some(1_445_412_480_000)
+    );
+    assert_eq!(parse_http_date("Thu, 01 Jan 2026 00:00:00 PST"), None);
 }

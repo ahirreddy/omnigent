@@ -1,29 +1,11 @@
 //! Per-session attachment drafts: staging, upload state, and send batches.
-//!
-//! The store is sans-IO. The host runs each upload:
-//!
-//! 1. [`AttachmentDraftStore::begin_upload`] admits it and returns an [`UploadAttempt`];
-//! 2. the host builds the request with [`super::UploadTarget::request`], sends it, and reports
-//!    progress through [`AttachmentDraftStore::update_progress`];
-//! 3. the host maps the result with [`super::UploadTarget::response`] and passes it to
-//!    [`AttachmentDraftStore::finish_upload`]. To cancel, the host cancels its request and reports
-//!    [`crate::http::TransportError::Cancelled`], which leaves the item uncertain.
-//!
-//! Sending a message works the same way: [`AttachmentDraftStore::begin_submission`] captures the
-//! uploaded references, and [`AttachmentDraftStore::finish_submission`] applies the outcome to
-//! exactly the files captured. Uploaded files are reused across explicit retries; uncertain uploads
-//! and uncertain sends are never retried automatically.
-//!
-//! A queued message takes its draft's uploaded files with it: [`AttachmentDraftStore::hold`]
-//! moves them into a hold that [`AttachmentDraftStore::begin_held_submission`] sends later,
-//! [`AttachmentDraftStore::restore`] puts back in the draft, or [`AttachmentDraftStore::discard`]
-//! drops.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::policy::{MAX_DRAFT_BYTES, MAX_FILES_PER_DRAFT, MAX_STORED_BYTES, UploadFile};
 use super::upload::{UploadError, UploadUncertainty, UploadedAttachment};
 use crate::ledger::SubmissionOutcome;
+use crate::macros::pub_enums;
 
 /// The draft a file belongs to: one session in one delivery scope (server plus account).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -74,23 +56,16 @@ impl HoldId {
     }
 }
 
-/// Where a staged file's upload stands.
-#[derive(Debug, Clone, PartialEq)]
-pub enum UploadState {
-    /// Not uploaded yet.
-    Staged,
-    /// Upload in flight; progress in `0.0..=1.0`, never decreasing.
-    Uploading {
-        /// Fraction sent.
-        progress: f64,
-    },
-    /// Stored on the server.
-    Uploaded(UploadedAttachment),
-    /// The server refused the file; an explicit retry may upload it again.
-    Failed(UploadError),
-    /// The file may already be stored. It is kept but cannot be retried or sent; the user must
-    /// review the session's files and remove it.
-    Uncertain(UploadUncertainty),
+pub_enums! {
+    /// Where a staged file's upload stands.
+    #[derive(Debug, Clone, PartialEq)]
+    pub enum UploadState {
+        Staged => "Not uploaded yet.",
+        Uploading { progress: f64 => "Fraction sent." } => "Upload in flight; progress in `0.0..=1.0`, never decreasing.",
+        Uploaded(UploadedAttachment) => "Stored on the server.",
+        Failed(UploadError) => "The server refused the file; an explicit retry may upload it again.",
+        Uncertain(UploadUncertainty) => "The file may already be stored.",
+    }
 }
 
 /// One staged file.
@@ -195,7 +170,6 @@ pub struct AttachmentSubmission {
     key: DraftKey,
     attachments: Vec<UploadedAttachment>,
     item_ids: BTreeSet<DraftItemId>,
-    /// The hold the files were sent from, rather than the draft.
     hold: Option<HoldId>,
 }
 
@@ -213,44 +187,22 @@ impl AttachmentSubmission {
     }
 }
 
-/// Why the store refused a request. Nothing changes when one is returned.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum DraftError {
-    /// Adding the file would exceed the per-draft count or byte cap, or the cap across drafts.
-    #[error(
-        "keep at most {MAX_FILES_PER_DRAFT} attachments and 50 MB per draft (100 MB across drafts)"
-    )]
-    DraftLimit,
-    /// No such file in this draft.
-    #[error("no such attachment in this draft")]
-    UnknownItem,
-    /// The file is part of a send in flight or an unreviewed uncertain send.
-    #[error("this attachment is part of a message that is being sent or needs review")]
-    Locked,
-    /// The file's upload is in flight.
-    #[error("this attachment is uploading")]
-    UploadInFlight,
-    /// The file is already uploaded; it is reused rather than uploaded again.
-    #[error("this attachment is already uploaded")]
-    AlreadyUploaded,
-    /// The file's upload outcome is uncertain, so it must not be uploaded again.
-    #[error("this attachment may already be stored; review the session files before retrying")]
-    UploadUncertain,
-    /// The attempt is not the upload in flight for its file.
-    #[error("this upload attempt is no longer current")]
-    StaleAttempt,
-    /// Progress must be a finite number.
-    #[error("upload progress must be a finite number")]
-    InvalidProgress,
-    /// A send is in flight, an earlier send is unreviewed, or a file is not uploaded.
-    #[error("wait for attachments to finish uploading and review any errors")]
-    NotReady,
-    /// The batch is not the send in flight for its draft (a duplicate or late completion).
-    #[error("this attachment batch is no longer current")]
-    StaleSubmission,
-    /// The store has issued every possible id.
-    #[error("attachment draft ids are exhausted")]
-    IdsExhausted,
+pub_enums! {
+    /// Why the store refused a request. Nothing changes when one is returned.
+    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+    pub enum DraftError {
+        #[error("keep at most {MAX_FILES_PER_DRAFT} attachments and 50 MB per draft (100 MB across drafts)")] DraftLimit => "Adding the file would exceed the per-draft count or byte cap, or the cap across drafts.",
+        #[error("no such attachment in this draft")] UnknownItem => "No such file in this draft.",
+        #[error("this attachment is part of a message that is being sent or needs review")] Locked => "The file is part of a send in flight or an unreviewed uncertain send.",
+        #[error("this attachment is uploading")] UploadInFlight => "The file's upload is in flight.",
+        #[error("this attachment is already uploaded")] AlreadyUploaded => "The file is already uploaded; it is reused rather than uploaded again.",
+        #[error("this attachment may already be stored; review the session files before retrying")] UploadUncertain => "The file's upload outcome is uncertain, so it must not be uploaded again.",
+        #[error("this upload attempt is no longer current")] StaleAttempt => "The attempt is not the upload in flight for its file.",
+        #[error("upload progress must be a finite number")] InvalidProgress => "Progress must be a finite number.",
+        #[error("wait for attachments to finish uploading and review any errors")] NotReady => "A send is in flight, an earlier send is unreviewed, or a file is not uploaded.",
+        #[error("this attachment batch is no longer current")] StaleSubmission => "The batch is not the send in flight for its draft (a duplicate or late completion).",
+        #[error("attachment draft ids are exhausted")] IdsExhausted => "The store has issued every possible id.",
+    }
 }
 
 /// All attachment drafts of one app session.
@@ -289,16 +241,12 @@ impl AttachmentDraftStore {
     }
 
     /// Stages `file` in `key`'s draft.
-    ///
     /// # Errors
-    ///
-    /// [`DraftError::DraftLimit`] past [`MAX_FILES_PER_DRAFT`] files or [`MAX_DRAFT_BYTES`] in
-    /// the draft, or [`MAX_STORED_BYTES`] across all drafts.
+    /// [`DraftError::DraftLimit`] past [`MAX_FILES_PER_DRAFT`] files or [`MAX_DRAFT_BYTES`] in the draft, or [`MAX_STORED_BYTES`] across all drafts.
     pub fn add(&mut self, file: UploadFile, key: &DraftKey) -> Result<DraftItemId, DraftError> {
         self.add_with_reference(file, key, None)
     }
 
-    /// Stages a validated file, optionally with its existing session-scoped upload reference.
     pub(crate) fn add_with_reference(
         &mut self,
         file: UploadFile,
@@ -349,11 +297,8 @@ impl AttachmentDraftStore {
     }
 
     /// Admits an upload of `item`, which must be staged or failed.
-    ///
     /// # Errors
-    ///
-    /// [`DraftError::UnknownItem`], [`DraftError::Locked`], [`DraftError::UploadInFlight`],
-    /// [`DraftError::AlreadyUploaded`] or [`DraftError::UploadUncertain`].
+    /// [`DraftError::UnknownItem`], [`DraftError::Locked`], [`DraftError::UploadInFlight`], [`DraftError::AlreadyUploaded`] or [`DraftError::UploadUncertain`].
     pub fn begin_upload(
         &mut self,
         key: &DraftKey,
@@ -405,12 +350,9 @@ impl AttachmentDraftStore {
         Ok(())
     }
 
-    /// Reports upload progress. Values are clamped to `0.0..=1.0` and never move backwards.
-    ///
+    /// Reports upload progress.
     /// # Errors
-    ///
-    /// [`DraftError::StaleAttempt`] for an attempt that is no longer in flight;
-    /// [`DraftError::InvalidProgress`] for a non-finite value.
+    /// [`DraftError::StaleAttempt`] for an attempt that is no longer in flight; [`DraftError::InvalidProgress`] for a non-finite value.
     pub fn update_progress(
         &mut self,
         attempt: &UploadAttempt,
@@ -437,11 +379,8 @@ impl AttachmentDraftStore {
         )
     }
 
-    /// Applies the mapped upload result. An upload confirmed for another session is uncertain;
-    /// [`UploadError::Uncertain`] keeps the item uncertain; any other error marks it failed.
-    ///
+    /// Applies the mapped upload result.
     /// # Errors
-    ///
     /// [`DraftError::StaleAttempt`] for an attempt that is no longer in flight.
     pub fn finish_upload(
         &mut self,
@@ -464,9 +403,7 @@ impl AttachmentDraftStore {
     }
 
     /// Removes a staged file and its bytes.
-    ///
     /// # Errors
-    ///
     /// [`DraftError::Locked`], [`DraftError::UploadInFlight`] or [`DraftError::UnknownItem`].
     pub fn remove(&mut self, key: &DraftKey, item: DraftItemId) -> Result<(), DraftError> {
         if self.is_locked(key, item) {
@@ -484,8 +421,7 @@ impl AttachmentDraftStore {
         Ok(())
     }
 
-    /// Whether [`Self::begin_submission`] would succeed: no send in flight or unreviewed, and
-    /// every staged file uploaded.
+    /// Whether [`Self::begin_submission`] would succeed: no send in flight or unreviewed, and every staged file uploaded.
     #[must_use]
     pub fn can_submit(&self, key: &DraftKey) -> bool {
         !self.submissions.contains_key(key)
@@ -498,9 +434,7 @@ impl AttachmentDraftStore {
     }
 
     /// Captures the uploaded references of `key`'s draft for one send.
-    ///
     /// # Errors
-    ///
     /// [`DraftError::NotReady`] unless [`Self::can_submit`].
     pub fn begin_submission(&mut self, key: &DraftKey) -> Result<AttachmentSubmission, DraftError> {
         if !self.can_submit(key) {
@@ -519,11 +453,8 @@ impl AttachmentDraftStore {
         Ok(batch)
     }
 
-    /// Applies a send's outcome: accepted removes exactly the captured files, rejected keeps them
-    /// for an explicit retry, uncertain keeps them and blocks the draft until reviewed.
-    ///
+    /// Applies a send's outcome: accepted removes exactly the captured files, rejected keeps them for an explicit retry, uncertain keeps them and blocks the draft until reviewed.
     /// # Errors
-    ///
     /// [`DraftError::StaleSubmission`] when `batch` is not the send in flight for its draft.
     pub fn finish_submission(
         &mut self,
@@ -567,10 +498,7 @@ impl AttachmentDraftStore {
     }
 
     /// Moves every file of `key`'s draft into a new hold, for a message queued to send later.
-    /// `None` when the draft has no files.
-    ///
     /// # Errors
-    ///
     /// [`DraftError::NotReady`] unless [`Self::can_submit`]: every file must be uploaded first.
     pub fn hold(&mut self, key: &DraftKey) -> Result<Option<HoldId>, DraftError> {
         if !self.draft(key).has_attachments() {
@@ -590,9 +518,7 @@ impl AttachmentDraftStore {
     }
 
     /// The files of `key`'s hold `id`, in the order they were added.
-    ///
     /// # Errors
-    ///
     /// [`DraftError::UnknownItem`] when `key` has no such hold.
     pub fn held(&self, key: &DraftKey, id: HoldId) -> Result<&[DraftItem], DraftError> {
         match self.held.get(&id) {
@@ -601,13 +527,9 @@ impl AttachmentDraftStore {
         }
     }
 
-    /// Puts hold `id`'s files back at the end of `key`'s draft (a queued message pulled back to
-    /// edit).
-    ///
+    /// Puts hold `id`'s files back at the end of `key`'s draft (a queued message pulled back to edit).
     /// # Errors
-    ///
-    /// [`DraftError::UnknownItem`], [`DraftError::Locked`] while the hold is being sent, and
-    /// [`DraftError::DraftLimit`] when the draft has no room for them; the hold then stays.
+    /// [`DraftError::UnknownItem`], [`DraftError::Locked`] while the hold is being sent, and [`DraftError::DraftLimit`] when the draft has no room for them; the hold then stays.
     pub fn restore(&mut self, key: &DraftKey, id: HoldId) -> Result<(), DraftError> {
         let items = self.held(key, id)?;
         if self.is_sending_hold(key, id) {
@@ -628,10 +550,8 @@ impl AttachmentDraftStore {
         Ok(())
     }
 
-    /// Drops hold `id` (its queued message was removed). Files stay stored on the server.
-    ///
+    /// Drops hold `id` (its queued message was removed).
     /// # Errors
-    ///
     /// [`DraftError::UnknownItem`] and [`DraftError::Locked`] while the hold is being sent.
     pub fn discard(&mut self, key: &DraftKey, id: HoldId) -> Result<(), DraftError> {
         self.held(key, id)?;
@@ -648,13 +568,9 @@ impl AttachmentDraftStore {
             .is_some_and(|batch| batch.hold == Some(id))
     }
 
-    /// Captures hold `id`'s files for one send. An accepted send drops the hold; a rejected or
-    /// uncertain one keeps it, as [`Self::finish_submission`] says.
-    ///
+    /// Captures hold `id`'s files for one send.
     /// # Errors
-    ///
-    /// [`DraftError::UnknownItem`]; [`DraftError::NotReady`] while a send to `key` is in flight
-    /// or unreviewed.
+    /// [`DraftError::UnknownItem`]; [`DraftError::NotReady`] while a send to `key` is in flight or unreviewed.
     pub fn begin_held_submission(
         &mut self,
         key: &DraftKey,
@@ -677,14 +593,12 @@ impl AttachmentDraftStore {
         Ok(batch)
     }
 
-    /// Records that the user reviewed `key`'s uncertain send. Returns whether it was uncertain.
-    /// Uncertain uploads stay uncertain; only sends are acknowledged here.
+    /// Records that the user reviewed `key`'s uncertain send.
     pub fn acknowledge_uncertainty(&mut self, key: &DraftKey) -> bool {
         self.uncertain_submissions.remove(key)
     }
 }
 
-/// The upload references among `items`; an item without one has nothing to send.
 fn uploaded_attachments(items: &[DraftItem]) -> Vec<UploadedAttachment> {
     items
         .iter()

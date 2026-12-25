@@ -3,29 +3,19 @@ import OmnigentAppUI
 import OmnigentDesktop
 import OmnigentWorkspaceUI
 
-/// Asks before unsaved file edits would be lost, as a Mac document app does: Save, Don't Save
-/// or Cancel, when a window closes or the app quits.
 enum UnsavedEditsAlert {
-  /// The person's answer.
-  enum Choice {
-    case save, discard, cancel
-  }
+  enum Choice { case save, discard, cancel }
 
-  /// The question for `paths`.
   static func alert(for paths: [String]) -> NSAlert {
-    let alert = NSAlert()
-    alert.alertStyle = .warning
-    alert.messageText = UnsavedFileEdits.title(for: paths)
-    alert.informativeText =
+    let info =
       paths.count > 1
       ? "\(UnsavedFileEdits.message)\n\n\(paths.joined(separator: "\n"))" : UnsavedFileEdits.message
-    alert.addButton(withTitle: "Save")
-    alert.addButton(withTitle: "Don't Save").hasDestructiveAction = true
-    alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
+    let alert = NSAlert.make(
+      UnsavedFileEdits.title(for: paths), message: info, style: .warning,
+      buttons: ["Save", "Don't Save", "Cancel"])
+    (alert.buttons[1].hasDestructiveAction, alert.buttons[2].keyEquivalent) = (true, "\u{1b}")
     return alert
   }
-
-  /// The choice a button of ``alert(for:)`` stands for.
   static func choice(_ response: NSApplication.ModalResponse) -> Choice {
     switch response {
     case .alertFirstButtonReturn: .save
@@ -33,14 +23,12 @@ enum UnsavedEditsAlert {
     default: .cancel
     }
   }
-
-  /// Says which files could not be saved; nothing closes.
   static func showFailure(_ paths: [String], in window: NSWindow?) {
-    let alert = NSAlert()
-    alert.alertStyle = .critical
-    alert.messageText = "Some files could not be saved."
-    alert.informativeText =
-      "\(paths.joined(separator: "\n"))\n\nOpen them to see why, then save or discard the changes."
+    let alert = NSAlert.make(
+      "Some files could not be saved.",
+      message:
+        "\(paths.joined(separator: "\n"))\n\nOpen them to see why, then save or discard the changes.",
+      style: .critical)
     if let window {
       alert.beginSheetModal(for: window)
     } else {
@@ -49,12 +37,9 @@ enum UnsavedEditsAlert {
   }
 }
 
-/// Primary controllers call this guard directly. Embedded workspaces forward delegate events.
 @MainActor
 final class UnsavedEditsWindowGuard: NSObject, NSWindowDelegate {
-  /// The previous delegate, set on the main actor; also read by the nonisolated forwarding methods.
-  /// Held strongly: the window subscribes this guard to every delegate notification the original
-  /// answers, and one forwarded to a released original is an unrecognized selector.
+  // Held strongly because NSWindow caches selector subscriptions for the forwarded delegate.
   nonisolated(unsafe) private var original: (any NSWindowDelegate)?
   private weak var window: NSWindow?
   private let unsaved: () -> [String]
@@ -67,18 +52,10 @@ final class UnsavedEditsWindowGuard: NSObject, NSWindowDelegate {
       save: { await session()?.saveUnsavedFiles() ?? [] },
       discard: { session()?.discardUnsavedFiles() })
   }
-
   init(
     unsaved: @escaping () -> [String], save: @escaping () async -> [String],
     discard: @escaping () -> Void
-  ) {
-    self.unsaved = unsaved
-    self.save = save
-    self.discard = discard
-  }
-
-  /// Stands in front of `window`'s delegate, including during content replacement. A guard left by
-  /// an earlier view of the window is replaced, not wrapped, so guards never chain.
+  ) { (self.unsaved, self.save, self.discard) = (unsaved, save, discard) }
   func install(on window: NSWindow) {
     if let installed = self.window, installed !== window { uninstall() }
     guard window.delegate !== self else { return }
@@ -89,16 +66,12 @@ final class UnsavedEditsWindowGuard: NSObject, NSWindowDelegate {
     } else {
       unsafe original = current
     }
-    self.window = window
-    window.delegate = self
+    (self.window, window.delegate) = (window, self)
   }
-
-  /// Hands the window back to the delegate this guard stood in front of.
   func uninstall() {
     if let window, window.delegate === self { window.delegate = unsafe original }
     window = nil
   }
-
   func windowShouldClose(_ sender: NSWindow) -> Bool {
     if unsafe original?.windowShouldClose?(sender) == false { return false }
     let paths = unsaved()
@@ -106,26 +79,26 @@ final class UnsavedEditsWindowGuard: NSObject, NSWindowDelegate {
     UnsavedEditsAlert.alert(for: paths).beginSheetModal(for: sender) { [weak self] response in
       guard let self else { return }
       switch UnsavedEditsAlert.choice(response) {
-      case .cancel:
-        return
+      case .cancel: return
       case .discard:
-        self.discard()
+        discard()
         sender.close()
       case .save:
         Task {
           let left = await self.save()
-          guard left.isEmpty else { return UnsavedEditsAlert.showFailure(left, in: sender) }
+          guard left.isEmpty else {
+            UnsavedEditsAlert.showFailure(left, in: sender)
+            return
+          }
           sender.close()
         }
       }
     }
     return false
   }
-
   nonisolated override func responds(to selector: Selector?) -> Bool {
     super.responds(to: selector) || (unsafe original?.responds(to: selector) ?? false)
   }
-
   nonisolated override func forwardingTarget(for selector: Selector?) -> Any? {
     let original = unsafe original
     return original?.responds(to: selector) == true
@@ -133,33 +106,21 @@ final class UnsavedEditsWindowGuard: NSObject, NSWindowDelegate {
   }
 }
 
-/// Quitting with unsaved file edits: Save (quits once all are saved), Don't Save, or Cancel.
 struct UnsavedEditsQuit {
-  /// Asks about `paths`; the default shows ``UnsavedEditsAlert/alert(for:)`` and waits.
-  var ask: ([String]) -> UnsavedEditsAlert.Choice = { paths in
-    UnsavedEditsAlert.choice(UnsavedEditsAlert.alert(for: paths).runModal())
+  var ask: ([String]) -> UnsavedEditsAlert.Choice = {
+    UnsavedEditsAlert.choice(UnsavedEditsAlert.alert(for: $0).runModal())
   }
-  /// Saves every edit, and returns the paths that could not be saved.
   var saveAll: () async -> [String] = { await UnsavedFileEdits.saveAll() }
-  /// Throws every edit away.
   var discardAll: () -> Void = { UnsavedFileEdits.discardAll() }
-  /// Says the failure when saving leaves files unsaved.
   var showFailure: ([String]) -> Void = { UnsavedEditsAlert.showFailure($0, in: nil) }
 
-  /// Asks before quitting when `paths` hold edits.
-  /// - Parameters:
-  ///   - paths: The files with unsaved edits.
-  ///   - reply: Tells the app, later, whether to quit.
-  ///   - proceed: Continues quitting.
-  /// - Returns: The reply.
   func run(
     paths: [String], reply: @escaping (Bool) -> Void,
     proceed: @escaping () -> NSApplication.TerminateReply
   ) -> NSApplication.TerminateReply {
     guard !paths.isEmpty else { return proceed() }
     switch ask(paths) {
-    case .cancel:
-      return .terminateCancel
+    case .cancel: return .terminateCancel
     case .discard:
       discardAll()
       return proceed()
@@ -168,12 +129,13 @@ struct UnsavedEditsQuit {
         let left = await saveAll()
         guard left.isEmpty else {
           reply(false)
-          return showFailure(left)
+          showFailure(left)
+          return
         }
         switch proceed() {
         case .terminateNow: reply(true)
         case .terminateCancel: reply(false)
-        case .terminateLater: break  // `proceed` replies once its own work is done.
+        case .terminateLater: break
         @unknown default: reply(true)
         }
       }
@@ -183,14 +145,6 @@ struct UnsavedEditsQuit {
 }
 
 extension OmnigentMacAppDelegate {
-  /// Before quitting with unsaved file edits: Save (quits once all are saved), Don't Save, or
-  /// Cancel.
-  /// - Parameters:
-  ///   - sender: The app.
-  ///   - quit: What asks; `nil` in a test host, which quits without asking.
-  ///   - paths: The files with unsaved edits.
-  ///   - proceed: Continues quitting.
-  /// - Returns: The reply.
   func askAboutUnsavedEdits(
     _ sender: NSApplication, quit: UnsavedEditsQuit?, paths: [String],
     then proceed: @escaping () -> NSApplication.TerminateReply

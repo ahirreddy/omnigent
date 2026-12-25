@@ -23,9 +23,9 @@ use omnigent_core::mcp_tools as mcp;
 pub use omnigent_core::mcp_tools::{McpConnection, McpTool};
 
 use crate::client::ClientCore;
-use crate::errors::CoreError;
 use crate::macros::{
-    bidi_struct_from, export_fns, ffi_records, map_vec, session_methods, struct_from,
+    bidi_struct_from, export_fns, ffi_enums, ffi_records, from_entries, map_vec, session_methods,
+    struct_from, to_entries,
 };
 
 ffi_records! {
@@ -117,73 +117,48 @@ ffi_records! {
     }
 }
 
-/// A harness's startup command, or why the host did not report it.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Enum)]
-#[allow(missing_docs, reason = "variants mirror core StartupRead outcomes")]
-pub enum HarnessStartupRead {
-    Loaded { startup: HarnessStartup },
-    NotReported,
-    HostOutdated,
-}
-
-/// Result of probing an MCP server's tools on a host.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, uniffi::Enum)]
-#[allow(missing_docs, reason = "variants mirror core McpToolsRead outcomes")]
-pub enum McpToolsRead {
-    Probed {
-        tools: Vec<McpTool>,
-        connection: McpConnection,
-        truncated: bool,
-    },
-    RouteMissing,
-    HostOutdated,
-    Busy,
+ffi_enums! {
+    /// A harness's startup command, or why the host did not report it.
+    [Clone, PartialEq, Eq, Hash]
+    pub enum HarnessStartupRead { Loaded { startup: HarnessStartup }, NotReported, HostOutdated }
+    /// Result of probing an MCP server's tools on a host.
+    [Clone, PartialEq, Eq, Hash]
+    pub enum McpToolsRead {
+        Probed { tools: Vec<McpTool>, connection: McpConnection, truncated: bool },
+        RouteMissing, HostOutdated, Busy,
+    }
 }
 
 fn availability_entries(
     map: BTreeMap<String, HarnessAvailability>,
 ) -> Vec<HarnessAvailabilityEntry> {
-    map.into_iter()
-        .map(|(harness, availability)| HarnessAvailabilityEntry {
-            harness,
-            availability,
-        })
-        .collect()
+    to_entries(map, |harness, availability| HarnessAvailabilityEntry {
+        harness,
+        availability,
+    })
 }
-
 fn availability_map(items: Vec<HarnessAvailabilityEntry>) -> BTreeMap<String, HarnessAvailability> {
-    items
-        .into_iter()
-        .map(|e| (e.harness, e.availability))
-        .collect()
+    from_entries(items, |e| (e.harness, e.availability))
 }
-
 fn account_entries(
     map: BTreeMap<String, accounts_core::HarnessAccount>,
 ) -> Vec<HarnessAccountEntry> {
-    map.into_iter()
-        .map(|(key, account)| HarnessAccountEntry {
-            key,
-            account: account.into(),
-        })
-        .collect()
+    to_entries(map, |key, account| HarnessAccountEntry {
+        key,
+        account: account.into(),
+    })
 }
-
 fn account_map(items: Vec<HarnessAccountEntry>) -> BTreeMap<String, accounts_core::HarnessAccount> {
-    items
-        .into_iter()
-        .map(|e| (e.key, e.account.into()))
-        .collect()
+    from_entries(items, |e| (e.key, e.account.into()))
 }
-
 fn gateway_entries(map: BTreeMap<String, bool>) -> Vec<GatewayInferenceEntry> {
-    map.into_iter()
-        .map(|(harness, enabled)| GatewayInferenceEntry { harness, enabled })
-        .collect()
+    to_entries(map, |harness, enabled| GatewayInferenceEntry {
+        harness,
+        enabled,
+    })
 }
-
 fn gateway_map(items: Vec<GatewayInferenceEntry>) -> BTreeMap<String, bool> {
-    items.into_iter().map(|e| (e.harness, e.enabled)).collect()
+    from_entries(items, |e| (e.harness, e.enabled))
 }
 
 bidi_struct_from! {
@@ -340,62 +315,36 @@ fn configured_login(catalog: &HarnessSetupCatalog, harness: &str) -> Option<Stri
 
 export_fns! {
     /// Returns details and fix controls for `harness` on `host_id`.
-    fn harness_detail(
-        catalog: HarnessSetupCatalog,
-        harness: String,
-        name: String,
-        host_id: String,
-    ) -> Option<HarnessDetail> => {
+    fn harness_detail(catalog: HarnessSetupCatalog, harness: String, name: String, host_id: String) -> Option<HarnessDetail> => {
         let host = find_host(&catalog, &host_id)?;
         let features = setup::SetupFeatures {
             harness_install: catalog.harness_install,
             installable_harnesses: catalog.installable_harnesses.clone(),
         };
-        let detail = accounts_core::harness_detail(&host, &harness, &name, &features);
+        let d = accounts_core::harness_detail(&host, &harness, &name, &features);
         Some(HarnessDetail {
-            harness: harness.clone(),
-            name,
-            host_name: host.name.clone(),
-            ready: detail.ready,
-            status: detail.status,
-            can_fix: detail.can_fix,
-            mode: detail.mode,
-            warning: detail.warning,
-            credential_label: detail.credential.label,
-            credential_description: detail.credential.description,
-            credential_warning: detail.credential.warning,
-            credential_action: detail.credential.action,
+            harness: harness.clone(), name, host_name: host.name.clone(), ready: d.ready,
+            status: d.status, can_fix: d.can_fix, mode: d.mode, warning: d.warning,
+            credential_label: d.credential.label, credential_description: d.credential.description,
+            credential_warning: d.credential.warning, credential_action: d.credential.action,
             account: host.account(&harness).cloned().map(Into::into),
             supports_device_login: accounts_core::supports_device_login(&host, &harness),
             personal_login_command: accounts_core::personal_login_command(
-                &harness,
-                configured_login(&catalog, &harness).as_deref(),
-                None,
+                &harness, configured_login(&catalog, &harness).as_deref(), None,
             ),
         })
     };
     /// Returns the personal-subscription login command for `harness`, if any.
-    fn harness_personal_login_command(
-        catalog: HarnessSetupCatalog,
-        harness: String,
-        email: Option<String>,
-    ) -> Option<String> => accounts_core::personal_login_command(
-        &harness,
-        configured_login(&catalog, &harness).as_deref(),
-        email.as_deref(),
-    );
+    fn harness_personal_login_command(catalog: HarnessSetupCatalog, harness: String, email: Option<String>) -> Option<String>
+        => accounts_core::personal_login_command(&harness, configured_login(&catalog, &harness).as_deref(), email.as_deref());
     /// Returns whether `harness` is ready in `snapshot`.
     fn harness_snapshot_is_ready(snapshot: HarnessHostSnapshot, harness: String) -> bool
         => accounts_core::HostSnapshot::from(snapshot).is_ready(&harness);
     /// Applies `snapshot` to `host_id` in `catalog`.
-    fn harness_setup_catalog_applying_snapshot(
-        catalog: HarnessSetupCatalog,
-        host_id: String,
-        snapshot: HarnessHostSnapshot,
-    ) -> HarnessSetupCatalog => {
+    fn harness_setup_catalog_applying_snapshot(catalog: HarnessSetupCatalog, host_id: String, snapshot: HarnessHostSnapshot) -> HarnessSetupCatalog => {
         let snapshot = accounts_core::HostSnapshot::from(snapshot);
         let mut catalog = catalog;
-        if let Some(host) = catalog.hosts.iter_mut().find(|host| host.host_id == host_id) {
+        if let Some(host) = catalog.hosts.iter_mut().find(|h| h.host_id == host_id) {
             let mut updated = setup::SetupHost::from(host.clone());
             snapshot.apply(&mut updated);
             *host = SetupHost::from(updated);
@@ -403,76 +352,43 @@ export_fns! {
         catalog
     };
     /// Builds the setup checklist for `harness` on `host_id`.
-    fn harness_setup_plan(
-        catalog: HarnessSetupCatalog,
-        harness: String,
-        host_id: String,
-    ) -> HarnessSetupPlan => {
+    fn harness_setup_plan(catalog: HarnessSetupCatalog, harness: String, host_id: String) -> HarnessSetupPlan => {
         let catalog = setup::HarnessSetupCatalog::from(catalog);
-        let host = catalog.host(&host_id);
-        let definition = catalog.definition(&harness);
-        let plan = setup::setup_plan(definition, &harness, host, &catalog.features);
+        let (host, def) = (catalog.host(&host_id), catalog.definition(&harness));
+        let plan = setup::setup_plan(def, &harness, host, &catalog.features);
         HarnessSetupPlan {
-            label: definition.map_or_else(
-                || omnigent_core::config::session::harness_label(Some(&harness)),
-                |definition| definition.label.clone(),
-            ),
-            host_name: host.map(|host| host.name.clone()),
-            harness: plan.harness,
-            all_done: plan.all_done,
-            needs_omni_setup: plan.needs_omni_setup,
-            steps: plan.steps,
+            label: def.map_or_else(|| omnigent_core::config::session::harness_label(Some(&harness)), |d| d.label.clone()),
+            host_name: host.map(|h| h.name.clone()),
+            harness: plan.harness, all_done: plan.all_done, needs_omni_setup: plan.needs_omni_setup, steps: plan.steps,
         }
     };
     /// Applies refreshed harness availability to `host_id` in `catalog`.
-    fn harness_setup_catalog_applying(
-        catalog: HarnessSetupCatalog,
-        host_id: String,
-        harnesses: Vec<HarnessAvailabilityEntry>,
-    ) -> HarnessSetupCatalog => {
+    fn harness_setup_catalog_applying(catalog: HarnessSetupCatalog, host_id: String, harnesses: Vec<HarnessAvailabilityEntry>) -> HarnessSetupCatalog => {
         let mut catalog = catalog;
-        if let Some(host) = catalog.hosts.iter_mut().find(|host| host.host_id == host_id) {
+        if let Some(host) = catalog.hosts.iter_mut().find(|h| h.host_id == host_id) {
             host.harnesses = Some(harnesses);
         }
         catalog
     };
     /// Returns the Settings harness inventory rows for `host_id`.
     fn harness_inventory(catalog: HarnessSetupCatalog, host_id: String) -> Vec<HarnessInventoryRow> => {
-        let host = catalog
-            .hosts
-            .into_iter()
-            .find(|host| host.host_id == host_id)
-            .map(setup::SetupHost::from);
-        setup::inventory(host.as_ref())
-            .into_iter()
-            .map(|row| HarnessInventoryRow {
-                harness: row.harness.harness.to_owned(),
-                name: row.harness.name.to_owned(),
-                description: row.harness.description.to_owned(),
-                ready: row.ready,
-                status: row.status,
-                needs_setup: row.needs_setup,
-            })
-            .collect()
+        let host = catalog.hosts.into_iter().find(|h| h.host_id == host_id).map(setup::SetupHost::from);
+        setup::inventory(host.as_ref()).into_iter().map(|r| HarnessInventoryRow {
+            harness: r.harness.harness.to_owned(), name: r.harness.name.to_owned(),
+            description: r.harness.description.to_owned(), ready: r.ready, status: r.status, needs_setup: r.needs_setup,
+        }).collect()
     };
     /// Returns interactive sign-in choices for `harness` on `host_id`.
-    fn harness_authentication_choices(
-        catalog: HarnessSetupCatalog,
-        harness: String,
-        host_id: String,
-        detected: Option<Vec<DetectedCredential>>,
-    ) -> Option<HarnessAuthenticationChoices> => {
+    fn harness_authentication_choices(catalog: HarnessSetupCatalog, harness: String, host_id: String, detected: Option<Vec<DetectedCredential>>) -> Option<HarnessAuthenticationChoices> => {
         let catalog = setup::HarnessSetupCatalog::from(catalog);
         let host = catalog.host(&host_id)?;
         setup::authable(&catalog.features, &harness, Some(host)).then(|| HarnessAuthenticationChoices {
-            managed_gateway: !host.accounts_supported
-                || detected.is_none_or(|items| items.iter().any(|item| item.family == "databricks")),
+            managed_gateway: !host.accounts_supported || detected.is_none_or(|items| items.iter().any(|i| i.family == "databricks")),
             personal: matches!(accounts_core::account_key(&harness).as_str(), "claude" | "codex"),
         })
     };
     /// Returns the inventory family for a native harness, if any.
-    fn harness_inventory_family(harness: String) -> Option<String>
-        => inv_core::inventory_family(&harness).map(str::to_owned);
+    fn harness_inventory_family(harness: String) -> Option<String> => inv_core::inventory_family(&harness).map(str::to_owned);
 }
 
 session_methods! {
@@ -481,11 +397,7 @@ session_methods! {
     /// Starts device-code sign-in for `harness` on `host_id`.
     fwd start_harness_login(host_id: String = r, harness: String = r) -> HarnessLoginStartOutcome;
     /// Polls device-code sign-in status.
-    fwd harness_login_status(
-        host_id: String = r,
-        harness: String = r,
-        login_id: String = r,
-    ) -> HarnessLoginStatus => into;
+    fwd harness_login_status(host_id: String = r, harness: String = r, login_id: String = r) -> HarnessLoginStatus => into;
     /// Cancels an active device-code sign-in.
     fwd cancel_harness_login(host_id: String = r, harness: String = r, login_id: String = r) -> ();
     /// Signs out `harness` on `host_id`.
@@ -495,89 +407,24 @@ session_methods! {
     /// Probes harness accounts on `host_id`.
     fwd refresh_harness_accounts(host_id: String = r) -> Option<HarnessHostSnapshot> => opt;
     /// Reads `harness`'s startup command on `host_id`.
-    fwd harness_startup(
-        host_id: String = r,
-        harness: String = r,
-        host_name: String = r,
-    ) -> HarnessStartupRead => into;
+    fwd harness_startup(host_id: String = r, harness: String = r, host_name: String = r) -> HarnessStartupRead => into;
     /// Reads setup features, harness steps, and hosts.
     fwd harness_setup_catalog() -> HarnessSetupCatalog => into;
     /// Lists credentials already detected on `host_id`.
     fwd detected_credentials(host_id: String = r) -> Vec<DetectedCredential>;
     /// Reads MCP servers, skills, and plugins for `harness` on `host_id`.
-    fwd harness_catalog = host_harness_inventory(
-        host_id: String = r,
-        harness: String = r,
-    ) -> HarnessInventoryRecord => into;
+    fwd harness_catalog = host_harness_inventory(host_id: String = r, harness: String = r) -> HarnessInventoryRecord => into;
     /// Probes tools of an MCP server on `host_id`.
-    fwd mcp_server_tools(
-        host_id: String = r,
-        harness: String = r,
-        server: String = r,
-        plugin: Option<String> = d,
-        source_id: Option<String> = d,
-    ) -> McpToolsRead => into;
+    fwd mcp_server_tools(host_id: String = r, harness: String = r, server: String = r, plugin: Option<String> = d, source_id: Option<String> = d) -> McpToolsRead => into;
     /// Reads a skill's contents on `host_id`.
-    fwd harness_skill_content = host_skill_content(
-        host_id: String = r,
-        harness: String = r,
-        name: String = r,
-        source_id: Option<String> = d,
-    ) -> SkillContentRecord;
-}
-
-#[uniffi::export]
-impl ClientCore {
+    fwd harness_skill_content = host_skill_content(host_id: String = r, harness: String = r, name: String = r, source_id: Option<String> = d) -> SkillContentRecord;
     /// Installs `harness` on `host_id` and returns refreshed availability.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`CoreError::Session`].
-    pub async fn install_harness(
-        &self,
-        host_id: String,
-        harness: String,
-    ) -> Result<Vec<HarnessAvailabilityEntry>, CoreError> {
-        self.sessions()
-            .install_harness(&host_id, &harness)
-            .await
-            .map(availability_entries)
-            .map_err(CoreError::from)
-    }
-
+    async fn install_harness(host_id: String, harness: String) -> Vec<HarnessAvailabilityEntry>
+        => |s| async move { s.install_harness(&host_id, &harness).await.map(availability_entries) };
     /// Stores a credential for `harness` on `host_id` and returns refreshed availability.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`CoreError::Session`].
-    pub async fn store_harness_credential(
-        &self,
-        host_id: String,
-        harness: String,
-        input: HarnessCredentialInput,
-    ) -> Result<Vec<HarnessAvailabilityEntry>, CoreError> {
-        self.sessions()
-            .store_harness_credential(&host_id, &harness, &input)
-            .await
-            .map(availability_entries)
-            .map_err(CoreError::from)
-    }
-
+    async fn store_harness_credential(host_id: String, harness: String, input: HarnessCredentialInput) -> Vec<HarnessAvailabilityEntry>
+        => |s| async move { s.store_harness_credential(&host_id, &harness, &input).await.map(availability_entries) };
     /// Enables or disables `server` for Omnigent sessions on `host_id`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`CoreError::Session`].
-    pub async fn set_mcp_server_enabled(
-        &self,
-        host_id: String,
-        server: InventoryMcpServer,
-        enabled: bool,
-    ) -> Result<bool, CoreError> {
-        self.sessions()
-            .set_host_mcp_server_enabled(&host_id, &server.into(), enabled)
-            .await
-            .map(|server| server.enabled != Some(false))
-            .map_err(CoreError::from)
-    }
+    async fn set_mcp_server_enabled(host_id: String, server: InventoryMcpServer, enabled: bool) -> bool
+        => |s| async move { s.set_host_mcp_server_enabled(&host_id, &server.into(), enabled).await.map(|s| s.enabled != Some(false)) };
 }

@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import OmnigentCoreFFI
 public import OmnigentPlatform
@@ -21,32 +22,21 @@ struct TranscriptComposer {
     composer.hasTextChanged = hasTextChanged
     return composer
   }
-
   func makeView(in context: NativeViewContext) -> NativeView {
     composer(in: context).makeView(in: context)
   }
-
   func update(_ view: NativeView, in context: NativeViewContext) {
     composer(in: context).update(view, in: context)
   }
 }
 
 nonisolated enum ComposerDraftText {
-  /// The draft has something to send besides whitespace.
   static func hasText(_ text: String) -> Bool {
     !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
   }
 }
 
-/// The CLI composer: a full-width band with a `›` prompt and a dim placeholder, then a status
-/// line (model and effort · directory · branch, task indicators and warnings on the right). Only
-/// the presentation differs from ``ComposerView``: it shares the keys (``ComposerKeyboard``), the
-/// send rules, command output, completions and pickers (``ComposerSuggestions``,
-/// ``View/composerPickerRequests(state:actions:)``). Queued messages, delivery problems, command
-/// output, completions, attachments, `@` mentions and the connection row keep their native views.
-/// The touch bar's controls (``ComposerControlParts``: Add with photos, files and paste, Mic,
-/// Stop and Send) sit at the band's trailing edge: always on touch, in the thumb zone, and on
-/// hover or focus on the Mac. Touch never mentions Esc.
+/// Full-width CLI composer band with prompt, status line, and trailing controls.
 public struct CLIComposer {
   private let composer: ComposerView
 
@@ -72,29 +62,22 @@ public struct CLIComposer {
   }
 }
 
-// MARK: - CLIComposerStatusLine
-
 struct CLIStatusLine {
   let state: ComposerViewState
   let actions: ComposerActions
   let warnings: [String]
   @NativeValue var showsWarnings: Bool
-
   func makeView(in context: NativeViewContext) -> ComposerStatus {
     let controls = ComposerStatus(.cli)
     update(controls, in: context)
     return controls
   }
-
   func update(_ controls: ComposerStatus, in context: NativeViewContext) {
     controls.apply(
       state, actions: actions, in: context, isEditable: state.availability.reason == nil,
       warnings: warnings
-    ) {
-      row(controls, in: context)
-    }
+    ) { row(controls, in: context) }
   }
-
   private func row(_ controls: ComposerStatus, in context: NativeViewContext) -> NativeView {
     let status = NativeStack(spacing: Theme.Spacing.extraSmall)
     if state.tray?.indicators.goal != nil { status.append(controls.goal) }
@@ -107,7 +90,6 @@ struct CLIStatusLine {
     if context.layoutWidth == .compact, let counters { status.append(counters) }
     return status
   }
-
   private func warningsButton(in context: NativeViewContext) -> NativeView {
     let label = "⚠ \(warnings.count) warning\(warnings.count == 1 ? "" : "s")"
     let text = contentLabel(
@@ -137,7 +119,6 @@ struct CLIStatusLine {
     }
     return trigger
   }
-
   private func leading(_ controls: ComposerStatus, in context: NativeViewContext) -> NativeView {
     let actions = controls.menus.forwarded
     let palette = context.cliPalette
@@ -172,7 +153,7 @@ struct CLIStatusLine {
     if let branch = state.tray?.branch ?? state.context?.branch {
       append(contentLabel(branch, font: font, color: palette.link.color, lines: 1), share: 1)
     }
-    if !context.showsApprovalsInSessionToolbar, state.approvalModes?.selected != nil {
+    if !context.showsApprovalsInSessionToolbar, state.approvalModes != nil {
       append(controls.approvals)
     }
     if state.isRunning && context.composerLayoutStyle == .card {
@@ -214,7 +195,6 @@ struct CLIStatusLine {
     if tray.contextFraction != nil { items.addSubview(controls.usage) }
     return items.subviews.isEmpty ? nil : items
   }
-
   static func contextUsage(_ fraction: Double, in context: NativeViewContext) -> NativeView {
     let palette = context.cliPalette
     let percent = Int((fraction * 100).rounded())

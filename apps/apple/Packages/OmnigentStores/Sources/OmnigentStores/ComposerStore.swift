@@ -4,10 +4,8 @@ public import OmnigentCoreFFI
 import OmnigentWorkspaceUI
 
 /// The composer of one conversation.
-@Observable
-public final class ComposerStore {
+@Observable public final class ComposerStore {
   @ObservationIgnored let mentionHistory = DraftMentionHistory()
-
   /// The draft text after the last quote.
   public var text = "" {
     didSet {
@@ -39,10 +37,9 @@ public final class ComposerStore {
       if configuration?.harness != oldValue?.harness || configuration?.wrapper != oldValue?.wrapper
       {
         submissionHarnessRevision &+= 1
-        nativeSubmissionModes = nil
-        nativeQueue = nil
-        unconfirmedQueueStart = nil
-        nativeQueueIsStale = false
+        (nativeSubmissionModes, nativeQueue, unconfirmedQueueStart, nativeQueueIsStale) = (
+          nil, nil, nil, false
+        )
         queueReadRevision &+= 1
       }
       if configuration != oldValue { refreshRules() }
@@ -124,7 +121,6 @@ public final class ComposerStore {
   public internal(set) var unsentOffers: [UnsentSend] = []
   /// The session's workspace path, from the last configuration read.
   public internal(set) var workspace: String?
-
   let sessionID: String
   @ObservationIgnored var uploadHTTP: (any HttpTransport)?
   @ObservationIgnored private var activeUploads: [UInt64: AttachmentUploadRequest] = [:]
@@ -155,20 +151,17 @@ public final class ComposerStore {
   @ObservationIgnored weak var transcript: ConversationStore?
   @ObservationIgnored var hostRecheck: Task<Void, Never>?
   @ObservationIgnored var hostRecheckDelay: Duration = .seconds(60)
-
   init(sessionID: String, core: ClientCore) {
-    self.sessionID = sessionID
-    self.core = core
-    mcp = McpPanelStore(sessionID: sessionID, core: core)
+    (self.sessionID, self.core, mcp) = (
+      sessionID, core, McpPanelStore(sessionID: sessionID, core: core)
+    )
   }
-
   /// Whether a send could start now.
   public var canSend: Bool {
     !isSending && !isBlocked
       && (!draftMessage.trimmed.isEmpty || !attachments.items.isEmpty || !mentions.isEmpty
         || !reviewComments.isEmpty)
   }
-
   private func draftDidChange() {
     guard !isRestoring else { return }
     draftRevision &+= 1
@@ -182,25 +175,25 @@ public final class ComposerStore {
     guard !applyingCoreText else { return }
     recordingError { try core.updateComposer(sessionId: sessionID, text: message) }
   }
-
   /// Reads the skills the session's host offers, for the `/` menu.
   public func loadSkills() async {
     do {
       let catalog = try await core.sessionSkills(sessionId: sessionID)
       if skills != catalog.skills { skills = catalog.skills }
-      let problem =
-        catalog.warnings.isEmpty
-        ? nil : "Some skills could not be read: \(catalog.warnings.joined(separator: "; "))"
+      let problem = String.skillsWarning(catalog.warnings)
       if skillsProblem != problem { skillsProblem = problem }
+    } catch { skillsProblem = String.skillsUnavailable(error) }
+    do {
+      let options = try await core.slashOptions()
+      if slashOptions != options { slashOptions = options }
     } catch {
-      skillsProblem = "Skills are unavailable: \(coreError(error).message)"
+      if skillsProblem == nil {
+        skillsProblem = "Some commands are unavailable: \(coreError(error).message)"
+      }
     }
-    await loadSlashOptions()
   }
-
   /// Stages a file.
-  @discardableResult
-  public func addAttachment(
+  @discardableResult public func addAttachment(
     filename: String, mediaType: String?, data: Data, reportsFailure: Bool = true
   ) -> UInt64? {
     defer { refreshAttachments() }
@@ -214,23 +207,16 @@ public final class ComposerStore {
       return nil
     }
   }
-
   /// Uploads a staged file.
   public func upload(_ id: UInt64) async {
     do {
       try await transfer(id, firstMessage: false)
       lastError = nil
-    } catch is CancellationError {
-      return
-    } catch {
-      lastError = coreError(error)
-    }
+    } catch is CancellationError { return } catch { lastError = coreError(error) }
   }
-
   func transfer(_ id: UInt64, firstMessage: Bool) async throws {
-    guard activeUploads[id] == nil else {
-      throw CoreError.InvalidState(message: "File is uploading.")
-    }
+    guard activeUploads[id] == nil
+    else { throw CoreError.InvalidState(message: "File is uploading.") }
     defer { refreshAttachments() }
     guard let uploadHTTP else {
       if firstMessage {
@@ -248,15 +234,12 @@ public final class ComposerStore {
     do {
       try await core.transferAttachment(
         sessionId: sessionID, itemId: id, firstMessage: firstMessage, transport: request)
-    } catch {
-      if !request.cancelled { throw error }
-    }
+    } catch { if !request.cancelled { throw error } }
     if request.cancelled {
       try core.removeAttachment(sessionId: sessionID, itemId: id)
       throw CancellationError()
     }
   }
-
   /// Removes a staged file.
   public func removeAttachment(_ id: UInt64) {
     if let request = activeUploads[id] {
@@ -266,40 +249,33 @@ public final class ComposerStore {
     recordingError { try core.removeAttachment(sessionId: sessionID, itemId: id) }
     refreshAttachments()
   }
-
   func streamReady() {
     settleConfirmedSend()
     recordingError { setText(fromCore: try core.composerText(sessionId: sessionID)) }
     refreshAttachments()
     refreshBlocked()
   }
-
   func setText(fromCore value: String) {
     guard value != draftMessage else { return }
     applyingCoreText = true
-    quotes = []
-    text = value
+    (quotes, text) = ([], value)
     applyingCoreText = false
   }
-
   func refreshAttachments() {
     recordingError { attachments = try core.attachmentDraft(sessionId: sessionID) }
   }
-
   func refreshBlocked() {
     recordingError { isBlocked = try core.isSendBlocked(sessionId: sessionID) }
   }
-
-  @discardableResult
-  func recordingError<Value>(_ body: () throws -> Value) -> Value? {
+  @discardableResult func recordingError<Value>(_ body: () throws -> Value) -> Value? {
     do { return try body() } catch {
       lastError = coreError(error)
       return nil
     }
   }
-
-  @discardableResult
-  func recordingAsyncError<Value>(_ body: () async throws -> Value) async -> Value? {
+  @discardableResult func recordingAsyncError<Value>(
+    _ body: () async throws -> Value
+  ) async -> Value? {
     do { return try await body() } catch {
       lastError = coreError(error)
       return nil
@@ -332,11 +308,10 @@ extension ComposerStore {
     stagePastedFile(filename: filename, mediaType: "text/plain", data: data, isTextPaste: true)
       != nil
   }
-
   /// Returns the staged ID immediately so the editor can bind a reference before upload finishes.
-  public func stagePastedFile(filename: String, mediaType: String?, data: Data, isTextPaste: Bool)
-    -> UInt64?
-  {
+  public func stagePastedFile(
+    filename: String, mediaType: String?, data: Data, isTextPaste: Bool
+  ) -> UInt64? {
     guard
       let id = addAttachment(
         filename: filename, mediaType: mediaType, data: data, reportsFailure: !isTextPaste)
@@ -344,13 +319,11 @@ extension ComposerStore {
     Task { await upload(id) }
     return id
   }
-
-  // MARK: - Commands
   /// Sends the draft and the uploaded attachments.
-  @discardableResult
-  public func send() async -> ComposerSendOutcome {
-    let level = conversationFacts?()?.permissionLevel
-    if shellInput(text: text, permissionLevel: level)?.refusal != nil { return .handled }
+  @discardableResult public func send() async -> ComposerSendOutcome {
+    guard
+      shellInput(text: text, permissionLevel: conversationFacts?()?.permissionLevel)?.refusal == nil
+    else { return .handled }
     switch slashAction() {
     case nil, .sendText: await deliverMessage()
     case .sendGoal(let message):
@@ -367,31 +340,26 @@ extension ComposerStore {
     case .setEffort(let effort):
       text = ""
       await selectEffort(effort)
-    case .clear:
-      if let successor = await clearContext() { return .openSession(successor) }
+    case .clear: if let successor = await clearContext() { return .openSession(successor) }
     case .some(let action): return runLocally(action)
     }
     return .handled
   }
-
   /// `text` as a shell command (a leading `!` in Claude Code and Codex native sessions).
   public func shellInput(text: String, permissionLevel: Int64?) -> ShellInput? {
     composerShellInput(
       text: text, harness: configuration?.harness, permissionLevel: permissionLevel,
       mentions: !mentions.isEmpty, quotes: !quotes.isEmpty, reviewComments: !reviewComments.isEmpty)
   }
-
   /// Hides ``commandNotice``.
   public func dismissCommandNotice() {
     if commandNotice == nil { unconfirmedQueueStart = nil }
     commandNotice = nil
   }
-
   /// Puts `text` in another session's composer, for example a new side chat's question.
   public func seedDraft(_ text: String, forSession sessionID: String) {
     recordingError { try core.updateComposer(sessionId: sessionID, text: text) }
   }
-
   /// The host is back: messages held for it queue again and the queue drains.
   public func releaseHeldMessages() async {
     hostRecheck?.cancel()
@@ -400,31 +368,34 @@ extension ComposerStore {
     queue.releaseHeld()
     await drainQueue(isRunning: conversationFacts?()?.isRunning ?? false)
   }
-
   private func runLocally(_ action: SlashAction) -> ComposerSendOutcome {
     switch action {
     case .newSession:
       text = ""
       return .newSession
     case .sideChat(let question): return .sideChat(question: question)
-    case .context: commandNotice = contextReport()
+    case .context:
+      let facts = conversationFacts?()
+      commandNotice = OmnigentCoreFFI.contextReport(
+        configuration: configuration, tokensUsed: facts?.tokensUsed,
+        contextWindow: facts?.contextWindow, items: UInt64(facts?.items ?? 0))
     case .mcp: commandNotice = nil
-    case .permissions: openApprovalPicker()
+    case .permissions:
+      (text, commandNotice) = ("", nil)
+      approvalPickerRequests += 1
     case .show(let output): commandNotice = output
     case .goal:
-      text = ""
-      commandNotice = nil
+      (text, commandNotice) = ("", nil)
       return .goal
     case .rewind:
-      text = ""
-      commandNotice = nil
-      rewindPicker = RewindPicker(sessionID: sessionID, core: core)
+      (text, commandNotice, rewindPicker) = (
+        "", nil, RewindPicker(sessionID: sessionID, core: core)
+      )
       return .rewind
     case .sendText, .sendGoal, .runSkill, .compact, .setModel, .setEffort, .clear: break
     }
     return .handled
   }
-
   func slashAction() -> SlashAction? {
     let message = draftMessage
     let trimmed = message.drop { $0.isWhitespace }
@@ -432,32 +403,14 @@ extension ComposerStore {
     return OmnigentCoreFFI.slashAction(
       text: message,
       hasAttachments: !attachments.items.isEmpty || !mentions.isEmpty || !reviewComments.isEmpty,
-      configuration: configuration,
-      skills: skills, options: commandOptions)
+      configuration: configuration, skills: skills, options: commandOptions)
   }
-
   var commandOptions: SlashOptions {
     var options = slashOptions
     options.goal = offersGoal
     return options
   }
-
-  private func loadSlashOptions() async {
-    do {
-      let options = try await core.slashOptions()
-      if slashOptions != options { slashOptions = options }
-    } catch {
-      if skillsProblem == nil {
-        skillsProblem = "Some commands are unavailable: \(coreError(error).message)"
-      }
-    }
-  }
-
-  func hostCameOnline() {
-    guard queue.isHoldingForHost else { return }
-    Task { await releaseHeldMessages() }
-  }
-
+  func hostCameOnline() { if queue.isHoldingForHost { Task { await releaseHeldMessages() } } }
   func scheduleHostRecheck() {
     guard conversationFacts?()?.hostOnline ?? false, hostRecheck == nil else { return }
     let delay = hostRecheckDelay
@@ -467,55 +420,32 @@ extension ComposerStore {
       await releaseHeldMessages()
     }
   }
-
   private func clearContext() async -> String? {
     guard !refusesDuringSend() else { return nil }
     let command = text
     text = ""
     commandNotice = nil
-    do {
-      return try await core.clearContext(sessionId: sessionID)
-    } catch {
+    do { return try await core.clearContext(sessionId: sessionID) } catch {
       if text.isEmpty { text = command }
       lastError = coreError(error)
       return nil
     }
   }
-
-  private func contextReport() -> String {
-    let facts = conversationFacts?()
-    return OmnigentCoreFFI.contextReport(
-      configuration: configuration, tokensUsed: facts?.tokensUsed,
-      contextWindow: facts?.contextWindow, items: UInt64(facts?.items ?? 0))
-  }
-
-  private func openApprovalPicker() {
-    text = ""
-    commandNotice = nil
-    approvalPickerRequests += 1
-  }
-
-  // MARK: - Mentions
-
   /// The query of the `@` mention being typed at the end of `draft`.
   public static func mentionQuery(in draft: String) -> String? {
     WorkspacePaths.mentionStart(in: draft).map { String(draft[draft.index(after: $0)...]) }
   }
-
   /// Tags `path` (a workspace file, or a folder ending in `/`) to go with the next message.
   public func addMention(_ path: String) { addUniqueMention(path) }
-
   /// Untags `path`.
   public func removeMention(_ path: String, undoManager: UndoManager? = nil) {
     mentionHistory.remove(path, from: self, using: undoManager)
   }
-
   private func mentionTextChanged() {
     guard let search = searchMentions else { return }
     updateMentionSearch(
       query: Self.mentionQuery(in: text), errorPrefix: "Workspace search failed", search: search)
   }
-
   /// The `@` menu's rows for `query`, as on the web.
   public static func mentionRows(
     query: String, listing: [MentionEntry], matches: [MentionEntry] = [], limit: Int = 50
@@ -523,17 +453,130 @@ extension ComposerStore {
     let slash = query.lastIndex(of: "/")
     let folder = slash.map { String(query[...$0]) } ?? ""
     let filter = (slash.map { String(query[query.index(after: $0)...]) } ?? query).lowercased()
-    let browsed =
-      listing
-      .filter { filter.isEmpty || $0.name.lowercased().contains(filter) }
-      .sorted {
-        $0.isDirectory != $1.isDirectory
-          ? $0.isDirectory : $0.name.localizedStandardCompare($1.name) == .orderedAscending
-      }
+    let browsed = listing.filter { filter.isEmpty || $0.name.lowercased().contains(filter) }.sorted
+    {
+      $0.isDirectory != $1.isDirectory
+        ? $0.isDirectory : $0.name.localizedStandardCompare($1.name) == .orderedAscending
+    }
     let deeper = filter.isEmpty ? [] : matches.filter { $0.path.hasPrefix(folder) }
     var seen = Set<String>()
-    return (browsed + deeper).map(\.row).filter { seen.insert($0).inserted }.prefix(limit)
-      .map(\.self)
+    return (browsed + deeper).map(\.row).filter { seen.insert($0).inserted }.prefix(limit).map(
+      \.self)
+  }
+  /// What sending the draft sends: the quotes, a blank line apart, then ``text``.
+  public var draftMessage: String {
+    quotes.isEmpty ? text : replyDraftMessage(draft: ReplyDraft(quotes: quotes, text: text))
+  }
+  /// Quotes `selection` after the draft.
+  public func quote(_ selection: String) {
+    apply(replyDraftQuoting(draft: ReplyDraft(quotes: quotes, text: text), selection: selection))
+  }
+  /// Removes quote `index`; the text typed before it joins the text after it.
+  public func removeQuote(at index: Int) {
+    if quotes.indices.contains(index) {
+      apply(replyDraftRemoving(draft: ReplyDraft(quotes: quotes, text: text), index: UInt32(index)))
+    }
+  }
+  /// Replaces the text typed before quote `index`.
+  public func editQuoteLead(at index: Int, text: String) {
+    if quotes.indices.contains(index), quotes[index].before != text { quotes[index].before = text }
+  }
+  var fieldDraft: SavedDraft {
+    SavedDraft(
+      text: text, quotes: quotes.map { SavedDraft.Quote(before: $0.before, text: $0.text) },
+      mentions: mentions)
+  }
+  var savedDraft: SavedDraft {
+    (unsentOffers + [inFlight].compactMap(\.self)).reduce(fieldDraft) { $0.appending($1.draft) }
+  }
+  func restore(_ draft: SavedDraft) {
+    isRestoring = true
+    (quotes, text) = (draft.replyQuotes, draft.text)
+    mentionHistory.reset()
+    mentions = draft.mentions
+    isRestoring = false
+    draftDidChange()
+  }
+  func clearDraft() {
+    (quotes, text) = ([], "")
+    mentionHistory.reset()
+    mentions = []
+  }
+  private func apply(_ draft: ReplyDraft) { (quotes, text) = (draft.quotes, draft.text) }
+  /// Whether the composer holds something a loaded message would replace.
+  public var hasDraft: Bool {
+    !draftMessage.trimmed.isEmpty || !mentions.isEmpty || (!isSending && !attachments.items.isEmpty)
+  }
+  /// Puts `text`, a sent message as the transcript shows it, in the composer.
+  public func editSentMessage(_ text: String) {
+    guard !text.trimmed.isEmpty else { return }
+    if hasDraft { pendingEdit = text } else { loadSentMessage(text) }
+  }
+  /// Replaces the draft, attachments included, with the waiting sent message.
+  public func replaceDraftWithEdit() {
+    guard let text = pendingEdit else { return }
+    pendingEdit = nil
+    loadSentMessage(text)
+  }
+  /// Keeps the draft; the waiting sent message is dropped.
+  public func keepDraftOverEdit() { pendingEdit = nil }
+  private func loadSentMessage(_ sent: String) {
+    let recalled = recallSentMessage(text: sent)
+    if !isSending { for item in attachments.items { removeAttachment(item.id) } }
+    commandNotice = nil
+    restore(SavedDraft(text: recalled.text, mentions: recalled.mentions))
+    editLoads += 1
+  }
+  /// Sends `message` as the user's next message, leaving the draft alone.
+  @discardableResult public func sendTaskMessage(_ message: String) async -> Bool {
+    let row = transcript?.showSending(message)
+    guard
+      let sent = await recordingAsyncError({
+        try await core.sendQueuedMessage(
+          sessionId: sessionID, text: message, hold: nil, harness: configuration?.harness, paths: []
+        )
+      })
+    else {
+      transcript?.messageNotSent(row)
+      return false
+    }
+    transcript?.messageAccepted(row, sent)
+    return true
+  }
+  /// Sends a workflow's request as the web's dialogs do, leaving the draft alone.
+  @discardableResult public func sendWorkflowMessage(_ message: String) async -> Bool {
+    guard let configuration,
+      case .runSkill(let name, let arguments) = OmnigentCoreFFI.slashAction(
+        text: message, hasAttachments: false, configuration: configuration, skills: skills,
+        options: commandOptions)
+    else { return await sendTaskMessage(message) }
+    return await recordingAsyncError {
+      _ = try await core.runSkill(
+        sessionId: sessionID, text: message, name: name, arguments: arguments)
+    } != nil
+  }
+  /// Attaches a comment, once.
+  public func attachReviewComment(_ comment: LocalReviewComment) {
+    if !reviewComments.contains(where: { $0.id == comment.id }) { reviewComments.append(comment) }
+  }
+  /// Takes a comment off the draft.
+  public func detachReviewComment(_ id: String) { reviewComments.removeAll { $0.id == id } }
+  func withReviewComments(_ message: String) -> String {
+    guard !reviewComments.isEmpty else { return message }
+    let authored = !text.trimmed.isEmpty || quotes.contains { !$0.before.trimmed.isEmpty }
+    let context = formatLocalReviewComments(comments: reviewComments, includeInstruction: !authored)
+    return message.trimmed.isEmpty ? context : "\(message)\n\n\(context)"
+  }
+  /// What tells one answer from the next.
+  public static func quickAnswerKey(question: String, answer: String) -> String {
+    "\(question)\u{0}\(answer)"
+  }
+  /// Closes the answer `key` names and tells the terminal.
+  public func dismissQuickAnswer(_ key: String) {
+    dismissedQuickAnswer = key
+    let core = core
+    let sessionID = sessionID
+    Task { try? await core.dismissQuickAnswer(sessionId: sessionID) }
   }
 }
 
@@ -545,181 +588,17 @@ public struct MentionEntry: Hashable, Sendable {
   public var name: String
   /// A folder rather than a file.
   public var isDirectory: Bool
-
   /// Creates an entry.
   public init(path: String, name: String? = nil, isDirectory: Bool) {
     let trimmed = path.hasSuffix("/") ? String(path.dropLast()) : path
-    self.path = trimmed
-    self.name = name ?? trimmed.split(separator: "/").last.map(String.init) ?? trimmed
-    self.isDirectory = isDirectory
+    (self.path, self.name, self.isDirectory) = (
+      trimmed, name ?? trimmed.split(separator: "/").last.map(String.init) ?? trimmed, isDirectory
+    )
   }
-
   var row: String { isDirectory ? path + "/" : path }
 }
 
-extension ComposerStore {
-  // MARK: - Quotes
-
-  /// What sending the draft sends: the quotes, a blank line apart, then ``text``.
-  public var draftMessage: String {
-    quotes.isEmpty ? text : replyDraftMessage(draft: ReplyDraft(quotes: quotes, text: text))
-  }
-
-  /// Quotes `selection` after the draft.
-  public func quote(_ selection: String) {
-    apply(replyDraftQuoting(draft: ReplyDraft(quotes: quotes, text: text), selection: selection))
-  }
-
-  /// Removes quote `index`; the text typed before it joins the text after it.
-  public func removeQuote(at index: Int) {
-    guard quotes.indices.contains(index) else { return }
-    apply(replyDraftRemoving(draft: ReplyDraft(quotes: quotes, text: text), index: UInt32(index)))
-  }
-
-  /// Replaces the text typed before quote `index`.
-  public func editQuoteLead(at index: Int, text: String) {
-    guard quotes.indices.contains(index), quotes[index].before != text else { return }
-    quotes[index].before = text
-  }
-
-  var fieldDraft: SavedDraft {
-    SavedDraft(
-      text: text, quotes: quotes.map { SavedDraft.Quote(before: $0.before, text: $0.text) },
-      mentions: mentions)
-  }
-
-  var savedDraft: SavedDraft {
-    (unsentOffers + [inFlight].compactMap(\.self)).reduce(fieldDraft) { $0.appending($1.draft) }
-  }
-
-  func restore(_ draft: SavedDraft) {
-    isRestoring = true
-    quotes = draft.replyQuotes
-    text = draft.text
-    mentionHistory.reset()
-    mentions = draft.mentions
-    isRestoring = false
-    draftDidChange()
-  }
-
-  func clearDraft() {
-    quotes = []
-    text = ""
-    mentionHistory.reset()
-    mentions = []
-  }
-
-  private func apply(_ draft: ReplyDraft) {
-    quotes = draft.quotes
-    text = draft.text
-  }
-
-  // MARK: - Edit Sent
-
-  /// Whether the composer holds something a loaded message would replace.
-  public var hasDraft: Bool {
-    !draftMessage.trimmed.isEmpty || !mentions.isEmpty || (!isSending && !attachments.items.isEmpty)
-  }
-
-  /// Puts `text`, a sent message as the transcript shows it, in the composer.
-  public func editSentMessage(_ text: String) {
-    guard !text.trimmed.isEmpty else { return }
-    if hasDraft { pendingEdit = text } else { loadSentMessage(text) }
-  }
-
-  /// Replaces the draft, attachments included, with the waiting sent message.
-  public func replaceDraftWithEdit() {
-    guard let text = pendingEdit else { return }
-    pendingEdit = nil
-    loadSentMessage(text)
-  }
-
-  /// Keeps the draft; the waiting sent message is dropped.
-  public func keepDraftOverEdit() { pendingEdit = nil }
-
-  private func loadSentMessage(_ sent: String) {
-    let recalled = recallSentMessage(text: sent)
-    if !isSending { for item in attachments.items { removeAttachment(item.id) } }
-    commandNotice = nil
-    restore(SavedDraft(text: recalled.text, mentions: recalled.mentions))
-    editLoads += 1
-  }
-
-  // MARK: - Tasks
-
-  /// Sends `message` as the user's next message, leaving the draft alone.
-  @discardableResult
-  public func sendTaskMessage(_ message: String) async -> Bool {
-    let row = transcript?.showSending(message)
-    guard
-      let sent = await recordingAsyncError({
-        try await core.sendQueuedMessage(
-          sessionId: sessionID, text: message, hold: nil, harness: configuration?.harness,
-          paths: [])
-      })
-    else {
-      transcript?.messageNotSent(row)
-      return false
-    }
-    transcript?.messageAccepted(row, sent)
-    return true
-  }
-
-  /// Sends a workflow's request as the web's dialogs do, leaving the draft alone.
-  @discardableResult
-  public func sendWorkflowMessage(_ message: String) async -> Bool {
-    guard let configuration else { return await sendTaskMessage(message) }
-    let action = OmnigentCoreFFI.slashAction(
-      text: message, hasAttachments: false, configuration: configuration, skills: skills,
-      options: commandOptions)
-    guard case .runSkill(let name, let arguments) = action else {
-      return await sendTaskMessage(message)
-    }
-    return await recordingAsyncError {
-      _ = try await core.runSkill(
-        sessionId: sessionID, text: message, name: name, arguments: arguments)
-    } != nil
-  }
-
-  // MARK: - Review Comments
-
-  /// Attaches a comment, once.
-  public func attachReviewComment(_ comment: LocalReviewComment) {
-    guard !reviewComments.contains(where: { $0.id == comment.id }) else { return }
-    reviewComments.append(comment)
-  }
-
-  /// Takes a comment off the draft.
-  public func detachReviewComment(_ id: String) { reviewComments.removeAll { $0.id == id } }
-
-  func withReviewComments(_ message: String) -> String {
-    guard !reviewComments.isEmpty else { return message }
-    let authored = !text.trimmed.isEmpty || quotes.contains { !$0.before.trimmed.isEmpty }
-    let context = formatLocalReviewComments(
-      comments: reviewComments, includeInstruction: !authored)
-    return message.trimmed.isEmpty ? context : "\(message)\n\n\(context)"
-  }
-
-  // MARK: - Quick Answer
-
-  /// What tells one answer from the next.
-  public static func quickAnswerKey(question: String, answer: String) -> String {
-    "\(question)\u{0}\(answer)"
-  }
-
-  /// Closes the answer `key` names and tells the terminal.
-  public func dismissQuickAnswer(_ key: String) {
-    dismissedQuickAnswer = key
-    let core = core
-    let sessionID = sessionID
-    Task { try? await core.dismissQuickAnswer(sessionId: sessionID) }
-  }
-}
-
-// MARK: - DraftMentionHistory
-
-@MainActor
-protocol DraftMentionEditing: AnyObject {
+@MainActor protocol DraftMentionEditing: AnyObject {
   var mentions: [String] { get set }
   var mentionCandidates: [String] { get set }
   var mentionProblem: String? { get set }
@@ -729,10 +608,8 @@ protocol DraftMentionEditing: AnyObject {
 
 extension DraftMentionEditing {
   func addUniqueMention(_ path: String) {
-    guard !path.isEmpty, !mentions.contains(path) else { return }
-    mentions.append(path)
+    if !path.isEmpty, !mentions.contains(path) { mentions.append(path) }
   }
-
   func updateMentionSearch(
     query: String?, errorPrefix: String,
     search: @escaping @MainActor (String) async throws -> [String]
@@ -761,10 +638,8 @@ extension DraftMentionEditing {
   }
 }
 
-@MainActor
-final class DraftMentionHistory {
+@MainActor final class DraftMentionHistory {
   private let managers = NSHashTable<UndoManager>.weakObjects()
-
   func remove(_ path: String, from draft: any DraftMentionEditing, using manager: UndoManager?) {
     guard let index = draft.mentions.firstIndex(of: path) else { return }
     change(present: false, using: manager) { [weak draft] present in
@@ -777,7 +652,6 @@ final class DraftMentionHistory {
       return true
     }
   }
-
   private func change(
     present: Bool, using manager: UndoManager?, edit: @escaping @MainActor (Bool) -> Bool
   ) {
@@ -788,7 +662,6 @@ final class DraftMentionHistory {
     }
     manager.setActionName("Remove Mention")
   }
-
   func reset() {
     for manager in managers.allObjects { manager.removeAllActions(withTarget: self) }
     managers.removeAllObjects()

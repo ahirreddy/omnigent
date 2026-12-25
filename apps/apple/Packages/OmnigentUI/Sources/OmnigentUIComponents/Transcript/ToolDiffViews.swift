@@ -8,7 +8,6 @@ import OmnigentPlatform
   import UIKit
 #endif
 
-/// A selectable diff whose native text view and measurement use the same glyphs.
 final class ToolDiffDocument {
   let storage = NSTextStorage()
   let container = NSTextContainer(size: .zero)
@@ -24,7 +23,6 @@ final class ToolDiffDocument {
     let secondary: PlatformColor
     let added: PlatformColor
     let removed: PlatformColor
-
     init(_ font: NativeFont, in environment: NativeViewContext) {
       self.font = font
       primary = ThemeColor.primary.resolve(in: environment)
@@ -33,7 +31,6 @@ final class ToolDiffDocument {
       removed = ThemeColor.diffRemoved.resolve(in: environment)
     }
   }
-
   init() {
     container.lineFragmentPadding = 0
     container.widthTracksTextView = false
@@ -41,7 +38,6 @@ final class ToolDiffDocument {
     storage.addLayoutManager(layout)
     layout.addTextContainer(container)
   }
-
   @discardableResult
   func show(
     _ next: ArraySlice<DiffSummary.Line>, font: NativeFont, in environment: NativeViewContext,
@@ -77,19 +73,14 @@ final class ToolDiffDocument {
         ? selection : NSRange(location: min(selection.location, storage.length), length: 0)
       restoreSelection?(restored)
     }
-    lines = next
-    appearance = style
-    size = nil
+    (lines, appearance, size) = (next, style, nil)
     return true
   }
-
   private func selectedString(in range: NSRange) -> String? {
     guard range.length > 0, range.location != NSNotFound, NSMaxRange(range) <= storage.length
     else { return nil }
     return storage.attributedSubstring(from: range).string
   }
-
-  /// The glyph area, excluding the text view's insets. A nil width keeps lines unwrapped.
   func measure(wrappingAt width: CGFloat?) -> CGSize {
     let width = width.flatMap { $0.isFinite ? max(1, $0) : nil }
     if let size, measuredWidth == width { return size }
@@ -102,9 +93,7 @@ final class ToolDiffDocument {
     var height = used.maxY
     if !lines.isEmpty && lines.last?.text.isEmpty == true {
       height = max(height, layout.extraLineFragmentRect.maxY)
-      if height == 0, let appearance {
-        height = appearance.font.lineHeight
-      }
+      if height == 0, let appearance { height = appearance.font.lineHeight }
     }
     let answer = CGSize(width: width ?? ceil(used.maxX), height: lines.isEmpty ? 0 : ceil(height))
     size = answer
@@ -126,7 +115,6 @@ final class ToolDiffDocument {
 
 private nonisolated final class ToolDiffLayoutManager: NSLayoutManager {
   static let fillKey = NSAttributedString.Key("OmnigentDiffLineFill")
-
   func enumerateFills(for glyphs: NSRange, _ visit: @escaping (CGRect, PlatformColor) -> Void) {
     guard let storage = unsafe textStorage else { return }
     unsafe enumerateLineFragments(forGlyphRange: glyphs) { rect, _, _, range, _ in
@@ -143,7 +131,6 @@ private nonisolated final class ToolDiffLayoutManager: NSLayoutManager {
   #if os(macOS)
     var drawingWidth: CGFloat = 0
     var horizontalInset: CGFloat = 0
-
     override func drawBackground(forGlyphRange glyphsToShow: NSRange, at origin: CGPoint) {
       if drawingWidth > 0 {
         enumerateFills(for: glyphsToShow) { rect, fill in
@@ -159,9 +146,6 @@ private nonisolated final class ToolDiffLayoutManager: NSLayoutManager {
   #endif
 }
 
-// MARK: - NativeToolDiffPanel
-
-/// A selectable patch and its controls, shared by tool rows and change previews.
 final class NativeToolDiffPanel: NativeLayoutView {
   private let files = NativeLabel(lines: 1)
   private let counts = NativeLabel(lines: 1)
@@ -173,7 +157,6 @@ final class NativeToolDiffPanel: NativeLayoutView {
   private var card: DiffView?
   private var mirrored = false
   private var pixel: CGFloat = 1
-
   override init(frame: CGRect) {
     copyPatch = Self.makeCopyButton()
     expand = Self.makeExpandButton()
@@ -186,11 +169,7 @@ final class NativeToolDiffPanel: NativeLayoutView {
     }
     configurePlatformChrome()
   }
-
-  func show(_ card: DiffView, environment: NativeViewContext) {
-    show(card, in: environment)
-  }
-
+  func show(_ card: DiffView, environment: NativeViewContext) { show(card, in: environment) }
   func show(_ next: DiffView, in environment: NativeViewContext) {
     let patchChanged = card?.diff != next.diff
     card = next
@@ -229,7 +208,6 @@ final class NativeToolDiffPanel: NativeLayoutView {
     updateAccessibilityOrder()
     requestLayout()
   }
-
   private func configureCounts(_ diff: DiffSummary, in environment: NativeViewContext) {
     let font = NativeFont.monospacedDigit(
       size: environment.font(.caption1).pointSize, weight: .medium)
@@ -249,16 +227,13 @@ final class NativeToolDiffPanel: NativeLayoutView {
         localized: "\(diff.added) lines added, \(diff.removed) removed",
         locale: environment.locale))
   }
-
   @objc private func showAll() { card?.showAll?() }
-
   private var headerHeight: CGFloat {
     ceil(
       max(
         Theme.Control.target, files.font?.lineHeight ?? 0, files.intrinsicContentSize.height,
         counts.intrinsicContentSize.height)) + 2 * Theme.Spacing.extraSmall
   }
-
   private func footerHeight(for width: CGFloat) -> CGFloat {
     if !remaining.isHidden {
       return remaining.height(for: max(1, width - 2 * Theme.Spacing.small))
@@ -266,7 +241,6 @@ final class NativeToolDiffPanel: NativeLayoutView {
     }
     return expand.isHidden ? 0 : expandSize.height + Theme.Spacing.small
   }
-
   var naturalWidth: CGFloat {
     let gap = Theme.Spacing.small
     let header =
@@ -277,25 +251,17 @@ final class NativeToolDiffPanel: NativeLayoutView {
         2 * Theme.Spacing.medium + expandSize.width
       } else if !remaining.isHidden {
         2 * gap + remaining.intrinsicContentSize.width
-      } else {
-        0
-      }
+      } else { 0 }
     return ceil(max(header, footer, lines.size(fitting: nil).width))
   }
-
   func height(for width: CGFloat) -> CGFloat {
     ceil(headerHeight + pixel + lines.size(fitting: width).height + footerHeight(for: width))
   }
-
   func size(fitting proposal: CGFloat?) -> CGSize {
     let width = proposal.flatMap { $0.isFinite ? max(0, $0) : nil } ?? naturalWidth
     return CGSize(width: width, height: height(for: width))
   }
-
-  override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
-    size(fitting: limit.width)
-  }
-
+  override func preferredSize(in limit: ControlSizeLimit) -> CGSize { size(fitting: limit.width) }
   override func arrange(in rect: CGRect) {
     let width = rect.width
     let header = headerHeight
@@ -313,14 +279,17 @@ final class NativeToolDiffPanel: NativeLayoutView {
     let digitSize = counts.intrinsicContentSize
     let countWidth = min(max(0, ceil(digitSize.width)), max(0, copyLeading - 2 * gap))
     let countX = max(0, copyLeading - gap - countWidth)
-    counts.place(in: placeRect(countX, (header - digitSize.height) / 2, countWidth, digitSize.height))
+    counts.place(
+      in: placeRect(countX, (header - digitSize.height) / 2, countWidth, digitSize.height))
     let labelHeight = max(files.font?.lineHeight ?? 0, files.intrinsicContentSize.height)
     let leading = min(width, Theme.Spacing.medium)
     files.place(
-      in: placeRect(leading, (header - labelHeight) / 2, max(0, countX - gap - leading), labelHeight))
+      in: placeRect(
+        leading, (header - labelHeight) / 2, max(0, countX - gap - leading), labelHeight))
     rule.place(x: 0, y: header, width: width, height: pixel)
     let footer = footerHeight(for: width)
-    lines.place(x: 0, y: header + pixel, width: width, height: rect.height - header - pixel - footer)
+    lines.place(
+      x: 0, y: header + pixel, width: width, height: rect.height - header - pixel - footer)
     if !remaining.isHidden {
       remaining.place(in: placeRect(gap, lines.frame.maxY + gap, width - 2 * gap, footer - 2 * gap))
     }
@@ -335,7 +304,6 @@ final class NativeToolDiffPanel: NativeLayoutView {
   #if os(macOS)
     private static func makeCopyButton() -> NativeToolCopyButton { NativeToolCopyButton() }
     private static func makeExpandButton() -> ContentButton { ContentButton(frame: .zero) }
-
     private func configurePlatformChrome() {
       wantsLayer = true
       layer?.masksToBounds = true
@@ -344,19 +312,15 @@ final class NativeToolDiffPanel: NativeLayoutView {
       expand.isBordered = false
       expand.bezelStyle = .inline
       expand.contentTintColor = .secondaryLabelColor
-      expand.target = self
-      expand.action = #selector(showAll)
-      configureAccessibility(role: .group, isElement: true)
+      expand.setPrimaryAction(target: self, action: #selector(showAll))
+      configureSemanticGroup()
     }
-
     private func platformBorderWidth(in environment: NativeViewContext) -> CGFloat { 1 }
-
     private func configureExpand(title: String, font: NativeFont, enabled: Bool) {
       expand.font = font
       expand.isEnabled = enabled
       expand.title = title
     }
-
     private var expandSize: CGSize { expand.intrinsicContentSize }
     private func updateAccessibilityOrder() {}
   #else
@@ -364,32 +328,27 @@ final class NativeToolDiffPanel: NativeLayoutView {
       NativeToolCopyButton(type: .system)
     }
     private static func makeExpandButton() -> ContentButton { ContentButton(type: .system) }
-
     private func configurePlatformChrome() {
       clipsToBounds = true
       counts.isAccessibilityElement = true
       expand.identify("preview-show-all")
       expand.tintColor = .secondaryLabel
-      expand.addTarget(self, action: #selector(showAll), for: .primaryActionTriggered)
-      accessibilityContainerType = .semanticGroup
+      expand.setPrimaryAction(target: self, action: #selector(showAll))
+      configureSemanticGroup()
     }
-
     private func platformBorderWidth(in environment: NativeViewContext) -> CGFloat {
       1 / max(1, environment.displayScale)
     }
-
     private func configureExpand(title: String, font: NativeFont, enabled: Bool) {
       expand.titleLabel?.font = font
       expand.setTitle(title, for: .normal)
       expand.isEnabled = enabled
     }
-
     private var expandSize: CGSize {
       CGSize(
         width: ceil(expand.titleLabel?.intrinsicContentSize.width ?? 0),
         height: ceil(expand.titleLabel?.font.lineHeight ?? 0))
     }
-
     private func updateAccessibilityOrder() {
       accessibilityElements = [files, counts, copyPatch, lines, remaining, expand].filter {
         !$0.isHidden
@@ -398,32 +357,21 @@ final class NativeToolDiffPanel: NativeLayoutView {
   #endif
 }
 
-typealias MacToolDiffPanel = NativeToolDiffPanel
-typealias MobileToolDiffPanel = NativeToolDiffPanel
-
-// MARK: - NativeToolCopyButton
-
-/// Copies the current section, including content outside a folded preview.
 final class NativeToolCopyButton: ContentButton {
   private var showsLabel = false
   private var copyLabel = ""
   private var source: (() -> String)?
   private var reset: Task<Void, Never>?
-
   override init(frame: CGRect) {
     super.init(frame: frame)
     configurePlatformButton()
   }
-
   convenience init(showsLabel: Bool) {
     self.init(frame: .zero)
     self.showsLabel = showsLabel
     applyLabelMode()
   }
-
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
-
+  required init?(coder: NSCoder) { nil }
   func show(
     label: String, enabled: Bool, sourceChanged: Bool = false, source: @escaping () -> String
   ) {
@@ -431,16 +379,14 @@ final class NativeToolCopyButton: ContentButton {
     isEnabled = enabled
     if copyLabel != label || sourceChanged {
       copyLabel = label
-      updateToolTip(label)
+      setToolTip(label)
       reset?.cancel()
       setCopied(false)
     }
   }
-
   func show(label: String, sourceChanged: Bool, source: @escaping () -> String) {
     show(label: label, enabled: isEnabled, sourceChanged: sourceChanged, source: source)
   }
-
   @objc private func copySource() {
     guard let source else { return }
     Pasteboard.copy(source())
@@ -451,7 +397,6 @@ final class NativeToolCopyButton: ContentButton {
       self?.setCopied(false)
     }
   }
-
   private func setCopied(_ copied: Bool) {
     let symbol = copied ? "checkmark" : "doc.on.doc"
     let label = copied ? String(localized: "Copied") : copyLabel
@@ -463,32 +408,24 @@ final class NativeToolCopyButton: ContentButton {
 typealias MacToolCopyButton = NativeToolCopyButton
 typealias MobileToolCopyButton = NativeToolCopyButton
 
-// MARK: - Platform Diff Views
-
 #if os(macOS)
   extension NativeToolCopyButton {
     fileprivate func configurePlatformButton() {
       cell = AccessibleCell()
       isBordered = false
-      contentTintColor = .secondaryLabelColor
-      target = self
-      action = #selector(copySource)
+      contentTintColor = .secondaryLabel
+      setPrimaryAction(target: self, action: #selector(copySource))
       applyLabelMode()
     }
-
     fileprivate func applyLabelMode() {
       imagePosition = showsLabel ? .imageLeading : .imageOnly
       imageHugsTitle = showsLabel
     }
-
-    fileprivate func updateToolTip(_ label: String) { toolTip = label }
-
     fileprivate func applyCopiedAppearance(symbol: String, label: String) {
-      image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+      image = NativeImage.symbol(symbol)
       if showsLabel { title = label }
     }
   }
-
   private typealias ToolDiffLines = MacToolDiffLines
 
   final class MacToolDiffLines: InnerScrollView {
@@ -496,7 +433,6 @@ typealias MobileToolCopyButton = NativeToolCopyButton
     private let text: NSTextView
     private var wraps = false
     private let inset = CGSize(width: Theme.Spacing.medium, height: Theme.Spacing.small)
-
     init() {
       text = NSTextView(frame: .zero, textContainer: document.container)
       super.init(frame: .zero)
@@ -512,16 +448,12 @@ typealias MobileToolCopyButton = NativeToolCopyButton
       text.isRichText = false
       text.isHorizontallyResizable = false
       text.isVerticallyResizable = false
-      // AppKit clips TextKit drawing to the text container. Put the inset inside it so the full line can be tinted.
       document.container.lineFragmentPadding = inset.width
       text.textContainerInset = CGSize(width: 0, height: inset.height)
       text.identify("transcript-diff-lines")
       documentView = text
     }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
-
+    required init?(coder: NSCoder) { nil }
     func show(
       _ lines: ArraySlice<DiffSummary.Line>, font: NativeFont, wraps: Bool,
       in environment: NativeViewContext
@@ -537,7 +469,6 @@ typealias MobileToolCopyButton = NativeToolCopyButton
       needsLayout = true
       text.needsDisplay = true
     }
-
     func size(fitting proposed: CGFloat?) -> CGSize {
       let width = proposed.flatMap { $0.isFinite ? max(0, $0) : nil }
       let measured = glyphs(at: width)
@@ -549,11 +480,9 @@ typealias MobileToolCopyButton = NativeToolCopyButton
       if wraps, width != contentView.bounds.width { needsLayout = true }
       return CGSize(width: offered, height: measured.height + 2 * inset.height + scrollerHeight)
     }
-
     private func glyphs(at width: CGFloat?) -> CGSize {
       document.measure(wrappingAt: wraps ? width : nil)
     }
-
     override func layout() {
       super.layout()
       let viewport = contentView.bounds.size
@@ -569,17 +498,13 @@ typealias MobileToolCopyButton = NativeToolCopyButton
   extension NativeToolCopyButton {
     fileprivate func configurePlatformButton() {
       tintColor = .secondaryLabel
-      addTarget(self, action: #selector(copySource), for: .primaryActionTriggered)
+      setPrimaryAction(target: self, action: #selector(copySource))
     }
-
     fileprivate func applyLabelMode() {}
-    fileprivate func updateToolTip(_ label: String) {}
-
     fileprivate func applyCopiedAppearance(symbol: String, label: String) {
-      setImage(UIImage(systemName: symbol), for: .normal)
+      setImage(NativeImage.symbol(symbol), for: .normal)
     }
   }
-
   private typealias ToolDiffLines = MobileToolDiffView
 
   final class MobileToolDiffView: UIScrollView {
@@ -592,7 +517,6 @@ typealias MobileToolCopyButton = NativeToolCopyButton
     private let inset = UIEdgeInsets(
       top: Theme.Spacing.small, left: Theme.Spacing.medium,
       bottom: Theme.Spacing.small, right: Theme.Spacing.medium)
-
     init() {
       let document = ToolDiffDocument()
       self.document = document
@@ -610,10 +534,7 @@ typealias MobileToolCopyButton = NativeToolCopyButton
       document.container.heightTracksTextView = false
       addSubview(text)
     }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
-
+    required init?(coder: NSCoder) { nil }
     func show(
       _ lines: ArraySlice<DiffSummary.Line>, font: NativeFont, wraps: Bool,
       in environment: NativeViewContext
@@ -624,24 +545,20 @@ typealias MobileToolCopyButton = NativeToolCopyButton
         if text.selectedRange != range { text.selectedRange = range }
       }
       guard changed || self.wraps != wraps else { return }
-      self.wraps = wraps
-      paintedSize = nil
+      (self.wraps, paintedSize) = (wraps, nil)
       invalidateIntrinsicContentSize()
       setNeedsLayout()
     }
-
     func size(fitting width: CGFloat?) -> CGSize {
       let offered = width.flatMap { $0.isFinite ? max(0, $0) : nil }
       let content = contentSize(fitting: offered)
       return CGSize(width: offered ?? content.width, height: content.height)
     }
-
     private func contentSize(fitting width: CGFloat?) -> CGSize {
       let padding = inset.left + inset.right
       let glyphs = document.measure(wrappingAt: wraps ? width.map { max(1, $0 - padding) } : nil)
       return CGSize(width: glyphs.width + padding, height: glyphs.height + inset.top + inset.bottom)
     }
-
     override func layoutSubviews() {
       super.layoutSubviews()
       let size = contentSize(fitting: bounds.width)
@@ -651,8 +568,6 @@ typealias MobileToolCopyButton = NativeToolCopyButton
       if text.frame != frame { text.frame = frame }
       if contentSize != frame.size { contentSize = frame.size }
     }
-
-    // Each texture is one pixel wide. Revealing a distant line only composites its cached color.
     private func updateFills(size: CGSize) {
       guard size.width > 0 else { return }
       let scale = max(1, traitCollection.displayScale)
@@ -663,8 +578,7 @@ typealias MobileToolCopyButton = NativeToolCopyButton
         }
         return
       }
-      paintedSize = geometry
-      paintedScale = scale
+      (paintedSize, paintedScale) = (geometry, scale)
       let format = UIGraphicsImageRendererFormat()
       format.scale = scale
       format.opaque = false
@@ -698,7 +612,6 @@ typealias MobileToolCopyButton = NativeToolCopyButton
       }
       while strips.count > count { strips.removeLast().removeFromSuperlayer() }
     }
-
     override func gestureRecognizerShouldBegin(_ recognizer: UIGestureRecognizer) -> Bool {
       if recognizer === panGestureRecognizer {
         let velocity = panGestureRecognizer.velocity(in: self)

@@ -1,12 +1,6 @@
-//! Test doubles for the session client: scripted route transport, fixtures, gates, and event recorder.
-
 #![allow(
     clippy::redundant_pub_crate,
     reason = "test-only helpers; `pub` would trip rustc's unreachable_pub instead"
-)]
-#![allow(
-    clippy::future_not_send,
-    reason = "test executors are single-threaded; the doubles are deliberately !Send"
 )]
 
 use std::cell::{Cell, RefCell};

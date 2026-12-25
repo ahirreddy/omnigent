@@ -93,14 +93,9 @@ nonisolated public struct ConversationViewState: Hashable, Sendable {
   }
   /// Unanswered decision cards in order.
   public var pendingDecisions: [DecisionCard] {
-    decisions.filter { card in
-      if case .answered = phase(of: card) { return false }
-      return !card.answered
-    }
+    decisions.filter { !$0.answered && !phase(of: $0).isAnswered }
   }
-  var blockingDecisions: [DecisionCard] {
-    pendingDecisions.filter { !$0.agentKeepsWorking }
-  }
+  var blockingDecisions: [DecisionCard] { pendingDecisions.filter { !$0.agentKeepsWorking } }
   /// Rows shown in the main transcript.
   public var transcriptRows: [Row] { rows.filter { !$0.isActivityOnly } }
   var lifecycleRows: [Row] { rows.filter(\.isActivityOnly) }
@@ -129,23 +124,16 @@ nonisolated public struct PullRequestSummary: Hashable, Sendable, Identifiable {
     case merged
     case closed
     case unknown
+    private static let info: [Self: (priority: Int, title: String)] = [
+      .conflicts: (0, "Merge conflicts"), .failing: (1, "Checks failing"),
+      .ready: (2, "Ready to merge"), .running: (3, "Checks running"), .open: (4, "Open"),
+      .draft: (5, "Draft"), .unknown: (6, "Not checked yet"), .merged: (7, "Merged"),
+      .closed: (8, "Closed"),
+    ]
     /// Urgency sort priority (`0` needs user first).
-    public var priority: Int { metadata.priority }
+    public var priority: Int { Self.info[self]?.priority ?? 6 }
     /// Display title.
-    public var title: String { metadata.title }
-    private var metadata: (priority: Int, title: String) {
-      switch self {
-      case .conflicts: (0, "Merge conflicts")
-      case .failing: (1, "Checks failing")
-      case .ready: (2, "Ready to merge")
-      case .running: (3, "Checks running")
-      case .open: (4, "Open")
-      case .draft: (5, "Draft")
-      case .unknown: (6, "Not checked yet")
-      case .merged: (7, "Merged")
-      case .closed: (8, "Closed")
-      }
-    }
+    public var title: String { Self.info[self]?.title ?? "Not checked yet" }
   }
   /// Stable identifier.
   public var id: String
@@ -263,35 +251,25 @@ public struct ConversationActions {
     forkFrom: (@MainActor (Row) -> Void)? = nil, messageURL: (@MainActor (Row) -> URL?)? = nil,
     resume: (@MainActor () -> Void)? = nil, share: (@MainActor () -> Void)? = nil
   ) {
-    (self.loadOlder, self.openSession) = (loadOlder, openSession)
+    (self.loadOlder, self.openSession, self.share) = (loadOlder, openSession, share)
     (self.openAttachment, self.openURL, self.respond) = (openAttachment, openURL, respond)
     (self.validateForm, self.dismissError, self.retry) = (validateForm, dismissError, retry)
     (self.forkFrom, self.messageURL, self.resume) = (forkFrom, messageURL, resume)
-    self.share = share
   }
 }
-
-// MARK: - SessionState
 // swiftlint:disable discouraged_optional_boolean
 nonisolated extension OmnigentCoreFFI.TurnStatus: @retroactive CaseIterable {
   /// All turn statuses.
   public static let allCases: [Self] = [.idle, .running, .needsResponse]
   /// Stable wire status name.
   public var rawValue: String {
-    switch self {
-    case .idle: "idle"
-    case .running: "running"
-    case .needsResponse: "needsResponse"
-    }
+    self == .idle ? "idle" : self == .running ? "running" : "needsResponse"
   }
 }
 nonisolated extension OmnigentCoreFFI.ReportedValue {
   /// Identity initializer for callers converting from the core record.
   public init(_ value: Self) { self = value }
-  var reportedValue: String? {
-    if case .value(let value) = self { return value }
-    return nil
-  }
+  var reportedValue: String? { if case .value(let value) = self { value } else { nil } }
 }
 nonisolated extension OmnigentCoreFFI.ModelOption: @retroactive Identifiable {
   /// Display label for pickers.
@@ -358,10 +336,9 @@ nonisolated extension OmnigentCoreFFI.SessionSettings {
     agentId: String? = nil, harness: String? = nil, wrapper: String? = nil,
     modelOverride: ReportedValue = .notReported, baseModel: String? = nil,
     reasoningEffort: ReportedValue = .notReported,
-    modelOptions: [OmnigentUIComponents.ModelOption] = [],
-    hostId: String? = nil, hostOnline: Bool? = nil, runnerOnline: Bool? = nil,
-    runnerBound: Bool? = nil, parentId: String? = nil,
-    sideChatSourceId: String? = nil, routingMode: String? = nil
+    modelOptions: [OmnigentUIComponents.ModelOption] = [], hostId: String? = nil,
+    hostOnline: Bool? = nil, runnerOnline: Bool? = nil, runnerBound: Bool? = nil,
+    parentId: String? = nil, sideChatSourceId: String? = nil, routingMode: String? = nil
   ) {
     self.init(
       agentId: agentId, harness: harness, wrapper: wrapper, modelOverride: modelOverride,
@@ -405,8 +382,6 @@ nonisolated extension OmnigentCoreFFI.EventSection: @retroactive Identifiable {
   }
 }
 // swiftlint:enable discouraged_optional_boolean
-
-// MARK: - CreationState
 nonisolated extension CreationHost: @retroactive Identifiable {
   /// Host id.
   public var id: String { hostId }
@@ -425,15 +400,9 @@ nonisolated enum LoadPhase<Value: Hashable & Sendable>: Hashable, Sendable {
   case loading
   case loaded(Value)
   case failed(message: String)
-  var value: Value? {
-    if case .loaded(let value) = self { return value }
-    return nil
-  }
+  var value: Value? { if case .loaded(let value) = self { value } else { nil } }
   var isLoading: Bool { self == .loading }
-  var errorMessage: String? {
-    if case .failed(let message) = self { return message }
-    return nil
-  }
+  var errorMessage: String? { if case .failed(let message) = self { message } else { nil } }
 }
 /// Phase of a session creation request.
 nonisolated public enum CreationPhase: Hashable, Sendable {

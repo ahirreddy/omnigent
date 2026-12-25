@@ -1,62 +1,34 @@
-//! The files an edit approval would change, read from the gated tool call, and the tool input
-//! formatted for display.
-//!
-//! Where the server puts the tool call:
-//! - **Native permission hooks** (Claude, Kimi, Devin through `PermissionRequest`) and **SDK
-//!   harnesses**: `content_preview` is `ToolName(<json.dumps(tool_input)>)`, the JSON capped at
-//!   1024 (hooks) or 300 (SDK) characters. Claude's hook also stamps `tool_name`.
-//! - **Policy evaluation** for native harnesses: `content_preview` is
-//!   `{"name": ..., "arguments": ...}`, capped at 1024 characters.
-//! - **Codex `applyPatchApproval`** (`phase = codex_apply_patch_approval`): `content_preview` is
-//!   the request params with `fileChanges: {path: FileChange}`, capped at 1024 characters, and
-//!   `files` lists every path, sorted.
-//! - A `file_changes` summary carries paths and counts without the text, including for a
-//!   Codex file approval correlated with its streamed item. Older Claude hooks send `file_edit`.
-//!
-//! The tool shapes follow the web's `toolEditDiff.ts`: Claude `Edit`/`MultiEdit`, Omnigent
-//! `sys_os_edit`, Pi and `OpenCode` `edit` (old/new pairs); `Write`, `sys_os_write`, `write` (whole
-//! content); Codex `apply_patch` (`changes: [{path, kind, diff}]`); plus Claude `NotebookEdit`.
-//! Counts follow the web's line diff: a batch adds up each edit's own change, and a replace-all
-//! edit counts one match.
-//!
-//! A preview cut off by the cap still lists a file whose path arrived whole, with counts only
-//! when every input they need arrived whole. A cut list of files whose full set is unknown lists
-//! nothing rather than some of them. File contents never leave this module.
+//! The files an edit approval would change, read from the gated tool call, and the tool input formatted for display.
 
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
 use super::partial_json::{self, Json};
+use crate::macros::{pub_enums, pub_structs};
 
-/// What happens to a file.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
-#[cfg_attr(feature = "uniffi", uniffi(name = "EditKind"))]
-#[serde(rename_all = "lowercase")]
-pub enum FileChangeKind {
-    /// The file is created.
-    Create,
-    /// Parts of the file change.
-    Modify,
-    /// The file is deleted.
-    Delete,
-    /// The whole file is written: created, or replaced without its old content being known.
-    Write,
+pub_enums! {
+    /// What happens to a file.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
+    #[cfg_attr(feature = "uniffi", derive(uniffi::Enum), uniffi(name = "EditKind"))]
+    #[serde(rename_all = "lowercase")]
+    pub enum FileChangeKind {
+        Create => "The file is created.",
+        Modify => "Parts of the file change.",
+        Delete => "The file is deleted.",
+        Write => "The whole file is written: created, or replaced without its old content being known.",
+    }
 }
 
-/// One file an edit approval would change.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Deserialize)]
-#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-#[cfg_attr(feature = "uniffi", uniffi(name = "EditedFile"))]
-pub struct FileChange {
-    /// The path as the agent reported it.
-    pub path: String,
-    /// What happens to it; `None` when the request does not say.
-    pub kind: Option<FileChangeKind>,
-    /// Lines added; `None` when unknown.
-    pub lines_added: Option<u32>,
-    /// Lines removed; `None` when unknown.
-    pub lines_removed: Option<u32>,
+pub_structs! {
+    /// One file an edit approval would change.
+    #[derive(Debug, Clone, PartialEq, Eq, Hash, Deserialize)]
+    #[cfg_attr(feature = "uniffi", derive(uniffi::Record), uniffi(name = "EditedFile"))]
+    pub struct FileChange {
+        pub path: String => "The path as the agent reported it.",
+        pub kind: Option<FileChangeKind> => "What happens to it; `None` when the request does not say.",
+        pub lines_added: Option<u32> => "Lines added; `None` when unknown.",
+        pub lines_removed: Option<u32> => "Lines removed; `None` when unknown.",
+    }
 }
 
 const CODEX_APPLY_PATCH_PHASE: &str = "codex_apply_patch_approval";
@@ -64,11 +36,8 @@ const OMNIGENT_TOOL_PREFIX: &str = "mcp__omnigent__";
 const EDIT_PAIR_TOOLS: [&str; 4] = ["Edit", "MultiEdit", "sys_os_edit", "edit"];
 const WRITE_TOOLS: [&str; 3] = ["Write", "sys_os_write", "write"];
 const PATH_KEYS: [&str; 3] = ["file_path", "path", "filePath"];
-/// Line comparison steps one call's edits may use; a changed region past what is left counts as
-/// a whole-block replacement (the web's `MAX_LINE_DIFF_CELLS`).
 const MAX_LINE_DIFF_CELLS: usize = 250_000;
 
-/// The files the request's gated tool call would change, in the order the request lists them.
 pub(super) fn file_changes(
     phase: Option<&str>,
     preview: Option<&str>,
@@ -138,8 +107,6 @@ fn tool_changes(name: &str, input: &Json) -> Vec<FileChange> {
     }
 }
 
-/// `ToolName({...})` or `{"name": ..., "arguments": {...}}`: the tool name (Claude's `tool_name`
-/// extra wins) and its input object.
 fn tool_call(preview: &str, extra: &Map<String, Value>) -> Option<(String, Json)> {
     let stamped = extra
         .get("tool_name")
@@ -165,7 +132,6 @@ fn tool_call(preview: &str, extra: &Map<String, Value>) -> Option<(String, Json)
     matches!(input, Json::Object(..)).then(|| (stamped.map_or(name, str::to_owned), input))
 }
 
-/// `[A-Za-z_][A-Za-z0-9_.-]*`, as the web's preview formatter matches it.
 fn is_tool_name(name: &str) -> bool {
     name.chars()
         .next()
@@ -221,13 +187,9 @@ fn edit_change(input: &Json) -> Option<FileChange> {
     })
 }
 
-/// One old/new pair, in any harness's key style.
 enum Pair<'a> {
-    /// `old` becomes `new`.
     Change(&'a str, &'a str),
-    /// Nothing changes: equal texts, or a complete object without a pair (as on the web).
     Unchanged,
-    /// The pair did not arrive whole.
     Cut,
 }
 
@@ -254,8 +216,6 @@ fn write_change(input: &Json) -> Option<FileChange> {
     })
 }
 
-/// Claude `NotebookEdit`: `{notebook_path, cell_id?, new_source, cell_type?, edit_mode?}`, where
-/// `edit_mode` is `replace` (the default), `insert` or `delete`.
 fn notebook_change(input: &Json) -> Option<FileChange> {
     let path = path_of(input, &["notebook_path"])?;
     let mode = match input.text(&["edit_mode"]) {
@@ -280,8 +240,6 @@ fn notebook_change(input: &Json) -> Option<FileChange> {
     })
 }
 
-/// Codex `fileChange` entries, `[{path, kind: {type, move_path?}, diff}]`: `diff` is the new
-/// content for `add`, the old content for `delete`, and a unified diff for `update`.
 fn patch_changes(changes: &Json) -> Vec<FileChange> {
     let Json::Array(changes, false) = changes else {
         // A cut list may be missing files.
@@ -319,10 +277,6 @@ fn patch_changes(changes: &Json) -> Vec<FileChange> {
     files
 }
 
-/// Legacy Codex `applyPatchApproval` params: `fileChanges: {path: FileChange}`, a change being
-/// `{"type": "add"|"delete", "content"}` or `{"type": "update", "unified_diff", "move_path"}`
-/// (or the same externally tagged, `{"add": {"content"}}`). `files` is the server's full, sorted
-/// path list.
 fn codex_patch_changes(params: &Json, files: Option<&Value>) -> Vec<FileChange> {
     let entries = params.get("fileChanges");
     let listed: Option<Vec<String>> = files.and_then(Value::as_array).map(|files| {
@@ -355,7 +309,6 @@ fn codex_patch_changes(params: &Json, files: Option<&Value>) -> Vec<FileChange> 
         .collect()
 }
 
-/// A legacy change's kind, its content or diff, and whether it arrived whole.
 fn legacy_change(change: &Json) -> (Option<&str>, Option<&str>, bool) {
     if let Some(kind) = change.text(&["type"]) {
         return (
@@ -376,7 +329,6 @@ fn legacy_change(change: &Json) -> (Option<&str>, Option<&str>, bool) {
     (None, None, !change.is_cut())
 }
 
-/// A change of `kind` (`add`, `delete` or `update`) with its body; counts only when `whole`.
 fn counted_change(
     path: String,
     kind: Option<&str>,
@@ -404,8 +356,6 @@ fn counted_change(
     })
 }
 
-/// Added and removed lines of a unified diff, ignoring `---`/`+++` file headers before the first
-/// hunk.
 fn unified_counts(diff: &str) -> (usize, usize) {
     let lines = split_lines(diff);
     let start = lines
@@ -421,7 +371,6 @@ fn unified_counts(diff: &str) -> (usize, usize) {
     (count('+'), count('-'))
 }
 
-/// Lines of `text`; a trailing newline ends the last line rather than starting another.
 fn split_lines(text: &str) -> Vec<&str> {
     if text.is_empty() {
         return Vec::new();
@@ -433,7 +382,6 @@ fn split_lines(text: &str) -> Vec<&str> {
     lines
 }
 
-/// Added and removed lines when `old` becomes `new` (the web's `lineDiff`, counted).
 fn pair_counts(old: &str, new: &str, budget: &mut Budget) -> (usize, usize) {
     let mut old_lines = split_lines(old);
     let mut new_lines = split_lines(new);
@@ -468,7 +416,6 @@ fn pair_counts(old: &str, new: &str, budget: &mut Budget) -> (usize, usize) {
     (new_middle.len() - common, old_middle.len() - common)
 }
 
-/// `lines` without its first `prefix` and last `suffix` lines.
 fn middle<'a>(lines: &[&'a str], prefix: usize, suffix: usize) -> Vec<&'a str> {
     lines
         .iter()
@@ -478,7 +425,6 @@ fn middle<'a>(lines: &[&'a str], prefix: usize, suffix: usize) -> Vec<&'a str> {
         .collect()
 }
 
-/// Longest common subsequence length, one row at a time.
 fn common_lines(old: &[&str], new: &[&str]) -> usize {
     let mut row = vec![0_usize; new.len()];
     for old_line in old {
@@ -501,9 +447,6 @@ fn clamp(count: usize) -> u32 {
     u32::try_from(count).unwrap_or(u32::MAX)
 }
 
-/// `content_preview` for display, as the web's `formatPreview`: JSON and `ToolName({...})` are
-/// re-indented without reordering or dropping anything (so a cut preview stays verbatim), and
-/// anything else is unchanged. `None` when blank.
 pub(super) fn format_preview(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -524,7 +467,6 @@ pub(super) fn format_preview(raw: &str) -> Option<String> {
     Some(raw.to_owned())
 }
 
-/// Line breaks and two-space indents around JSON structure, leaving strings untouched.
 fn reindent(text: &str) -> String {
     const INDENT: &str = "  ";
     // Past this depth the indent stops growing: a `[[[[...` preview must not inflate quadratically.

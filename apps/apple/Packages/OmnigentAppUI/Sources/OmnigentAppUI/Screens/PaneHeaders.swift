@@ -9,8 +9,6 @@ import OmnigentUIComponents
   import UIKit
 #endif
 
-// MARK: - Pane Header Controls
-
 struct PaneHeaderState: Equatable {
   let id: String
   let number: Int
@@ -18,15 +16,16 @@ struct PaneHeaderState: Equatable {
   let symbol: String
   let focused: Bool
   let canClose: Bool
-
   var closeLabel: String {
     canClose ? String(localized: "Close \(title)") : String(localized: "Close pane \(number)")
   }
 }
 
 enum PaneHeaderAction: Int {
-  case splitRight, splitDown, hide, close
-
+  case splitRight
+  case splitDown
+  case hide
+  case close
   var title: String {
     switch self {
     case .splitRight: String(localized: "Split Right")
@@ -35,7 +34,6 @@ enum PaneHeaderAction: Int {
     case .close: String(localized: "Close Pane")
     }
   }
-
   var symbol: String {
     switch self {
     case .splitRight: "rectangle.split.2x1"
@@ -51,14 +49,12 @@ struct PaneHeaderControls {
   let state: PaneHeaderState
   let store: TabStore
   let resolve: (AppTab, SideChatNumbers?) -> TabItemState
-
   struct TabChoice {
     let id: String
     let title: String
     let symbol: String
     let isCurrent: Bool
   }
-
   func tabChoices() -> [TabChoice] {
     let numbers = store.splitLayout?.paneNumbers ?? [:]
     let sideChats = SideChatNumbers(store.tabs)
@@ -69,7 +65,6 @@ struct PaneHeaderControls {
         id: tab.id, title: title, symbol: item.kind.systemImage, isCurrent: tab.id == state.id)
     }
   }
-
   func perform(_ action: PaneHeaderAction) {
     switch action {
     case .splitRight: store.splitPane(state.id, axis: .columns)
@@ -77,6 +72,14 @@ struct PaneHeaderControls {
     case .hide: store.hidePane(state.id)
     case .close: store.requestClosePane(state.id)
     }
+  }
+  func makeView(in context: NativeViewContext) -> PaneHeaderBar {
+    let bar = PaneHeaderBar(frame: .zero)
+    update(bar, in: context)
+    return bar
+  }
+  func update(_ view: PaneHeaderBar, in context: NativeViewContext) {
+    view.show(self, mirrored: context.isRightToLeft, enabled: context.isEnabled)
   }
 }
 
@@ -87,10 +90,8 @@ struct PaneHeaderFrames {
   private let mirrored: Bool
   private let actionStart: CGFloat
   private let actionWidth: CGFloat
-
   init(bounds: CGRect, badgeSize: CGSize, actionCount: Int, mirrored: Bool) {
-    self.bounds = bounds
-    self.mirrored = mirrored
+    (self.bounds, self.mirrored) = (bounds, mirrored)
     let width = max(0, bounds.width - 16)
     actionWidth = min(max(27, bounds.height), width / CGFloat(actionCount + 1))
     actionStart = 8 + width - CGFloat(actionCount) * actionWidth
@@ -105,7 +106,6 @@ struct PaneHeaderFrames {
     badge = frame(8, (bounds.height - badgeHeight) / 2, badgeWidth, badgeHeight)
     picker = frame(pickerStart, 0, max(0, actionStart - pickerStart), bounds.height)
   }
-
   func action(at index: Int) -> CGRect {
     let leading = actionStart + CGFloat(index) * actionWidth
     return CGRect(
@@ -114,8 +114,6 @@ struct PaneHeaderFrames {
   }
 }
 
-// MARK: - Workspace Pane Header
-
 struct WorkspacePane: PageContent {
   let tab: AppTab
   let store: TabStore?
@@ -123,15 +121,10 @@ struct WorkspacePane: PageContent {
   let browser: (any BrowserTabHosting)?
   var updateContent: @MainActor (NativeView, NativeViewContext) -> Void = { _, _ in }
   let content: @MainActor (NativeViewContext) -> NativeView
-
-  func makeView(in context: NativeViewContext) -> NativeView {
-    PaneSurface(self, in: context)
-  }
-
+  func makeView(in context: NativeViewContext) -> NativeView { PaneSurface(self, in: context) }
   func update(_ view: NativeView, in context: NativeViewContext) {
     (view as? PaneSurface)?.apply(self, in: context)
   }
-
   fileprivate func header() -> PaneHeaderControls? {
     guard let store, let number = store.splitLayout?.paneNumbers[tab.id] else { return nil }
     let numbers: SideChatNumbers? =
@@ -148,14 +141,12 @@ struct WorkspacePane: PageContent {
 
 private final class PaneSurface: NativeLayoutView {
   private let observation = NativeObservation()
-  private var pane: WorkspacePane
-  private var context: NativeViewContext
-  private var body: NativeView
+  fileprivate var pane: WorkspacePane
+  fileprivate var context: NativeViewContext
+  fileprivate var body: NativeView
   private var header: PaneHeaderBar?
-
   init(_ pane: WorkspacePane, in context: NativeViewContext) {
-    self.pane = pane
-    self.context = context
+    (self.pane, self.context) = (pane, context)
     body = pane.content(context).countsRenders("tab")
     super.init(frame: .zero)
     addSubview(body)
@@ -166,13 +157,11 @@ private final class PaneSurface: NativeLayoutView {
     }
     refreshHeader()
   }
-
   func apply(_ next: WorkspacePane, in context: NativeViewContext) {
     let replace =
       next.tab.id != pane.tab.id || next.tab.content != pane.tab.content
       || next.session !== pane.session
-    pane = next
-    self.context = context
+    (pane, self.context) = (next, context)
     if replace {
       body.removeFromSuperview()
       body = next.content(context).countsRenders("tab")
@@ -184,8 +173,7 @@ private final class PaneSurface: NativeLayoutView {
     registerPreview()
     refreshHeader()
   }
-
-  private func refreshHeader() {
+  fileprivate func refreshHeader() {
     guard !context.isTabContentHidden else {
       observation.cancel()
       return
@@ -208,55 +196,12 @@ private final class PaneSurface: NativeLayoutView {
       requestLayout()
     }
   }
-
   override func arrange(in rect: CGRect) {
     let height = header == nil ? 0 : min(rect.height, headerExtent)
     header?.place(in: CGRect(x: rect.minX, y: rect.minY, width: rect.width, height: height))
     body.place(
       in: CGRect(
         x: rect.minX, y: rect.minY + height, width: rect.width, height: rect.height - height))
-  }
-}
-
-extension PaneSurface {
-  #if os(iOS)
-    fileprivate func installPlatformObservers() {
-      registerForTraitChanges([
-        UITraitHorizontalSizeClass.self, UITraitPreferredContentSizeCategory.self,
-      ]) { (view: Self, _) in
-        view.refreshHeader()
-      }
-    }
-
-    fileprivate func registerPreview() {
-      let content = pane.tab.content
-      let allowed =
-        content.kind.allowsOverviewPicture
-        && content.conversationID.map { pane.session.tabs.viewMode($0) != .terminal } != false
-      context.registerTabPreview(of: body, id: pane.tab.id, allowed: allowed)
-    }
-
-    fileprivate var headerExtent: CGFloat {
-      UIFontMetrics(forTextStyle: .caption1).scaledValue(for: 27, compatibleWith: traitCollection)
-    }
-  #else
-    fileprivate func installPlatformObservers() {}
-    fileprivate func registerPreview() {}
-    fileprivate var headerExtent: CGFloat { 27 }
-  #endif
-}
-
-// MARK: - Pane Header Bar
-
-extension PaneHeaderControls {
-  func makeView(in context: NativeViewContext) -> PaneHeaderBar {
-    let bar = PaneHeaderBar(frame: .zero)
-    update(bar, in: context)
-    return bar
-  }
-
-  func update(_ view: PaneHeaderBar, in context: NativeViewContext) {
-    view.show(self, mirrored: context.isRightToLeft, enabled: context.isEnabled)
   }
 }
 
@@ -273,11 +218,9 @@ final class PaneHeaderBar: NativeLayoutView {
   fileprivate let rule = NativeView(frame: .zero)
   fileprivate var mirrored = false
   private var visibleButtons: [NativeView] = []
-
   private static func actionButton(_ action: PaneHeaderAction) -> NativeButton {
     NativeButton(action.title, symbol: action.symbol, iconOnly: true)
   }
-
   override init(frame: CGRect) {
     super.init(frame: frame)
     rule.setInteractionEnabled(false)
@@ -302,7 +245,6 @@ final class PaneHeaderBar: NativeLayoutView {
     onAppearanceChange { [weak self] in self?.updateAppearance() }
     updateAppearance()
   }
-
   func show(_ next: PaneHeaderControls, mirrored: Bool, enabled: Bool) {
     let previous = controls?.state
     controls = next
@@ -336,20 +278,16 @@ final class PaneHeaderBar: NativeLayoutView {
     close.setHelp(closeHelp)
     requestLayout()
   }
-
   private func setControlsEnabled(_ enabled: Bool) {
     setInteractionEnabled(enabled)
     guard picker.isEnabled != enabled else { return }
     for button in [right, down, hide, close] { button.isEnabled = enabled }
-    picker.isEnabled = enabled
-    more.isEnabled = enabled
+    (picker.isEnabled, more.isEnabled) = (enabled, enabled)
   }
-
   fileprivate func updateAppearance() {
     badge.setSurface(background: .quaternaryFill, cornerRadius: 3, continuous: false)
     rule.setSurface(background: controls?.state.focused == true ? .controlAccent : .separator)
   }
-
   override func arrange(in rect: CGRect) {
     let layout = arrangePlatform(in: rect)
     guard let state = controls?.state else { return }
@@ -373,7 +311,6 @@ final class PaneHeaderBar: NativeLayoutView {
     for (index, button) in buttons.enumerated() { button.place(in: frames.action(at: index)) }
     rule.place(in: CGRect(x: 0, y: rect.height - 1, width: rect.width, height: 1))
   }
-
   private func tabMenuItems() -> [NativeMenuItem] {
     guard let controls else { return [] }
     let paneID = controls.state.id
@@ -387,7 +324,6 @@ final class PaneHeaderBar: NativeLayoutView {
       }
     }
   }
-
   private func actionMenuItems() -> [NativeMenuItem] {
     guard let controls else { return [] }
     let paneID = controls.state.id
@@ -403,49 +339,42 @@ final class PaneHeaderBar: NativeLayoutView {
 }
 
 #if os(macOS)
+  extension PaneSurface {
+    fileprivate func installPlatformObservers() {}
+    fileprivate func registerPreview() {}
+    fileprivate var headerExtent: CGFloat { 27 }
+  }
   private final class PaneMenuButton: NSButton {
     var items: @MainActor () -> [NativeMenuItem] = { [] }
-
     override init(frame: NSRect) {
       super.init(frame: frame)
-      title = ""
-      isBordered = false
-      controlSize = .small
-      imagePosition = .imageOnly
-      imageScaling = .scaleProportionallyDown
-      target = self
-      action = #selector(openMenu)
+      (title, isBordered, controlSize) = ("", false, .small)
+      (imagePosition, imageScaling, target, action) = (
+        .imageOnly, .scaleProportionallyDown, self, #selector(openMenu)
+      )
       setAccessibilityRole(.popUpButton)
       setAccessibilityElement(true)
     }
-
     @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
-
+    required init?(coder: NSCoder) { nil }
     override func menu(for event: NSEvent) -> NSMenu? {
       isEnabled ? NativeMenu.makeNSMenu(items()) : nil
     }
-
     override func accessibilityPerformPress() -> Bool {
       isEnabled && !isHiddenOrHasHiddenAncestor && sendAction(action, to: target)
     }
-
     override func accessibilityPerformShowMenu() -> Bool {
       guard isEnabled, !isHiddenOrHasHiddenAncestor else { return false }
       NativeMenu.makeNSMenu(items()).popUp(
         positioning: nil, at: NSPoint(x: 0, y: bounds.maxY), in: self)
       return true
     }
-
     @objc private func openMenu() { _ = accessibilityPerformShowMenu() }
   }
-
   private typealias PaneMenuTrigger = PaneMenuButton
-
   @MainActor private struct PaneHeaderPlatform {
     let backdrop = NativeBlurSurface(style: .popover)
   }
-
   extension PaneHeaderBar {
     fileprivate func configurePlatformChrome(actionsLabel: String) {
       platform.backdrop.effectView.material = .headerView
@@ -457,25 +386,40 @@ final class PaneHeaderBar: NativeLayoutView {
       badge.font = .monospacedDigit(
         size: NativeFont.preferredFont(forTextStyle: .caption2).pointSize, weight: .semibold)
     }
-
     fileprivate func updatePicker(_ state: PaneHeaderState, previous: PaneHeaderState?) {
       if previous?.symbol != state.symbol {
         picker.image = NSImage(systemSymbolName: state.symbol, accessibilityDescription: nil)
       }
       if previous?.title != state.title { picker.title = state.title }
-      picker.alignment = mirrored ? .right : .left
-      picker.imagePosition = mirrored ? .imageRight : .imageLeft
+      (picker.alignment, picker.imagePosition) = (
+        mirrored ? .right : .left, mirrored ? .imageRight : .imageLeft
+      )
     }
-
     fileprivate func arrangePlatform(in rect: CGRect) -> (collapsed: Bool, rtl: Bool) {
       platform.backdrop.place(in: rect)
       return (rect.width < 280, mirrored)
     }
   }
 #else
+  extension PaneSurface {
+    fileprivate func installPlatformObservers() {
+      registerForTraitChanges([
+        UITraitHorizontalSizeClass.self, UITraitPreferredContentSizeCategory.self,
+      ]) { (view: Self, _) in view.refreshHeader() }
+    }
+    fileprivate func registerPreview() {
+      let content = pane.tab.content
+      let allowed =
+        content.kind.allowsOverviewPicture
+        && content.conversationID.map { pane.session.tabs.viewMode($0) != .terminal } != false
+      context.registerTabPreview(of: body, id: pane.tab.id, allowed: allowed)
+    }
+    fileprivate var headerExtent: CGFloat {
+      UIFontMetrics(forTextStyle: .caption1).scaledValue(for: 27, compatibleWith: traitCollection)
+    }
+  }
   private typealias PaneMenuTrigger = NativeMenuButton
   @MainActor private struct PaneHeaderPlatform {}
-
   extension PaneHeaderBar {
     fileprivate func configurePlatformChrome(actionsLabel: String) {
       setSurface(background: .surfaceFill)
@@ -488,21 +432,18 @@ final class PaneHeaderBar: NativeLayoutView {
         view.requestLayout()
       }
     }
-
     fileprivate func updatePicker(_ state: PaneHeaderState, previous: PaneHeaderState?) {
       guard previous?.title != state.title || previous?.symbol != state.symbol else { return }
       picker.show(state.title, symbol: state.symbol)
       picker.configuration?.titleLineBreakMode = .byTruncatingTail
       updateTouchFonts()
     }
-
     fileprivate func arrangePlatform(in rect: CGRect) -> (collapsed: Bool, rtl: Bool) {
       (
         rect.width < 280 || traitCollection.preferredContentSizeCategory.isAccessibilityCategory,
         isLayoutRightToLeft
       )
     }
-
     private func updateTouchFonts() {
       let caption = UIFont.preferredFont(forTextStyle: .caption1, compatibleWith: traitCollection)
       badge.font = .monospacedDigit(size: caption.pointSize, weight: .semibold)
@@ -519,7 +460,6 @@ final class PaneHeaderBar: NativeLayoutView {
         button.configuration?.preferredSymbolConfigurationForImage = symbols
       }
     }
-
     override func tintColorDidChange() {
       super.tintColorDidChange()
       updateAppearance()

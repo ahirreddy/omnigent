@@ -1,4 +1,4 @@
-//! The authenticated gadget directories. The server-hosted viewer owns rendering and writes.
+//! The authenticated gadget directories.
 
 use serde::Deserialize;
 
@@ -78,14 +78,10 @@ struct Permissions {
 }
 
 impl<T: HttpTransport> ClientCore<T> {
-    /// Reads a page as the connected viewer. HTTP and shape errors propagate.
+    /// Reads a page as the connected viewer.
     ///
     /// # Errors
     /// Refuses invalid session IDs, malformed rows, and unsuccessful server responses.
-    #[allow(
-        clippy::future_not_send,
-        reason = "the WASM transport need not be Send"
-    )]
     pub async fn gadget_directory(
         &self,
         directory: GadgetDirectory<'_>,

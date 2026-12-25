@@ -30,24 +30,22 @@ nonisolated enum ParquetText {
 
   static func cell(_ value: ParquetValue, isDate: Bool, limit: Int = .max) -> String {
     switch value {
-    case .missing, .null: return ""
-    case .bool(let flag): return flag ? "true" : "false"
-    case .number(let number): return SpreadsheetText.number(number)
-    case .bigInt(let integer): return String(integer)
-    case .bigUnsigned(let integer): return String(integer)
-    case .text(let text): return text
-    case .bytes(let count): return "(\(count) bytes)"
-    case .date(let millis): return dateText(millis, isDate: isDate)
-    case .list, .object: return json(value, limit: limit)
+    case .missing, .null: ""
+    case .bool(let flag): flag ? "true" : "false"
+    case .number(let number): SpreadsheetText.number(number)
+    case .bigInt(let integer): String(integer)
+    case .bigUnsigned(let integer): String(integer)
+    case .text(let text): text
+    case .bytes(let count): "(\(count) bytes)"
+    case .date(let millis): dateText(millis, isDate: isDate)
+    case .list, .object: json(value, limit: limit)
     }
   }
 
   private static func dateText(_ millis: Int64?, isDate: Bool) -> String {
     guard let millis else { return "(out-of-range date)" }
     let iso = isoText(millis)
-    if isDate || iso.hasSuffix("T00:00:00.000Z") {
-      return String(iso.prefix(while: { $0 != "T" }))
-    }
+    if isDate || iso.hasSuffix("T00:00:00.000Z") { return String(iso.prefix { $0 != "T" }) }
     return iso.replacing(".000Z", with: "Z")
   }
 
@@ -84,7 +82,6 @@ nonisolated struct JSONText {
     case .number(let number): try emit(number.isFinite ? SpreadsheetText.number(number) : "null")
     case .bigInt(let integer): try emit("\"\(integer)\"")
     case .bigUnsigned(let integer): try emit("\"\(integer)\"")
-    // A long string is cut before it is quoted, so it isn't copied whole.
     case .text(let string):
       try emit(
         Self.quoted(SpreadsheetText.prefix(string, utf16Count: limit < .max ? limit + 1 : limit)))
@@ -217,13 +214,11 @@ nonisolated enum ParquetAssembly {
     throws(ParquetMalformed) -> [ParquetValue]
   {
     try zip(keys, values).map { (pair) throws(ParquetMalformed) -> ParquetValue in
-      let keyItems = items(pair.0)
-      let valueItems = items(pair.1)
+      let (keyItems, valueItems) = (items(pair.0), items(pair.1))
       if depth > 0 { return .list(try maps(keyItems, valueItems, depth: depth - 1)) }
       guard case .list = pair.0 else { return .missing }
       return .object(
         keyItems.enumerated().map { index, name in
-          // A key without its value maps to null.
           var item = valueItems.indices.contains(index) ? valueItems[index] : .null
           if case .missing = item { item = .null }
           return ParquetField(name: ParquetText.cell(name, isDate: false), value: item)
@@ -273,7 +268,6 @@ nonisolated private struct OpenLists {
     }
   }
 
-  /// Opens lists down to where a value is defined.
   mutating func open(definedTo definition: Int) {
     while depth < path.count - 2 || repetition(depth + 1) == .repeated,
       definitionLevel < definition || repetition(depth + 1) == .required
@@ -301,12 +295,12 @@ nonisolated private struct OpenLists {
 }
 
 nonisolated struct ParquetConverter {
+  private static let dayMillis = SpreadsheetText.dayMillis
+  private static let unixJulianDay: Int64 = 2_440_588
+
   let type: ParquetPhysicalType
   let meaning: ParquetMeaning
   let typeLength: Int
-
-  private static let dayMillis = SpreadsheetText.dayMillis
-  private static let unixJulianDay: Int64 = 2_440_588
 
   func value(_ raw: Int32) -> ParquetValue {
     switch meaning {
@@ -332,9 +326,7 @@ nonisolated struct ParquetConverter {
   }
 
   func value(_ raw: Float) -> ParquetValue { .number(Double(raw)) }
-
   func value(_ raw: Double) -> ParquetValue { .number(raw) }
-
   func value(_ raw: Bool) -> ParquetValue { .bool(raw) }
 
   func value(_ bytes: ArraySlice<UInt8>) -> ParquetValue {
@@ -370,10 +362,9 @@ nonisolated struct ParquetConverter {
 
   private static func uuid(_ bytes: ArraySlice<UInt8>) -> String {
     let hex = bytes.map { SpreadsheetText.pad(Int64($0), 2, hex: true) }.joined()
-    let groups = [0..<8, 8..<12, 12..<16, 16..<20, 20..<32].map { range in
-      String(hex.dropFirst(range.lowerBound).prefix(range.count))
-    }
-    return groups.joined(separator: "-")
+    return [0..<8, 8..<12, 12..<16, 16..<20, 20..<32].map {
+      String(hex.dropFirst($0.lowerBound).prefix($0.count))
+    }.joined(separator: "-")
   }
 
   private static func half(_ bytes: ArraySlice<UInt8>) -> Double {

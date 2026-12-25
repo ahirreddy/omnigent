@@ -40,20 +40,16 @@ struct WorkflowsAdapter: PageAdapter {
   private var offered: ServerPages? { connection.pages?.offered }
   private func actions(_ store: WorkflowsStore) -> WorkflowsActions {
     var actions = WorkflowsActions()
-    let sharing = offered?.workflowSharing == true
     actions.search = { local.search = $0 }
-    actions.create = { draft in
-      switch await store.createDraft(name: draft.name, description: draft.description) {
-      case .success: nil
-      case .failure(let error): error.message
-      }
+    actions.create = {
+      await store.createDraft(name: $0.name, description: $0.description).errorMessage
     }
     actions.nameTaken = { workflowNameTaken(taken: WorkflowsMapping.takenNames(store), name: $0) }
     actions.open = { local.detailID = $0 }
-    actions.run = { id in if let workflow = store.listed(id) { routes.run(workflow) } }
+    actions.run = { if let workflow = store.listed($0) { routes.run(workflow) } }
     if offered?.automations == true {
-      actions.createAutomation = { id in
-        if let workflow = store.listed(id) { routes.createAutomation(workflow) }
+      actions.createAutomation = {
+        if let workflow = store.listed($0) { routes.createAutomation(workflow) }
       }
     }
     actions.clone = asyncAction(store.clone)
@@ -68,7 +64,7 @@ struct WorkflowsAdapter: PageAdapter {
     actions.cancelDelete = { local.deletePrompt = nil }
     actions.retry = asyncAction(store.loadOwned)
     actions.loadMore = asyncAction(store.loadMoreOwned)
-    if sharing {
+    if offered?.workflowSharing == true {
       actions.retryShared = asyncAction(store.loadShared)
       actions.loadMoreShared = asyncAction(store.loadMoreShared)
     }
@@ -102,7 +98,6 @@ struct WorkflowRoutes {
   var chat: @MainActor (String) -> NativeView?
 }
 
-// MARK: - Mapping
 enum WorkflowsMapping {
   static func list(
     _ store: WorkflowsStore, offered: ServerPages?, search: String,
@@ -142,7 +137,6 @@ enum WorkflowsMapping {
       ?? promptRunsWorkflow(prompt: automation.prompt, workflowId: id)
   }
 
-  // MARK: Runs
   struct RunContext {
     var workflowID: String
     var stopping: Set<String>
@@ -153,8 +147,7 @@ enum WorkflowsMapping {
     var loadingDescendants: Set<String>
   }
   static func run(_ run: WorkflowRun, owned: Bool, context: RunContext) -> WorkflowRunRowState {
-    let working = isWorkflowRunWorking(run: run)
-    let stopping = context.stopping.contains(run.id)
+    let (working, stopping) = (isWorkflowRunWorking(run: run), context.stopping.contains(run.id))
     let described = describeWorkflowRun(run: run, sessionWorking: working)
     var row = WorkflowRunRowState(
       id: run.id, sessionID: run.sessionId,
@@ -169,9 +162,10 @@ enum WorkflowsMapping {
     row.control = workflowRunControl(
       run: run, sessionWorking: working, stopping: stopping, owned: owned)
     row.isActing = context.acting.contains(run.id)
-    let steps = workflowRunSteps(
-      run: run, sessionWorking: working, stopping: stopping, owned: owned)
-    let graph = WorkflowGraphState(steps: run.steps, runSteps: steps)
+    let graph = WorkflowGraphState(
+      steps: run.steps,
+      runSteps: workflowRunSteps(
+        run: run, sessionWorking: working, stopping: stopping, owned: owned))
     (row.steps, row.graph) = (graph.steps, graph)
     if context.parentSessionID != nil, owned, !run.workflowId.isEmpty {
       row.workflowLinkID = run.workflowId
@@ -188,16 +182,15 @@ enum WorkflowsMapping {
     var nested = context
     nested.parentSessionID = run.sessionId
     let rows = all.map { Self.run($0, owned: $0.workflowName != nil, context: nested) }
-    let count = run.descendantRunCount > 0 ? run.descendantRunCount : UInt32(all.count)
     var state = WorkflowDescendantsState(
-      label: ranWorkflowsLabel(count: count),
+      label: ranWorkflowsLabel(
+        count: run.descendantRunCount > 0 ? run.descendantRunCount : UInt32(all.count)),
       startsOpen: descendantRunsActive(run: run, descendants: all), rows: rows)
     state.hasMore = context.hasMoreDescendants(run)
     state.isLoadingMore = context.loadingDescendants.contains(run.id)
     return state
   }
 
-  // MARK: Automations
   static func automations(_ load: CreationLoad<[Automation]>, workflowID: String, now: Date)
     -> WorkflowSectionLoad<WorkflowAutomationRowState>
   {
@@ -226,7 +219,6 @@ enum WorkflowsMapping {
   }
 }
 
-// MARK: - Composer
 enum WorkflowComposerAdapter {
   static func runSource(
     composer: ComposerStore, store: WorkflowsStore?, sharing: Bool,
@@ -292,7 +284,6 @@ enum WorkflowComposerAdapter {
   }
 }
 
-// MARK: - Detail
 struct WorkflowDetailAdapter: PageAdapter {
   let connection: ConnectionStore
   let store: WorkflowsStore
@@ -303,8 +294,12 @@ struct WorkflowDetailAdapter: PageAdapter {
   var local = Fields()
   var identity: AnyHashable { workflowID }
   @Observable final class Fields {
+    enum PlannerChoice {
+      case open
+      case closed
+    }
     var acceptedProposalID: String?
-    fileprivate var plannerOpen = PlannerChoice.followsWorkflow
+    var planner: PlannerChoice?
     let expanded = NativeValue.local(false)
     var sharing = false
     let banner = NativeValue<TransientBanner?>.local(nil)
@@ -333,11 +328,7 @@ struct WorkflowDetailAdapter: PageAdapter {
       page.load("grants", key: workflowID) { await store.loadGrants(workflowID) }
       page.present(
         shareSheet, id: workflowID, title: "Share this workflow",
-        size: CGSize(width: 480, height: 460)
-      ) {
-        store.dismissGrantError()
-        local.sharing = false
-      }
+        size: CGSize(width: 480, height: 460), onDismiss: dismissShare)
     } else {
       page.dismissSheet()
     }
@@ -345,7 +336,8 @@ struct WorkflowDetailAdapter: PageAdapter {
     case .loaded(let detail):
       let proposal = proposal(detail)
       let showsPlanner =
-        !detail.workflow.sharedWithMe && local.plannerOpen.isOpen(draft: detail.workflow.isDraft)
+        !detail.workflow.sharedWithMe
+        && (local.planner.map { $0 == .open } ?? detail.workflow.isDraft)
       page.show(
         WorkflowDetailView(
           state: state(detail, proposal: proposal), actions: actions(detail, proposal: proposal),
@@ -459,13 +451,11 @@ struct WorkflowDetailAdapter: PageAdapter {
     actions.clone = asyncAction { await store.clone(workflow.id) }
     if !workflow.sharedWithMe {
       actions.delete = asyncAction { if await store.delete(workflow.id) { back() } }
-      actions.editPlan = { local.plannerOpen = .open }
-      actions.closePlanner = closePlanner
+      (actions.editPlan, actions.closePlanner) = ({ local.planner = .open }, closePlanner)
       actions.share = { local.sharing = true }
       actions.saveDescription = { await saveDescription($0, detail, proposal) }
     } else {
-      actions.editPlan = {}
-      actions.delete = {}
+      (actions.editPlan, actions.delete) = ({}, {})
     }
     if let proposal {
       actions.savePlan = { savePlan(detail, proposal) }
@@ -474,31 +464,29 @@ struct WorkflowDetailAdapter: PageAdapter {
     actions.retryProposal = asyncAction { await planningJournal?.retry() }
     (actions.openSession, actions.openTask) = (routes.openSession, routes.openTask)
     (actions.openAutomation, actions.openWorkflow) = (routes.openAutomation, open)
-    actions.runControl = { runID, control in
-      guard let run = run(runID) else { return }
-      Task {
+    actions.runControl = asyncAction { runID, control in
+      if let run = run(runID) {
         await connection.applyWorkflowControl(
           control, run: run, planName: run.workflowName ?? workflow.name, workflowID: workflow.id)
       }
     }
-    actions.taskAction = { runID, stepID, action in
-      guard let run = run(runID), let step = run.steps.first(where: { $0.id == stepID }) else {
-        return
+    actions.taskAction = asyncAction { runID, stepID, action in
+      if let run = run(runID), let step = run.steps.first(where: { $0.id == stepID }) {
+        await store.perform(action, task: step.name, in: run, workflowID: workflow.id)
       }
-      Task { await store.perform(action, task: step.name, in: run, workflowID: workflow.id) }
     }
     actions.loadMoreRuns = asyncAction { await store.loadMoreRuns(workflow.id) }
-    actions.loadMoreDescendants = { runID in
-      guard let run = run(runID) else { return }
-      Task { await store.loadMoreDescendants(of: run, workflowID: workflow.id) }
+    actions.loadMoreDescendants = asyncAction { runID in
+      if let run = run(runID) { await store.loadMoreDescendants(of: run, workflowID: workflow.id) }
     }
     actions.dismissError = { store.actionError = nil }
     return actions
   }
-  private func closePlanner() {
-    local.plannerOpen = .closed
-    local.expanded.value = false
+  private func dismissShare() {
+    store.dismissGrantError()
+    local.sharing = false
   }
+  private func closePlanner() { (local.planner, local.expanded.value) = (.closed, false) }
   private func run(_ id: String) -> WorkflowRun? {
     let listed = store.runs[workflowID]?.value ?? []
     return listed.first { $0.id == id }
@@ -535,11 +523,7 @@ struct WorkflowDetailAdapter: PageAdapter {
     .make(
       grants: store.grants[workflowID], subject: .workflow, isSaving: store.isSavingGrant,
       error: store.grantError, add: { _ = await store.grant(workflowID, to: $0) },
-      remove: { _ = await store.revoke(workflowID, from: $0) },
-      done: {
-        store.dismissGrantError()
-        local.sharing = false
-      })
+      remove: { _ = await store.revoke(workflowID, from: $0) }, done: dismissShare)
   }
   private func planner(_ detail: WorkflowDetail, in context: NativeViewContext) -> NativeView {
     let chat =
@@ -549,7 +533,7 @@ struct WorkflowDetailAdapter: PageAdapter {
       if let id = planningSessionID { { routes.openSession(id) } } else { nil }
     let model = WorkflowPlannerPanel(
       title: detail.steps.isEmpty ? "Create plan" : "Edit plan", expanded: local.expanded,
-      openSession: openSession, close: { closePlanner() }, content: { chat })
+      openSession: openSession, close: closePlanner, content: { chat })
     if let mounted = local.panel {
       model.update(mounted, in: context)
       return mounted
@@ -561,20 +545,7 @@ struct WorkflowDetailAdapter: PageAdapter {
   private func sessionChat(_ id: String) -> NativeView? {
     if local.chatID == id, let view = local.chat { return view }
     let view = routes.chat(id)
-    local.chatID = id
-    local.chat = view
+    (local.chatID, local.chat) = (id, view)
     return view
-  }
-}
-private enum PlannerChoice {
-  case followsWorkflow
-  case open
-  case closed
-  func isOpen(draft: Bool) -> Bool {
-    switch self {
-    case .followsWorkflow: draft
-    case .open: true
-    case .closed: false
-    }
   }
 }

@@ -12,8 +12,6 @@ import OmnigentUIComponents
   import UIKit
 #endif
 
-// MARK: - Tab Pages
-
 extension ConnectedServerView {
   func browserHandoffBanner(
     sessionID: String, tabID: String, remote: Bool, in context: NativeViewContext,
@@ -29,23 +27,22 @@ extension ConnectedServerView {
     func resolveButton(_ title: String, _ response: OmnigentUIComponents.DecisionResponse)
       -> NativeView
     {
-      ContentAction(title, in: context) {
-        Task {
+      ContentAction(
+        title, in: context,
+        action: asyncAction {
           handBack()
           await decisions.resolve(card, with: response)
-        }
-      }
+        })
     }
     body.append(
       NativeStack(
         .horizontal, spacing: 8,
         views: [resolveButton("Done", .approve), resolveButton("I can’t", .decline)]))
     if let error = decisions.errors[card.id] {
-      body.append(context.formDetail(error.localizedDescription, color: .systemRed))
+      body.append(context.formDetail(error.localizedDescription, color: .errorRed))
     }
     return body.named("browser.agent.handoff")
   }
-
   func newSessionPage(
     nestedBeside destination: SidebarDestination?, notify: @escaping @MainActor (String) -> Void
   ) -> NewSessionContainer {
@@ -70,12 +67,10 @@ extension ConnectedServerView {
         selection.wrappedValue = .workflows
       })
   }
-
   func addNestedAgent(beside sourceID: String) {
     collapsedFamilies = SidebarNavigationOrder.reveal(sourceID, in: sidebarState)
     selectionBinding.wrappedValue = .nestedSession(sourceID: sourceID)
   }
-
   func deleteNestedDraft(rowID: String) {
     guard let creation = connection.creationStore,
       let draft = creation.nestedDrafts.first(where: { $0.id == rowID }),
@@ -89,7 +84,6 @@ extension ConnectedServerView {
     creation.composerDrafts[sourceID] = nil
     session.nestedComposerDrafts.discard(sourceID)
   }
-
   func strip(of tabs: WindowTabs) -> ShellTabs {
     ShellTabs(
       isShown: { tabs.groups.currentSessionID != nil && tabs.groups.currentGrid == nil },
@@ -98,18 +92,15 @@ extension ConnectedServerView {
         return (tabs.state(store), renamable(tabs.actions(store)))
       })
   }
-
   func renamable(_ actions: TabActions) -> TabActions {
     var actions = actions
     actions.renameSession = renameSessionOfTab
     return actions
   }
-
   var renameSessionOfTab: @MainActor (String) -> Void {
     let (model, tabs, list) = (sidebarModel, session.tabs, connection.sessionList)
     return { model.askToRename(tabID: $0, tabs: tabs, list: list) }
   }
-
   func newTabPage(_ tab: AppTab, routes: WindowTabs) -> any PageContent {
     guard routes.store?.openingRemoteBrowsers[tab.id] == nil else {
       return WaitingPage(
@@ -117,7 +108,6 @@ extension ConnectedServerView {
     }
     return NewTabPage(state: routes.newTabState, actions: routes.newTabActions(replacing: tab.id))
   }
-
   func localBrowser(
     _ tab: AppTab, browserID: UUID, routes: WindowTabs, host: (any BrowserTabHosting)?
   ) -> BrowserTabContainer {
@@ -129,7 +119,6 @@ extension ConnectedServerView {
         tabsButton: { tabsButton(routes).makeView(in: $0) }),
       changed: { tabs.tab(tab.id).flatMap { tabs.groups[$0.sessionID] }?.contentChanged() })
   }
-
   func remoteBrowser(
     _ tab: AppTab, sessionID: String, tabID: String, routes: WindowTabs
   ) -> RemoteBrowserTabContainer {
@@ -139,7 +128,6 @@ extension ConnectedServerView {
       showSessions: { selectionBinding.wrappedValue = nil },
       tabsButton: { tabsButton(routes) })
   }
-
   func banner(for tab: AppTab, in context: NativeViewContext) -> NativeView? {
     switch tab.content {
     case .browser(let id):
@@ -164,25 +152,20 @@ extension ConnectedServerView {
     default: return nil
     }
   }
-
   func reopenRemoteBrowser(
     _ tab: AppTab, sessionID: String, routes: WindowTabs
   ) -> @MainActor (String, RemoteBrowserTabRecord) -> Void {
-    { url, record in
-      Task {
-        await routes.openRemoteBrowser(
-          in: sessionID, profile: record.profile, url: url, replacing: tab.id,
-          requiring: tab.content)
-      }
+    asyncAction { url, record in
+      await routes.openRemoteBrowser(
+        in: sessionID, profile: record.profile, url: url, replacing: tab.id,
+        requiring: tab.content)
     }
   }
-
   func tabsButton(_ routes: WindowTabs) -> TabSwitcherButton {
     let strip = routes.strip
     return TabSwitcherButton(
       state: strip?.state ?? TabsState(), actions: strip?.actions ?? TabActions())
   }
-
   func keptAlive(page: AppTab?, isCompact: Bool) -> [AppTab] {
     let tabs = session.tabs
     // A board's quick view builds its session's chat itself.
@@ -192,33 +175,27 @@ extension ConnectedServerView {
     guard isCompact else { return kept + (page.map { [$0] } ?? []) }
     return (tabs.selected ?? page).map { [$0] } ?? []
   }
-
   static func pageTab(_ destination: SidebarDestination) -> AppTab {
     AppTab(id: "page", content: AppTabContent(destination))
   }
 }
 
 final class NewTabOptionsLoading {
+  let session: ServerSession
   private let watch = NativeObservation()
   private var task: Task<Void, Never>?
-
   init(session: ServerSession) { self.session = session }
-
   isolated deinit { task?.cancel() }
-
   func stop() {
     watch.cancel()
     task?.cancel()
     task = nil
   }
-  let session: ServerSession
-
   private struct Load: Equatable {
     let sessionID: String?
     let accountID: String?
     let reconnections: Int
   }
-
   func start() {
     watch.bind { [session] in
       Load(
@@ -232,18 +209,13 @@ final class NewTabOptionsLoading {
   }
 }
 
-// MARK: - Grids
-
 extension ConnectedServerView {
   func applyGrids(to state: inout SidebarViewState) {
     let tabs = session.tabs
     state.gridAccount = tabs.gridAccount
     state.gridSessions = Set(tabs.currentGrid?.sessions ?? [])
-    state.grids = tabs.savedGrids.map { grid in
-      SidebarGrid(id: grid.id, title: grid.title(sessionTitle))
-    }
+    state.grids = tabs.savedGrids.map { SidebarGrid(id: $0.id, title: $0.title(sessionTitle)) }
   }
-
   func configureGridMenu(_ actions: inout SessionListActions) {
     let tabs = session.tabs
     guard tabs.gridAccount != nil else { return }
@@ -255,15 +227,10 @@ extension ConnectedServerView {
     }
     actions.openInGrid = tabs.gridSplit
   }
-
   func sessionTitle(_ id: String) -> String? { connection.sessionList.title(of: id) }
-
   func sessionChat(_ chat: ConversationContainer, ownerID: String, sideChatOf source: String?)
     -> any PageContent
-  {
-    SessionChatPage(chat: chat, session: session, ownerID: ownerID, source: source)
-  }
-
+  { SessionChatPage(chat: chat, session: session, ownerID: ownerID, source: source) }
   func gridPage(_ id: String) -> any PageContent {
     let tabs = session.tabs
     guard let grid = tabs.currentGrid, grid.id == id else {
@@ -288,19 +255,15 @@ private struct SessionGridPage: PageContent {
   let terminal: Set<String>
   let panel: Bool
   var tabs: SessionTabGroups { window.session.tabs }
-
   func makeView(in context: NativeViewContext) -> NativeView {
     let view = SessionGridSurface(frame: .zero)
     view.show(self, in: context)
     return view
   }
-
   func update(_ view: NativeView, in context: NativeViewContext) {
     (view as? SessionGridSurface)?.show(self, in: context)
   }
-
   var title: String { grid.title(window.sessionTitle) }
-
   var arranger: PaneArrangerButton {
     PaneArrangerButton(
       layout: grid.layout, focused: focused,
@@ -308,7 +271,6 @@ private struct SessionGridPage: PageContent {
       apply: { tabs.arrangeGrid(grid.id, layout: $0, focus: $1) },
       closeTitle: "Remove from Grid", closeTab: tabs.removeGridCell)
   }
-
   var actions: TabActions {
     var actions = TabActions(select: tabs.focusGridCell)
     actions.resizePane = { path, ratio in
@@ -319,7 +281,6 @@ private struct SessionGridPage: PageContent {
     }
     return actions
   }
-
   func persistChoices() {
     guard let account = tabs.gridAccount,
       grid.terminalSessions != terminal || grid.showsWorkspace != panel
@@ -332,13 +293,12 @@ private struct SessionGridPage: PageContent {
 }
 
 private final class SessionGridSurface: NativeSlot {
-  private let title = NativeSlot(frame: .zero)
-  private let arranger = NativeSlot(frame: .zero)
-  private let panel = NativeSlot(frame: .zero)
-  private let panes = NativeSlot(frame: .zero)
+  private let title = NativeSlot(content: nil)
+  private let arranger = NativeSlot(content: nil)
+  private let panel = NativeSlot(content: nil)
+  private let panes = NativeSlot(content: nil)
   private var page: SessionGridPage?
   private var keyboardFocusRequests: [String: Int] = [:]
-
   override init(frame: CGRect) {
     super.init(frame: frame)
     let bar = NativeStack(
@@ -351,7 +311,6 @@ private final class SessionGridSurface: NativeSlot {
     column.append(panes, share: 1)
     content = column
   }
-
   func show(_ page: SessionGridPage, in context: NativeViewContext) {
     if self.page?.grid.id != page.grid.id { keyboardFocusRequests.removeAll() }
     self.page = page
@@ -359,14 +318,9 @@ private final class SessionGridSurface: NativeSlot {
     context.sessionTitle?(page.title, "")
     let control = ContentAction(page.title, in: context) { page.rename(in: context) }
     control.identify("session-grid-name")
-    let renameItem = [NativeMenuItem(title: "Rename Grid") { page.rename(in: context) }]
-    #if os(macOS)
-      control.font = context.font(.headline)
-      control.cell?.lineBreakMode = .byTruncatingTail
-      control.attachContextMenu { renameItem }
-    #else
-      control.menu = NativeMenu.makeUIMenu(renameItem)
-    #endif
+    styleTitleControl(
+      control, in: context,
+      rename: [NativeMenuItem(title: "Rename Grid") { page.rename(in: context) }])
     title.content = control
     arranger.mount(page.arranger, in: context)
     let toggle = ContentAction("Workspace", symbol: "sidebar.right", iconOnly: true, in: context) {
@@ -388,8 +342,14 @@ private final class SessionGridSurface: NativeSlot {
       })
     panes.mount(layout, in: context)
   }
-
   #if os(macOS)
+    private func styleTitleControl(
+      _ control: ContentAction, in context: NativeViewContext, rename: [NativeMenuItem]
+    ) {
+      control.font = context.font(.headline)
+      control.cell?.lineBreakMode = .byTruncatingTail
+      control.attachContextMenu { rename }
+    }
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
       let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
       guard let page, flags == [.command, .option, .shift],
@@ -399,6 +359,10 @@ private final class SessionGridSurface: NativeSlot {
       if let id = page.tabs.currentSessionID { keyboardFocusRequests[id, default: 0] += 1 }
       return true
     }
+  #else
+    private func styleTitleControl(
+      _ control: ContentAction, in context: NativeViewContext, rename: [NativeMenuItem]
+    ) { control.menu = NativeMenu.makeUIMenu(rename) }
   #endif
 }
 
@@ -417,7 +381,6 @@ extension SessionGridPage {
       return GridCellPage(cell: cell, page: self, chat: chat, terminalAvailable: terminalAvailable)
     }
   }
-
   fileprivate func rename(in context: NativeViewContext) {
     let value = NativeValue.local(grid.name ?? title)
     context.presentSheet("Rename Grid", size: CGSize(width: 340, height: 118), showsDone: false) {
@@ -438,13 +401,11 @@ private struct GridCellPage: PageContent {
   let page: SessionGridPage
   let chat: ConversationContainer
   let terminalAvailable: Bool
-
   func makeView(in context: NativeViewContext) -> NativeView {
     let view = SessionGridDropView(content: GridCellSurface(frame: .zero))
     update(view, in: context)
     return view
   }
-
   func update(_ view: NativeView, in context: NativeViewContext) {
     guard let drop = view as? SessionGridDropView, let column = drop.content as? GridCellSurface
     else { return }
@@ -470,12 +431,10 @@ private struct GridCellPage: PageContent {
       move: { tabs.moveGridCell($0, beside: cell.id, edge: $1) },
       split: { tabs.gridSplit($0, beside: cell.id, edge: $1) })
   }
-
   private final class GridCellSurface: NativeSlot {
-    let bar = NativeSlot(frame: .zero)
-    let main = NativeSlot(frame: .zero)
+    let bar = NativeSlot(content: nil)
+    let main = NativeSlot(content: nil)
     weak var conversation: ConversationStore?
-
     override init(frame: CGRect) {
       super.init(frame: frame)
       let column = NativeStack(views: [bar])
@@ -485,89 +444,69 @@ private struct GridCellPage: PageContent {
   }
 }
 
-// MARK: - Projects
-
 extension ConnectedServerView {
   func withProjectActions(_ actions: SidebarActions) -> SidebarActions {
     var actions = actions
     let (list, model) = (connection.sessionList, sidebarModel)
     actions.repositoryProjects = repositoryProjectActions()
-    actions.createProject = { name, icon, moving in
-      Task {
-        guard let project = await list.createProject(named: name, icon: icon), let moving else {
-          return
-        }
+    actions.createProject = asyncAction { name, icon, moving in
+      if let project = await list.createProject(named: name, icon: icon), let moving {
         await list.move(moving.id, to: project)
       }
     }
-    actions.renameProject = { project, name, icon in
-      Task { await list.editProject(ProjectSummary(project), name: name, icon: icon) }
+    actions.renameProject = asyncAction {
+      await list.editProject(ProjectSummary($0), name: $1, icon: $2)
     }
     if connection.pages?.offered?.projectMute == true {
-      actions.setProjectMuted = { project, muted in
-        Task { await list.setProjectMuted(ProjectSummary(project), muted) }
-      }
+      actions.setProjectMuted = asyncAction { await list.setProjectMuted(ProjectSummary($0), $1) }
     }
-    actions.deleteProject = { project in
+    actions.deleteProject = asyncAction { project in
       // As the web, a project whose agents are working asks again before it is deleted.
-      Task {
-        let summary = ProjectSummary(project)
-        guard let working = await list.workingSessions(in: summary) else { return }
-        if working > 0 {
-          model.projectDeleteRunning = ProjectDeleteRunningRequest(
-            project: project, runningCount: working)
-        } else {
-          await list.deleteProject(summary)
-        }
+      let summary = ProjectSummary(project)
+      guard let working = await list.workingSessions(in: summary) else { return }
+      if working > 0 {
+        model.projectDeleteRunning = ProjectDeleteRunningRequest(
+          project: project, runningCount: working)
+      } else {
+        await list.deleteProject(summary)
       }
     }
-    actions.reorderProjects = { projects in
-      Task { await list.saveProjectOrder(projects.map(ProjectSummary.init)) }
+    actions.reorderProjects = asyncAction {
+      await list.saveProjectOrder($0.map(ProjectSummary.init))
     }
-    actions.setProjectSort = { sort in
-      Task {
-        await list.setProjectSortMode(
-          sort == .manual ? .manual : .alphabetical, projects: list.projects)
-      }
+    actions.setProjectSort = asyncAction { sort in
+      await list.setProjectSortMode(
+        sort == .manual ? .manual : .alphabetical, projects: list.projects)
     }
     actions.newSessionInProject = newSession(in:)
     actions.openProjectSettings = openProjectSettings
     return actions
   }
-
   func newSession(in project: SessionProject) {
     connection.creation()?.pendingProject = ProjectSummary(project)
     selectionBinding.wrappedValue = .newSession
   }
-
   func openProjectSettings(_ project: SessionProject) {
     guard let store = connection.projectSettings(ProjectSummary(project)) else { return }
     sidebarModel.projectSettings = ProjectSettingsFlow(
       store: store,
       alwaysUseWorktree: UserDefaults.standard.bool(forKey: GitPreferences.alwaysUseWorktreeKey))
   }
-
   func projectSettingsSheet(_ flow: ProjectSettingsFlow) -> ProjectSettingsPage {
     let (model, list) = (sidebarModel, connection.sessionList)
     return ProjectSettingsPage(flow: flow) {
       ProjectSettingsSheet(
         state: flow.state, draft: flow.draftBinding,
         actions: ProjectSettingsActions(
-          save: {
-            Task {
-              guard await flow.save() else { return }
-              await list.loadProjects()
-              model.projectSettings = nil
-            }
+          save: asyncAction {
+            guard await flow.save() else { return }
+            await list.loadProjects()
+            model.projectSettings = nil
           },
           cancel: { model.projectSettings = nil }, browse: browseProjectFolders))
     }
   }
-
-  // MARK: New Project
-
   static let sandboxChoicePrefix = "__sandbox__:"
-
   var newProjectRunChoices: [ProjectRunChoice] {
     guard let pages = connection.pages?.offered, pages.projectRepositoryCreation,
       let catalog = connection.creationStore?.catalog.value
@@ -582,31 +521,29 @@ extension ConnectedServerView {
     }
     return choices
   }
-
   static func runTarget(_ choiceID: String) -> ProjectRunTarget {
     guard choiceID.hasPrefix(sandboxChoicePrefix) else { return .host(hostId: choiceID) }
     let provider = String(choiceID.dropFirst(sandboxChoicePrefix.count))
     return .sandbox(provider: provider.isEmpty ? nil : provider)
   }
-
   func repositoryProjectActions() -> ProjectCreationActions {
     var actions = ProjectCreationActions()
     guard connection.pages?.offered?.projectRepositoryCreation == true else { return actions }
     let (connection, sandboxes) = (connection, connection.sandboxes())
     actions.create = { name, icon, draft in
       guard let target = draft.targetID else { return "Choose where to run the repository." }
-      let made = await connection.sessionList.createRepositoryProject(
+      return await connection.sessionList.createRepositoryProject(
         RepositoryProjectRequest(
           name: name, icon: icon, target: Self.runTarget(target), url: draft.url,
-          branch: draft.branch, destination: draft.destination))
-      return if case .failure(let error) = made { error.message } else { nil }
+          branch: draft.branch, destination: draft.destination)
+      ).errorMessage
     }
     actions.createFolderProject = { name, icon, draft in
-      let made = await connection.sessionList.createFolderProject(
+      await connection.sessionList.createFolderProject(
         FolderProjectRequest(
           name: name, icon: icon, hostId: draft.namesHost ? draft.targetID : nil,
-          workspace: draft.workspace.isEmpty ? nil : draft.workspace))
-      return if case .failure(let error) = made { error.message } else { nil }
+          workspace: draft.workspace.isEmpty ? nil : draft.workspace)
+      ).errorMessage
     }
     actions.createFolder = { hostID, name in
       await connection.sessionList.createProjectFolder(hostID: hostID, name: name)
@@ -624,19 +561,16 @@ extension ConnectedServerView {
     }
     actions.repositoryPickerActions = { SandboxChoices.repositoryActions(sandboxes, set: $0) }
     actions.cloneDestination = { defaultCloneDestination(url: $0) }
-    actions.loadChoices = {
-      Task {
-        if let creation = connection.creation(), creation.catalog.value == nil {
-          await creation.loadCatalog()
-        }
-        if let sandboxes, connection.creationStore?.catalog.value?.githubConnection == true {
-          await sandboxes.loadGithubRepos()
-        }
+    actions.loadChoices = asyncAction {
+      if let creation = connection.creation(), creation.catalog.value == nil {
+        await creation.loadCatalog()
+      }
+      if let sandboxes, connection.creationStore?.catalog.value?.githubConnection == true {
+        await sandboxes.loadGithubRepos()
       }
     }
     return actions
   }
-
   func browseProjectFolders(hostID: String, path: String?) async
     -> Result<FolderListing, FolderBrowseError>
   {
@@ -654,7 +588,6 @@ struct ProjectSettingsPage: PageAdapter {
   let makeSheet: () -> ProjectSettingsSheet
   var local: Void = ()
   var identity: AnyHashable { flow.id }
-
   func render(in page: PageAdapterContent<Self>) {
     page.load("settings", key: flow.id) { await flow.load() }
     page.show(makeSheet())

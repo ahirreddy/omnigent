@@ -7,7 +7,6 @@ import OmnigentPlatform
   import UIKit
 #endif
 
-/// The popover keeps its base and server messages in reading order above the commits.
 struct PullRequestSinceOptions {
   nonisolated enum Row: Hashable {
     case base
@@ -65,16 +64,6 @@ struct PullRequestSinceOptions {
 
   var count: Int { prefix.count + state.commits.count }
 
-  var wrappingRows: IndexSet {
-    IndexSet(
-      prefix.indices.filter { index in
-        switch prefix[index] {
-        case .note, .failure: true
-        default: false
-        }
-      })
-  }
-
   subscript(index: Int) -> Row {
     index < prefix.count
       ? prefix[index]
@@ -101,8 +90,7 @@ struct PullRequestSinceOptions {
     let tint: PlatformColor
 
     init(_ environment: NativeViewContext) {
-      font = environment.font(.callout)
-      caption = environment.font(.caption1)
+      (font, caption) = (environment.font(.callout), environment.font(.caption1))
       text = ThemeColor.primary.resolve(in: environment)
       secondary = ThemeColor.secondary.resolve(in: environment)
       failure = Theme.failure.resolve(in: environment)
@@ -111,29 +99,19 @@ struct PullRequestSinceOptions {
 
     var rowHeight: CGFloat {
       let height = font.lineHeight + Theme.Spacing.extraSmall * 2
-      #if os(iOS)
-        return max(44, height)
-      #else
-        return height
-      #endif
+      return platformValue(mac: height, ios: max(44, height))
     }
 
     func height(of row: Row, width: CGFloat) -> CGFloat {
       switch row {
       case .failure, .note:
-        let size = CGSize(
-          width: max(1, width - Theme.Spacing.small * 2), height: .greatestFiniteMagnitude)
-        let bounds = title(for: row).boundingRect(
-          with: size, options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil)
-        return ceil(bounds.height) + Theme.Spacing.extraSmall * 2
-      default: return rowHeight
+        title(for: row).prHeight(for: width - Theme.Spacing.small * 2) + Theme.Spacing.extraSmall
+          * 2
+      default: rowHeight
       }
     }
 
     func title(for row: Row) -> NSAttributedString {
-      func string(_ value: String, font: PlatformFont, color: PlatformColor) -> NSAttributedString {
-        NSAttributedString(string: value, attributes: [.font: font, .foregroundColor: color])
-      }
       switch row {
       case .commit(let commit, let prefix):
         let result = NSMutableAttributedString(string: "")
@@ -144,112 +122,78 @@ struct PullRequestSinceOptions {
               attributes: [
                 .font: caption, .foregroundColor: PlatformColor.white, .backgroundColor: tint,
               ]))
-          result.append(string("  ", font: caption, color: secondary))
+          result.append(prText("  ", font: caption, color: secondary))
         }
-        let mono = NativeFont.monospaced(size: caption.pointSize, weight: .regular)
-        result.append(string(commit.shortSha + "  ", font: mono, color: secondary))
-        result.append(string(commit.historyTitle, font: font, color: text))
+        result.append(
+          prText(
+            commit.shortSha + "  ", font: .monospaced(size: caption.pointSize), color: secondary))
+        result.append(prText(commit.historyTitle, font: font, color: text))
         return result
-      case .base: return string(row.label, font: font, color: text)
-      case .failure: return string(row.label, font: caption, color: failure)
-      case .loading, .note: return string(row.label, font: caption, color: secondary)
+      case .base: return prText(row.label, font: font, color: text)
+      case .failure: return prText(row.label, font: caption, color: failure)
+      case .loading, .note: return prText(row.label, font: caption, color: secondary)
       }
     }
   }
 }
 
-// MARK: - MacPullRequestSinceList
-
-/// Cross-platform "Changes since" commit chooser backed by ``NativeListView``.
-struct PullRequestSinceList: NativeControlConfiguration {
-  let state: PullRequestChangesSinceState
-  let select: (String?) -> Void
-
-  typealias Coordinator = Void
-  typealias Control = PullRequestSinceListView
-
-  func makeControl(context: Context) -> PullRequestSinceListView { PullRequestSinceListView() }
-
-  func refresh(_ view: PullRequestSinceListView, context: Context) {
-    view.update(state, style: .init(context.environment), select: select)
-  }
-
-  func measure(
-    _ proposal: ControlSizeLimit, control view: PullRequestSinceListView, context: Context
-  ) -> CGSize? {
-    PullRequestSinceOptions(state).size(for: proposal, style: .init(context.environment))
-  }
-}
-
 final class PullRequestSinceListView: NativeLayoutView {
-  let list: NativeListView<Int, PullRequestSinceOptions.Row>
+  let list = NativeListView<Int, PullRequestSinceOptions.Row>(
+    style: .plain, rowHeight: .automatic(estimated: 30))
   private var options: PullRequestSinceOptions?
   private var style: PullRequestSinceOptions.Style?
   private var select: ((String?) -> Void)?
 
   override init(frame: CGRect) {
-    list = NativeListView(style: .plain, rowHeight: .automatic(estimated: 30))
     super.init(frame: frame)
     addSubview(list)
-    configureList()
-  }
-
-  private func configureList() {
-    list.showsSeparators = false
-    list.activationPolicy = .singleClick
-    list.activatesOnReturn = true
-    list.activatesOnSpace = true
+    prConfigureList(list, label: "Changes since", reuseID: "since-option")
     list.canSelect = { $0.isChoice }
     list.typeSelectString = { $0.label }
     list.onActivate = { [weak self] row, _ in
-      guard let select = self?.select else { return }
-      row.choose(select)
+      if let select = self?.select { row.choose(select) }
     }
     list.rowHeight = .measured(estimated: 30) { [weak self] row, width in
-      guard let style = self?.style else { return 30 }
-      return style.height(of: row, width: width)
+      self?.style?.height(of: row, width: width) ?? 30
     }
-    list.tableView.configureAccessibility(label: "Changes since")
-    #if os(macOS)
-      list.selectionMode = .single(allowsEmpty: true)
-    #else
-      list.selectionMode = .none
-    #endif
-    list.reuseID = { _ in "since-option" }
-    list.makeRow = { _ in PullRequestSinceRowView(frame: .zero) }
+    list.makeRow = { _ in PullRequestSinceRowView() }
     list.configureRow = { [weak self] view, row, _ in
       guard let self, let style = self.style, let cell = view as? PullRequestSinceRowView else {
         return
       }
       cell.show(row, selected: self.options?.state.selected, style: style)
-      cell.choose = { [weak self] in
-        guard let select = self?.select else { return }
-        row.choose(select)
-      }
+      cell.choose = { [weak self] in if let select = self?.select { row.choose(select) } }
     }
   }
 
   func update(
-    _ state: PullRequestChangesSinceState, style: PullRequestSinceOptions.Style,
+    _ state: PullRequestChangesSinceState, environment: NativeViewContext,
     select: @escaping (String?) -> Void
   ) {
     self.select = select
-    guard options?.state != state || self.style != style else { return }
+    let nextStyle = PullRequestSinceOptions.Style(environment)
+    guard options?.state != state || style != nextStyle else { return }
     let next = PullRequestSinceOptions(state)
-    options = next
-    self.style = style
+    (options, style) = (next, nextStyle)
     list.apply(rows: next.allRows, forceReload: true)
+    invalidateMeasurement()
+  }
+
+  override func preferredSize(in limit: ControlSizeLimit) -> CGSize {
+    guard let options, let style else { return .zero }
+    return options.size(for: limit, style: style)
   }
 }
 
-#if os(macOS)
-  typealias MacPullRequestSinceCell = PullRequestSinceRowView
-#endif
+typealias MacPullRequestSinceCell = PullRequestSinceRowView
 
-final class PullRequestSinceRowView: NativeLayoutView {
+final class PullRequestSinceRowView: PullRequestPressableRow {
   private let title = NativeLabel(lines: 1)
   private let indicator = NativeIcon(symbol: "checkmark", pointSize: 12)
   private let spinner = NativeSpinner(size: .small, spinning: false)
+  private let leading = NativeSlot()
+  private let rowStack = prRow(
+    insets: .init(horizontal: Theme.Spacing.small, vertical: Theme.Spacing.extraSmall))
   private var row: PullRequestSinceOptions.Row = .base
   var choose: (() -> Void)?
 
@@ -257,8 +201,10 @@ final class PullRequestSinceRowView: NativeLayoutView {
     super.init(frame: frame)
     for child in [title, indicator, spinner] as [NativeView] {
       child.configureAccessibility(isElement: false)
-      addSubview(child)
     }
+    rowStack.append(leading, fixed: 14)
+    rowStack.append(title, share: 1)
+    addSubview(rowStack)
     configureAccessibility(isElement: true)
   }
 
@@ -269,42 +215,18 @@ final class PullRequestSinceRowView: NativeLayoutView {
     let current = row.isCurrent(selected)
     title.maximumNumberOfLines = row.isChoice ? 1 : 0
     title.attributedText = style.title(for: row)
-    indicator.isHidden = !current
     indicator.show(symbol: "checkmark", pointSize: 12, tintColor: style.text)
-    spinner.isHidden = row != .loading
     spinner.isSpinning = row == .loading
+    leading.isHidden = !row.isChoice && row != .loading
+    leading.content = row == .loading ? spinner : (current ? indicator : nil)
     configureAccessibility(
       label: row.label, role: row.isChoice ? .button : .staticText, selected: current)
-    requestLayout()
+    rowStack.invalidateMeasurement()
   }
 
-  override func arrange(in rect: CGRect) {
-    let edge = Theme.Spacing.small
-    let iconSide: CGFloat = 14
-    let gap = row.isChoice || row == .loading ? iconSide + edge : 0
-    let rtl = isLayoutRightToLeft
-    let iconX = rtl ? rect.width - edge - iconSide : edge
-    let iconRect = CGRect(
-      x: iconX, y: floor(rect.midY - iconSide / 2), width: iconSide, height: iconSide)
-    indicator.place(in: iconRect)
-    spinner.place(in: iconRect)
-    let width = max(0, rect.width - 2 * edge - gap)
-    let height = min(rect.height, title.height(for: width))
-    title.place(
-      x: edge + (rtl ? 0 : gap), y: floor((rect.height - height) / 2), width: width, height: height)
+  override func performAccessibilityPress() -> Bool {
+    guard row.isChoice, let choose else { return false }
+    choose()
+    return true
   }
-
-  #if os(macOS)
-    override func accessibilityPerformPress() -> Bool {
-      guard row.isChoice, let choose else { return false }
-      choose()
-      return true
-    }
-  #else
-    override func accessibilityActivate() -> Bool {
-      guard row.isChoice, let choose else { return false }
-      choose()
-      return true
-    }
-  #endif
 }

@@ -1,21 +1,14 @@
 internal import CoreGraphics
 internal import Foundation
+internal import OmnigentPlatform
 internal import Security
 internal import WebKit
-
-#if os(macOS)
-  internal import AppKit
-#else
-  internal import UIKit
-#endif
 
 extension SystemBrowserTab: WKNavigationDelegate {
   func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation?) {
     state.lastError = nil
   }
-
   func webView(_ webView: WKWebView, didCommit navigation: WKNavigation?) { mainFrameCommitted() }
-
   func webView(
     _ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation?,
     withError error: any Error
@@ -23,15 +16,12 @@ extension SystemBrowserTab: WKNavigationDelegate {
     let failingURL = (error as NSError).userInfo[NSURLErrorFailingURLErrorKey] as? URL
     report(error, url: failingURL ?? webView.url)
   }
-
   func webView(
     _ webView: WKWebView, didFail navigation: WKNavigation?, withError error: any Error
   ) { report(error, url: webView.url) }
-
   func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
     state.lastError = .contentProcessTerminated(reason: "WebKit did not say why.")
   }
-
   func webView(
     _ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
     decisionHandler: @escaping @MainActor @Sendable (WKNavigationActionPolicy) -> Void
@@ -46,7 +36,6 @@ extension SystemBrowserTab: WKNavigationDelegate {
     if let url = navigationAction.request.url, let scheme = url.scheme,
       !WKWebView.handlesURLScheme(scheme), BrowserExternalApplication.isExternal(url)
     {
-      // WebKit would fail with "unsupported URL"; offer the registered app instead.
       decisionHandler(.cancel)
       BrowserExternalApplication.request(
         url, origin: navigationAction.sourceFrame.request.url, from: self, delegate: delegate)
@@ -54,7 +43,6 @@ extension SystemBrowserTab: WKNavigationDelegate {
     }
     decisionHandler(navigationAction.shouldPerformDownload ? .download : .allow)
   }
-
   func webView(
     _ webView: WKWebView, decidePolicyFor navigationResponse: WKNavigationResponse,
     decisionHandler: @escaping @MainActor @Sendable (WKNavigationResponsePolicy) -> Void
@@ -63,27 +51,21 @@ extension SystemBrowserTab: WKNavigationDelegate {
     let attachment =
       response?.value(forHTTPHeaderField: "Content-Disposition")?.lowercased()
       .hasPrefix("attachment") == true
-    if navigationResponse.isForMainFrame, attachment || !navigationResponse.canShowMIMEType {
-      decisionHandler(.download)
-      return
-    }
-    decisionHandler(.allow)
+    let shouldDownload =
+      navigationResponse.isForMainFrame && (attachment || !navigationResponse.canShowMIMEType)
+    decisionHandler(shouldDownload ? .download : .allow)
   }
-
   func webView(
     _ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload
   ) { track(download) }
-
   func webView(
     _ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload
   ) { track(download) }
-
   private func track(_ download: WKDownload) {
     let tracker = SystemDownloadTracker(tab: self, download: download)
     downloadTrackers[ObjectIdentifier(download)] = tracker
     download.delegate = tracker
   }
-
   func webView(
     _ webView: WKWebView, didReceive challenge: URLAuthenticationChallenge,
     completionHandler:
@@ -102,7 +84,6 @@ extension SystemBrowserTab: WKNavigationDelegate {
           isSecure: space.protocol == "https")
       ) { [weak self] credential in
         if let credential {
-          // `.none`: URLCredentialStorage never keeps it; the Keychain only on opt-in.
           completionHandler(
             .useCredential,
             URLCredential(
@@ -117,19 +98,14 @@ extension SystemBrowserTab: WKNavigationDelegate {
       completionHandler(.performDefaultHandling, nil)
     }
   }
-
   private func serverTrust(
     _ challenge: URLAuthenticationChallenge,
     completionHandler:
       @escaping @MainActor @Sendable (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
   ) {
     let space = challenge.protectionSpace
-    guard let trust = space.serverTrust else {
-      completionHandler(.performDefaultHandling, nil)
-      return
-    }
     var error: CFError?
-    if SecTrustEvaluateWithError(trust, &error) {
+    guard let trust = space.serverTrust, !SecTrustEvaluateWithError(trust, &error) else {
       completionHandler(.performDefaultHandling, nil)
       return
     }
@@ -169,12 +145,10 @@ final class SystemDownloadTracker: NSObject, WKDownloadDelegate {
   private let download: WKDownload
   private var record: BrowserDownload?
   private var progressObservation: NSKeyValueObservation?
-
   init(tab: SystemBrowserTab, download: WKDownload) {
     self.tab = tab
     self.download = download
   }
-
   func download(
     _ download: WKDownload, decideDestinationUsing response: URLResponse,
     suggestedFilename: String, completionHandler: @escaping @MainActor @Sendable (URL?) -> Void
@@ -183,10 +157,9 @@ final class SystemDownloadTracker: NSObject, WKDownloadDelegate {
       completionHandler(nil)
       return
     }
-    let total = response.expectedContentLength >= 0 ? response.expectedContentLength : nil
     let prompt = BrowserDownloadPrompt(
       url: response.url, suggestedName: suggestedFilename, mimeType: response.mimeType ?? "",
-      totalBytes: total
+      totalBytes: response.expectedContentLength >= 0 ? response.expectedContentLength : nil
     ) { [weak self, weak tab] destination in
       completionHandler(destination)
       tab?.pruneFinishedPrompts()
@@ -198,23 +171,18 @@ final class SystemDownloadTracker: NSObject, WKDownloadDelegate {
     }
     tab.present(.download(prompt))
   }
-
   private func started(destination: URL, response: URLResponse, name: String) {
     guard let tab else { return }
     let download = download
     let record = BrowserDownload(
       url: response.url, suggestedName: name, destination: destination, engine: .system,
       totalBytes: response.expectedContentLength >= 0 ? response.expectedContentLength : nil
-    ) {
-      download.cancel { _ in }  // Resume data is not kept; a cancelled download restarts.
-    }
+    ) { download.cancel { _ in } }
     self.record = record
-    // Progress can change on any thread; the record is updated on the main actor.
     progressObservation = download.progress.observe(
       \.completedUnitCount, options: [.new], changeHandler: Self.progressHandler(self))
     tab.delegate?.tab(tab, didStart: record)
   }
-
   private static func progressHandler(_ tracker: SystemDownloadTracker)
     -> @Sendable (Progress, NSKeyValueObservedChange<Int64>) -> Void
   {
@@ -227,13 +195,11 @@ final class SystemDownloadTracker: NSObject, WKDownloadDelegate {
       }
     }
   }
-
   func downloadDidFinish(_ download: WKDownload) {
     record?.receivedBytes = record?.totalBytes ?? record?.receivedBytes ?? 0
     record?.state = .complete
     finish()
   }
-
   func download(_ download: WKDownload, didFailWithError error: any Error, resumeData: Data?) {
     let nsError = error as NSError
     record?.state =
@@ -242,7 +208,6 @@ final class SystemDownloadTracker: NSObject, WKDownloadDelegate {
     if record == nil { tab?.state.lastError = .downloadFailed(error.localizedDescription) }
     finish()
   }
-
   private func finish() {
     progressObservation = nil
     tab?.downloadTrackers[ObjectIdentifier(download)] = nil
@@ -253,42 +218,25 @@ extension SystemBrowserTab: WKUIDelegate {
   func present(_ prompt: BrowserPrompt) {
     state.enqueue(prompt)
     guard let delegate else {
-      Self.deny(prompt)
+      prompt.cancelOrDeny()
       state.lastError = .featureUnsupported(
         feature: "\(prompt.kindName) (no tab delegate)", engine: .system)
       return
     }
     delegate.tab(self, didRequest: prompt)
   }
-
   func pruneFinishedPrompts() {
-    for prompt in state.pendingPrompts where prompt.base.isFinished {
-      state.remove(prompt.base)
-    }
+    for prompt in state.pendingPrompts where prompt.base.isFinished { state.remove(prompt.base) }
   }
-
   func withdrawPrompts(reason: String) {
     for prompt in state.pendingPrompts {
       // WebKit raises an exception if a completion handler goes unanswered.
-      Self.deny(prompt)
+      prompt.cancelOrDeny()
       prompt.base.withdraw(reason: reason)
       state.remove(prompt.base)
       delegate?.tab(self, didCancel: prompt)
     }
   }
-
-  static func deny(_ prompt: BrowserPrompt) {
-    switch prompt {
-    case .dialog(let dialog): dialog.cancel()
-    case .permission(let permission): permission.deny()
-    case .fileChooser(let chooser): chooser.cancel()
-    case .download(let download): download.cancel()
-    case .authentication(let auth): auth.cancel()
-    case .certificateError(let certificate): certificate.cancel()
-    case .color(let color): color.cancel()
-    }
-  }
-
   private func dialog(
     _ kind: BrowserDialogKind, frame: WKFrameInfo, message: String, defaultText: String,
     answer: @escaping (Bool, String?) -> Void
@@ -302,7 +250,6 @@ extension SystemBrowserTab: WKUIDelegate {
     }
     present(.dialog(prompt))
   }
-
   func webView(
     _ webView: WKWebView, runJavaScriptAlertPanelWithMessage message: String,
     initiatedByFrame frame: WKFrameInfo,
@@ -310,7 +257,6 @@ extension SystemBrowserTab: WKUIDelegate {
   ) {
     dialog(.alert, frame: frame, message: message, defaultText: "") { _, _ in completionHandler() }
   }
-
   func webView(
     _ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String,
     initiatedByFrame frame: WKFrameInfo,
@@ -320,7 +266,6 @@ extension SystemBrowserTab: WKUIDelegate {
       completionHandler(accepted)
     }
   }
-
   func webView(
     _ webView: WKWebView, runJavaScriptTextInputPanelWithPrompt prompt: String,
     defaultText: String?, initiatedByFrame frame: WKFrameInfo,
@@ -332,7 +277,6 @@ extension SystemBrowserTab: WKUIDelegate {
     }
     dialog(.prompt, frame: frame, message: prompt, defaultText: initial, answer: answer)
   }
-
   #if os(macOS)
     func webView(
       _ webView: WKWebView, runOpenPanelWith parameters: WKOpenPanelParameters,
@@ -352,7 +296,6 @@ extension SystemBrowserTab: WKUIDelegate {
       present(.fileChooser(prompt))
     }
   #endif
-
   func webView(
     _ webView: WKWebView, requestMediaCapturePermissionFor origin: WKSecurityOrigin,
     initiatedByFrame frame: WKFrameInfo, type: WKMediaCaptureType,
@@ -373,7 +316,6 @@ extension SystemBrowserTab: WKUIDelegate {
     }
     present(.permission(prompt))
   }
-
   func webView(
     _ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
     for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures
@@ -394,12 +336,10 @@ extension SystemBrowserTab: WKUIDelegate {
     let popup = SystemBrowserTab(profile: profile, configuration: configuration)
     popup.popupPolicy = popupPolicy
     popup.urlPolicy = urlPolicy
-    var size: CGSize?
-    if let width = windowFeatures.width?.doubleValue,
-      let height = windowFeatures.height?.doubleValue
-    {
-      size = CGSize(width: width, height: height)
-    }
+    let size =
+      if let width = windowFeatures.width?.doubleValue,
+        let height = windowFeatures.height?.doubleValue
+      { CGSize(width: width, height: height) } else { nil as CGSize? }
     let disposition: BrowserPopupDisposition =
       size != nil || windowFeatures.toolbarsVisibility?.boolValue == false ? .popup : .foregroundTab
     delegate.tab(
@@ -408,17 +348,12 @@ extension SystemBrowserTab: WKUIDelegate {
         tab: popup, opener: self, targetURL: url, disposition: disposition, requestedSize: size))
     return popup.webView
   }
-
-  func webViewDidClose(_ webView: WKWebView) {
-    close()  // window.close() from the page; the app's window or tab observes `isClosed`.
-  }
-
+  func webViewDidClose(_ webView: WKWebView) { close() }
   private func blockPopup(url: URL?, reason: String) {
     let blocked = BrowserBlockedPopup(url: url, reason: reason)
     state.lastBlockedPopup = blocked
     delegate?.tab(self, didBlock: blocked)
   }
-
   static func originURL(_ origin: WKSecurityOrigin) -> URL? {
     var components = URLComponents()
     components.scheme = origin.protocol
@@ -430,16 +365,12 @@ extension SystemBrowserTab: WKUIDelegate {
 
 final class SystemAgentInput: BrowserAgentInput {
   private weak var tab: SystemBrowserTab?
-
   init(tab: SystemBrowserTab) { self.tab = tab }
-
   var isRendererDirect: Bool { false }
   var needsHostWindow: Bool { true }
-
   func prepareForAgent(viewport: CGSize) {
-    tab?.platformView.frame = CGRect(origin: .zero, size: viewport)
+    tab?.platformView.place(in: CGRect(origin: .zero, size: viewport))
   }
-
   private func run(_ script: String) async throws(BrowserError) {
     guard let tab else { throw .tabClosed }
     let result = try await tab.evaluateJavaScript(script)
@@ -447,7 +378,6 @@ final class SystemAgentInput: BrowserAgentInput {
       throw .agentActionFailed(String(message.dropFirst("error:".count)))
     }
   }
-
   func click(at point: CGPoint, clickCount: Int) async throws(BrowserError) {
     try await run(
       """
@@ -467,7 +397,6 @@ final class SystemAgentInput: BrowserAgentInput {
       })()
       """)
   }
-
   func scroll(at point: CGPoint, deltaX: Double, deltaY: Double) async throws(BrowserError) {
     try await run(
       """
@@ -481,7 +410,6 @@ final class SystemAgentInput: BrowserAgentInput {
       })()
       """)
   }
-
   func insertText(_ text: String) async throws(BrowserError) {
     let quoted = try Self.jsString(text)
     try await run(
@@ -499,7 +427,6 @@ final class SystemAgentInput: BrowserAgentInput {
       })()
       """)
   }
-
   func press(_ key: BrowserAgentKey, modifiers: BrowserAgentModifiers) async throws(BrowserError) {
     if case .character(let character) = key, modifiers.isEmpty {
       try await insertText(String(character))
@@ -525,7 +452,6 @@ final class SystemAgentInput: BrowserAgentInput {
       })()
       """)
   }
-
   static func jsString(_ text: String) throws(BrowserError) -> String {
     try AgentBrowserScripts.literal(text)
   }

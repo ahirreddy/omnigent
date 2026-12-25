@@ -176,11 +176,6 @@ impl ScriptedTransport {
         self.push(Ok(response(status, "application/json", body)))
     }
 
-    /// Queues a reply with an arbitrary content type.
-    pub(crate) fn reply(&self, status: u16, content_type: &str, body: &str) -> &Self {
-        self.push(Ok(response(status, content_type, body)))
-    }
-
     /// Queues a transport failure.
     pub(crate) fn fail(&self, error: TransportError) -> &Self {
         self.push(Err(error))
@@ -314,12 +309,6 @@ pub(crate) fn header<'a>(request: &'a HttpRequest, name: &str) -> Option<&'a str
         .iter()
         .find(|h| h.name.eq_ignore_ascii_case(name))
         .map(|h| h.value.as_str())
-}
-
-/// Reads `client-core/fixtures/<path>`.
-pub(crate) fn fixture(path: &str) -> String {
-    let full = format!("{}/../../fixtures/{path}", env!("CARGO_MANIFEST_DIR"));
-    std::fs::read_to_string(&full).unwrap_or_else(|error| panic!("reading {full}: {error}"))
 }
 
 /// Polls `a` and `b` (in that order) until both finish, like `futures::join!` (whose macro needs
